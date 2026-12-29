@@ -914,6 +914,63 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
     });
 }
 
+/// A get asked on two faces, the first a stream whose peer reads nothing more, returns as the wait for
+/// that face's room is over and no later, the second face's peer asked: a query's and a
+/// snapshot's. CONTROL: a get waited, and those before it took no time. Turned red by a call that
+/// waits on past the end of its wait for room.
+#[cfg(all(feature = "listen", feature = "query"))]
+#[test]
+fn a_get_one_face_has_no_room_for_returns_as_its_wait_ends() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+
+    let ask = |publisher: &IpEngine, tokens: bool| {
+        let opts = super::get::remote_get();
+        let of = if tokens {
+            GetOf::tokens(0)
+        } else {
+            GetOf::Query(opts.ask())
+        };
+        publisher.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), of),
+            None,
+            ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
+        )
+    };
+    for tokens in [false, cfg!(feature = "liveliness-get")] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let _reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let asker = publisher(&sim, keeping(None));
+            asker
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&asker, 0, "both faces to be up", || asker.faces_up() == 2);
+            sim.rest(&asker);
+            sim.withhold_room(STAND_IN_AT);
+            let clock = sim.clock();
+            let mut waited = false;
+            for n in 0..PUT_AT_MOST {
+                let _before = sim.take_waits();
+                let started = clock.now_us();
+                let answer = ask(&asker, tokens);
+                let took_us = clock.now_us() - started;
+                let waits = sim.take_waits();
+                if took_us != 0 {
+                    assert_eq!(answer, Ok(1), "the second face's peer is asked");
+                    assert_eq!(
+                        took_us, CLOSE_WAIT_US,
+                        "get {n}, tokens {tokens}: {waits:?}"
+                    );
+                    waited = true;
+                    break;
+                }
+            }
+            assert!(waited, "CONTROL: a get waited for the first face");
+        });
+    }
+}
+
 /// A publisher with two faces, the first a stream whose peer reads nothing more, makes blocking
 /// puts until one has waited its whole wait on the first face: that one is told as taken in part
 /// and each before it is answered as sent, the second face's link having taken every one, and each

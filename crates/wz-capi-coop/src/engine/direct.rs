@@ -8191,6 +8191,12 @@ impl LinkReader {
         self.waker_of(session, &Session::<L, C, Abi>::INPUT_VTABLE)
     }
 
+    /// Whether `waker` is one of the record's.
+    #[cfg(all(feature = "udp-listen", feature = "threads"))]
+    fn is_woken_by(&self, waker: &core::task::Waker) -> bool {
+        waker.data() == core::ptr::from_ref(self).cast()
+    }
+
     /// A waker of the record, for `session`, whose rows hold it, that does what `does` says.
     fn waker_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
         &self,
@@ -20310,6 +20316,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Nothing for a link its life does not bring up as it is judged beside the others to its node
     /// (`LinkSupervisor::read_handshake`), nor for one that joins a face the session holds: the look
     /// settles those, and no other thread is shown a face of theirs before it.
+    ///
+    /// The link its peer had at the same address is ended first (`Self::end_beside`), whatever becomes
+    /// of this one, as the OpenAck puts an end to it.
     #[cfg(all(feature = "listen", feature = "threads"))]
     #[cold]
     #[inline(never)]
@@ -20321,6 +20330,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         use wz_session_core::link_life::FaceLives as _;
 
+        #[cfg(feature = "udp-listen")]
+        self.end_beside(state, face);
         let at = face.at();
         // Its links to one node are judged by the nodes the faces' reads told.
         if !face.site.facts().has_node() {
@@ -20359,6 +20370,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(wz_face_joins, feature = "link-times"))]
         face.tell_settled(actions);
         face.site.facts().tell_ahead();
+    }
+
+    /// End the face of the link its peer had at the address `face`'s link opens from, before it
+    /// restarted there: the peer answered `face`'s cookie, and the OpenAck written next puts an end to
+    /// that link (`LinkListener::link_beside`). No send is given it from here on, no reader of the
+    /// session finds it standing, and its end is told before the new link is up. It is read on for what
+    /// its peer had sent it, and lost by its own read once the OpenAck went: what the peer declared on
+    /// it goes then, before the new link reads anything (`SessionDatagramLink::behind_another`), so
+    /// nothing of the new link's is taken for its.
+    ///
+    /// Nothing where links of other rows joined the face, or it joined another's: that face goes on
+    /// over the links it has left.
+    #[cfg(all(feature = "udp-listen", feature = "threads"))]
+    #[cold]
+    #[inline(never)]
+    fn end_beside(&self, state: &mut EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) {
+        let opening = face.words.reader.input_waker(self);
+        let Some(reader) = state.engine.transport.links.link_beside(&opening) else {
+            return;
+        };
+        let mut rows = self.direct.iter();
+        let Some(old) = rows.find(|row| row.words.reader.is_woken_by(&reader)) else {
+            return;
+        };
+        #[cfg(wz_face_joins)]
+        if old.joined() || old.words.joined_links.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        // As the link's own read names the same end (`PortPeerError::Replaced`).
+        let cause =
+            wz_session_core::link::LinkCause::new(wz_session_core::link::LinkCauseKind::Reset, 0);
+        old.site.facts().tell_left();
+        state.end_closed_facts(
+            old.at(),
+            false,
+            cause,
+            false,
+            #[cfg(feature = "call-cause")]
+            (&self.last_end, &old.words.link_slot),
+        );
+        #[cfg(feature = "connectivity")]
+        state.tell_face_went(old.at(), cause, false);
     }
 
     /// Have the link of `face`, the face at place `at`, begin no chain of fragments while it owes
