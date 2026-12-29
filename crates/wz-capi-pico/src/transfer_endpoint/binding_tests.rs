@@ -85,6 +85,20 @@ const STREAMED: Kind = Kind {
     place_bytes: 1 << 20,
 };
 
+/// [`STREAMED`], its pieces in the order they arrive and the last of them saying so, with no length
+/// of the message stated.
+const ARRIVED: Kind = Kind {
+    protocol: concat!(
+        r#"{"name":"arrived","transfer":{"layouts":{"part":{"record":[{"name":"id","bytes":1},"#,
+        r#"{"name":"end","bytes":1}]}},"channels":{"parts":{"layout":"part","classes":{"#,
+        r#""piece":{"roles":{"id":"id","last":"end"}}}}},"pieces":{"order":"arrival"}}}"#,
+        "\0"
+    ),
+    keys: &[STREAM],
+    piece_bytes: 1_024,
+    place_bytes: 1 << 20,
+};
+
 // The simulated world's C surface, declared as a C program that links the test build declares
 // it: a world is a pointer only.
 extern "C-unwind" {
@@ -99,8 +113,15 @@ extern "C-unwind" {
     fn zext_internal_sim_world_listening(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_dialling(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_driven(world: *const c_void) -> *mut z_owned_session_t;
+    fn zext_internal_sim_world_listening_driven(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_cap_sends(world: *const c_void, most: usize);
     fn zext_internal_sim_world_advance_ms(world: *const c_void, ms: u64);
+    fn zext_internal_sim_world_stop_reading(
+        world: *const c_void,
+        session: *mut z_owned_session_t,
+        takes: usize,
+    );
+    fn zext_internal_sim_world_read_again(world: *const c_void);
     fn zext_internal_sim_world_turns_until(
         world: *const c_void,
         what: *const c_char,
@@ -144,6 +165,18 @@ impl Sim {
     fn cap_sends(&self, most: usize) {
         // SAFETY: a live world.
         unsafe { zext_internal_sim_world_cap_sends(self.0, most) }
+    }
+
+    /// Have the program of `session` read nothing of its link from here on.
+    fn stop_reading(&self, session: *mut z_owned_session_t) {
+        // SAFETY: a live world and a dialling session it handed out.
+        unsafe { zext_internal_sim_world_stop_reading(self.0, session, 0) }
+    }
+
+    /// Have every program read its links again.
+    fn read_again(&self) {
+        // SAFETY: a live world.
+        unsafe { zext_internal_sim_world_read_again(self.0) }
     }
 
     fn advance_ms(&self, ms: u64) {
@@ -709,6 +742,169 @@ fn a_bound_message_past_its_links_room_is_put_over_the_drives_that_follow() {
         assert!(received == [whole], "the message, received once and whole");
         sender.end(&world);
         receiver.end(&world);
+    }
+}
+
+/// What each of two receivers came to: the messages it was handed whole, and the bytes that had
+/// come of each it gave up.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Came {
+    handed: Vec<Vec<u8>>,
+    failed: Vec<(u8, u64)>,
+}
+
+/// The bytes of a message that outlasts what a link holds and the turns one is unread for.
+const LONG: usize = 256 * 1_024;
+
+/// Until when the second of two receivers' programs reads nothing of its link.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// It reads all along.
+    Never,
+    /// The first turns.
+    Turns(u32),
+    /// The sender is told how the message came out.
+    Told,
+}
+
+/// The message `whole`, in `kind`'s pieces put to the key, moves to two receivers over a link each: what each
+/// came to, and what the sender was told. The second's program reads nothing of its link as
+/// `unread` says. The sender's session states its `targeted-publication` as `targeted`, and is
+/// driven by its program, so a put waits for no room.
+fn moved_over_two_links(
+    kind: &Kind,
+    whole: &[u8],
+    targeted: &'static CStr,
+    unread: Unread,
+) -> ([Came; 2], Vec<u8>) {
+    /// The most bytes a link takes a turn, so the message outlasts the unread ones.
+    const TURN_BYTES: usize = 16 * 1_024;
+    /// The times the scene is looked at before it is over as it stands: two a turn of the world.
+    const MOST_TURNS: u32 = 1_900;
+    // SAFETY: every endpoint and session is let go of before the world ends.
+    unsafe {
+        let world = Sim::new();
+        let mut statement = Statement {
+            limits: String::from("MAX_SUBSCRIPTIONS=4\0"),
+            targeted,
+            peer: false,
+        };
+        zext_internal_sim_world_configure_next_open(
+            world.0,
+            state,
+            core::ptr::from_mut(&mut statement).cast(),
+        );
+        let session = zext_internal_sim_world_listening_driven(world.0);
+        let sender = End::of(kind, &world, session, 1);
+        let ends = [2, 3].map(|me| End::of(kind, &world, open(&world, false, c"on", 4), me));
+        for end in &ends {
+            ready(&world, &sender, end);
+        }
+        world.cap_sends(TURN_BYTES);
+        if unread != Unread::Never {
+            world.stop_reading(ends[1].session);
+        }
+        sender.send_to(whole, z_id_t { id: [0; 16] });
+        let mut turns = 0;
+        let mut told = Vec::new();
+        let mut came = [Came::default(), Came::default()];
+        world.turns_until(c"each receiver's message over", || {
+            turns += 1;
+            sender.drive();
+            told.extend(receiver_ends(&sender));
+            let reads = match unread {
+                Unread::Never => false,
+                Unread::Turns(unread) => turns == unread,
+                Unread::Told => !told.is_empty(),
+            };
+            if reads {
+                world.read_again();
+            }
+            // A node that reads is waited for, and one that does not is given up in time.
+            if unread == Unread::Told || !told.is_empty() {
+                world.advance_ms(50);
+            }
+            for (came, end) in came.iter_mut().zip(&ends) {
+                end.drive();
+                for (event, bytes) in end.events() {
+                    match event.kind {
+                        ZEXT_TRANSFER_EVENT_FAILED => {
+                            came.failed.push((event.failure, event.bytes))
+                        }
+                        ZEXT_TRANSFER_EVENT_RECEIVED => came.handed.push(bytes),
+                        _ => {}
+                    }
+                }
+            }
+            let over = |came: &Came| !came.handed.is_empty() || !came.failed.is_empty();
+            turns >= MOST_TURNS || (!told.is_empty() && came.iter().all(over))
+        });
+        sender.end(&world);
+        for end in ends {
+            end.end(&world);
+        }
+        (came, told)
+    }
+}
+
+/// How many bytes each receiver was handed as a message, of `whole` alone.
+fn lengths(came: &[Came; 2], whole: &[u8]) -> [Vec<usize>; 2] {
+    came.each_ref().map(|came| {
+        let whole = |handed: &Vec<u8>| handed == whole;
+        assert!(
+            came.handed.iter().all(whole),
+            "nothing but the whole message is handed on"
+        );
+        came.handed.iter().map(Vec::len).collect()
+    })
+}
+
+/// CONTROL of the tests below: with both links read, the message reaches both receivers whole, of
+/// either kind.
+#[test]
+fn a_message_put_to_the_key_reaches_both_receivers() {
+    for kind in [&STREAMED, &ARRIVED] {
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Never);
+            let each = [vec![whole.len()], vec![whole.len()]];
+            assert_eq!(lengths(&came, &whole), each, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
+        }
+    }
+}
+
+/// A piece put to the key that one of two links had no room for is put again to the node that
+/// missed it: both receivers have the message, whether its pieces say their place or not, and
+/// whether a program of the session may name a node or not. Turned red by a put some links took read
+/// as one all of them did, or, with the policy off, by `put_alone` asking it.
+#[test]
+fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
+    for kind in [&STREAMED, &ARRIVED] {
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Turns(8));
+            let each = [vec![whole.len()], vec![whole.len()]];
+            assert_eq!(lengths(&came, &whole), each, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
+        }
+    }
+}
+
+/// A node whose link has no room for a piece for the stall time is given up: it is handed nothing,
+/// though it reads again after, the other has the message, and the sender is told, whether a program
+/// of the session may name a node or not. Turned red by the pieces that follow put to it, or, with
+/// the policy off, by `put_alone` asking it.
+#[test]
+fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
+    for kind in [&STREAMED, &ARRIVED] {
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Told);
+            let first = [vec![whole.len()], vec![]];
+            assert_eq!(lengths(&came, &whole), first, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
+        }
     }
 }
 
