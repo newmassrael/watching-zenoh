@@ -4237,6 +4237,44 @@ fn a_history_out_of_time_is_asked_of_the_next_node_alone_and_once() {
     assert_eq!(script.get_count(), 2, "asked once");
 }
 
+/// What a history out of its time twice did not bring of a numbered publisher is told by the next
+/// value the publisher puts, its number all that shows how many were left behind: missed, each counted
+/// once, by a subscriber that recovers nothing, and by one that recovers once its get for them brings
+/// none. Turned red by a hole passed over behind a history that was cut, or counted by what was held.
+#[test]
+fn what_a_history_out_of_time_left_behind_is_told_at_the_next_value() {
+    for recovers in [false, true] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = if recovers {
+            told_of_room(&script)
+        } else {
+            recovering_nothing(&script)
+        };
+        for sn in 0..3 {
+            script.reply(0, 0, &reply(sn, 10 + sn as u8));
+        }
+        script.time_out_leg(0, 0);
+        assert_eq!(script.get_count(), 2, "CONTROL: asked once more");
+        for sn in 0..5 {
+            script.reply(1, 0, &reply(sn, 10 + sn as u8));
+        }
+        script.time_out_leg(1, 0);
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14]);
+        assert!(misses.lock().unwrap().is_empty(), "no number shows more");
+        script.callback(0)(&sample(9, 19).record());
+        if recovers {
+            assert_eq!(
+                delivered.lock().unwrap().len(),
+                5,
+                "held for the hole's get"
+            );
+            script.end_leg(2, 0);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14, 19]);
+        assert_eq!(*misses.lock().unwrap(), [4], "recovers: {recovers}");
+    }
+}
+
 /// A node that came by a new link while the get was out is asked at once as it runs out of its time,
 /// and its live sample held meanwhile stays held for the answer. Turned red by nodes counted from
 /// the get's end, or by a sample of a node just asked let go of (`State::node_asked`).
