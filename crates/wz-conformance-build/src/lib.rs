@@ -294,7 +294,7 @@ pub fn of_build(
                 let unstated = original_value(abi, env_name, &carries, &stated)
                     .unwrap_or_else(|| built_default(env_name, values, default, &carries));
                 let value = policy_value(env_name, stated(env_name).as_deref(), values, unstated);
-                refuse_uncarried(env_name, &value, values, &carries);
+                refuse_uncarried(env_name, &value, values, carries);
                 (*id, value)
             })
             .collect(),

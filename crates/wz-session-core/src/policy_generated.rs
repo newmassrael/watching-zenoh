@@ -19751,9 +19751,9 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
 
 /// The profile `standard`: Every policy at its default, stated explicitly, so a document
 /// that names it behaves as the core's default build whatever the build states as its
-/// defaults. A default is zenoh-pico's own value, or what the policy says of itself where
-/// it has another; where zenoh-pico has no such behaviour, it is the one wz had before the
-/// policy existed.
+/// defaults. A default is zenoh-pico's own value, what the policy says of itself if it
+/// states another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+/// existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
