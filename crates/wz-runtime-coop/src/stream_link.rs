@@ -6447,6 +6447,8 @@ mod tests {
             // whether it began and ended the stream.
             3 * size_of::<Word>(),
             2 * size_of::<Cell<bool>>(),
+            // What the stack last counted of the peer.
+            size_of::<core::sync::atomic::AtomicU32>(),
             #[cfg(feature = "handshake-sieve")]
             size_of::<ReadingThrough>(),
             #[cfg(feature = "handshake-sieve")]
