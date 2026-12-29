@@ -362,6 +362,12 @@ impl Script {
         drop(callback);
     }
 
+    /// End leg `leg` of get `get`, its last, as its Final does.
+    fn answer_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Answered);
+        self.end_leg(get, leg);
+    }
+
     /// End leg `leg` of get `get`, its last, as its link's end does.
     fn cut_leg(&self, get: usize, leg: usize) {
         self.calling(get, leg).note_end(GetOutcome::Cut);
@@ -6979,7 +6985,7 @@ fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
                     .find(|&get| script.gets.lock().unwrap()[get].keyexpr.contains("/7/"))
                     .expect("the source's own");
                 script.reply(last, 0, &reply(4, 14));
-                script.end_leg(last, 0);
+                script.answer_leg(last, 0);
                 assert_eq!(*delivered.lock().unwrap(), [13, 14, 15], "at {now}");
             }
         }
@@ -7007,12 +7013,12 @@ fn an_answered_source_waits_for_no_member_that_is_not_heard_to_the_end() {
     script.callback(0)(&sample(5, 15).record());
     assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
     script.reply(1, 0, &reply(4, 14));
-    script.end_leg(1, 0);
+    script.answer_leg(1, 0);
     assert!(!script.get_over(0), "CONTROL: the history is out");
     assert_eq!(*delivered.lock().unwrap(), [14, 15]);
     silence_comes(&script, SILENCE);
     assert_eq!(keys_asked(&script)[2..], ["demo/data/@adv/**"]);
-    script.end_leg(2, 0);
+    script.answer_leg(2, 0);
     silence_comes(&script, get_timeout());
     assert_eq!(script.get_count(), 3, "answered, though the first never is");
     script.callback(0)(&sample(6, 16).record());
@@ -7029,7 +7035,7 @@ fn a_silent_recovery_is_asked_again_by_number_and_a_late_answer_keeps_its_place(
     for late in [Some(1), Some(2), None] {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = told_of_silence(&script);
-        script.end_leg(0, 0);
+        script.answer_leg(0, 0);
         script.callback(0)(&sample(0, 10).record());
         script.callback(0)(&sample(2, 12).record());
         let first = asked_past(&script, 1);
@@ -7070,20 +7076,20 @@ fn a_silent_recovery_is_asked_again_by_number_and_a_late_answer_keeps_its_place(
 fn a_late_answer_ends_the_wait_and_the_other_gets_end_ends_no_other() {
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = told_of_silence(&script);
-    script.end_leg(0, 0);
+    script.answer_leg(0, 0);
     script.callback(0)(&sample(0, 10).record());
     script.callback(0)(&sample(2, 12).record());
     silence_comes(&script, SILENCE);
     assert_eq!(script.get_count(), 3, "CONTROL: asked again");
-    script.end_leg(1, 0);
+    script.answer_leg(1, 0);
     assert_eq!(*delivered.lock().unwrap(), [10, 12], "answered: it is gone");
     assert_eq!(*misses.lock().unwrap(), [1]);
     script.callback(0)(&sample(4, 14).record());
     assert_eq!(script.get_count(), 4, "CONTROL: the next hole's get");
-    script.end_leg(2, 0);
+    script.answer_leg(2, 0);
     assert_eq!(misses.lock().unwrap().len(), 1, "the next hole is open");
     script.reply(3, 0, &reply(3, 13));
-    script.end_leg(3, 0);
+    script.answer_leg(3, 0);
     assert_eq!(*delivered.lock().unwrap(), [10, 12, 13, 14]);
     assert_eq!(misses.lock().unwrap().len(), 1);
 }
