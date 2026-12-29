@@ -1,0 +1,15 @@
+summary = '''
+A transport of the program's carries sessions of either drive at once, those the application drives of
+one thread or of several and those the library drives, opened in any order. No open is refused for the thread of another session of the transport.
+Before, the first application-driven session bound the whole transport to its drive thread: a session
+the library drives opened after it was refused with ZEXT_ERR_NOT_DRIVE_THREAD, as was an application-driven one of
+another thread, and one the library drove already over it was cut off with nothing said, its puts
+answering Z_OK and reaching nobody. Which thread calls the program is each link's own now, its session's;
+`zext/session.h` and `zext/transport.h` says so, and that the calls for two links of a transport shared so may be made at once, on two
+threads. One link's are still one at a time.
+'''
+change = "meaning"
+reason = '''
+The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the drive is a link's and not its transport's is the choice of the owner's delegate. A put that answers Z_OK and is never sent is a value lost with nothing said, and no program could tell the open that did it.
+'''
+approved_by = "the owner's delegate, 2026-12-30"

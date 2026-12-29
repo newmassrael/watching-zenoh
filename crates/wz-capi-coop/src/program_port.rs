@@ -26,8 +26,8 @@ pub const EVENT_WRITABLE: u8 = 2;
 
 /// A transport over the program's `calls`, whose group datagrams each carry `facts`, naming the
 /// calling thread by `thread` where the ABI has such a reader: a session the application drives
-/// binds the transport to its drive thread by it (`AppTransport::bind_drive`), and a transport made
-/// without one calls the program from any thread. The door places it in the program's storage.
+/// has the program called for its links on its drive thread alone by it
+/// (`SessionTransport::driven_on`), and a transport made without one calls the program from any thread. The door places it in the program's storage.
 pub fn transport(
     calls: PortCalls,
     facts: DatagramFacts,

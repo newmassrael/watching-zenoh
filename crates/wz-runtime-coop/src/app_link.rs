@@ -25,8 +25,8 @@
 //! place it is kept, and is written on by the next step that finds the program taking bytes
 //! (`stream_link`'s `rest`). Until then the link has no room for another frame, as a socket
 //! whose send buffer is full has none, so a program slower to take bytes than the session sends
-//! them holds the writer back and does not end the link. On a transport bound to a drive thread
-//! a write from another thread takes nothing and leaves the frame for the drive thread's next
+//! them holds the writer back and does not end the link. On a link of a session its program
+//! drives, a write from another thread than its drive thread takes nothing and leaves the frame for the drive thread's next
 //! step (zext.h, THE DRIVE OF A SESSION). A sender that waits for room from outside the link's
 //! loop ([`AppWaits`]) waits for the program to take bytes again, as the link does.
 //!
@@ -1050,13 +1050,13 @@ impl Held {
     /// what every open of the links that does not return before its answer ends with, a dial's, a
     /// port's and a group's. Not up in time, or refused, the link is let go of as it drops.
     ///
-    /// A bound transport's program says it on the drive thread alone, after this call, so there
-    /// nothing is waited for and the open is kept under way: a port's listener, or the group's
+    /// The program of a session it drives says it on the drive thread alone, after this call, so
+    /// there nothing is waited for and the open is kept under way: a port's listener, or the group's
     /// receive, answers where it stands at the session's steps ([`Port::answer`]), as a dial begun
     /// is asked (`PendingAppLink`).
     #[inline(never)]
     fn opened(self) -> Result<Port, LinkOpenError> {
-        let looks = self.transport.waits_are_looks();
+        let looks = self.transport.waits_are_looks(self.handle);
         if !looks {
             let _ = until(
                 &self.transport,
@@ -1121,7 +1121,7 @@ impl Held {
 
     /// Offer the program `bytes` once, as far as it takes them now: how many it took, 0 when it
     /// would block (or the link is not writable yet).
-    /// Off the drive thread of a bound transport the program is not called and nothing of the
+    /// Off the drive thread of a session the program drives it is not called and nothing of the
     /// link is marked: it took nothing, and the drive thread's next step writes the frame on.
     fn send_once(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
         if bytes.is_empty() {
@@ -1206,7 +1206,7 @@ impl Held {
         };
         let wait_ms = u64::from(turn_us).div_ceil(1_000);
         self.waits
-            .wait_while(looked(&self.transport, wait_ms), &mut turn);
+            .wait_while(looked(&self.transport, self.handle, wait_ms), &mut turn);
         turn.sent
     }
 
@@ -1293,11 +1293,11 @@ impl Look for Turn<'_> {
     }
 }
 
-/// The longest a wait for a program event may take: `timeout_ms`, or none on a transport bound to
-/// a drive thread ([`AppTransport::waits_are_looks`]), whose program hands its events in on that
-/// thread alone, after the call that would wait for them: the wait is a look.
-fn looked(transport: &AppTransport, timeout_ms: u64) -> u64 {
-    if transport.waits_are_looks() {
+/// The longest a wait for a program event on `handle` may take: `timeout_ms`, or none for a link of
+/// a session the program drives ([`AppTransport::waits_are_looks`]), which hands its events in on the
+/// drive thread alone, after the call that would wait for them: the wait is a look.
+fn looked(transport: &AppTransport, handle: LinkHandle, timeout_ms: u64) -> u64 {
+    if timeout_ms == 0 || transport.waits_are_looks(handle) {
         0
     } else {
         timeout_ms
@@ -1353,7 +1353,7 @@ fn until(
         awaited,
         came: false,
     };
-    waits.wait_while(looked(transport, timeout_ms), &mut look);
+    waits.wait_while(looked(transport, handle, timeout_ms), &mut look);
     look.came
 }
 
@@ -1366,6 +1366,9 @@ fn until(
 pub struct AppWaits {
     transport: TransportHold,
     wake: wait::Waits,
+    /// The program drives the session the links are of, so a wait on any of them, or on the wake
+    /// alone, is a look ([`looked`]).
+    looks: bool,
 }
 
 /// Move the entries of `on` that `is_ready` answers for to its front, each asked once: how many
@@ -1392,15 +1395,17 @@ impl AppWaits {
         Self {
             transport,
             wake: wait::Waits::heap(),
+            looks: false,
         }
     }
 
-    /// The waits of the links of `transport`, whose wake the session lends them at its open
+    /// The waits of the links `session` opens, whose wake the session lends them at its open
     /// (`SessionLinks::lend_wake`): until then each wait looks once.
-    fn unwoken(transport: TransportHold) -> Self {
+    fn unwoken(session: &SessionTransport) -> Self {
         Self {
-            transport,
+            transport: session.transport.clone(),
             wake: wait::Waits::new(),
+            looks: session.drive != 0,
         }
     }
 
@@ -1433,7 +1438,11 @@ impl AppWaits {
             timeout_us
         };
         // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
-        Some(looked(&self.transport, timeout_us.div_ceil(1_000)))
+        Some(if self.looks {
+            0
+        } else {
+            timeout_us.div_ceil(1_000)
+        })
     }
 
     /// Whether `wait` already has what it waits for, keeping `waker` for each side it asks when it
@@ -2048,7 +2057,7 @@ impl<L: RxBytes> AppGroupTransport<L> {
         rx: GroupBuffer<L>,
     ) -> Result<GroupHalves<Self>, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::NoMemory)?;
-        // A join the program of a bound transport answers later is kept under way, and no session
+        // A join of a session the program drives, answered later, is kept under way, and no session
         // is seated on the group until its receive says it joined (`GroupReceive::opening`).
         let Port { held, under_way } =
             begin_link(transport, waits, AppLinkKind::Group, locator)?.opened()?;
@@ -2202,6 +2211,8 @@ pub struct AppGroupSocket {
     /// Whether the link keeps a datagram the program had no room for, and waits for the room
     /// itself: the socket then holds no send.
     holds: bool,
+    /// The program drives the session, so the socket waits for no room ([`looked`]).
+    looks: bool,
     /// How long the next send may wait, in microseconds, as its sender said when it asked for
     /// room: behind another thread's call on the link for that long at most, and then until the
     /// program takes its datagram, as zenoh-pico's group send blocks on its socket. 0 for one that
@@ -2211,19 +2222,21 @@ pub struct AppGroupSocket {
 
 impl AppGroupSocket {
     fn new(held: Arc<Held>, holds: bool) -> Self {
+        let looks = held.transport.waits_are_looks(held.handle);
         Self {
             held,
             holds,
+            looks,
             waits_us: AtomicU32::new(0),
         }
     }
 
     /// Have the next send wait as [`Self::waits_us`] says, for `wait_us`, where a send of the
     /// socket may wait at all: whether it will. A link that keeps what the program refuses waits
-    /// itself, and a wait on a transport bound to a drive thread is a look: a send that waited
-    /// there would wait for an event only its own return lets the program hand in.
+    /// itself, and a wait of a session the program drives is a look: a send that waited there would
+    /// wait for an event only its own return lets the program hand in.
     fn next_waits(&self, wait_us: u64) -> bool {
-        let wait_us = if self.holds || self.held.transport.waits_are_looks() {
+        let wait_us = if self.holds || self.looks {
             0
         } else {
             u32::try_from(wait_us).unwrap_or(u32::MAX)
@@ -2445,7 +2458,7 @@ pub type AppSockets = OneOf<
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
     pub fn new(transport: SessionTransport) -> Self {
-        let waits = AppWaits::unwoken(transport.transport.clone());
+        let waits = AppWaits::unwoken(&transport);
         Self {
             transport,
             waits,
@@ -2545,7 +2558,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             owner_waits,
             clock,
         } = making;
-        let mut waits = AppWaits::unwoken(transport.transport.clone());
+        let mut waits = AppWaits::unwoken(&transport);
         if let Some(clock) = clock {
             waits.wake.count_on(clock);
         }
@@ -3182,7 +3195,13 @@ mod tests {
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
             rows: None,
             calls_at: wz_session_core::app_link_table::CallsAt::NOBODY,
+            drive: 0,
         }
+    }
+
+    /// [`session`] of one the program drives on the calling thread.
+    fn driven(transport: &TransportHold, bound: usize) -> SessionTransport {
+        session(transport, bound).driven_on(transport.caller())
     }
 
     impl super::Port {
@@ -4362,33 +4381,31 @@ mod tests {
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the
-    /// program's accept, on a transport bound to a drive thread too: the accept the program
-    /// hands in between steps raises the port's mark, which the next step's look reads. Turned
-    /// red by a listener asked at every step where its transport is bound
-    /// (`AppListener::asked_when_ready` false there).
+    /// program's accept, in a session the program drives too: the accept the program hands in
+    /// between steps raises the port's mark, which the next step's look reads. Turned red by a
+    /// listener asked at every step of such a session (`AppListener::asked_when_ready` false
+    /// there).
     #[test]
-    fn a_listener_is_asked_when_ready_whether_its_transport_is_bound_or_not() {
+    fn a_listener_is_asked_when_ready_whoever_drives_its_session() {
         let (_script, transport) = bindable();
-        let links = AppLinks::new(session(&transport, 64)).woken();
-        let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
-        let datagram = links
-            .open_listener(Locator::udp(PEER))
-            .expect("a udp/ listen is carried");
-        assert!(
-            stream.asked_when_ready(),
-            "a stream listener, its accept waited for"
-        );
-        assert!(datagram.asked_when_ready(), "a datagram listener, likewise");
-        let word = transport.bind_drive().expect("the test's thread binds");
-        assert!(
-            stream.asked_when_ready(),
-            "a bound transport's stream listener, its accept looked for"
-        );
-        assert!(
-            datagram.asked_when_ready(),
-            "and its datagram listener, likewise"
-        );
-        transport.release_drive(word);
+        for (session, by) in [
+            (session(&transport, 64), "the library"),
+            (driven(&transport, 64), "the program"),
+        ] {
+            let links = AppLinks::new(session).woken();
+            let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
+            let datagram = links
+                .open_listener(Locator::udp(PEER))
+                .expect("a udp/ listen is carried");
+            assert!(
+                stream.asked_when_ready(),
+                "a stream listener, driven by {by}"
+            );
+            assert!(
+                datagram.asked_when_ready(),
+                "a datagram listener, driven by {by}"
+            );
+        }
     }
 
     #[test]
@@ -5377,7 +5394,7 @@ mod tests {
         }
     }
 
-    /// A transport over `Port` that can be bound to a drive thread.
+    /// A transport over `Port` that can carry sessions the program drives.
     fn bindable() -> (Arc<Script>, TransportHold) {
         let script = Arc::new(Script::default());
         let transport = AppTransport::over_port(
@@ -5390,12 +5407,13 @@ mod tests {
 
     /// A stream dialled over `transport` from the calling thread.
     fn dialled(transport: &TransportHold) -> AppStreamSocket {
-        AppStreamSocket::dial(
-            &session(transport, 64),
-            &AppWaits::new(transport.clone()),
-            PEER,
-        )
-        .expect("the program answers up")
+        dialled_by(&session(transport, 64))
+    }
+
+    /// A stream `session` dialled from the calling thread.
+    fn dialled_by(session: &SessionTransport) -> AppStreamSocket {
+        AppStreamSocket::dial(session, &AppWaits::new(session.transport.clone()), PEER)
+            .expect("the program answers up")
     }
 
     /// A stream tells whether it may hold input by its mark, with no hold of the table: the
@@ -5803,8 +5821,8 @@ mod tests {
         }
     }
 
-    /// On a transport bound to a drive thread, a frame its link is handed on another thread is
-    /// handed over and offered to no program: the program is not called, and the frame is owed in
+    /// A frame a link of a session the program drives is handed on another thread than its drive
+    /// thread is handed over and offered to no program: the program is not called, and the frame is owed in
     /// the link's send ring, the one place it is kept. The drive thread's next turn of the link
     /// writes it, whole and once. The CONTROL is the turn on the other thread, which writes
     /// nothing. Turned red by a turn that does not write on what the ring owes
@@ -5816,13 +5834,11 @@ mod tests {
         use wz_session_core::link::{BoxedLinkDriver as _, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
         let (script, transport) = bindable();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(driven(&transport, 64));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
-        // The drive thread's word, which no thread's mark is: the test's thread binds as it, and
-        // is another thread until it binds as itself.
+        // A word no thread's mark is: the test's thread is another than the drive thread while it
+        // poses as it.
         POSING.with(|posing| posing.set(usize::MAX));
-        let elsewhere = transport.bind_drive().expect("the other thread binds");
-        POSING.with(|posing| posing.set(0));
         assert_eq!(
             link.pump().send_blocking(b"frame", Reliability::Reliable),
             LinkSendOutcome::Sent,
@@ -5833,8 +5849,7 @@ mod tests {
             script.sent.lock().unwrap().is_empty(),
             "CONTROL: nothing is offered off the drive thread"
         );
-        transport.release_drive(elsewhere);
-        let word = transport.bind_drive().expect("the test's thread binds");
+        POSING.with(|posing| posing.set(0));
         link.pump().service();
         let sent = script.sent.lock().unwrap().clone();
         assert_eq!(
@@ -5849,7 +5864,6 @@ mod tests {
             sent.len(),
             "nothing written twice"
         );
-        transport.release_drive(word);
     }
 
     /// The build's bound of a program's link carries whole the widest unit its own batches let a
@@ -5896,28 +5910,30 @@ mod tests {
         );
     }
 
-    /// On a bound transport a wait for a program event is a look: the program may hand its events
-    /// in on the drive thread alone, after the call that would wait. A link the program blocked,
-    /// with nothing to read, answers each wait at once, however long the wait asked: a wait would
-    /// end only after ten minutes, failing the run. Turned red by a wait on a bound transport.
+    /// A wait of a session the program drives is a look: the program may hand its events in on the
+    /// drive thread alone, after the call that would wait. A link the program blocked, with nothing
+    /// to read, answers each wait at once, however long the wait asked: a wait would end only after
+    /// ten minutes, failing the run.
     #[test]
     fn the_waits_of_a_bound_transport_are_looks() {
         const LONG_MS: u64 = 600_000;
         let (script, transport) = bindable();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = dialled(&transport);
+        let session = driven(&transport, 64);
+        let stream = dialled_by(&session);
         assert_eq!(stream.write(b"abc"), Ok(0));
         assert_eq!(
             transport.with(|table| table.state(stream.held.handle)),
             Some(wz_session_core::app_link::AppLinkState::Blocked),
             "CONTROL: the program blocked the link"
         );
-        let word = transport.bind_drive().expect("the test's thread binds");
         assert!(!stream.held.wait_for(LONG_MS, Awaited::Writable));
         stream.held.wait_readable(c_int::MAX);
-        let waits = AppWaits::new(transport.clone());
-        assert!(!waits.wait_room(WaitOn::AppLink(stream.held.handle), LONG_MS * 1_000));
-        transport.release_drive(word);
+        let mut waits = AppWaits::unwoken(&session);
+        waits.wake = wait::Waits::heap();
+        let on = WaitOn::AppLink(stream.held.handle);
+        assert!(!waits.wait_room(on, LONG_MS * 1_000));
+        waits.wait(&[LinkWait::input(on)], LONG_MS * 1_000);
     }
 
     /// The handle the program was asked to open for a port of `kind`.
@@ -5932,12 +5948,12 @@ mod tests {
             .expect("the program was asked to open the port")
     }
 
-    /// The port of each kind the links open on a transport bound to the test's thread, its
+    /// The port of each kind the links of a session driven on the test's thread open, its
     /// program answering the open as under way: the listen returns the port under way, a
     /// connection is asked of it only once it listens, and its listener answers where it stands
     /// at each ask, listening once the program reports it up and refused once it reports it
     /// closed. The CONTROL is the same port on a program that answers up at once, which listens
-    /// from its listen. Turned red by an open of a bound transport refused while it is under way
+    /// from its listen. Turned red by an open of a driven session refused while it is under way
     /// (`Held::opened`), and by a listener whose `opening`
     /// answers listening whatever the program said (`Port::opening`).
     #[test]
@@ -5947,8 +5963,7 @@ mod tests {
             (Locator::udp(PEER), AppLinkKind::DatagramListen),
         ] {
             let (script, transport) = bindable();
-            let word = transport.bind_drive().expect("the test's thread binds");
-            let links = AppLinks::new(session(&transport, 64)).woken();
+            let links = AppLinks::new(driven(&transport, 64)).woken();
             let up = links.open_listener(at).expect("CONTROL: a port up at once");
             assert_eq!(up.opening(), PortOpen::Listening, "CONTROL: {kind:?}");
             drop(up);
@@ -5970,26 +5985,23 @@ mod tests {
                 transport.event(port, report).unwrap();
                 assert_eq!(listener.opening(), then, "{kind:?} after {report:?}");
             }
-            transport.release_drive(word);
         }
     }
 
-    /// A port of a bound transport that the program refuses at once is refused by its listen, as
+    /// A port of a session the program drives that the program refuses at once is refused by its listen, as
     /// a port of any transport is. Turned red by a port kept under way whatever the program
     /// answered.
     #[test]
     fn a_port_of_a_bound_transport_the_program_refuses_at_once_is_refused() {
         let (script, transport) = bindable();
-        let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
-        let links = AppLinks::new(session(&transport, 64)).woken();
+        let links = AppLinks::new(driven(&transport, 64)).woken();
         for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
             assert!(matches!(
                 links.open_listener(at),
                 Err(LinkOpenError::Refused)
             ));
         }
-        transport.release_drive(word);
     }
 
     /// A port's listener is handed to its keeper once the program opened the port: one the program
@@ -6033,9 +6045,8 @@ mod tests {
     #[test]
     fn a_port_reported_up_late_hands_out_the_streams_the_program_accepts() {
         let (script, transport) = bindable();
-        let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
-        let links = AppLinks::new(session(&transport, 64)).woken();
+        let links = AppLinks::new(driven(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("under way");
         let port = port_of(&script, AppLinkKind::StreamListen);
         transport.event(port, ProgramEvent::Connected).unwrap();
@@ -6043,15 +6054,14 @@ mod tests {
         assert!(matches!(listener.accepted(), Ok(None)), "CONTROL: none yet");
         transport.accepted(port, "tcp/198.51.100.3:50000").unwrap();
         assert!(matches!(listener.accepted(), Ok(Some(_))));
-        transport.release_drive(word);
     }
 
-    /// A group joined on a transport bound to the test's thread, its program answering the join
+    /// A group a session driven on the test's thread joined, its program answering the join
     /// as under way: the join returns the group, which is not open and whose receive answers
     /// under way until the program reports it, joined once it reports it up and refused once it
-    /// reports it closed. The CONTROL is the same join on a transport no thread drives, which
+    /// reports it closed. The CONTROL is the same join of a session the library drives, which
     /// waits for the program's answer and so is joined from its join. Turned red by an open of a
-    /// bound transport refused while it is under way (`Held::opened`), by a join that drops
+    /// driven session refused while it is under way (`Held::opened`), by a join that drops
     /// `under_way`, and by a receive whose `opening` answers joined whatever the program said.
     #[test]
     fn a_group_join_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it() {
@@ -6069,8 +6079,7 @@ mod tests {
         assert_eq!(joined.receive.opening(), GroupOpen::Joined, "CONTROL");
 
         let (script, transport) = bindable();
-        let word = transport.bind_drive().expect("the test's thread binds");
-        let links = AppLinks::new(session(&transport, 64)).woken();
+        let links = AppLinks::new(driven(&transport, 64)).woken();
         for (report, then, open) in [
             (ProgramEvent::Connected, GroupOpen::Joined, true),
             (ProgramEvent::Closed, GroupOpen::Refused, false),
@@ -6100,7 +6109,6 @@ mod tests {
             assert_eq!(receive.opening(), then, "after {report:?}");
             assert_eq!(group.open(), open, "after {report:?}");
         }
-        transport.release_drive(word);
     }
 
     /// The transport's waits and a thread beside the one that drives it, every schedule of them run
@@ -7067,7 +7075,7 @@ mod tests {
             });
         }
 
-        /// On a transport bound to the test's thread, a write made on another thread calls the
+        /// In a session driven on the test's thread, a write made on another thread calls the
         /// program not at all, takes nothing and leaves the link open, so its link keeps the frame
         /// for the drive thread; the drive thread's write is taken. The CONTROL is the drive
         /// thread's write before it. Turned red by a send made off the drive thread, a write that
@@ -7077,8 +7085,7 @@ mod tests {
         fn a_write_off_the_drive_thread_takes_nothing_and_leaves_the_link_open() {
             check(|| {
                 let (script, transport) = bindable();
-                let stream = dialled(&transport);
-                let word = transport.bind_drive().expect("the test's thread binds");
+                let stream = dialled_by(&driven(&transport, 64));
                 assert_eq!(stream.write(b"ab"), Ok(2));
                 assert_eq!(
                     script.sent.lock().unwrap().as_slice(),
@@ -7099,7 +7106,6 @@ mod tests {
                 );
                 assert_eq!(stream.write(b"cde"), Ok(3));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcde");
-                transport.release_drive(word);
             });
         }
 
@@ -7141,7 +7147,7 @@ mod tests {
             });
         }
 
-        /// On a transport bound to the test's thread, a datagram offered on another thread is not
+        /// In a session driven on the test's thread, a datagram offered on another thread is not
         /// sent there, and is refused for its link to keep and not counted as lost; the drive
         /// thread's is sent. Turned red by a count of what the link keeps (`Held::send_kept`).
         #[test]
@@ -7149,19 +7155,17 @@ mod tests {
             check(|| {
                 let (script, transport) = bindable();
                 let socket = AppDatagramSocket::dial(
-                    &session(&transport, 64),
+                    &driven(&transport, 64),
                     &AppWaits::new(transport.clone()),
                     PEER,
                 )
                 .expect("the program answers up");
-                let word = transport.bind_drive().expect("the test's thread binds");
                 let sent = scope(|threads| threads.spawn(|| socket.send_to(PEER, b"x")).join());
                 assert_eq!(sent, Err(AppLinkError::WouldBlock));
                 assert!(script.sent.lock().unwrap().is_empty());
                 assert_eq!(transport.take_sends_not_made(), 0, "its link keeps it");
                 assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
-                transport.release_drive(word);
             });
         }
 
@@ -7175,14 +7179,13 @@ mod tests {
                 let (script, transport) = bindable();
                 let held = Arc::new(
                     link_up(
-                        &session(&transport, 64),
+                        &driven(&transport, 64),
                         &AppWaits::new(transport.clone()),
                         AppLinkKind::Datagram,
                         Locator::udp(PEER),
                     )
                     .expect("the program answers up"),
                 );
-                let word = transport.bind_drive().expect("the test's thread binds");
                 for (keeps, counted) in [(false, 1), (true, 0)] {
                     let socket = AppGroupSocket::new(Arc::clone(&held), keeps);
                     let off =
@@ -7195,7 +7198,6 @@ mod tests {
                 assert_eq!(socket.send_to(UNNAMED, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
                 assert_eq!(transport.take_sends_not_made(), 0, "CONTROL");
-                transport.release_drive(word);
             });
         }
     }
