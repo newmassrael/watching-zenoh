@@ -572,8 +572,8 @@ mod tests {
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, KeepAlivePace, SessionPolicy, TxHeldWait, ORIGINAL_PROFILES, PROFILES,
-        STATABLE_POLICY_NAMES,
+        original_default, HeldPublishDrop, KeepAlivePace, SessionPolicy, TxHeldWait,
+        ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
@@ -665,16 +665,19 @@ mod tests {
     }
 
     /// The value `original`'s own build gives `policy`: its own where the declaration states one
-    /// apart, else the policy's default, which `standard` states. `keep-alive-pace` and
-    /// `tx-held-wait` are the policies a build may leave the code of out whose default is not
-    /// zenoh-pico's own value, which a session that states nothing does not open at
-    /// (`owner_default` in deploy/wz-config.toml).
+    /// apart, else the policy's default, which `standard` states. The policies of
+    /// `owner_default` in deploy/wz-config.toml are those whose default is not zenoh-pico's own
+    /// value, which a session that states nothing does not open at.
     fn column(policy: &str, original: Original) -> Option<&'static str> {
-        if original == Original::ZenohPico && policy == KeepAlivePace::POLICY {
-            return Some(KeepAlivePace::Tick.id());
-        }
-        if original == Original::ZenohPico && policy == TxHeldWait::POLICY {
-            return Some(TxHeldWait::Off.id());
+        if original == Original::ZenohPico {
+            let own = [
+                (HeldPublishDrop::POLICY, HeldPublishDrop::EveryFace.id()),
+                (KeepAlivePace::POLICY, KeepAlivePace::Tick.id()),
+                (TxHeldWait::POLICY, TxHeldWait::Off.id()),
+            ];
+            if let Some((_, value)) = own.iter().find(|(id, _)| *id == policy) {
+                return Some(*value);
+            }
         }
         original_default(policy, original).or_else(|| standard().statements.value_of(policy))
     }
@@ -731,6 +734,12 @@ mod tests {
                         opened
                             .select_keep_alive_pace(KeepAlivePace::Tick)
                             .expect("a build that holds the profile holds its pace");
+                        opened
+                            .select_held_publish_drop(HeldPublishDrop::EveryFace)
+                            .expect("a build that holds the profile holds its drop");
+                        opened
+                            .select_tx_held_wait(TxHeldWait::Off)
+                            .expect("a build that holds the profile holds its drop at once");
                     }
                     assert_eq!(resolved.policy, opened, "{id}");
                 }
