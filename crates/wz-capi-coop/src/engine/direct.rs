@@ -22317,8 +22317,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after the first pass, `again` names beside the put's wait, its send place held or tried as
     /// [`Self::on_face_legs`] holds or tries it. What each face made of the offer is noted in
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
-    /// the leg to. One sent nothing is told to `unsent`, with whether its link was lost since the
-    /// take, else dropped behind another holder of its place. The faces' places are numbered by the
+    /// the leg to. One sent nothing is told to `offer` in place of its hold: `Err` of whether its
+    /// link was lost since the take, else it is dropped behind another holder of its place. The faces' places are numbered by the
     /// face table, a set of which lies on the stack, so two publishes never read each other's. What
     /// the last leg that failed came to, a drop told on a face (`FanoutError::HeldConduit`) only
     /// where no other leg failed, else `Ok(0)`.
@@ -22335,21 +22335,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<(&DroppedOn, &SendWait)>,
         no_room: &mut DroppedOn,
         passes: &mut RetryPasses,
-        offer: &mut impl FnMut(LinkTxOf<'_, C, L>) -> (Result<usize, FanoutError>, Option<Offered>),
-        unsent: &mut impl FnMut(usize, bool),
+        offer: &mut impl FnMut(
+            usize,
+            Result<LinkTxOf<'_, C, L>, bool>,
+        ) -> (Result<usize, FanoutError>, Option<Offered>),
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for at in self.set_places(again.map_or(reached, |(faces, _)| faces)) {
             let face = self.direct.store().get(at);
             let Some(face) = face.filter(|face| face.reached_by(reached, at)) else {
-                unsent(at, true);
+                let _ = offer(at, Err(true));
                 continue;
             };
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let mut offered = None;
             let mut leg = |tx: LinkTxOf<'_, C, L>| {
-                let (sent, made) = offer(tx);
+                let (sent, made) = offer(at, Ok(tx));
                 offered = made;
                 sent.err()
             };
@@ -22360,11 +22362,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some((_, wait)) = again {
                         wait.settled();
                     }
-                    unsent(at, false);
+                    let _ = offer(at, Err(false));
                     Some(self.dropped_on_face(told))
                 });
             if sent.is_none() {
-                unsent(at, true);
+                let _ = offer(at, Err(true));
             }
             if let Some(made) = offered {
                 passes.note(made);

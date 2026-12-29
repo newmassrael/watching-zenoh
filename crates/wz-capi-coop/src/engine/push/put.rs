@@ -4397,7 +4397,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, FanoutError> {
         // A pass after the first offers the put only to a link that admitted it and had no room.
         let ask = core::cell::Cell::new(EgressAsk::Admission);
-        let mut offer_on = |tx: LinkTxOf<'_, C, L>| {
+        let mut offer_on = |at, tx: Result<LinkTxOf<'_, C, L>, bool>| {
+            #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
+            let _ = at;
+            let tx = match tx {
+                Ok(tx) => tx,
+                Err(_lost) => {
+                    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+                    if let Some(report) = leg.report {
+                        report.settle(
+                            at,
+                            if _lost {
+                                link_report::LinkOutcome::Aborted
+                            } else {
+                                link_report::LinkOutcome::Dropped
+                            },
+                        );
+                    }
+                    return (Ok(0), None);
+                }
+            };
             let offered = match tx.alone_wire() {
                 Some(alone) => {
                     let offered = leg.offer_to(&alone.actions, ask.get());
@@ -4410,7 +4429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => (Ok(0), None),
             };
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
-            leg.settle_offer(tx.leg_place().unwrap_or(0), offered.1, offered.0.err());
+            leg.settle_offer(at, offered.1, offered.0.err());
             offered
         };
         let mut passes = RetryPasses::of(retry);
@@ -4431,21 +4450,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut no_room,
                 &mut passes,
                 &mut offer_on,
-                &mut |at, lost| {
-                    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
-                    if let Some(report) = leg.report {
-                        report.settle(
-                            at,
-                            if lost {
-                                link_report::LinkOutcome::Aborted
-                            } else {
-                                link_report::LinkOutcome::Dropped
-                            },
-                        );
-                    }
-                    #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
-                    let _ = (at, lost);
-                },
             );
             if again.is_some() {
                 self.legs_left(wait, false, &no_room);
