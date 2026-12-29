@@ -1462,7 +1462,7 @@ fn fail(far: &mut FarEnd, a: &mut Reader) {
         reserved: [0; 3],
         native: a.u32() as i32,
     };
-    let known = matches!(cause.kind, 0..=5 | 255);
+    let known = matches!(cause.kind, 0..=7 | 11 | 12 | 17 | 255);
     let rc = far.fail(&cause);
     if shape & 1 != 0 || !known {
         assert_eq!(rc, Z_EINVAL, "transport_failed of a cause it cannot read");
