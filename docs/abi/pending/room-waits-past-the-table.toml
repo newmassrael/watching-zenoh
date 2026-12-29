@@ -1,0 +1,11 @@
+summary = '''
+zext_interface_after_answer: a struct whose `awaits` is `ZEXT_AFTER_ANSWER_ROOM` is no longer refused
+with `ZEXT_ERR_BUSY` where 32 other queries of the session are waited for. It answers `Z_OK` and stands
+past them, once for all the queries it is so taken for, with `Z_EINVAL` for one more, and its run comes
+once when the session has a place for it, or looked at a link that lacked room, or closes. Before, its
+caller was told nothing of that room, so an answer it had sent a part of was given up or tried without
+an end. A struct that waits for the end of an answer is refused there as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a wait for room is refused by no count, and stands in the caller's own struct, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-30"

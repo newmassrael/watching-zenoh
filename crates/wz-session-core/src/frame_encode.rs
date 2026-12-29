@@ -831,18 +831,14 @@ pub fn costs_a_frame(body_len: usize, more: usize, mtu: usize) -> bool {
     // The flags, the widest sequence number and the priority.
     const LONGEST: usize = 1 + 10 + 2;
     let without = body_len.saturating_sub(more);
-    if without.saturating_add(SHORTEST) <= mtu && body_len.saturating_add(LONGEST) > mtu {
-        return true;
-    }
+    let costs = without.saturating_add(SHORTEST) <= mtu && body_len.saturating_add(LONGEST) > mtu;
     #[cfg(feature = "transport-fragmentation")]
-    {
-        [false, true].into_iter().any(|qos| {
+    let costs = costs
+        || [false, true].into_iter().any(|qos| {
             let chunk = fragment_chunk_size(mtu, qos);
             body_len.div_ceil(chunk) > without.div_ceil(chunk)
-        })
-    }
-    #[cfg(not(feature = "transport-fragmentation"))]
-    false
+        });
+    costs
 }
 
 /// Number of `T_MID_FRAGMENT` frames a `body_len`-byte network message splits
@@ -2276,6 +2272,37 @@ mod chain_frames_tests {
             let plain = len.div_ceil(fragment_chunk_size(mtu, false)).max(1);
             assert!(chain_frames(len, mtu) >= plain, "{len} bytes");
         }
+    }
+}
+
+#[cfg(all(test, feature = "group-link-once"))]
+mod costs_a_frame_tests {
+    use super::costs_a_frame;
+
+    /// The last bytes of a message cost a frame where it fits one without them alone, and, in a
+    /// build that cuts messages, where its chain is a fragment shorter without them; no cut of a
+    /// message is counted in a build that makes none. The CONTROL is a message each side of those
+    /// ends. Turned red by either cost left out, or by a cost told of every message past a frame.
+    #[test]
+    fn the_last_bytes_cost_a_frame_where_one_ends_in_them() {
+        let (more, mtu) = (5, 100);
+        assert!(!costs_a_frame(20, more, mtu), "CONTROL: one frame holds it");
+        assert!(
+            costs_a_frame(100, more, mtu),
+            "one frame holds it without them"
+        );
+        // A fragment of a chain that carries its priority holds 87 bytes, and 89 of one that
+        // does not.
+        let cut = cfg!(feature = "transport-fragmentation");
+        assert_eq!(
+            costs_a_frame(3 * 87 + 2, more, mtu),
+            cut,
+            "a fragment ends in them"
+        );
+        assert!(
+            !costs_a_frame(3 * 87 + 20, more, mtu),
+            "CONTROL: its last fragment holds them and more"
+        );
     }
 }
 

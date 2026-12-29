@@ -1579,26 +1579,6 @@ impl<Q: Waits> AnswerLine<Q> {
     /// A link had room: each answer that waits is ready to try. Whether the caller sends them, as many
     /// as are under way: each once, unless its place is another's by then.
     pub fn room_came(&mut self) -> bool {
-        let turn = self.wake();
-        if let Some(under_way) = turn {
-            self.take_turn(under_way);
-        }
-        turn.is_some()
-    }
-
-    /// The session has a place again for what it is asked to tell: each answer that waits is asked for
-    /// anew. Whether the caller does that, in a turn at its end ([`Self::next_ready`]), which sends none
-    /// that is told of.
-    pub fn asks_again(&mut self) -> bool {
-        let turn = self.wake().is_some();
-        if turn {
-            self.take_turn(0);
-        }
-        turn
-    }
-
-    /// Ready each answer that waits: how many are under way, where one did and no thread sends them.
-    fn wake(&mut self) -> Option<u32> {
         let (mut ready, mut under_way) = (false, 0_u32);
         for row in &mut self.rows {
             if let Row::Stopped { waits, .. } = row {
@@ -1606,7 +1586,11 @@ impl<Q: Waits> AnswerLine<Q> {
                 under_way = under_way.saturating_add(1);
             }
         }
-        (ready && !self.sending).then_some(under_way)
+        let turn = ready && !self.sending;
+        if turn {
+            self.take_turn(under_way);
+        }
+        turn
     }
 
     /// The next answer that is ready, for the thread that sends them, one under way before one that
@@ -2204,31 +2188,6 @@ mod tests {
         assert_eq!(line.next_ready(taken, told), goes_on, "not told of");
         assert_eq!(line.next_ready(taken, UNASKED), None, "the others wait");
         assert!(line.room_came(), "the turn is given anew");
-    }
-
-    /// An answer left to what else the session is to run is asked for again once that ran, by one caller,
-    /// which sends none that is told of then: whoever runs it may be in a put of the program's. Turned red
-    /// by a turn that goes on with the answer, or by one given while another thread has it.
-    #[test]
-    fn an_answer_is_asked_for_again_and_not_sent() {
-        let first = Answer::at(0).unwrap();
-        let taken = || AnswerPlace::Taken;
-        let mut line = AnswerLine::<u32>::new();
-        assert!(!line.asks_again(), "nothing waits");
-        assert_eq!(line.line_up(first, || Some((1, ()))), LinedUp::Turn);
-        line.waits(first, 1, Within::default());
-        assert_eq!(line.next_ready(taken, UNASKED), None, "it waits");
-        assert!(line.asks_again(), "the turn is the caller's");
-        assert!(!line.asks_again(), "and is given once");
-        let mut told = Vec::new();
-        let asks = |query: &u32| {
-            told.push(*query);
-            true
-        };
-        assert_eq!(line.next_ready(taken, asks), None, "not sent");
-        assert_eq!(told, [1]);
-        assert!(line.room_came(), "the turn was given back");
-        assert!(!line.asks_again(), "the turn is taken");
     }
 
     /// Questions of a test, by who asks each: a line of them, the one that came first at its head.
