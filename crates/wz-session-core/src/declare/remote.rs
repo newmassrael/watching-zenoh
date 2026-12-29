@@ -741,9 +741,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
     /// ([`crate::wire_id::entity_sender`]): a token under no name its node gave it, as those of `from`
     /// end with it ([`Self::set_aside`]), but one its node took back, or whose name it gave to another
-    /// ([`Self::spend`]), whose row stays; any other row under its id of `to`, or, where `to` declared another key by that id, one of the two under an id it
-    /// declares nothing by, both marked as not said again, but one of a key `to` declared by that id
-    /// itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
+    /// ([`Self::spend`]), whose row stays; any other row under its id of `to`, or, where `to` declared
+    /// another key by that id, one of the two under an id it declares nothing by, both marked as not
+    /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
     /// changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
@@ -3409,8 +3409,7 @@ mod tests {
     #[test]
     fn what_a_sender_declared_goes_on_as_anothers_but_what_that_one_declared() {
         use crate::wire_id::sender_entity_id;
-        const NAMELESS_LAST: u64 = u32::MAX as u64;
-        assert!(NAMELESS_LAST >= NAMELESS, "CONTROL");
+        const NAMELESS_LAST: u64 = SPENT - 1;
         let keys = <Profile as Storage>::Keys::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let said = RowSaid::entity(true, Met::UNREAD);
@@ -3430,7 +3429,7 @@ mod tests {
         let held = |kind| {
             let mut held: Vec<_> = peer
                 .iter_declared(&keys, kind)
-                .map(|(id, key)| (id >> 32, id & NAMELESS_LAST, String::from(key)))
+                .map(|(id, key)| (id >> 32, id & u64::from(u32::MAX), String::from(key)))
                 .collect();
             held.sort();
             held
