@@ -375,16 +375,9 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
         assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
         #[cfg(all(feature = "listen", not(feature = "threads")))]
         {
-            use wz_session_core::session_init_params::KeepAliveConf;
-            let lease_ms = super::client_config().lease_ms;
-            let interval_us = KeepAliveConf::PICO.interval_ms(lease_ms) * 1_000;
             let streams = sim.recorded_writes().len();
             assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
-            let silent_us = sim.longest_silence_us(streams - 1, began);
-            assert!(
-                silent_us <= interval_us + Sim::KEEP_LATE_US,
-                "the other link heard nothing for {silent_us} us, seed {seed:#x}"
-            );
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
         }
         engine.release_query(row);
         sim.read_full_stack_at(Some(1));
