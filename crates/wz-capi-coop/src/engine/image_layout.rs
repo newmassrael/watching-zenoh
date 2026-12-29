@@ -507,6 +507,28 @@ fn the_registry_starts_a_page_of_the_block() {
     assert_eq!(registry_at % PAGE, 0, "at {registry_at} of the block");
 }
 
+/// Everything an open writes ahead of the registry lies on the block's first page: only the seats of
+/// the faces' changes, which it leaves unwritten, reach past it. The CONTROL is the places' bytes,
+/// which are more than a page. Turned red by a field of the places declared after the seats, or by
+/// fields ahead of them that no longer fit the page.
+#[cfg(all(wz_rows_apart, feature = "connectivity"))]
+#[test]
+fn what_an_open_writes_ahead_of_the_registry_lies_on_the_first_page() {
+    let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
+    type Places = StatePlaces<FaceRec<Clock, Links, Abi>, Abi>;
+    assert!(size_of::<Places>() > PAGE, "CONTROL");
+    assert_eq!(
+        Places::FACES_AT + size_of::<SeatedFaces<Abi>>(),
+        size_of::<Places>(),
+        "nothing lies past the seats"
+    );
+    let seats_at = state_at + Own::PLACES_AT + Places::FACES_AT + size_of::<FacePlane<Abi>>();
+    assert!(
+        seats_at <= PAGE,
+        "the seats start {seats_at} bytes into the block"
+    );
+}
+
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
 /// rows come to: their rows are the arena's (`table_rows`). The one set of faces a put held back for
 /// an answer stands on is no table of rows: a bit for each face the build holds, counted apart. Turned

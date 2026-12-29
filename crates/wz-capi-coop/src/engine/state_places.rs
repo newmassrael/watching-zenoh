@@ -57,14 +57,15 @@ pub(super) struct PlacedTables {
 }
 
 /// The places of a session's region its state's own values are written in: see the module
-/// documentation. `Rec` is the engine's record of each face.
+/// documentation. `Rec` is the engine's record of each face. Laid out as declared (`repr(C)`), the
+/// faces' plane last: the seats beside it are as many as the build's limits make them and the open
+/// leaves them unwritten, so a field after them would lie on a page of its own.
+#[repr(C)]
 pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
     record: PhantomData<fn() -> (Rec, Abi)>,
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane<Abi>>,
-    #[cfg(feature = "connectivity")]
-    faces: SeatedFaces<Abi>,
     /// The program's watches of what the peers declare: of the build's size, so a field here,
     /// which the open writes, and nothing taken of a heap.
     #[cfg(any(
@@ -80,6 +81,8 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
     /// (`table_rows::HELD_SPAN`), which the open leaves unwritten.
     #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
+    #[cfg(feature = "connectivity")]
+    faces: SeatedFaces<Abi>,
 }
 
 // SAFETY: every field is a `MaybeUninit`, an array of them or a plane's place made of them
@@ -108,6 +111,10 @@ unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
 }
 
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
+    /// How far into the places the faces' plane lies.
+    #[cfg(all(test, feature = "std", wz_rows_apart, feature = "connectivity"))]
+    pub(super) const FACES_AT: usize = core::mem::offset_of!(Self, faces);
+
     /// The session's plain tables over the rows of their fields of the places at `at`, the queries
     /// held of `held_queries` rows, at most the region's.
     ///
