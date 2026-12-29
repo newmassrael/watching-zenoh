@@ -215,6 +215,12 @@ fn asks(rid: u32, key: &'static str) -> Command {
     Command::QueryOf(rid, key, block)
 }
 
+/// The messages the session's one link counts lost while it is up.
+#[cfg(all(feature = "app-transport", feature = "link-facts"))]
+fn lost_on_its_link(engine: &EngineHold<IpEngine>) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(&**engine).messages_lost_this_life
+}
+
 /// The messages the session counts lost by its links.
 #[cfg(feature = "session-counts")]
 fn lost(engine: &EngineHold<IpEngine>) -> u64 {
@@ -1694,6 +1700,93 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         #[cfg(feature = "session-counts")]
         assert_eq!(lost(&engine), 2, "each refused, seed {seed:#x}");
     });
+}
+
+/// The replies a program's callback is refused for want of room are counted lost on their link as the
+/// answer ends, each once, whoever drives the session. Turned red by a session its program drives that
+/// counts none of them (`Session::refused_reply_lost`).
+#[cfg(all(feature = "app-transport", feature = "link-facts"))]
+#[test]
+fn the_replies_a_step_is_refused_are_counted_whoever_drives_the_session() {
+    for driven in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let (engine, told) = answering(&sim, &[STAND_IN_AT]);
+            sim.reads_for_itself(false);
+            if driven {
+                engine.driven_by_program();
+            }
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            let from_us = sim.clock().now_us();
+            router.send(asks(RID, "demo/long/a"));
+            sim.steps_until(&engine, 0, "the callback to return", || {
+                told.lock().unwrap().len() == usize::from(REPLIES)
+            });
+            let refused = {
+                let told = told.lock().unwrap();
+                assert!(told.iter().all(|(_, at_us)| *at_us == from_us), "a wait");
+                told.iter().filter(|(came, _)| came.is_err()).count()
+            };
+            assert!(refused > 1, "CONTROL: {refused} refused, seed {seed:#x}");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            let went = usize::from(REPLIES) - refused;
+            assert_eq!(heard_of(&router, RID), (went, 1, 1), "seed {seed:#x}");
+            assert_eq!(
+                lost_on_its_link(&engine),
+                refused as u64,
+                "{driven}, seed {seed:#x}"
+            );
+        });
+    }
+}
+
+/// A reply refused to a program that drives its session is lost where the program lets the query go
+/// without it, and not where it makes it again and it goes. Turned red by a refusal counted as it is
+/// told (`FinalHolds::say_refused`), or by one a driven session counts nowhere.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "link-facts",
+    wz_runtime_link_owes
+))]
+#[test]
+fn a_reply_a_driving_program_makes_again_is_not_lost() {
+    use super::queryable::reply_kept;
+    for again in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let (engine, _) = answering(&sim, &[STAND_IN_AT]);
+            sim.reads_for_itself(false);
+            let row = keeps_a_query(&sim, &engine, &router);
+            engine.driven_by_program();
+            sim.withhold_room(STAND_IN_AT);
+            let reply = |number| reply_kept(&engine, row, "demo/held/a", &[number; LONG]);
+            let went = (0..REPLIES).take_while(|number| reply(*number).is_ok());
+            let went = went.count();
+            assert!(went < usize::from(REPLIES), "CONTROL: none was refused");
+            assert_eq!(lost_on_its_link(&engine), 0, "one may still be made again");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            if again {
+                assert_eq!(reply(went as u8), Ok(()), "seed {seed:#x}");
+            }
+            engine.release_query(row);
+            sim.rest(&engine);
+            let (came, short) = (went + usize::from(again), usize::from(!again));
+            assert_eq!(heard_of(&router, RID), (came, short, 1), "seed {seed:#x}");
+            assert_eq!(
+                lost_on_its_link(&engine),
+                short as u64,
+                "again {again}, seed {seed:#x}"
+            );
+        });
+    }
 }
 
 /// A reply the program makes outside a callback on a link that still owes its peer declarations, which

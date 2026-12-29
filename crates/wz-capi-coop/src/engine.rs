@@ -26196,12 +26196,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link its query came by unless it goes as its maker makes it again: with the query's Final
     /// (`Self::write_owed`), or now where its row does not keep it. Asked before the row says the
     /// reply was refused (`Self::judge_reply`). Not counted where its link's own send counted it (not
-    /// `unsaid`), nor on a session its program drives, which keeps what it is refused.
+    /// `unsaid`), nor in a put that comes back (`Self::comes_back`). Counted on a session its program
+    /// drives as on any other: the row knows the reply its program made again, as no link knows a put.
     #[cfg(all(wz_owes_answers, feature = "link-facts"))]
     #[cold]
     #[inline(never)]
     fn refused_reply_lost(&self, answer: &query::Answer, parts: &ReplyParts<'_>, unsaid: bool) {
-        let unsaid = unsaid && !self.keeps_refused(false);
+        let unsaid = unsaid && !self.comes_back();
         let (generation, rid) = (answer.generation, answer.rid);
         let lost = self
             .plane
