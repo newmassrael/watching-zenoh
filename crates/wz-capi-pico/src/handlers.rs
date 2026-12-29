@@ -1710,18 +1710,24 @@ mod refused_take_tests {
         context: *mut c_void,
         free: z_element_free_f,
     ) -> ZResult {
-        const FACTS: TypeFacts = TypeFacts::of(size_of::<Element>(), None);
         let mut lent = handle;
+        let elem = taken(&mut lent, keep);
+        push(elem.cast_const().cast(), context, free)
+    }
+
+    /// The first half of [`send`]: the owned element `lent` was taken into, whatever the take answered.
+    unsafe fn taken(lent: &mut usize, keep: KeepCopy) -> *mut Element {
+        const FACTS: TypeFacts = TypeFacts::of(size_of::<Element>(), None);
         let elem = Box::into_raw(Box::new([usize::MAX; 8]));
         let _ = element_take_into(
             elem.cast(),
-            core::ptr::from_mut(&mut lent).cast(),
+            core::ptr::from_mut(lent).cast(),
             FACTS,
             size_of::<usize>(),
             lends,
             keep,
         );
-        push(elem.cast_const().cast(), context, free)
+        elem
     }
 
     /// The handle of the next element `try_pull` hands out, or what it answers with none.
@@ -1903,6 +1909,34 @@ mod refused_take_tests {
             assert_eq!(next(_z_fifo_mt_try_pull, at), Err(Z_RES_CHANNEL_CLOSED));
             _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(release));
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut held));
+        }
+    }
+
+    /// However many threads are between a refused take and its push at once, each push knows its
+    /// element for an empty one: it frees it, holds nothing for it and answers the refusal. The takes
+    /// are made one after the other here, as those of as many threads fall together, each pushed on its
+    /// own ring. Turned red by a refused take that is remembered in a place a later one takes over.
+    #[test]
+    fn every_refused_take_is_known_to_its_push_however_many_there_are() {
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counts(slot: *mut *mut c_void) {
+            FREED.fetch_add(1, Ordering::Relaxed);
+            release(slot);
+        }
+        let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        // SAFETY: a ring of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 1), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            let mut lent = [7usize; 100];
+            let taken = lent.each_mut().map(|lent| taken(lent, refuses));
+            for elem in taken {
+                let sent = _z_ring_mt_push(elem.cast_const().cast(), at, Some(counts));
+                assert_eq!(sent, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+                assert_eq!(next(_z_ring_mt_try_pull, at), Err(Z_RES_CHANNEL_NODATA));
+            }
+            assert_eq!(FREED.load(Ordering::Relaxed), 100, "each once");
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(counts));
         }
     }
 
