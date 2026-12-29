@@ -377,7 +377,9 @@ pub(super) mod stand_ins {
         let _program = crate::programs::admit();
         // What the open says where the endpoint in row `up` is the one that answers.
         let told_of = |dials: usize, up: Option<usize>| {
-            let quiet = KeptPort::take();
+            let (quiet, own) = (KeptPort::take(), KeptPort::take());
+            let listens = CString::new(format!("tcp/127.0.0.1:{}", own.port()));
+            let listens = listens.expect("a locator holds no NUL");
             let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
             let dials: Vec<_> = (0..dials)
                 .map(|row| match up {
@@ -402,7 +404,7 @@ pub(super) mod stand_ins {
                 assert_eq!(z_config_default(&mut config), Z_OK);
                 let stated = [
                     (Z_CONFIG_MODE_KEY, c"peer"),
-                    (Z_CONFIG_LISTEN_KEY, c"tcp/127.0.0.1:0"),
+                    (Z_CONFIG_LISTEN_KEY, listens.as_c_str()),
                     (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
                 ];
                 let dials = dials.iter().map(|at| (Z_CONFIG_CONNECT_KEY, at.as_c_str()));
