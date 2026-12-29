@@ -13,6 +13,7 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 use wz_session_core::tx_deadline::PushDeadline;
+use wz_session_core::tx_deadline::PROGRAM_SENDER;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
@@ -45,11 +46,6 @@ fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
     sender | NAMED_SENDER
 }
 
-/// The one name of every send of a session its program drives (`Session::program_sender`):
-/// past the names the count gives under `NAMED_SENDER` and every plan leg's, and just before those of
-/// the sends that come back, so one comparison tells these from any other (`names_one_back`).
-const PROGRAM_SENDER: u64 = COMES_BACK_FIRST - 1;
-
 /// The one name of every send of a put of a run that puts (`answered`), which comes back for the
 /// links that had no room: one such run has its turn at a time.
 #[cfg(all(feature = "replay-cache", wz_owes_answers))]
@@ -57,6 +53,7 @@ pub(super) const COMES_BACK: u64 = u64::MAX;
 
 /// The first of the names of the sends that come back, as many as stand below it: a word every
 /// comparison takes as the constant of one instruction.
+#[cfg(any(feature = "replay-cache", wz_keeps_puts))]
 const COMES_BACK_FIRST: u64 = u64::MAX - 0x3fff_ffff;
 
 /// The name of every send of a put of the run of the node `number` that stands for a link
@@ -66,15 +63,16 @@ pub(super) const fn link_sender(number: u32) -> u64 {
     (COMES_BACK - 1).wrapping_sub(number as u64)
 }
 
-/// The names of the answers' sends stand apart from every other: past the names the count gives, and
-/// before the program's and those of the puts that come back.
-#[cfg(wz_owes_answers)]
-const _: () = {
-    use wz_session_core::tx_deadline::{answer_sender, refused_answer};
-    assert!(
-        refused_answer(0) > NAMED_SENDER | (1 << 62) && answer_sender(u32::MAX) < PROGRAM_SENDER
-    );
-};
+/// The program's name, and those of the answers' sends past it, stand past the names the count gives.
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    )
+))]
+const _: () = assert!(PROGRAM_SENDER > NAMED_SENDER | (1 << 62));
 
 /// The one name of the sends of the puts kept for the end of a link's declarations
 /// (`Session::keep_put`), whichever thread makes them: whoever sends what the link is owed goes on
@@ -82,12 +80,12 @@ const _: () = {
 #[cfg(wz_keeps_puts)]
 pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
 
-/// Past the names of the answers' sends and before the program's, and of many messages, so a chain
-/// kept under it is told by its bytes.
+/// Past the names of the answers' sends and before those of the puts that come back, and of many
+/// messages, so a chain kept under it is told by its bytes.
 #[cfg(wz_keeps_puts)]
 const _: () = {
     use wz_session_core::tx_deadline::{answer_sender, MANY_MESSAGES};
-    assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < PROGRAM_SENDER);
+    assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < COMES_BACK_FIRST);
     assert!(KEPT_PUTS & MANY_MESSAGES != 0);
 };
 
@@ -102,19 +100,11 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// Whether `sender` names a send whose thread waits for its link's room itself and comes back as soon
 /// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
 /// one the count or a plan's leg named. The names past those are of senders that wait for no room:
-/// an answer's, the program's of a session it drives, and those that come back.
+/// the program's of a session it drives, an answer's, and those that come back.
 #[cfg(wz_place_waits)]
 pub(super) fn waits_itself(sender: u64) -> bool {
-    #[cfg(any(wz_owes_answers, feature = "replay-cache"))]
-    const PAST: u64 = wz_session_core::tx_deadline::refused_answer(0);
-    #[cfg(not(any(wz_owes_answers, feature = "replay-cache")))]
-    const PAST: u64 = PROGRAM_SENDER;
-    sender != 0 && sender < PAST
+    sender != 0 && sender < PROGRAM_SENDER
 }
-
-/// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
-#[cfg(feature = "app-transport")]
-const _: () = assert!(PROGRAM_SENDER & wz_session_core::tx_deadline::MANY_MESSAGES != 0);
 
 /// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
 /// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
@@ -2478,8 +2468,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// from that fragment then, as upstream's queue waits for each fragment's batch, rather than
     /// being sent again from its first: a chain past the link's bound is sent whole once over the
     /// steps it takes. The program is the one sender that comes back, so one name serves all of
-    /// its sends: any other message of its that its link takes lets the cut chain go, and no send
-    /// of the session waits on a put the program gave up; one its link has no room for either is
+    /// its sends. Nothing says whether it will: any other message its link takes, whoever sends it and
+    /// on whichever channel, lets the cut chain go (`tx_deadline::waits_for_no_maker`), so no send of
+    /// the session waits on a put the program gave up; one its link has no room for either is
     /// refused and leaves the cut chain to go on.
     pub(super) fn program_sender(&self) -> Option<u64> {
         self.program_drives().then_some(PROGRAM_SENDER)
