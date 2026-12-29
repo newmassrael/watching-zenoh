@@ -5413,6 +5413,20 @@
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-lowlatency" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-qos" = ""
 
+# A value a session says both on a link and through a group (`group-link-once`), handed once by the
+# policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
+"wz-capi-coop:tests::two_ways:::e134efa9" = "wz-capi-coop|hook|tests::two_ways::|"
+"wz-capi-coop:tests::two_ways:::e134efa9 app-transport" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 declare" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 face-send-places" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 group" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 group-link-once" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 link-sets" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 listen" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 push" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 query" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 queryable" = ""
+
 # How long a message that may not be dropped waits for room on the links it goes out on, each for
 # its own statement's (`link-times`): where each face has a send place and where the session has the
 # one send lock (no `face-send-places`).
@@ -5669,6 +5683,7 @@
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
+"wz-capi-pico:*:24b1f6a5 group-link-once" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
 "wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
@@ -10816,6 +10831,15 @@
 "wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
 "wz-session-core:delivery_lane::copied:::59875b29 link-peer" = ""
 
+# The number a Push carries (`group-link-once`) read where its frame lies.
+"wz-session-core:driver_loop::record_view_tests:::47e55521" = "wz-session-core|hook|driver_loop::record_view_tests::|"
+"wz-session-core:driver_loop::record_view_tests:::47e55521 group-link-once" = ""
+"wz-session-core:driver_loop::record_view_tests:::47e55521 pubsub-delete" = ""
+"wz-session-core:driver_loop::record_view_tests:::47e55521 pubsub-put" = ""
+"wz-session-core:driver_loop::record_view_tests:::47e55521 rx-push" = ""
+"wz-session-core:driver_loop::record_view_tests:::47e55521 session-unicast" = ""
+"wz-session-core:driver_loop::record_view_tests:::47e55521 storage-profile" = ""
+
 # The records of a frame a host hands itself by their bytes (`walk_lent_repeats`), those of a walk
 # a session's namespace is asked of (`routing-namespace`) among them.
 "wz-session-core:driver_loop::repeats_tests:::192f50a8" = "wz-session-core|hook|driver_loop::repeats_tests::|"
@@ -11116,6 +11140,15 @@
 "wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
 "wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
 
+# The place and the length of the number a publication carries (`group-link-once`).
+"wz-session-core:lent_push::tests:::47e55521" = "wz-session-core|hook|lent_push::tests::|"
+"wz-session-core:lent_push::tests:::47e55521 group-link-once" = ""
+"wz-session-core:lent_push::tests:::47e55521 pubsub-delete" = ""
+"wz-session-core:lent_push::tests:::47e55521 pubsub-put" = ""
+"wz-session-core:lent_push::tests:::47e55521 rx-push" = ""
+"wz-session-core:lent_push::tests:::47e55521 session-unicast" = ""
+"wz-session-core:lent_push::tests:::47e55521 storage-profile" = ""
+
 # A reply whose key a deployment's shared ids name (`lent_response`'s mirrored key): written by
 # the direct writer as the codec's owned reply names it. Its test is built with
 # `shared-key-ids`; the filter is the module path.
@@ -11366,6 +11399,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-link-once" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-sieve" = ""
@@ -12714,6 +12748,15 @@
 "wz-session-core:unicast_rx:::4b3857ff rx-path-counts" = ""
 "wz-session-core:unicast_rx:::4b3857ff session-unicast" = ""
 "wz-session-core:unicast_rx:::4b3857ff storage-profile" = ""
+
+# What a session keeps of the numbers its links' peers said (`group-link-once`).
+"wz-session-core:way_number:::47e55521" = "wz-session-core|hook|way_number::|"
+"wz-session-core:way_number:::47e55521 group-link-once" = ""
+"wz-session-core:way_number:::47e55521 pubsub-delete" = ""
+"wz-session-core:way_number:::47e55521 pubsub-put" = ""
+"wz-session-core:way_number:::47e55521 rx-push" = ""
+"wz-session-core:way_number:::47e55521 session-unicast" = ""
+"wz-session-core:way_number:::47e55521 storage-profile" = ""
 
 # Fixed-memory step S4 — the same crate under the LEND-ONLY send profile, a
 # separate row because `tx-lend-only` (forwarded to wz-session-core) turns the
