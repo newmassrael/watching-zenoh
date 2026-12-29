@@ -20216,39 +20216,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a link or a group is ahead of a session whose links wait for `hold`, as
     /// [`Self::tells_links_ahead`] says. The dial role's link is read off its face, as its look notes
-    /// the opening past it only once it let the session go. A session found with no dial left ahead
-    /// past its opening is asked no more.
+    /// the opening past it only once it let the session go. Once the first dials were answered each
+    /// endpoint says itself whether it is ahead (`dials_ahead`), whether or not the step that heard the
+    /// answer noted the opening over yet (`Self::opening_over`): that note waits for the session's
+    /// lock behind the gets made meanwhile. A session found with no dial left ahead past its opening is
+    /// asked no more.
     #[cfg(feature = "query")]
     #[cold]
     #[inline(never)]
     fn links_ahead(&self, state: &EngineState<L, C, Abi>, hold: u8) -> bool {
-        if hold == held::DIALS_ON {
-            #[cfg(feature = "group")]
-            if groups_up(&state.faces) > 0 {
+        if hold != held::DIALS_ON {
+            if !held::RETURNS || held::waits_for_start(hold) {
                 return false;
             }
-            let ahead = dials_ahead(state);
-            if !ahead {
-                self.links_held.store(held::NONE, Ordering::Release);
+            let begun = hold == held::OPENING;
+            #[cfg(feature = "listen")]
+            if state.engine.links_so_far == LinksSoFar::PortsAlone {
+                return !begun && state.engine.config.groups > 0;
             }
-            return ahead;
+            if !begun {
+                return true;
+            }
+            let dialled = self.dial_opened.load(Ordering::Acquire)
+                || state.faces.face(0).and_then(FaceRec::up_wire).is_some();
+            #[cfg(feature = "listen")]
+            let dialled = dialled && !state.besides_pending();
+            if !dialled {
+                return true;
+            }
+            if state.engine.standing.count() > 0 {
+                return false;
+            }
         }
-        if !held::RETURNS || held::waits_for_start(hold) {
+        #[cfg(feature = "group")]
+        if groups_up(&state.faces) > 0 {
             return false;
         }
-        let begun = hold == held::OPENING;
-        #[cfg(feature = "listen")]
-        if state.engine.links_so_far == LinksSoFar::PortsAlone {
-            return !begun && state.engine.config.groups > 0;
+        let ahead = dials_ahead(state);
+        if !ahead && hold == held::DIALS_ON {
+            self.links_held.store(held::NONE, Ordering::Release);
         }
-        if !begun {
-            return true;
-        }
-        let dialled = self.dial_opened.load(Ordering::Acquire)
-            || state.faces.face(0).and_then(FaceRec::up_wire).is_some();
-        #[cfg(feature = "listen")]
-        let dialled = dialled && !state.besides_pending();
-        !dialled
+        ahead
     }
 
     /// The number of the set of links the session's closed key set states for its entity of `kind`
