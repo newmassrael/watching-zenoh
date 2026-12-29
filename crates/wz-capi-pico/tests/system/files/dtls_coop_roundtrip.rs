@@ -147,6 +147,56 @@ fn a_dialled_link_names_the_address_it_sends_from() {
     assert_eq!(own, seen, "one end, one name");
 }
 
+/// A session listening on every address of the host for `scheme` links, and its port: one the kernel
+/// had free, which the open itself claims, so a port another took meanwhile is asked for again.
+#[cfg(feature = "connectivity")]
+fn listening_everywhere(time: &ProgramTime, endpoint: &dyn Fn(&str) -> String) -> (Opened, u16) {
+    use std::net::{Ipv4Addr, UdpSocket};
+    wz_host_test_support::stall::until("a listener on every address", || {
+        let free = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a free port");
+        let port = free.local_addr().expect("its port").port();
+        drop(free);
+        let listen = endpoint(&format!("0.0.0.0:{port}"));
+        let session = open(time, &[(Z_CONFIG_LISTEN_KEY, &listen)]).ok()?;
+        Some((session, port))
+    })
+}
+
+/// A `udp/` and a `dtls/` link accepted by a listener on every address name their own end by the
+/// address their dial reached, the end the dial names the listener by, and go on naming it so once
+/// messages went each way. Turned red by a listener's link that names the end its socket is bound
+/// to, `0.0.0.0`.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let plain = |at: &str| format!("udp/{at}");
+    let sealed = |at: &str| keyed(at, KEY);
+    let kinds: [(&str, &dyn Fn(&str) -> String); 2] = [("udp", &plain), ("dtls", &sealed)];
+    for (scheme, endpoint) in kinds {
+        let (listener, port) = listening_everywhere(&time, endpoint);
+        let listener_hears = Subscriber::of(&listener, c"demo/from/client");
+        let reached = format!("127.0.0.1:{port}");
+        let client = opened(
+            open(&time, &[(Z_CONFIG_CONNECT_KEY, &endpoint(&reached))]),
+            "the dial",
+        );
+        let client_hears = Subscriber::of(&client, c"demo/from/listener");
+        let named = format!("{scheme}/{reached}");
+        let (own, dialled) = ends_of(&client);
+        assert_eq!(dialled, named, "CONTROL: the end it dialled");
+        assert_eq!(ends_of(&listener), (named.clone(), own.clone()), "{scheme}");
+        a_put_reaches(&client, c"demo/from/client", &[&listener_hears]);
+        a_put_reaches(&listener, c"demo/from/listener", &[&client_hears]);
+        assert_eq!(
+            ends_of(&listener),
+            (named, own),
+            "{scheme}: once it carried"
+        );
+    }
+}
+
 /// A dial of another key, and one of the listener's key by another name, end when their budget
 /// does: a record sealed by a key the listener does not hold says nothing to it. Turned red by a
 /// listener that takes a dial whatever key it proves, or a key whatever it is named.

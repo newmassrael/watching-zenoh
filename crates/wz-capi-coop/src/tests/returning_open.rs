@@ -1332,6 +1332,45 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
     });
 }
 
+/// A get another thread makes once the first dial was refused, or its time ran out, and before the
+/// step that found it notes the opening over is told as one made before it and after it is: the
+/// endpoint never came up and is dialled again. A liveliness get alike. Turned red by a get that reads the first dials answered as no link ahead
+/// (`Session::links_ahead`), where the noting waits for the session's lock behind such gets.
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_get_between_the_first_dials_refusal_and_the_openings_end_is_told_so() {
+    let holds = |seed: u64, over: &str, tokens: bool| {
+        let case = format!("seed {seed:#x}: {over}, tokens {tokens}");
+        let told = (Ok(0), told_not_linked());
+        let sim = Sim::new(seed);
+        let config = unanswered(&sim, 60_000).dial(vec![format!("{over}/{STAND_IN_AT}")]);
+        let engine = ports_standing(&sim, config, true, false);
+        assert_eq!(asked(&engine, tokens), told, "{case}: not begun");
+        let between = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (into, session) = (between.clone(), EngineHold::downgrade(&engine));
+        engine.takes.opening_settles.set(Box::new(move || {
+            let engine = session.upgrade().expect("the session is stepped");
+            let opens = engine.opens_by_steps();
+            *into.lock().unwrap() = Some((opens, asked(&engine, tokens)));
+        }));
+        sim.steps_with_time(&engine, 10, "the first dial to be over", || {
+            !engine.opens_by_steps()
+        });
+        let between = between.lock().unwrap().take();
+        let between = between.expect("CONTROL: the look noted the opening over");
+        assert_eq!(between, (true, told.clone()), "{case}: between the two");
+        assert_eq!(asked(&engine, tokens), told, "{case}: tried again");
+        SessionDrive::close(&*engine);
+    };
+    each_seed(|seed| {
+        for over in ["tcp", "udp"] {
+            for tokens in [false, cfg!(feature = "liveliness-get")] {
+                holds(seed, over, tokens);
+            }
+        }
+    });
+}
+
 /// A peer of `sim` that dials its stand-in and an endpoint that never answers, the opening its steps
 /// made over: the stand-in linked and told to answer gets, the other endpoint dialled still.
 #[cfg(all(feature = "query", feature = "listen"))]
