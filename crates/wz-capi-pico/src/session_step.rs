@@ -112,7 +112,9 @@ unsafe impl SizedOut for zext_session_step_report_t {
 /// `concurrent-reads` policy a step with a `timeout_ms` waits for the other to finish instead.
 ///
 /// `timeout_ms` bounds the step's wait, for input or for the answer to a dial under way. A step
-/// with 0 makes no wait and returns at once, a dial under way or not.
+/// with 0 makes no wait and returns at once, a dial under way or not. A step of a session the
+/// application drives waits for neither, whatever `timeout_ms` says: the program sleeps between two
+/// steps, for the report's `next_due_ms` or until its own input.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `report` is null or a struct of
