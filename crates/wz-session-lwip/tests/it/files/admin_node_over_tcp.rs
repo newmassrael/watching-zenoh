@@ -618,5 +618,12 @@ fn a_peer_that_stops_with_its_queries_unread_ends_by_its_lease() {
     };
     assert_eq!(run_a_for(LEASE_MS / 2), (1, 0), "CONTROL: A holds it");
     assert_eq!(run_a_for(2 * LEASE_MS), (0, 0), "A let it go");
-    assert!(b.s.heard.finals() < ASKED, "CONTROL: B was not answered");
+    for _ in 0..50 {
+        b.turn();
+    }
+    let answered = b.s.heard.finals();
+    assert!(
+        answered < ASKED,
+        "CONTROL: A left some of B's queries unread"
+    );
 }
