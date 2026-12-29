@@ -374,6 +374,13 @@ impl Script {
         self.end_leg(get, leg);
     }
 
+    /// End leg `leg` of get `get`, its last, as a node its link had no room to ask does once that
+    /// has some.
+    fn leave_unasked(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Unasked);
+        self.end_leg(get, leg);
+    }
+
     /// End leg `leg` of get `get`, its last, as the get's time running out does.
     fn time_out_leg(&self, get: usize, leg: usize) {
         self.calling(get, leg).note_end(GetOutcome::TimedOut);
@@ -894,7 +901,7 @@ impl wz_capi_port::SessionApi for Script {
         // A cancellation made inside a walk of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
         let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
-            wz_capi_port::GetsOwner::of_place(core::ptr::without_provenance::<u8>(at)) == owner
+            wz_capi_port::GetsOwner::of_column(core::ptr::without_provenance::<u8>(at)) == owner
                 && thread == std::thread::current().id()
         });
         let wait = wait && !held_here;
@@ -1907,7 +1914,7 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
         let owner = subscriber.rows.gets.expect("the part owns the gets");
         assert!(
             tickers.iter().all(
-                |(_, _, tick)| tick.owner().map(wz_capi_port::GetsOwner::of_place) == Some(owner)
+                |(_, _, tick)| tick.owner().map(wz_capi_port::GetsOwner::of_column) == Some(owner)
             ),
             "each job is owned by the subscriber's part, which owns its gets"
         );
@@ -2111,7 +2118,7 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
         assert!(matches!(tickers[0].2, Tick::Owned(_)));
         let owner = subscriber.rows.gets.expect("the part owns the gets");
         assert_eq!(
-            tickers[0].2.owner().map(wz_capi_port::GetsOwner::of_place),
+            tickers[0].2.owner().map(wz_capi_port::GetsOwner::of_column),
             Some(owner)
         );
     }
@@ -4195,6 +4202,112 @@ fn a_late_publishers_history_cut_short_is_asked_of_the_next_node() {
     script.end_leg(2, 0);
     assert_eq!(*delivered.lock().unwrap(), [14, 15]);
     assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A history get a node was not asked by, its link having had no room, is asked again of each node the
+/// engine came to reach since, of it alone, at once: a live sample held for the first get stays held
+/// for those, and what they bring goes before it and once. A get of them left the same way is asked
+/// again, and one whose node was asked no more. Turned red by a get left unasked taken for one that
+/// was answered or cut (`ask_unasked`), or by one asked of every node again.
+#[test]
+fn a_history_a_node_was_not_asked_is_asked_of_that_node_alone() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = recovering_nothing(&script);
+    script.callback(0)(&sample(5, 15).record());
+    script.node_comes(0x02);
+    script.node_comes(0x04);
+    script.leave_unasked(0, 0);
+    let whole = "demo/data/@adv/**".to_owned();
+    let node = |zid| Some(SessionZid::new(&[zid]).unwrap());
+    let both = [(whole.clone(), node(0x02)), (whole.clone(), node(0x04))];
+    assert_eq!(script.asked_of(1), both);
+    script.node_comes(0x04);
+    script.leave_unasked(2, 0);
+    assert_eq!(script.asked_of(3), [(whole, node(0x04))], "once more");
+    for sn in 3..=5 {
+        script.reply(1, 0, &reply(sn, 10 + sn as u8));
+    }
+    script.end_leg(1, 0);
+    assert!(delivered.lock().unwrap().is_empty(), "held for the other");
+    script.end_leg(3, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+    assert_eq!(script.get_count(), 4);
+}
+
+/// Where the node left unasked is gone by the get's end, the history is owed to the next that comes, as
+/// one whose node went is. Turned red by a wait for nothing that lets the history go.
+#[test]
+fn a_history_left_unasked_of_a_node_that_went_is_asked_of_the_next() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = recovering_nothing(&script);
+    script.leave_unasked(0, 0);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came since");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(keys_asked(&script)[1], "demo/data/@adv/**");
+    script.reply(1, 0, &reply(3, 13));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13]);
+}
+
+/// A recovery its node was not asked by is asked again at once, over in a time of its own, and what the
+/// hole held waits for it. Turned red by one that says the hole is gone, or by its count kept twice,
+/// which holds the samples for ever.
+#[test]
+fn a_recovery_its_node_was_not_asked_is_asked_again() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = holding(&script);
+    script.leave_unasked(0, 0);
+    let asked = |at: usize| {
+        let gets = script.gets.lock().unwrap();
+        (gets[at].keyexpr.clone(), gets[at].parameters.clone())
+    };
+    assert_eq!(script.get_count(), 2);
+    assert_eq!(asked(1), asked(0));
+    assert_eq!(*delivered.lock().unwrap(), [10], "held for it");
+    script.reply(1, 0, &reply(1, 11));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert!(misses.lock().unwrap().is_empty());
+    script.callback(0)(&sample(3, 13).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13]);
+}
+
+/// The history of a late publisher whose node was not asked by it is asked again at once, whether or
+/// not a sample of the publisher is held for it, and goes before one that is. Turned red by one left to
+/// a next sample that asks nothing (`State::asks_unasked`).
+#[test]
+fn a_late_publishers_history_its_node_was_not_asked_is_asked_again() {
+    for held in [false, true] {
+        let script = Script::new(1);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let options = AdvancedSubscriberOptions::new()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let (_subscriber, delivered, misses) = recording(&script, options);
+        script.end_leg(0, 0);
+        let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+        script.token_callback(0)(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: &token,
+            token_id: 1,
+        });
+        assert_eq!(script.get_count(), 2, "CONTROL: its own history");
+        if held {
+            script.callback(0)(&sample(5, 15).record());
+        }
+        script.leave_unasked(1, 0);
+        assert_eq!(script.get_count(), 3, "held: {held}");
+        assert!(delivered.lock().unwrap().is_empty(), "held for it");
+        script.reply(2, 0, &reply(4, 14));
+        script.end_leg(2, 0);
+        if !held {
+            script.callback(0)(&sample(5, 15).record());
+        }
+        assert_eq!(*delivered.lock().unwrap(), [14, 15], "held: {held}");
+        assert!(misses.lock().unwrap().is_empty());
+    }
 }
 
 /// A subscriber of the history alone on `script`, whose engine tells of room for a get: its live
@@ -6612,6 +6725,29 @@ mod link_gates {
         over(&mut live, &sample(6, 16), node(0x0B));
         assert_eq!(*delivered.lock().unwrap(), [99, 14, 16]);
         assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
+    }
+
+    /// A link that had no room for its node's history get keeps its gate closed and asks it again as
+    /// that get ends, so the history still goes before what is live. Turned red by a gate that end
+    /// opens (`links::stops`).
+    #[test]
+    fn a_link_with_no_room_for_its_history_get_asks_again_behind_its_gate() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.leave_unasked(1, 0);
+        assert_eq!(script.get_count(), 3);
+        assert_eq!(
+            script.addressed(2),
+            (Some(node(0x0B).to_padded()), Locality::Remote)
+        );
+        let mut live = script.callback(0);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert!(delivered.lock().unwrap().is_empty(), "its gate is closed");
+        script.reply(2, 0, &reply(5, 15));
+        script.end_leg(2, 0);
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [15, 16]);
     }
 
     /// A live sample held until the one before it is in names the node of its link as it is

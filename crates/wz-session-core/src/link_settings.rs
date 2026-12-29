@@ -1375,6 +1375,8 @@ impl LinkStatements {
     /// by that alone, whatever part of the text the session keeps. A dial
     /// beside a group the session joins is no row, so no link reads its statement; two rows of one
     /// text read the same one. Taken fallibly as [`Self::state`] takes one.
+    // Out of line: the open that asks it is the frame every later step of the open stands on.
+    #[inline(never)]
     pub fn bind<'e>(
         &self,
         rows: impl Iterator<Item = (EndpointAt, &'e str)>,
