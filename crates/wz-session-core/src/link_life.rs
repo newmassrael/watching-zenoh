@@ -5691,6 +5691,7 @@ mod tests {
         let up = made(&mut slot, TIMES, 1);
         bring_up(up, 0);
         up.input(LinkInput::Ended, MS);
+        #[cfg(feature = "face-departures")]
         up.input(LinkInput::DepartureTold, MS);
         up.input(LinkInput::DialMade, MS);
         up.input(LinkInput::HandshakeBegun, MS);
