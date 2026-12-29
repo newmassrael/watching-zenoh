@@ -6336,6 +6336,15 @@ impl Sim {
         )
     }
 
+    /// A node listening on TCP at `at` while it is held, which says nothing over the streams dialled
+    /// there.
+    #[cfg(all(feature = "link-times", feature = "listen"))]
+    pub(super) fn tcp_silent_node(&self, at: SocketAddr) -> impl Sized {
+        IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
+            .open_listener(Locator::tcp(at))
+            .expect("the node's port is free")
+    }
+
     /// A stand-in that is the node `zid`, announcing itself as `whatami`, which dials the session
     /// listening on TCP at `to` from the host `host`, as a client dials the node it is given: its
     /// session starts over the stream at once, as the initiator, and sends its first message when
