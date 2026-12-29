@@ -19491,12 +19491,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The puts kept for the end of the declarations are owed once that end was told, just now
         // or before.
         #[cfg(wz_keeps_puts)]
-        let owes = owes && face.words.owes.word().owes_now();
+        let owes = owes && face.words.owes.owes();
         #[cfg(wz_owes_answers)]
         let owes = owes && {
             let _ = self.owed_until(face, slot, pass.now_us(), true);
             self.send_answers_owed();
-            face.words.owes.word().owes_now()
+            face.words.owes.owes()
         };
         // A Final past its wait is offered the link at the same look, where a put that waits for the
         // room comes again.
