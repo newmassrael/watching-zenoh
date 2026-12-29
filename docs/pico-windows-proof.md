@@ -620,7 +620,10 @@ held apart over the twin as a door is (`RELEASE_DOORS`); it is `carried` when it
 off until the session's policy of `policy` turns it on at run time, the policy's default (beside
 its name) being what zenoh-pico's session does, and is held apart over the twin by a ratchet row of
 each width (`RELEASE_BEHAVIOURS`, W04); it is `off` when the package form leaves it out, for the reason
-`why` gives. `line` is the capability's line in `deploy/wz-config.toml`, whose help states what the
+`why` gives. Three policies open at a default the owner ruled apart from zenoh-pico's, in the profiles of the
+package (`RELEASE_RULED_POLICIES` of `scripts/lib/wz_config.py`): `held-publish-drop` at `held-faces`,
+`keep-alive-pace` at `after-last-send` and, in the multi-threaded library, `lease-beside-read` at `on`.
+`line` is the capability's line in `deploy/wz-config.toml`, whose help states what the
 build without it does; `why` is what the behaviour does once on.
 
 | behaviour | line | policy | package | why |
@@ -641,12 +644,14 @@ build without it does; `why` is what the behaviour does once on.
 | `concurrent-reads` | 2686 | `concurrent-reads`, `off` | carried | a `zp_read` beside the read task waits for the reader's seat and reads, the reads leading and following each other, where zenoh-pico's session has one reader and a read beside its task is the program's to order; off, a `zp_read` beside the read task, or beside another program read, reads nothing and returns at once, the task waiting for a program read under way. The multi-threaded library alone: the capability implies `multi-thread`, so `host-peer-ext-admin-st` leaves it out |
 | `dial-address-reader` | 2412 | `dial-address-reader`, `off` | carried | a dial reads its address by zenoh's grammar, where zenoh-pico hands every host to `getaddrinfo` |
 | `ext-body-rules` | 2760 | `ext-body-rules`, `off` | carried | messages zenoh-pico's reader admits are refused |
-| `face-send-places` | 3367 |  | carried | each face sends from its own place, so a put to one peer does not wait behind a send to another, where zenoh-pico sends to every peer under one lock; it has no policy: the places are the engine's layout, and what a droppable put that finds a face held does is the `held-publish-drop` policy's, which opens at zenoh-pico's `every-face`, the put dropped for every peer |
+| `face-send-places` | 3367 |  | carried | each face sends from its own place, so a put to one peer does not wait behind a send to another, where zenoh-pico sends to every peer under one lock; it has no policy: the places are the engine's layout, and what a droppable put that finds a face held does is the `held-publish-drop` policy's, which opens at `held-faces`, the put dropped for the peers whose faces are held and sent to the others |
 | `handshake-regions` | 2721 | `handshake-regions`, `off` | carried | a malformed region extension refuses a handshake zenoh-pico completes, and a bound is announced |
 | `handshake-sieve` | 2976 | `handshake-sieve`, `off` | carried | a stream link reads a handshake message longer than its buffer through, passing over the extensions the session does not run, where zenoh-pico's link ends on it |
 | `interest-answer` | 2498 | `interest-answer`, `off` | carried | a peer's Interest on a unicast face is answered, which zenoh-pico leaves unanswered |
 | `interest-future` | 2480 | `interest-future`, `off` | carried | a group member's Interest is kept and later declarations are sent as its answer |
 | `interface-list-no-heap` | 2892 |  | carried | on Linux the interface walk reads the kernel's routing socket into a buffer of its own, where zenoh-pico's link reads `getifaddrs`' list from the C library's heap; it has no policy, as it changes where the walk's memory comes from and none of its entries, and a Windows library reads the system's adapter table either way |
+| `keep-alive-after-send` | 1800 | `keep-alive-pace`, `after-last-send` | carried | a link's keep-alive goes an interval after its last send, where zenoh-pico's goes at the end of an interval the link was silent in, so a link is silent for up to two; the package opens at it |
+| `lease-beside-read` | 2122 | `lease-beside-read`, `on` | carried | a lease task of the session sends its keep-alives while a callback holds its read, where zenoh-pico's one executor sends none until the callback returns; the package opens at it. The multi-threaded library alone: the capability implies `multi-thread` |
 | `link-admission` | 2636 | `link-admission`, `off` | carried | a second link to a node is refused with `MAX_LINKS`, where zenoh-pico keeps both |
 | `listen-in-background` | 2426 | `listen-in-background`, `off` | carried | a listen locator the open does not require is tried once and listened on again behind the open, as zenoh's open adds such a listener on a task of its own, where zenoh-pico's open retries it in the call and fails when it is left with nothing to open |
 | `local-queryable` | 1474 | `local-queryable`, `off` | off | a session's own get reaches its own queryables; zenoh-pico's default is off (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_QUERYABLE 0`); it maps zenoh-pico's switch, which adds `allowed_origin` and `allowed_destination` to the option structs a program allocates, so carrying it is another layout of the header, and it stays off with zenoh-pico's default (W07) |

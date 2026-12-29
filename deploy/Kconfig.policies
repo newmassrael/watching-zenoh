@@ -11,10 +11,10 @@ comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's o
 config WZ_POLICIES_ZENOH_PICO
 	bool "Every policy at zenoh-pico's own value"
 	help
-	  The default of held-publish-drop and tx-held-wait and keep-alive-pace is not
-	  zenoh-pico's own value. With this on it is, as that of every other policy is
-	  either way. The zenoh-pico defconfig turns it on, so a build based on it
-	  behaves as zenoh-pico until it states another value.
+	  The default of held-publish-drop and tx-held-wait and keep-alive-pace and
+	  lease-beside-read is not zenoh-pico's own value. With this on it is, as that
+	  of every other policy is either way. The zenoh-pico defconfig turns it on, so
+	  a build based on it behaves as zenoh-pico until it states another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -5108,6 +5108,7 @@ config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
 
 config WZ_POLICY_LEASE_BESIDE_READ
 	bool "lease-beside-read"
+	default y if !WZ_POLICIES_ZENOH_PICO
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LEASE_BESIDE_READ
 	help
@@ -5124,7 +5125,8 @@ config WZ_POLICY_LEASE_BESIDE_READ
 	  of the library's or the program's making, one the application drives
 	  (zext_config_set_drive) and one of a single-threaded build among them, has no
 	  such thread whatever this says. A build without the lease-beside-read capability
-	  has only off.
+	  has only off. On is the default, so a session that states nothing keeps its
+	  links through a callback of any length; off gives back the thread.
 	  Upstream: zenoh-pico's read, lease and keep-alive are futures of one executor,
 	  whose one thread runs the callbacks too (`vendor/zenoh-pico/src/api/api.c` @
 	  `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,

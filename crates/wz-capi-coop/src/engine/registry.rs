@@ -3730,10 +3730,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let asking = false;
         let mut from = 0;
         let beside = loop {
-            let Some((other, _)) = faces.next_standing(from) else {
+            let Some((other, ..)) = next_beside(faces, token, from) else {
                 break false;
             };
-            if (asking || row.owed().owes(other)) && faces.token_beside(token, other).is_some() {
+            if asking || row.owed().owes(other) {
                 break true;
             }
             from = other.saturating_add(1);
@@ -3905,17 +3905,36 @@ fn read_before(
     key: &str,
 ) -> bool {
     let mut from = 0;
-    while let Some((place, set)) = faces.next_standing(from).filter(|(at, _)| *at < token.0) {
+    while let Some((place, set, id)) =
+        next_beside(faces, token, from).filter(|(at, ..)| *at < token.0)
+    {
         from = place.saturating_add(1);
-        let held = known.reads(place, set)
-            && faces
-                .token_beside(token, place)
-                .is_some_and(|id| set.peer.tokens().holds(id, key, known.given));
-        if held {
+        if known.reads(place, set) && set.peer.tokens().holds(id, key, known.given) {
             return true;
         }
     }
     false
+}
+
+/// The first face from the place `from` on whose peer is the node that declared `token` too, a place
+/// and the id its rows hold it under: its place, its set and the id its rows hold the token under
+/// ([`FaceSets::token_beside`]).
+// Out of line: a snapshot's answer and a walk of the tokens the session knows go by this one walk.
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[cold]
+#[inline(never)]
+fn next_beside(
+    faces: &impl FaceSets,
+    token: (usize, u64),
+    mut from: usize,
+) -> Option<(usize, &FaceRow, u64)> {
+    loop {
+        let (place, set) = faces.next_standing(from)?;
+        if let Some(id) = faces.token_beside(token, place) {
+            return Some((place, set, id));
+        }
+        from = place.saturating_add(1);
+    }
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables

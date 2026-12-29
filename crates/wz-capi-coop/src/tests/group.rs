@@ -3480,23 +3480,23 @@ fn a_member_that_joins_late_has_its_filters_listener_told_of_what_stands() {
                 )
                 .expect("a session with ids left declares")
                 .id;
-            let told = Arc::new(Mutex::new(Vec::new()));
+            let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             let into = Arc::clone(&told);
             second
                 .declare_filter_matching_listener(
                     filter,
                     wz_capi_port::MatchingSink::shared(move |matching: bool| {
-                        into.lock().unwrap().push(matching);
+                        into.lock().push(matching);
                     }),
                 )
                 .expect("a row is free");
             told
         });
         turns.until("the late member's listener to be told of the match", || {
-            told[0].lock().unwrap().last() == Some(&true)
+            told[0].lock().last() == Some(&true)
         });
         turns.for_ms(200);
-        assert!(!told[1].lock().unwrap().contains(&true), "CONTROL");
+        assert!(!told[1].lock().contains(&true), "CONTROL");
         SessionDrive::close(&*first);
         SessionDrive::close(&*second);
     });
