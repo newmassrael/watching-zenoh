@@ -937,10 +937,18 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
                 sim.turn();
                 sim.advance_ms(10);
             }
+            let failed = engine.opening_failed();
+            assert!(
+                matches!(
+                    (required, &failed),
+                    (true, Some(OpenError::PartialConnectivity(_))) | (false, None)
+                ),
+                "seed {seed:#x}: required: {required}: {failed:?}"
+            );
             assert_eq!(
-                (SessionDrive::is_closed(&*engine), engine.opening_failed()),
-                (required, required.then_some(OpenError::PartialConnectivity)),
-                "seed {seed:#x}: required: {required}"
+                SessionDrive::is_closed(&*engine),
+                required,
+                "seed {seed:#x}"
             );
             SessionDrive::close(&*engine);
         }
