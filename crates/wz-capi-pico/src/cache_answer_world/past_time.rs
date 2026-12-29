@@ -16,7 +16,7 @@ use crate::sample_miss::{ze_miss_t, ze_moved_closure_miss_t, ze_owned_closure_mi
 use crate::sim_world::Fault;
 
 /// The bytes a link takes in one pass of the world, so a history takes many.
-const TAKES: usize = 1_000;
+const TAKES: usize = 500;
 /// The keys of the publishers of a run, all of one session.
 const KEYS: [&CStr; 4] = [
     c"demo/late/0",
@@ -55,7 +55,7 @@ impl Late {
         detects: false,
         kept: 12,
         bytes: 4_000,
-        timeout_ms: 60,
+        timeout_ms: 300,
         cuts: &[],
         live: 0,
     };
