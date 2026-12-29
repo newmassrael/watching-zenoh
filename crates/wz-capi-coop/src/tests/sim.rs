@@ -5917,7 +5917,10 @@ impl Sim {
         any(
             all(
                 feature = "connectivity",
-                wz_joins_apart,
+                any(
+                    wz_joins_apart,
+                    all(wz_leaders, wz_close_waits_place, feature = "model")
+                ),
                 wz_face_places,
                 debug_assertions
             ),
@@ -5937,7 +5940,10 @@ impl Sim {
         any(
             all(
                 feature = "connectivity",
-                wz_joins_apart,
+                any(
+                    wz_joins_apart,
+                    all(wz_leaders, wz_close_waits_place, feature = "model")
+                ),
                 wz_face_places,
                 debug_assertions
             ),
