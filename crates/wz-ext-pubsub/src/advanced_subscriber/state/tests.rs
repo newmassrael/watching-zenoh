@@ -1842,8 +1842,6 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let span = zero_span();
     let mut share = None;
-    #[cfg(feature = "advanced-history")]
-    let mut lost = 0;
     let mut on_job: OnJob = None;
     let source = SourceKey::Sequenced(src(&[0x02], 7));
     let mut drained = source_at(Some(4));
@@ -1851,12 +1849,11 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     // and the span outlive.
     let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut out = Outlet {
+        _of: core::marker::PhantomData,
         held,
         overflow: Overflow::EvictOldest,
         #[cfg(feature = "engine-host")]
         host: None,
-        #[cfg(feature = "advanced-history")]
-        lost: &mut lost,
         source_jobs: false,
         on_job: &mut on_job,
     };
