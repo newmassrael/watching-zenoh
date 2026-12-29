@@ -4167,7 +4167,6 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         let mut after = last.after.filter(|_| place == last.place);
         let tokens = set.peer.tokens();
         while let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
-            #[cfg(wz_counts_others)]
             if !tokens.said_alone(token) && read_before(faces, known, (place, token), key) {
                 after = Some(token);
                 continue;
@@ -4200,6 +4199,14 @@ fn read_before(
             return true;
         }
     }
+    false
+}
+
+/// See the form of a build that adds faces: a session of its dial role's face alone reads each token
+/// at one place, and none before it.
+#[cfg(all(feature = "liveliness", not(wz_counts_others)))]
+#[inline(always)]
+fn read_before(_: &impl FaceSets, _: KnownTokens<'_>, _: (usize, u64), _: &str) -> bool {
     false
 }
 

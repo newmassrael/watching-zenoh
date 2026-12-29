@@ -177,6 +177,7 @@ pub(super) fn dialling_as(
 }
 
 /// [`dialling_as`] under `policy`, its open given `within_ms`.
+#[cfg(feature = "connectivity")]
 pub(super) fn dialling_under(
     sim: &Sim,
     host: IpAddr,
@@ -193,6 +194,7 @@ pub(super) fn dialling_under(
 }
 
 /// [`dialling_under`] on [`SESSION_HOST`] of a node that states batches of `batch` bytes.
+#[cfg(feature = "connectivity")]
 pub(super) fn dialling_in_batches_of(
     sim: &Sim,
     batch: u16,

@@ -7776,7 +7776,8 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once)),
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused
+        wz_counts_refused,
+        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
@@ -8172,7 +8173,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once)),
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused
+        wz_counts_refused,
+        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
