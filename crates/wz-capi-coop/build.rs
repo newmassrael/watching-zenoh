@@ -736,10 +736,15 @@ fn main() {
         && (set("CARGO_FEATURE_ROUTER")
             || plans
             || (send_lock && (send_legs || set("CARGO_FEATURE_QUERYABLE"))));
-    if sends_lend
-        || set("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
-        || set("CARGO_FEATURE_TRANSPORT_STATS")
-    {
+    // The second kind walks every face, under the session's lock where it keeps each place
+    // (`Session::under_places`).
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_links)");
+    let reads_links =
+        set("CARGO_FEATURE_SESSION_CLOSE_INGRESS") || set("CARGO_FEATURE_TRANSPORT_STATS");
+    if reads_links {
+        println!("cargo:rustc-cfg=wz_reads_links");
+    }
+    if sends_lend || reads_links {
         println!("cargo:rustc-cfg=wz_lends_actions");
     }
     // A pass of such a send asks of a face it finds by its place whether another send's wait stands
