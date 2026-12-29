@@ -112,6 +112,9 @@ impl Times {
     }
 }
 
+/// How many links the report of a put names apart: as many as a session has slots for.
+pub(super) const LINKS_NAMED: usize = 64;
+
 /// What one drive puts with.
 struct Out {
     /// The area a sample is copied into before it is put.

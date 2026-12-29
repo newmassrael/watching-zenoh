@@ -661,7 +661,7 @@ mod two_links {
     /// The bytes of a message that outlasts what a link holds and the looks one is unread for.
     const LONG: usize = 256 * 1_024;
 
-    /// The looks at the scene before it is over as it stands: the world makes one a turn at least.
+    /// The looks at the scene, a turn of the world between two, before it is over as it stands.
     const LOOKS: u32 = 1_000;
 
     /// Until when the second of the two receivers' programs reads nothing of its link.
@@ -685,10 +685,9 @@ mod two_links {
             time_base: world.time_base(),
             ..defaults()
         };
-        let told = RefCell::new(Vec::new());
-        let handed = RefCell::new([Vec::new(), Vec::new()]);
-        let over = RefCell::new([false; 2]);
-        let looks = Cell::new(0);
+        let mut told = Vec::new();
+        let mut handed = [Vec::new(), Vec::new()];
+        let mut over = [false; 2];
         // SAFETY: every endpoint is dropped before its session, and every session before the
         // world ends.
         unsafe {
@@ -701,49 +700,50 @@ mod two_links {
                 world.stop_reading(&ends[1].node);
             }
             sender.send_to(&whole, z_id_t { id: [0; 16] });
-            world.turns_until("each receiver's message over", || {
-                looks.set(looks.get() + 1);
+            for look in 1..=LOOKS {
                 sender.drive();
-                let ended = |(event, _): &(wz_capi_c_transfer_endpoint_event_t, Vec<u8>)| {
-                    event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED
+                for (event, _) in sender.events() {
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED {
+                        told.push(event.end);
+                    }
+                }
+                let reads = match unread {
+                    Unread::Never => false,
+                    Unread::Looks(unread) => look == unread,
+                    Unread::Told => !told.is_empty(),
                 };
-                told.borrow_mut().extend(
-                    sender
-                        .events()
-                        .iter()
-                        .filter(|event| ended(event))
-                        .map(|(event, _)| event.end),
-                );
-                let is_told = !told.borrow().is_empty();
-                match unread {
-                    Unread::Looks(unread) if looks.get() == unread => world.read_again(),
-                    Unread::Told if is_told => world.read_again(),
-                    _ => {}
+                if reads {
+                    world.read_again();
                 }
                 // A node that reads is waited for, and one that does not is given up in time.
-                if unread == Unread::Told || is_told {
+                if unread == Unread::Told || !told.is_empty() {
                     world.advance_ms(50);
                 }
                 for (at, end) in ends.iter().enumerate() {
                     end.drive();
                     for (event, bytes) in end.events() {
                         match event.kind {
-                            ZEXT_TRANSFER_EVENT_FAILED => over.borrow_mut()[at] = true,
+                            ZEXT_TRANSFER_EVENT_FAILED => over[at] = true,
                             ZEXT_TRANSFER_EVENT_RECEIVED => {
                                 assert!(bytes == whole, "a message with a hole is handed on");
-                                handed.borrow_mut()[at].push(bytes.len());
-                                over.borrow_mut()[at] = true;
+                                handed[at].push(bytes.len());
+                                over[at] = true;
                             }
                             _ => {}
                         }
                     }
                 }
-                looks.get() >= LOOKS || (is_told && *over.borrow() == [true; 2])
-            });
+                if !told.is_empty() && over == [true; 2] {
+                    break;
+                }
+                // The endpoint's next drive is due between two looks, which the world, moving its
+                // time to what its sessions wait for, knows nothing of: the time is the scene's.
+                world.turns(1);
+            }
             let [first, second] = ends;
             world.end([sender.unbind(), first.unbind(), second.unbind()]);
         }
-        (handed.into_inner(), told.into_inner())
+        (handed, told)
     }
 
     /// What `unread` comes to is `handed` and `told`, of either kind and with either word on
@@ -752,8 +752,9 @@ mod two_links {
         for (kind, named) in [(&STREAMED, "streamed"), (&ARRIVED, "arrived")] {
             for targeted in ["on", "off"] {
                 let (each, said) = moved(kind, targeted, unread);
-                assert_eq!(each, handed, "{named}, targeted-publication {targeted}");
-                assert_eq!(said, [told], "{named}, targeted-publication {targeted}");
+                let scene = format!("{named}, targeted-publication {targeted}, told {said:?}");
+                assert_eq!(each, handed, "{scene}");
+                assert_eq!(said, [told], "{scene}");
             }
         }
     }
