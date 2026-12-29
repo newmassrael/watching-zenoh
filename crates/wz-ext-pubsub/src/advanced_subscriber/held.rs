@@ -12,7 +12,7 @@ use core::ptr::NonNull;
 use wz_heap::tlsf::GRANULE;
 use wz_session_core::sink::SampleRef;
 
-use super::state::sn_follows;
+use super::state::{numbered_key, sn_follows};
 use crate::advanced_cache::records::{at, give, take, CacheTable, Chain, Record};
 
 /// A value of the heap kept by a pointer and given back as this drops. Not a `Box`: a box moved
@@ -128,6 +128,12 @@ impl Held {
         core::num::NonZeroUsize::new(address).is_some_and(|at| table.holds(self.area.with_addr(at)))
     }
 
+    /// Whether a sample of `payload` bytes finds no room here however few the others hold.
+    pub(crate) fn is_outgrown_by(&self, payload: usize) -> bool {
+        // SAFETY: `Self::over`'s; the arena's length, which no operation writes.
+        payload >= unsafe { self.table.as_ref() }.area_bytes()
+    }
+
     /// The arena, for one take or give.
     fn table(&mut self) -> &mut CacheTable {
         // SAFETY: the arena stays where it was laid (`Self::over`), and no reference formed by
@@ -144,14 +150,15 @@ impl Held {
         Some(unsafe { at(self.area, id).cast::<u8>().add(GRANULE) })
     }
 
-    /// The number `order` reads off the record `id`.
+    /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too
+    /// ([`numbered_key`]).
     // Out of line: every walk of a chain by its keys reads them through this one body.
     #[inline(never)]
-    fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
+    pub(super) fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
         // SAFETY: a record of the hold-back's, kept while its chain or its holder names it.
         let keys = unsafe { Record::keys(at(self.area, id)) };
         match order {
-            Order::Sn => u64::from(keys.0),
+            Order::Sn => numbered_key(keys.0, keys.1),
             #[cfg(feature = "advanced-history")]
             Order::Time => keys.1,
         }
@@ -177,7 +184,7 @@ impl Held {
         let mut next = chain.first();
         while let Some(id) = next {
             let held = self.key_at(id, order);
-            if held == key {
+            if order.same(held, key) {
                 return Some(id);
             }
             if order.follows(key, held) {
@@ -243,8 +250,8 @@ impl Held {
         Kept(id)
     }
 
-    /// Let every record of `chain` go: the source that held them goes, or the subscriber.
-    #[cfg(any(feature = "advanced-retention", feature = "engine-host"))]
+    /// Let every record of `chain` go: the source that held them goes.
+    #[cfg(feature = "advanced-retention")]
     pub(crate) fn chain_let_go_all(&mut self, chain: &mut Chain) {
         while let Some(id) = chain.pop(self.area) {
             self.let_go(Kept(id));
@@ -290,6 +297,16 @@ pub(crate) enum Order {
 }
 
 impl Order {
+    /// Whether two keys read in this order are one place in it: one sequence number, whatever the
+    /// stamps beside it.
+    fn same(self, one: u64, other: u64) -> bool {
+        match self {
+            Self::Sn => one as u32 == other as u32,
+            #[cfg(feature = "advanced-history")]
+            Self::Time => one == other,
+        }
+    }
+
     /// Whether the key `later` comes after `earlier` read in this order: a sequence number on its
     /// ring ([`sn_follows`]), so a chain held across `u32::MAX` keeps the order its source sent
     /// it in; a time as a plain number.
@@ -400,7 +417,7 @@ mod tests {
         let mut chain = Chain::default();
         assert!(held.hold_in(&mut chain, Order::Sn, &view));
         let (sn, id) = held.chain_first(&chain, Order::Sn).expect("a held record");
-        assert_eq!(sn, 41);
+        assert_eq!(sn, numbered_key(41, 0x1234_5678_9ABC_DEF0));
         #[cfg(feature = "advanced-history")]
         assert_eq!(
             held.chain_first(&chain, Order::Time),

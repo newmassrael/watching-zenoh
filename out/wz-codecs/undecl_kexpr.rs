@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c862bc7e1dff3c784bf93c469e7427d622faf574d53cc88dec94b3f2d4b619b9
+// source-hash: 2088b1f251de7e3ab032442736c1bb88b1714a4c553736084b43fcfb8998924c
 // source: undecl_kexpr.scxml
 // SCE-MAP: undecl_kexpr.scxml:34 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xc862bc7e1dff3c78;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x2088b1f251de7e3a;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -180,7 +180,7 @@ unsafe impl<S: UndeclKexprStated> ::sce_forge_runtime::table::TableType for Unde
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xc862bc7e1dff3c78,
+                document: 0x2088b1f251de7e3a,
                 codec: "undecl_kexpr",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -612,7 +612,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclKexprParts<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xc862bc7e1dff3c78,
+                document: 0x2088b1f251de7e3a,
                 codec: "undecl_kexpr",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -626,12 +626,12 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclKexprParts<'a> {
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -997,7 +997,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclKexprView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xc862bc7e1dff3c78,
+                document: 0x2088b1f251de7e3a,
                 codec: "undecl_kexpr",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

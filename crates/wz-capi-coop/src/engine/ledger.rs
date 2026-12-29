@@ -30,8 +30,9 @@ pub(super) struct Ledger {
     read: Option<core::task::Waker>,
     /// What wakes the turns of the keep-alives beside the read (`Session::lease_turn`), which
     /// end the gets whose deadline passed while every read is inside a callback, when a get asked
-    /// since their last turn falls due before their next (`Ledger::lease_turn_by`).
-    #[cfg(all(feature = "query", feature = "paced-window"))]
+    /// since their last turn falls due before their next (`Ledger::lease_turn_by`), and what the
+    /// parts of a group joined since keep of it (`Session::lease_ringer`).
+    #[cfg(all(any(feature = "query", wz_group_rings), feature = "paced-window"))]
     lease: Option<core::task::Waker>,
     /// The instant, in microseconds of the session's clock, the next of those turns comes by.
     #[cfg(all(feature = "query", feature = "paced-window"))]
@@ -51,7 +52,7 @@ impl Ledger {
             owed: true,
             #[cfg(all(feature = "query", feature = "threads"))]
             read: None,
-            #[cfg(all(feature = "query", feature = "paced-window"))]
+            #[cfg(all(any(feature = "query", wz_group_rings), feature = "paced-window"))]
             lease: None,
             #[cfg(all(feature = "query", feature = "paced-window"))]
             lease_turn_us: u64::MAX,
@@ -89,9 +90,16 @@ impl Ledger {
 
     /// Wake `lease` whenever a held leg's deadline precedes the next turn of the keep-alives beside
     /// the read (`Self::lease_turn_by`).
-    #[cfg(all(feature = "query", feature = "paced-window"))]
+    #[cfg(all(any(feature = "query", wz_group_rings), feature = "paced-window"))]
     pub(super) fn watch_lease(&mut self, lease: core::task::Waker) {
         self.lease = Some(lease);
+    }
+
+    /// What wakes the turns of the keep-alives beside the read, once a thread watches them
+    /// ([`Self::watch_lease`]).
+    #[cfg(all(wz_group_rings, feature = "paced-window"))]
+    pub(super) fn lease_waker(&self) -> Option<core::task::Waker> {
+        self.lease.clone()
     }
 
     /// The next turn of the keep-alives beside the read comes by `at_us`, in microseconds of the

@@ -7,6 +7,8 @@
 
 use super::matching::{listening, undeclare_listener};
 use super::pair::{across, listens, on_key, undeclare_subscriber, LISTENERS};
+#[cfg(feature = "local-subscriber")]
+use super::pair::{met, subscriber_of};
 #[cfg(feature = "router-node")]
 use super::pair::{two_clients_of, SOUTH_OF_CLIENTS};
 use super::*;
@@ -191,6 +193,19 @@ fn an_advanced_subscriber_asks_the_source_it_met_each_period() {
 /// An advanced publisher of [`ON`] on `session` with a cache of ten samples, that numbers what it
 /// puts and states its token.
 fn cached_publisher(session: &z_owned_session_t) -> crate::advanced::ze_owned_advanced_publisher_t {
+    publisher_stating(session, |options| {
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 10;
+        options.sample_miss_detection.is_enabled = true;
+        options.publisher_detection = true;
+    })
+}
+
+/// An advanced publisher of [`ON`] on `session` with what `state` states over the defaults.
+fn publisher_stating(
+    session: &z_owned_session_t,
+    state: impl FnOnce(&mut crate::advanced::ze_advanced_publisher_options_t),
+) -> crate::advanced::ze_owned_advanced_publisher_t {
     use crate::advanced::{
         ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
         ze_declare_advanced_publisher, ze_owned_advanced_publisher_t,
@@ -201,10 +216,7 @@ fn cached_publisher(session: &z_owned_session_t) -> crate::advanced::ze_owned_ad
         unsafe {
             let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
             ze_advanced_publisher_options_default(&mut options);
-            options.cache.is_enabled = true;
-            options.cache.max_samples = 10;
-            options.sample_miss_detection.is_enabled = true;
-            options.publisher_detection = true;
+            state(&mut options);
             let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
             assert_eq!(
                 ze_declare_advanced_publisher(
@@ -242,6 +254,17 @@ fn undeclare_advanced(mut publisher: crate::advanced::ze_owned_advanced_publishe
         crate::advanced::ze_undeclare_advanced_publisher(
             (&mut publisher as *mut crate::advanced::ze_owned_advanced_publisher_t)
                 .cast::<crate::advanced::ze_moved_advanced_publisher_t>(),
+        )
+    };
+    assert_eq!(undeclared, Z_OK);
+}
+
+fn undeclare_advanced_subscriber(mut subscriber: crate::advanced::ze_owned_advanced_subscriber_t) {
+    // SAFETY: a subscriber the test declared, moved in.
+    let undeclared = unsafe {
+        crate::advanced::ze_undeclare_advanced_subscriber(
+            (&mut subscriber as *mut crate::advanced::ze_owned_advanced_subscriber_t)
+                .cast::<crate::advanced::ze_moved_advanced_subscriber_t>(),
         )
     };
     assert_eq!(undeclared, Z_OK);
@@ -326,16 +349,151 @@ impl Late {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn undeclare(mut self) {
+    fn undeclare(self) {
         undeclare_subscriber(self.detector);
-        // SAFETY: a subscriber the test declared, moved in.
-        let undeclared = unsafe {
-            crate::advanced::ze_undeclare_advanced_subscriber(
-                (&mut self.subscriber as *mut crate::advanced::ze_owned_advanced_subscriber_t)
-                    .cast::<crate::advanced::ze_moved_advanced_subscriber_t>(),
+        undeclare_advanced_subscriber(self.subscriber);
+    }
+}
+
+/// An advanced publisher sends its puts and its deletes where the destination of its options
+/// allows, and is matched by the subscribers there: those of its own session, of the session's
+/// peers, or both. Turned red by a destination that is not read, or a matching that counts the
+/// subscribers everywhere whatever it is.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn an_advanced_publisher_sends_and_is_matched_where_its_options_allow() {
+    use crate::publisher::{ZC_LOCALITY_ANY, ZC_LOCALITY_REMOTE, ZC_LOCALITY_SESSION_LOCAL};
+    use std::sync::atomic::Ordering::SeqCst;
+
+    for (destination, here, there) in [
+        (ZC_LOCALITY_ANY, true, true),
+        (ZC_LOCALITY_SESSION_LOCAL, true, false),
+        (ZC_LOCALITY_REMOTE, false, true),
+    ] {
+        let (world, peer, client) = met(&[], &[]);
+        let publisher = publisher_stating(&peer, |options| {
+            options.publisher_options.allowed_destination = destination;
+        });
+        let matches = || {
+            let mut status = crate::matching::z_matching_status_t { matching: false };
+            // SAFETY: the publisher is live, and the status is a local.
+            let read = unsafe {
+                crate::matching::ze_advanced_publisher_get_matching_status(
+                    crate::advanced::ze_advanced_publisher_loan(&publisher),
+                    &mut status,
+                )
+            };
+            assert_eq!(read, Z_OK);
+            status.matching
+        };
+        let heard_here: &'static Heard = Box::leak(Box::default());
+        let heard_there: &'static Heard = Box::leak(Box::default());
+
+        let ours = subscriber_of(&peer, ON, heard_here);
+        world.turns_to_rest();
+        assert_eq!(matches(), here, "its own session's, to {destination}");
+        let theirs = subscriber_of(&client, ON, heard_there);
+        world.turns_to_rest();
+        assert!(matches(), "both, to {destination}");
+
+        put(&publisher, 3);
+        // SAFETY: the publisher is live.
+        let deleted = unsafe {
+            crate::advanced::ze_advanced_publisher_delete(
+                crate::advanced::ze_advanced_publisher_loan(&publisher),
+                std::ptr::null_mut(),
             )
         };
-        assert_eq!(undeclared, Z_OK);
+        assert_eq!(deleted, Z_OK);
+        world.turns_to_rest();
+        let told = |reached| if reached { 2 } else { 0 };
+        assert_eq!(
+            (
+                heard_here.samples.load(SeqCst),
+                heard_there.samples.load(SeqCst)
+            ),
+            (told(here), told(there)),
+            "a put and a delete, to {destination}"
+        );
+
+        undeclare_subscriber(ours);
+        world.turns_to_rest();
+        assert_eq!(matches(), there, "the peer's, to {destination}");
+        undeclare_subscriber(theirs);
+        undeclare_advanced(publisher);
+        world.end([client, peer]);
+    }
+}
+
+/// An advanced subscriber is handed what comes from the origin its options allow, its own
+/// session, the session's peers, or both, and one that names no origin of the enum is refused,
+/// the gravestone left. Turned red by an origin that is not read.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn an_advanced_subscriber_is_handed_what_its_allowed_origin_admits() {
+    use crate::advanced::{
+        ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+        ze_declare_advanced_subscriber, ze_owned_advanced_subscriber_t,
+    };
+    use crate::publisher::{
+        zc_locality_t, ZC_LOCALITY_ANY, ZC_LOCALITY_REMOTE, ZC_LOCALITY_SESSION_LOCAL,
+    };
+
+    let from = |session: &z_owned_session_t, origin: zc_locality_t, handed: &'static Lengths| {
+        on_key(ON, |ke| {
+            // SAFETY: the options, the closure and the subscriber are locals; the session and the
+            // key stand for the call, and the closure's context is 'static.
+            unsafe {
+                let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+                ze_advanced_subscriber_options_default(&mut options);
+                options.subscriber_options.allowed_origin = origin;
+                let mut closure = length_closure(handed);
+                let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+                let answered = ze_declare_advanced_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    ke,
+                    (&raw mut closure).cast(),
+                    &mut options,
+                );
+                (answered, subscriber)
+            }
+        })
+    };
+
+    let cases: [(zc_locality_t, &[usize]); 3] = [
+        (ZC_LOCALITY_ANY, &[1, 2]),
+        (ZC_LOCALITY_SESSION_LOCAL, &[1]),
+        (ZC_LOCALITY_REMOTE, &[2]),
+    ];
+    for (origin, admitted) in cases {
+        let (world, peer, client) = met(&[], &[]);
+        let handed: &'static Lengths = Box::leak(Box::default());
+        let (answered, misnamed) = from(&peer, 9, handed);
+        assert_eq!(answered, crate::result::Z_EINVAL);
+        // SAFETY: a live local.
+        let declared = unsafe { crate::advanced::ze_internal_advanced_subscriber_check(&misnamed) };
+        assert!(!declared);
+
+        let (answered, subscriber) = from(&peer, origin, handed);
+        assert_eq!(answered, Z_OK);
+        let ours = cached_publisher(&peer);
+        let theirs = cached_publisher(&client);
+        world.turns_to_rest();
+        put(&ours, 1);
+        world.turns_to_rest();
+        put(&theirs, 2);
+        world.turns_to_rest();
+        assert_eq!(
+            handed.0.lock().unwrap().as_slice(),
+            admitted,
+            "from {origin}"
+        );
+
+        undeclare_advanced(ours);
+        undeclare_advanced(theirs);
+        undeclare_advanced_subscriber(subscriber);
+        world.end([client, peer]);
     }
 }
 

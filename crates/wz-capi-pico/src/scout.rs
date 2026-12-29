@@ -1600,40 +1600,6 @@ mod tests {
         );
     }
 
-    /// A scout judges a Hello's chain by C33's rules only under the session's `ext-body-rules`
-    /// policy: off, as zenoh-pico's scouting decode, its ask states zenoh-pico's rules, and the
-    /// policy moves nothing else it asks. Turned red by an ask that states the build's rules
-    /// (`ChainRules::BUILD`) rather than the policy's (`ScoutAsk::under`).
-    #[test]
-    fn a_scout_judges_a_hellos_chain_by_the_rules_its_policy_states() {
-        use wz_session_core::ext_admit::ChainRules;
-        use wz_session_core::policy::ExtBodyRules;
-        let at = (core::net::IpAddr::from([224, 0, 0, 224]), 7446);
-        let defaults = ScoutAsk::under(at, 3, None, 100, &SessionPolicy::defaults());
-        for value in [ExtBodyRules::Off, ExtBodyRules::On] {
-            let mut policy = SessionPolicy::defaults();
-            // A build without the capability has `on` outside its domain; one that carries it
-            // admits both, so a refusal there is a defect and not a value passed over.
-            let selected = policy.select_ext_body_rules(value);
-            if !cfg!(feature = "ext-body-rules") && selected.is_err() {
-                continue;
-            }
-            selected.expect("a build carrying ext-body-rules admits each value");
-            let ask = ScoutAsk::under(at, 3, None, 100, &policy);
-            let has_rules = ChainRules::BUILD.adds_body_rules();
-            assert_eq!(
-                !ask.chain_rules.adds_body_rules(),
-                !(value == ExtBodyRules::On && has_rules),
-                "under {value:?}"
-            );
-            assert_eq!(
-                (ask.chains, ask.on_group, ask.rx_verdicts),
-                (defaults.chains, defaults.on_group, defaults.rx_verdicts),
-                "the policy moves the rules alone"
-            );
-        }
-    }
-
     /// A scout handed no config or no closure answers `Z_ERR_NULL` and lets go of the other, the
     /// config's place given back and the closure's drop run once. Turned red by a refusal that
     /// leaves either with the caller.

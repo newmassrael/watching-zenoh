@@ -12,8 +12,9 @@
 //! id the link's handshake gave.
 //!
 //! A watch of subscribers or queryables is told first what each peer holds when the watch is
-//! declared, as [`DeclWatchEvent::Declared`] events ahead of every live event of that link, then
-//! what the peers declare from then on, on every link the session holds and every link that comes
+//! declared, as [`DeclWatchEvent::Declared`] events ahead of every live event of that link but one
+//! of a declaration it was told already, whose retraction may come among them, then what the peers
+//! declare from then on, on every link the session holds and every link that comes
 //! up later. Each declaration is told once, or, when the engine had no room to hold the events a
 //! watch is owed, the watch is told how many it lost ([`DeclWatchEvent::Lost`]) ahead of its next
 //! event. A watch declared after a peer finished its initial declarations is not told

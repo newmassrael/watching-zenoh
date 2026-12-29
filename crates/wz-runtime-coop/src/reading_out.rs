@@ -15,6 +15,10 @@
 //! links ([`wait_for_all`]), since no session is left for a peer of theirs to be, and an open that
 //! finds no memory waits for them before it is refused, since they hold theirs.
 //!
+//! Such a peer makes no room for a link either: a link the close found full to an open session of
+//! the thread ([`ReadingOut::is_open_beside`]) is not waited for, and its session stands with what
+//! the link still owes, which its turns write as the peer's steps make room.
+//!
 //! A session stands here where it lies, in the row it holds for it since the open, so standing takes
 //! no memory and cannot be refused. It takes no count of the session: its last holder retires the
 //! session's children as ever, so what the program kept past its session finds it gone, and leaves
@@ -26,7 +30,9 @@
 //! The rows are read and written inside the runtime's critical section ([`crate::cs`]). A build that
 //! has none, its cells reached by one context at a time, is a library entered by one thread at a
 //! time, whose sessions are the process's; a host with `std` may run a program on each thread, as its
-//! tests do, and keeps each thread's apart.
+//! tests do, and keeps each thread's apart. The open sessions alone are the process's there too, each
+//! with the thread that opened it ([`with_open`]): a program may close a session on a thread other
+//! than the one that opened it, which may have ended.
 
 use core::cell::Cell;
 use core::ptr::NonNull;
@@ -44,18 +50,24 @@ pub trait ReadsOut: RetiresFirst + 'static {
     /// whether one still reads its peer. With `waits` the turn waits a tick for a peer's input, and
     /// without it for nothing. It ends no session and opens none.
     fn read_out(&self, waited_us: u64, waits: bool) -> bool;
+
+    /// Whether `node` is the session's own zid, which its open wrote and nothing changes. Asked of
+    /// an open session on whatever thread, so it reads that alone.
+    fn is_node(&self, node: &[u8]) -> bool;
 }
 
 /// What a session standing here is asked, by a reader that does not know its type.
-enum Ask {
+enum Ask<'a> {
     /// [`ReadsOut::read_out`].
     Turn { waited_us: u64, waits: bool },
+    /// [`ReadsOut::is_node`].
+    Node(&'a [u8]),
     /// Its last link ended after its last holder let go: the session goes.
     End,
 }
 
 /// How a session standing here answers an [`Ask`] ([`answer`] of its type).
-type Answer = unsafe fn(NonNull<()>, Ask) -> bool;
+type Answer = unsafe fn(NonNull<()>, Ask<'_>) -> bool;
 
 /// A session's row among those that stand, kept in the session.
 pub struct ReadingOut {
@@ -67,14 +79,17 @@ pub struct ReadingOut {
 /// The words of a [`ReadingOut`].
 #[derive(Clone, Copy)]
 struct Row {
+    /// The one behind it among the open ones, and then among those that stand.
     next: Option<NonNull<ReadingOut>>,
-    /// Whether the session is counted among the open ones (`List::open`).
+    /// Whether the session is among the open ones ([`with_open`]), where nothing but that reads or
+    /// writes its row.
     open: bool,
     /// Whether the session stands, from its close to the turn that found its last link ended.
     stands: bool,
     /// Whether its last holder let go while it stood, so the turn that ends it drops the session.
     let_go: bool,
-    /// The reading of its clock its links' dues count from.
+    /// The reading of its clock its links' dues count from; while the session is open, the thread
+    /// that opened it ([`here`]).
     since_us: u64,
 }
 
@@ -86,11 +101,9 @@ unsafe impl Sync for ReadingOut {}
 // SAFETY: as `Sync`; the session it names is sent between threads as its holders are.
 unsafe impl Send for ReadingOut {}
 
-/// The sessions of the program: how many are open, how many stand, and those, the first to close
-/// first.
+/// The sessions of the program that stand: how many, and those, the first to close first.
 #[derive(Clone, Copy)]
 struct List {
-    open: usize,
     standing: usize,
     first: Option<NonNull<ReadingOut>>,
 }
@@ -102,7 +115,6 @@ type Sessions = Mutex<Cell<List>>;
 
 const fn none_yet() -> Sessions {
     Mutex::new(Cell::new(List {
-        open: 0,
         standing: 0,
         first: None,
     }))
@@ -129,6 +141,67 @@ fn with<R>(f: impl FnOnce(CriticalSection<'_>, &Cell<List>) -> R) -> R {
     {
         SESSIONS.with(|sessions| cs::with(|cs| f(cs, sessions.borrow(cs))))
     }
+}
+
+/// The last session opened of those open, which names the rest.
+#[derive(Clone, Copy)]
+struct Open(Option<NonNull<ReadingOut>>);
+
+// SAFETY: as `Row`'s, its sessions open.
+unsafe impl Send for Open {}
+
+static OPEN: Mutex<Cell<Open>> = Mutex::new(Cell::new(Open(None)));
+
+/// Run `f` on the program's open sessions. Where a host runs a program on each thread they are under
+/// a lock of its own, since the critical section of such a build may be none.
+fn with_open<R>(f: impl FnOnce(CriticalSection<'_>, &Cell<Open>) -> R) -> R {
+    #[cfg(any(feature = "std", test))]
+    let _held = {
+        static HELD: wz_host_sync::RawLock = wz_host_sync::RawLock::new();
+
+        struct Held;
+
+        impl Drop for Held {
+            fn drop(&mut self) {
+                // SAFETY: this thread took it below, where this was made.
+                unsafe { HELD.unlock() };
+            }
+        }
+
+        HELD.lock();
+        Held
+    };
+    cs::with(|cs| f(cs, OPEN.borrow(cs)))
+}
+
+/// The calling thread, told apart from every other that runs by where its own list lies.
+#[cfg(any(feature = "std", test))]
+fn here() -> u64 {
+    SESSIONS.with(|sessions| core::ptr::from_ref(sessions).addr() as u64)
+}
+
+/// The one thread a program of this build enters it by at a time.
+#[cfg(not(any(feature = "std", test)))]
+const fn here() -> u64 {
+    0
+}
+
+/// Whether `which` holds of a session the calling thread opened and none closed.
+fn any_open(which: impl Fn(&ReadingOut) -> bool) -> bool {
+    let here = here();
+    with_open(|cs, open| {
+        let mut next = open.get().0;
+        while let Some(at) = next {
+            // SAFETY: an open session closes, which takes its row off the chain, before it goes.
+            let row = unsafe { at.as_ref() };
+            let words = row.row.borrow(cs).get();
+            if words.since_us == here && which(row) {
+                return true;
+            }
+            next = words.next;
+        }
+        false
+    })
 }
 
 /// Whether a session stands, which every read asks.
@@ -267,26 +340,62 @@ impl ReadingOut {
         })
     }
 
-    /// Count the session among the open ones, or, from its close on, no more.
+    /// The session is among the open ones from here on, as one of the calling thread, or, from its
+    /// close on, no more, whichever thread closes it.
     pub fn set_open(&self, open: bool) {
-        if self.change(|row| core::mem::replace(&mut row.open, open)) == open {
-            return;
-        }
-        with(|_, list| {
-            let mut all = list.get();
-            all.open = if open {
-                all.open.saturating_add(1)
-            } else {
-                all.open.saturating_sub(1)
+        let here = here();
+        with_open(|cs, all| {
+            let own = self.row.borrow(cs);
+            let mut words = own.get();
+            if words.open == open {
+                return;
+            }
+            words.open = open;
+            if open {
+                words.since_us = here;
+                words.next = all.replace(Open(Some(NonNull::from(self)))).0;
+                own.set(words);
+                return;
+            }
+            let after = words.next.take();
+            own.set(words);
+            let at = NonNull::from(self);
+            let Some(mut before) = all.get().0 else {
+                return;
             };
-            list.set(all);
+            if before == at {
+                all.set(Open(after));
+                return;
+            }
+            loop {
+                // SAFETY: as in `any_open`.
+                let row = unsafe { before.as_ref() }.row.borrow(cs);
+                let mut words = row.get();
+                match words.next {
+                    Some(next) if next == at => {
+                        words.next = after;
+                        row.set(words);
+                        return;
+                    }
+                    Some(next) => before = next,
+                    None => return,
+                }
+            }
         });
     }
 
     /// Whether another session of the program is open.
     pub fn another_is_open(&self) -> bool {
-        let own = usize::from(self.change(|row| row.open));
-        with(|_, list| list.get().open) > own
+        any_open(|open| !core::ptr::eq(open, self))
+    }
+
+    /// Whether `node` is another session of the program that is open: one that reads what it is sent
+    /// only as the program steps it.
+    pub fn is_open_beside(&self, node: &[u8]) -> bool {
+        any_open(|open| {
+            // SAFETY: `answer` is the one of the session's type (`Self::init_at`), which is open.
+            !core::ptr::eq(open, self) && unsafe { (open.answer)(open.session, Ask::Node(node)) }
+        })
     }
 
     /// The session stands from here on, its links' dues counted from `since_us`; one that stands
@@ -332,13 +441,16 @@ impl ReadingOut {
 /// The answer of a session of the type `T`.
 ///
 /// # Safety
-/// `session` is where the [`Shared`] its open placed lays such a session, which stands; for
-/// [`Ask::End`], its last holder let go, its children are retired, and it ends once.
-unsafe fn answer<T: ReadsOut>(session: NonNull<()>, ask: Ask) -> bool {
+/// `session` is where the [`Shared`] its open placed lays such a session, which stands, or, for
+/// [`Ask::Node`], is open; for [`Ask::End`], its last holder let go, its children are retired, and it
+/// ends once.
+unsafe fn answer<T: ReadsOut>(session: NonNull<()>, ask: Ask<'_>) -> bool {
     let session = session.cast::<T>();
     match ask {
         // SAFETY: the caller's.
         Ask::Turn { waited_us, waits } => unsafe { session.as_ref() }.read_out(waited_us, waits),
+        // SAFETY: the caller's.
+        Ask::Node(node) => unsafe { session.as_ref() }.is_node(node),
         Ask::End => {
             // SAFETY: the caller's.
             unsafe { Shared::end_stood(session) };
@@ -391,6 +503,10 @@ mod tests {
                 .push(Did::Turn(self.nth, waited_us, waits));
             self.turns.set(self.turns.get().saturating_sub(1));
             self.turns.get() > 0
+        }
+
+        fn is_node(&self, node: &[u8]) -> bool {
+            node == [self.nth]
         }
     }
 
@@ -542,6 +658,42 @@ mod tests {
         );
     }
 
+    /// A session is found beside another by its node while it is open: not by the session itself, nor
+    /// once closed, whichever of three closes and in whatever order. Turned red by a close that takes
+    /// off the chain more or less than its own row, and by a look that finds the asker.
+    #[test]
+    fn an_open_session_is_found_by_its_node_until_it_closes() {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let rooms = [Room::new(), Room::new(), Room::new()];
+            let did = Rc::new(RefCell::new(Vec::new()));
+            let held = [0u8, 1, 2].map(|nth| rooms[usize::from(nth)].open(nth, 0, &did));
+            let mut open = vec![0u8, 1, 2];
+            for closes in order {
+                for asker in 0..3u8 {
+                    let row = &held[usize::from(asker)].reading_out;
+                    for node in 0..4u8 {
+                        assert_eq!(
+                            row.is_open_beside(&[node]),
+                            node != asker && open.contains(&node),
+                            "{order:?}: {asker} asks for {node} of {open:?}"
+                        );
+                    }
+                    assert_eq!(row.another_is_open(), open.iter().any(|nth| *nth != asker));
+                }
+                held[usize::from(closes)].reading_out.set_open(false);
+                open.retain(|nth| *nth != closes);
+            }
+            assert!(held.iter().all(|one| !one.reading_out.another_is_open()));
+        }
+    }
+
     /// A session waited for before its last holder lets go stands no more, so that holder ends it.
     /// Turned red by a wait that leaves the row standing.
     #[test]
@@ -560,5 +712,55 @@ mod tests {
         assert_eq!(rooms[1].held(), 0, "its memory is given back");
         assert_eq!(did.take().last(), Some(&Did::Ended(1)));
         assert!(!closed(&open));
+    }
+
+    /// The sessions of two threads, run by the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        use wz_host_sync::model::{check, scope};
+
+        use super::*;
+
+        /// A value handed to the thread of a run, or back.
+        struct Moved<T>(T);
+        // SAFETY: the thread that is handed the room and hands the session back ends before the
+        // other goes on, so neither is ever used by two at once.
+        unsafe impl<T> Send for Moved<T> {}
+
+        /// A session is another's peer beside it on the thread that opened both alone, and a thread
+        /// that closes one another thread opened, which ended since, leaves its own as they were.
+        /// Turned red by open sessions kept in the list of the thread that opened them, which is
+        /// gone, and by a look that takes one of another thread for one of its own.
+        #[test]
+        fn a_session_opened_on_another_thread_is_none_beside_and_closes_here() {
+            check(|| {
+                let rooms = [Room::new(), Room::new()];
+                let did = Rc::new(RefCell::new(Vec::new()));
+                let own = rooms[0].open(0, 0, &did);
+                let there = Moved((&rooms[1], Rc::clone(&did)));
+                let other = scope(|threads| {
+                    threads
+                        .spawn(move || {
+                            let there = there;
+                            let (room, did) = &there.0;
+                            Moved(room.open(1, 0, did))
+                        })
+                        .join()
+                });
+                assert!(!own.reading_out.is_open_beside(&[1]));
+                assert!(!own.reading_out.another_is_open());
+                assert!(
+                    other.0.reading_out.is_open_beside(&[0]),
+                    "CONTROL: one of this thread"
+                );
+                other.0.reading_out.set_open(false);
+                drop(other);
+                assert_eq!(rooms[1].held(), 0, "its memory is given back");
+                let beside = rooms[1].open(2, 0, &did);
+                assert!(own.reading_out.is_open_beside(&[2]));
+                beside.reading_out.set_open(false);
+                own.reading_out.set_open(false);
+            });
+        }
     }
 }

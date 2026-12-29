@@ -631,8 +631,8 @@ static-key-ids = [
 # `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
 # has not, so off as the reference build is, and part of the unstable surface: it implies
-# `unstable-api`. The engine opens each link and group with its statement. A `tcp/` and a `tls/`
-# endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
+# `unstable-api`. The engine opens each link and group with its statement. A `tcp/`, a `tls/` and a
+# `udp/` endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
 # engine sizes the socket by (`wz-capi-coop`'s and `wz-runtime-posix`'s `stream-socket-buffers`).
 link-settings = [
     "unstable-api",
@@ -868,6 +868,8 @@ replay-cache = [
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
     "wz-capi-coop?/replay-cache",
+    # An advanced publisher's cache goes on with a long answer by the same runs.
+    "wz-ext-pubsub?/owed-answers",
 ]
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.
@@ -1187,10 +1189,10 @@ close-tells-peers = [
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
-# (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
-# held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
-# refused. On in a build that names nothing and off in the zenoh-pico preset. Off, a chain is read
-# as zenoh-pico's reader reads it and those messages are admitted.
+# (contract switch C33): a timestamp stack read, a zid held to an id, an undeclaration's suffix to
+# UTF-8, and the bytes a body's fields leave over refused. On in a build that names nothing and off
+# in the zenoh-pico preset. Off, a chain is read as zenoh-pico's reader reads it and those messages
+# are admitted.
 # The session core's feature of the same name, through the cooperative engine's.
 ext-body-rules = [
     "wz-capi-coop?/ext-body-rules",
