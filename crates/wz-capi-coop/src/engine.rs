@@ -6644,6 +6644,11 @@ impl<'w> BehindWaiters<'w> {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// What a reach of the ABI's places does with them (`Session::reach_places`).
+    struct OnPlaces<P>: FnMut(places: &mut P);
+}
+
 /// A send on a face, or a publish holding the session ([`Holder::Publish`]), marked for as long as
 /// this lives ([`Session`]'s `sending_on`): what tells a droppable publish that finds the session
 /// held which face a send holds, as pico's transmit lock is held by a send, or that a publish holds
@@ -31573,11 +31578,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         arg: A,
         with: fn(&mut Abi::Places, A) -> R,
     ) -> Option<R> {
-        if self.is_in_program_call() {
-            return None;
-        }
-        let mut held = self.lock_called();
-        Some(with(&mut held.0.holds.places, arg))
+        let mut found = None;
+        self.reach_places(OnPlaces::new(&mut |places| {
+            found = Some(with(places, arg));
+        }));
+        found
     }
 
     /// What `claim` finds among the ABI's places, run as [`Self::with_places`] runs it: `None`, as
@@ -31587,11 +31592,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         arg: A,
         claim: fn(&mut Abi::Places, A) -> Option<T>,
     ) -> Option<T> {
-        if self.is_in_program_call() {
-            return None;
+        let mut found = None;
+        self.reach_places(OnPlaces::new(&mut |places| found = claim(places, arg)));
+        found
+    }
+
+    /// Run `reach` on the ABI's places under the session's lock, or not at all on a thread inside a
+    /// call the session's links make into the program.
+    // Out of line: the one take of the lock for every reach of the places.
+    #[inline(never)]
+    fn reach_places(&self, mut reach: OnPlaces<'_, Abi::Places>) {
+        if !self.is_in_program_call() {
+            reach.call(&mut self.lock_called().0.holds.places);
         }
-        let mut held = self.lock_called();
-        claim(&mut held.0.holds.places, arg)
     }
 
     /// Give `place` back to the ABI's tables by `give_back`, as [`Self::with_places`] runs it: at
