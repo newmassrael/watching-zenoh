@@ -742,7 +742,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, or, where `to` declared
     /// another key by that id and did not say it since, under one it declares nothing by; but one whose
     /// id `to` declared something by itself, and a token its node took back, whose rows stay. Whether any
-    /// went over. No key's reach changes, so nothing is told.
+    /// went over. No key's reach changes, so nothing is told, and each is marked as not said by `to`.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -800,7 +800,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 let mut rows = unsafe {
                     PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations)
                 };
-                if let Some(row) = rows.unbind(id) {
+                if let Some(mut row) = rows.unbind(id) {
+                    row.said = row.said.marked(true);
                     let kept = rows.bind(goes_on, row).is_ok();
                     debug_assert!(kept, "the row it left is free");
                     handed = true;
