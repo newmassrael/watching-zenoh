@@ -105,16 +105,10 @@ fn each_endpoint_is_told_apart_by_its_slot() {
             .expect("a peer opens on the endpoint that answers");
         (listener, dialler)
     };
-    let (answers, refuses) = (number(LinkSlot::dial(0)), number(LinkSlot::dial(1)));
+    // Of the endpoints inserted one by one the one inserted last is row 0.
+    let (refuses, answers) = (number(LinkSlot::dial(0)), number(LinkSlot::dial(1)));
     let port = number(LinkSlot::listener(0));
 
-    world.for_ms(1_000);
-    eprintln!(
-        "{:?} {:?} {:?}",
-        asked(&dialler, answers),
-        asked(&dialler, refuses),
-        asked(&listener, port)
-    );
     world.until("the endpoint that answers to be up", || {
         asked(&dialler, answers).1.up
     });
