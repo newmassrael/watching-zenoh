@@ -424,6 +424,22 @@ pub fn admits_keys(endpoint: &str) -> bool {
     view.admits_keys(&|pair: &str| read.reads(pair))
 }
 
+/// Whether every key the config of a sealed link's endpoint, read as `view`, states is one a link of
+/// its protocol has: asked by whoever makes the link's material, before it, so that a key misspelled
+/// is refused as one and not as the material it left out. A `dtls/` endpoint is asked of the
+/// `tls/` link's keys, as a certificate beside its pre-shared key is refused by the material's own
+/// judgement; the open asks [`admits_keys`] of each endpoint after.
+pub fn has_sealed_keys_alone(view: &EndpointView<'_>) -> bool {
+    let read = match view.scheme {
+        #[cfg(feature = "quic")]
+        Scheme::Quic => quic_keys(),
+        #[cfg(feature = "quic-datagram")]
+        Scheme::QuicDatagram => quic_keys(),
+        _ => tls_text_keys(),
+    };
+    view.admits_keys(&|pair: &str| read.reads(pair))
+}
+
 /// Whether `view` is a `tls/` endpoint of the `dtls` transport that states a buffer of its socket,
 /// which the host binds by the `dtls/` text of its address alone ([`dtls_address_of_tls`]).
 #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
@@ -1317,6 +1333,17 @@ mod tests {
             std::assert_eq!(admits_keys(text), admitted, "{text}");
             std::assert_eq!(read_dial_host(text).is_ok(), admitted, "{text}");
             std::assert_eq!(parse_listen_locator(text).is_ok(), admitted, "{text}");
+        }
+        #[cfg(feature = "dtls")]
+        for (config, known) in [("enable_mtls=1", true), ("other=1", false)] {
+            let text = std::format!("dtls/127.0.0.1:7447#{config}");
+            std::assert!(!admits_keys(&text), "{text}");
+            let known = known && LinkKey::EnableMtls.read_by_the_build();
+            std::assert_eq!(
+                has_sealed_keys_alone(&read_endpoint(&text)),
+                known,
+                "{text}"
+            );
         }
         let checked = "tls/127.0.0.1:7447#root_ca_certificate=/ca.pem;verify_name_on_connect=true";
         let built = LinkKey::VerifyNameOnConnect.read_by_the_build();

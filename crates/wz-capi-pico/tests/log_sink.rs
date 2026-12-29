@@ -737,6 +737,36 @@ fn a_listener_that_checks_no_client_tells_the_sink_of_its_roots() {
     unset();
 }
 
+/// A `tls/` listener refused for a key its link does not read tells the sink that key once, and
+/// nothing of the roots its mutual TLS lacks. Turned red by the material made before the keys are
+/// judged, or by a judgement told twice.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn an_endpoint_refused_for_an_unread_key_tells_the_sink_that_key_once() {
+    use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
+    use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let at = c"tls/127.0.0.1:7447#none=lo;enable_mtls=true";
+    assert_eq!(
+        open_of(&[(Z_CONFIG_LISTEN_KEY, at)]),
+        Z_ERR_CONFIG_LOCATOR_INVALID
+    );
+    wz_session_core::diag::flush();
+    let told = kept.messages("session");
+    let refused = "the endpoint tls/127.0.0.1:7447 is refused: its link reads no key `none`";
+    let named = told.iter().filter(|(_, line)| line == refused).count();
+    assert_eq!(named, 1, "{told:?}");
+    assert!(
+        !told.iter().any(|(_, line)| line.contains("roots")),
+        "{told:?}"
+    );
+    unset();
+}
+
 /// The answer of an open of `settings`, which it lets go of where it opened.
 #[cfg(any(
     all(feature = "peer", feature = "tls-mbedtls"),
