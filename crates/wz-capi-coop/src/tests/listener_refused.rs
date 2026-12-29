@@ -110,6 +110,49 @@ fn a_port_another_holds_is_told_at_each_doubling_and_listened_on_once_free() {
     });
 }
 
+/// A port on a link the session's stack does not carry is let go of at the open, told with why and
+/// that it is tried no more, and never listened on again, while the port beside it listens. Turned
+/// red by such a port paced behind the open as one another socket holds is
+/// (`Refusal::listened_again`), or let go of untold.
+#[test]
+fn a_port_no_link_carries_is_told_once_and_not_listened_on_again() {
+    warnings::keep();
+    drop(told_of_ports());
+    let sim = Sim::new(1);
+    let locators = [("tls", PORT), ("tcp", PORT + 1)]
+        .map(|(link, port)| format!("{link}/{}", SocketAddr::new(SESSION_HOST, port)));
+    let engine = listening_behind(&sim, locators.to_vec(), OpenRetry::Endless);
+    let sealed = &locators[0];
+    assert_eq!(
+        told_of_ports(),
+        [format!(
+            "listener {sealed}: the session does not listen on it: link_unsupported; \
+             not tried again"
+        )]
+    );
+    for _ in 0..8 {
+        // No wait of the pace is longer, so a try would be due after each.
+        sim.advance_ms(1_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+    }
+    assert_eq!(told_of_ports(), Vec::<String>::new(), "told once");
+    assert_eq!(listened(&engine).len(), 1, "CONTROL: the tcp/ port listens");
+    #[cfg(feature = "call-cause")]
+    {
+        use wz_capi_port::SessionApi;
+        let slot = wz_session_core::link_restriction::LinkSlot::listener(0).expect("a slot");
+        let facts = engine
+            .endpoint_facts(slot)
+            .expect("the session is open")
+            .expect("a port of the config's");
+        assert_eq!((facts.tries, facts.failed, facts.up), (1, 1, false));
+        assert_eq!(
+            facts.cause.kind,
+            wz_session_core::link::LinkCauseKind::Endpoint
+        );
+    }
+}
+
 /// Each port is counted on its own: a `udp/` port refused from the open on is told at its own first
 /// and second refusal beside a `tcp/` one that listens. Turned red by one count for the session's
 /// ports, or by a `udp/` port refused untold.
