@@ -11289,6 +11289,11 @@ struct GetSend<'a> {
     /// The get's row, once the take that decides it began it.
     #[cfg(all(wz_issue_waits, wz_request_after_take))]
     get: core::cell::Cell<Option<PendingGetHandle>>,
+    /// Whether the send waits for its link's room, within the request's own deadline: on the one
+    /// link of one thread, where nothing runs beside it, as a put's does (`Session::on_dial`),
+    /// unless its sender waits for none (`Session::waits_for_no_room`).
+    #[cfg(all(wz_one_link, not(wz_in_place)))]
+    waits: bool,
     /// Whether the link of the face sent to last ended under its send, which the session passes
     /// over (`face_took`), or before a plan's write reached the face (`Self::told_no_link`), or
     /// carries no liveliness get to its peer (`SendWireError::NotCarried`): what that face's
@@ -11327,11 +11332,19 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg_attr(not(wz_request_after_take), inline(never))]
     #[cfg_attr(wz_request_after_take, inline)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        #[cfg(all(wz_one_link, not(wz_in_place)))]
+        let before = actions.set_room_ask(if self.waits {
+            wz_session_core::session_actions::RoomAsk::Waits
+        } else {
+            wz_session_core::session_actions::RoomAsk::Tries
+        });
         let took = face_took(
             self.passes_ended.get(),
             || !actions.sends_open(),
             || self.send_now(actions),
         );
+        #[cfg(all(wz_one_link, not(wz_in_place)))]
+        actions.set_room_ask(before);
         // Set by `Self::took` where the link carries no such request to its peer, a face never
         // asked: passed over as one whose link ended, its link left as it stands.
         let passed = self.ended_now.get();
@@ -11945,6 +11958,8 @@ impl<'a> GetSend<'a> {
             holds: core::cell::Cell::new(false),
             #[cfg(all(wz_issue_waits, wz_request_after_take))]
             get: core::cell::Cell::new(None),
+            #[cfg(all(wz_one_link, not(wz_in_place)))]
+            waits: true,
             ended_now: core::cell::Cell::new(false),
             #[cfg(feature = "declaration-refusal-excludes")]
             left_now: core::cell::Cell::new(false),
@@ -12808,7 +12823,7 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // session makes of its own, a read's answers among them, and the program's sends inside a
         // callback wait for nothing, as they
         // do where the link answers at once; the program's own name the wait as they are made
-        // (`Session::on_dial`, and a get's as its leg is sent).
+        // (`Session::on_dial`, `GetSend::waits`).
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
         // A session its program drives is one sender, which drops nothing for room: the link's
@@ -23740,6 +23755,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 holds: core::cell::Cell::new(false),
                 #[cfg(all(wz_issue_waits, wz_request_after_take))]
                 get: core::cell::Cell::new(None),
+                #[cfg(all(wz_one_link, not(wz_in_place)))]
+                waits: !self.waits_for_no_room(),
                 ended_now: core::cell::Cell::new(false),
                 #[cfg(feature = "declaration-refusal-excludes")]
                 left_now: core::cell::Cell::new(false),
@@ -24180,23 +24197,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     let place = core.faces.face(at);
                     let wire = place.and_then(|place| FaceRec::up_wire(place));
-                    #[cfg(not(any(wz_request_passes, all(wz_one_link, not(wz_in_place)))))]
+                    #[cfg(not(wz_request_passes))]
                     let sent = wire.and_then(|link| legs.own(at, &link, &mut entry));
-                    // One thread's one link: nothing runs beside the send, so the link waits for its
-                    // room in place within the request's own deadline, as it does for a put
-                    // (`Session::on_dial`), and the way is named back before the take ends.
-                    #[cfg(all(wz_one_link, not(wz_in_place)))]
-                    let sent = wire.and_then(|link| {
-                        use wz_session_core::session_actions::RoomAsk;
-                        let before = link.set_room_ask(if self.waits_for_no_room() {
-                            RoomAsk::Tries
-                        } else {
-                            RoomAsk::Waits
-                        });
-                        let sent = legs.own(at, &link, &mut entry);
-                        link.set_room_ask(before);
-                        sent
-                    });
                     // Sent under the take, and owed to the face past it where its link had no room.
                     #[cfg(wz_request_passes)]
                     let sent = wire.map(|link| {
