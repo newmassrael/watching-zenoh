@@ -96,6 +96,10 @@ pub(super) struct HeldFacts {
     /// past the link, whose facts tell whether it is up.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came: u32,
+    /// Whether the link came up ahead of the look that carries out what one that came up is owed
+    /// (`Session::bring_up_ahead`), which that look takes (`Self::take_ahead`).
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    ahead: bool,
 }
 
 impl Default for HeldFacts {
@@ -112,6 +116,8 @@ impl Default for HeldFacts {
             later: false,
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
             came: 0,
+            #[cfg(all(feature = "listen", feature = "threads"))]
+            ahead: false,
         }
     }
 }
@@ -126,6 +132,8 @@ wz_session_core::zero_empty!(HeldFacts {
     later,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came,
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    ahead,
 });
 
 impl HeldFacts {
@@ -178,6 +186,19 @@ impl HeldFacts {
         } else {
             0
         }
+    }
+
+    /// Keep that the link came up ahead of the look it is owed: [`Self::take_ahead`] says so once,
+    /// and not of a link lost before that look.
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    pub(super) fn came_ahead(&mut self) {
+        self.ahead = true;
+    }
+
+    /// Whether the link came up ahead of the look that asks ([`Self::came_ahead`]), said once.
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    pub(super) fn take_ahead(&mut self) -> bool {
+        core::mem::take(&mut self.ahead)
     }
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether
@@ -255,6 +276,10 @@ impl HeldFacts {
         let was = self.standing().is_some();
         self.facts.clear();
         self.down = false;
+        #[cfg(all(feature = "listen", feature = "threads"))]
+        {
+            self.ahead = false;
+        }
         #[cfg(wz_asks_again)]
         {
             self.unasked = false;
