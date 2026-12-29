@@ -74,12 +74,30 @@ use wz_session_core::filter_verdicts::FilterWays;
 /// The verdict of each of the session's write filters, and each one's plain way, the words of the
 /// filters past the first ones among the engine's late rows (`table_rows`).
 #[cfg(wz_rows_apart)]
-type Verdicts = FilterVerdicts<FarRowWords>;
+type Verdicts = FilterVerdicts<FarVerdictWords>;
 #[cfg(all(wz_rows_apart, wz_one_lock, any(feature = "listen", feature = "group")))]
-type Ways = FilterWays<FarRowWords>;
+type Ways = FilterWays<FarWayWords>;
 /// Those words, where the open's plan laid them out.
-#[cfg(wz_rows_apart)]
-type FarRowWords = PlacedRef<wz_session_core::filter_verdicts::FarWords>;
+#[cfg(all(wz_rows_apart, not(wz_prepared_puts)))]
+type FarVerdictWords = PlacedRef<wz_session_core::filter_verdicts::FarWords>;
+#[cfg(all(
+    wz_rows_apart,
+    not(wz_prepared_puts),
+    wz_one_lock,
+    any(feature = "listen", feature = "group")
+))]
+type FarWayWords = PlacedRef<wz_session_core::filter_verdicts::FarWords>;
+/// Those words, beside the slots of their filters' prepared puts ([`PreparedSlots`]).
+#[cfg(all(wz_rows_apart, wz_prepared_puts))]
+type FarVerdictWords =
+    wz_session_core::filter_verdicts::FarVerdicts<{ crate::arena::FACE_SLOT_WORDS }>;
+#[cfg(all(
+    wz_rows_apart,
+    wz_prepared_puts,
+    wz_one_lock,
+    any(feature = "listen", feature = "group")
+))]
+type FarWayWords = wz_session_core::filter_verdicts::FarWays<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The verdict of each of the session's write filters, and each one's plain way.
 #[cfg(not(wz_rows_apart))]
 type Verdicts = FilterVerdicts;
@@ -97,10 +115,12 @@ type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::F
 #[cfg(all(wz_prepared_puts, wz_rows_apart))]
 type PreparedPuts =
     wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }, PreparedSlots>;
-/// The slots of the prepared puts, where the open's plan laid them out.
+/// The slots of the prepared puts and the words beside them, where the open's plan laid them out.
 #[cfg(all(wz_prepared_puts, wz_rows_apart))]
-type PreparedSlots =
-    PlacedRef<wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>>;
+type PreparedSlots = PlacedRef<FilterRows>;
+/// What the write filters keep apart from the engine's own fields.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+type FilterRows = wz_session_core::filter_verdicts::FilterRows<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The bytes at the end of those slots the first put kept is written in, which lie on a page with the
 /// first link's queue ([`ArenaPlan::place_first_queue`]): the last slot, and what fills the span past
 /// it. None where the slots lie in the puts, or no put is kept.
@@ -108,11 +128,10 @@ type PreparedSlots =
 const FIRST_PREPARED: usize = {
     #[cfg(all(wz_prepared_puts, wz_rows_apart))]
     let bytes = {
-        type Slots = wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>;
         const SPANNED: &str = "the engine's rows, which hold these slots, were spanned";
-        let slots = core::mem::size_of::<Slots>();
+        let slots = core::mem::size_of::<FilterRows>();
         let span = wz_session_core::bounded::Arena::span(slots).expect(SPANNED);
-        let last = slots / wz_session_core::session_tables::FILTER_ROWS + (span - slots);
+        let last = FilterRows::FIRST_BYTES + (span - slots);
         wz_session_core::bounded::Arena::span(last).expect(SPANNED)
     };
     #[cfg(not(all(wz_prepared_puts, wz_rows_apart)))]
