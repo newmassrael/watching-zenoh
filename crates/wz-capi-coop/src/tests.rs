@@ -9022,6 +9022,25 @@ mod group_stack;
     any(feature = "threads", feature = "multicast-send-hold")
 ))]
 mod group_said;
+// Members that open together, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+mod group_start;
+// What a test plays a group's member by on the wire.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    any(
+        feature = "threads",
+        feature = "multicast-send-hold",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    )
+))]
+mod group_wire;
 // A build that holds one group refuses a second, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",

@@ -5271,6 +5271,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
     /// once its receive has read what the stream still holds (`Self::receive`).
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
+        // The session learns the link's end from its next read: the write that met it is answered
+        // before.
+        #[cfg(feature = "call-cause")]
+        if let Some(lost) = error.lost {
+            wz_session_core::write_failure::send_refused(lost.link_cause());
+        }
         self.error.set(error);
         self.discard(tx);
     }

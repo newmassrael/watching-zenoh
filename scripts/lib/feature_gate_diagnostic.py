@@ -488,14 +488,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "gates one variant each of the public `Scheme`, `LinkKind` and `InterceptorLink`, "
             "their elements and their match arms, which the census re-derives every run"
         ),
-        # `call-cause` tells the ends of a link apart by the variant `link::LostCause::Found` of an
-        # enum every build has, a private field of `link::UnitPart` and the bodies that read them
-        # (`link.rs`, `app_link_table.rs`). A variant is no item with a path of its own.
-        "call-cause": (
-            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
-            "gates one variant of the public `LostCause`, a private field and expressions, which "
-            "the census re-derives every run"
-        ),
         # Which link a Close this session writes names. Its one site is a `cfg!` in the private
         # `close_scope_is_session` (`session_actions.rs`).
         "close-scope-link": (
