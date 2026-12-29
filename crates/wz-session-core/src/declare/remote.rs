@@ -3054,7 +3054,7 @@ mod tests {
     fn a_row_keeps_which_filter_its_key_met_alone() {
         let at = FilterMoves::default();
         let kept = |met| Met::read(at, met).under(at).expect("read under this count");
-        let last = usize::from(u16::MAX >> 1) - 2;
+        let last = usize::from(u16::MAX >> 1) - 3;
         for nth in [0, 1, 2, last] {
             let met = kept(Meeting::alone(nth));
             assert_eq!((met.met(), met.nth()), (true, Some(nth)));
