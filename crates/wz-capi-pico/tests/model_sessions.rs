@@ -52,6 +52,11 @@ mod models {
         z_transport_events_listener_options_default,
     };
     use wz_capi_pico::get::z_loaned_reply_t;
+    #[cfg(feature = "link-tcp")]
+    use wz_capi_pico::handlers::{
+        _z_fifo_mt_free, _z_fifo_mt_new, _z_fifo_mt_push, _z_fifo_mt_t, _z_rc_decrease_strong,
+        _z_rc_increase_strong, _z_rc_init, _z_rc_strong_count,
+    };
     use wz_capi_pico::liveliness::{
         z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_drop,
         z_liveliness_token_move, z_owned_liveliness_token_t,
@@ -3739,6 +3744,119 @@ mod models {
         });
     }
 
+    /// One holder's counted reference to a fifo channel, laid out as pico's channel macro lays out
+    /// the handler's and the callback's context.
+    #[cfg(feature = "link-tcp")]
+    #[repr(C)]
+    struct Holder {
+        fifo: *mut _z_fifo_mt_t,
+        count: *mut c_void,
+    }
+
+    /// Samples the subscriber below was called with, and how many of its elements were freed.
+    #[cfg(feature = "link-tcp")]
+    static CALLED: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(feature = "link-tcp")]
+    static FREED: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(feature = "link-tcp")]
+    unsafe extern "C" fn free_mark(mark: *mut *mut c_void) {
+        // SAFETY: an element the callback below boxed, freed once.
+        drop(unsafe { Box::from_raw((*mark).cast::<u8>()) });
+        FREED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The channel macro's `_send`: a mark pushed while the handler stands.
+    #[cfg(feature = "link-tcp")]
+    unsafe extern "C" fn send_mark(_sample: *const z_loaned_sample_t, context: *mut c_void) {
+        // SAFETY: the callback's holder, which stands until `leave` below.
+        unsafe {
+            let holder = &*context.cast::<Holder>();
+            if _z_rc_strong_count(holder.count) > 1 {
+                CALLED.fetch_add(1, Ordering::SeqCst);
+                let mark = Box::into_raw(Box::new(0u8));
+                let _ = _z_fifo_mt_push(mark.cast(), holder.fifo.cast(), Some(free_mark));
+            }
+        }
+    }
+
+    /// The channel macro's `_rc_drop`, and its `_close` as the closure's drop: the fifo goes with
+    /// its last holder.
+    #[cfg(feature = "link-tcp")]
+    unsafe extern "C" fn leave(context: *mut c_void) {
+        let holder = context.cast::<Holder>();
+        // SAFETY: a holder boxed by the test, let go of once.
+        unsafe {
+            if _z_rc_decrease_strong(core::ptr::addr_of_mut!((*holder).count)) {
+                _z_fifo_mt_free((*holder).fifo, Some(free_mark));
+            }
+            drop(Box::from_raw(holder));
+        }
+    }
+
+    /// A program whose subscriber's callback waits in a full fifo channel lets go of the handler,
+    /// and its undeclare returns: the push the callback waits in ends, and every element is freed
+    /// once. Turned red by a handler's end that leaves the push waiting, which the undeclare then
+    /// waits for.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_undeclare_returns_once_the_handler_of_its_full_channel_is_let_go() {
+        model::check_with(LONG, || {
+            CALLED.store(0, Ordering::SeqCst);
+            FREED.store(0, Ordering::SeqCst);
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; a holder is boxed as
+            // the macro allocates one, and let go of once.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let fifo = _z_fifo_mt_new(1);
+                let mut count = std::ptr::null_mut();
+                assert_eq!(_z_rc_init(&mut count), Z_OK);
+                assert_eq!(_z_rc_increase_strong(count), Z_OK);
+                let holder = || Box::into_raw(Box::new(Holder { fifo, count })).cast::<c_void>();
+                let (handler, callback) = (holder(), holder());
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(send_mark), Some(leave), callback),
+                    Z_OK
+                );
+                let view = key(c"demo/a");
+                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&listener),
+                        &mut subscriber,
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                assert!(
+                    until(|| {
+                        put(&dialler, c"demo/a", c"mark");
+                        CALLED.load(Ordering::SeqCst) == 2
+                    }),
+                    "CONTROL: the second sample never came to the full channel"
+                );
+                assert_eq!(
+                    FREED.load(Ordering::SeqCst),
+                    0,
+                    "CONTROL: nothing is let go"
+                );
+                leave(handler);
+                assert_eq!(
+                    z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),
+                    Z_OK
+                );
+                assert_eq!(FREED.load(Ordering::SeqCst), 2, "each element, once");
+                close(dialler);
+                close(listener);
+            }
+        });
+    }
+
     /// Sessions whose `lease-beside-read` policy is on, each with a lease task of its own: their
     /// peers hear them while a callback, or a full channel, holds their read.
     #[cfg(all(
@@ -3752,9 +3870,7 @@ mod models {
         use wz_capi_pico::config_policy::zext_config_set_policy;
         use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
         use wz_capi_pico::get::z_query_consolidation_none;
-        use wz_capi_pico::handlers::{
-            _z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_pull, _z_fifo_mt_push, _z_fifo_mt_t,
-        };
+        use wz_capi_pico::handlers::{_z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_pull};
         use wz_capi_pico::lent_query::z_query_keyexpr;
         use wz_capi_pico::session_task::{zext_session_get_task_count, zext_session_get_task_name};
         use wz_capi_pico::{

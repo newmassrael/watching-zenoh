@@ -385,7 +385,7 @@ impl<'k> Reach<'k> {
 
     /// Whether this reach is addressed to one node or to a set of nodes: a write or a get that
     /// goes to those nodes' faces alone. Never in a build that addresses neither.
-    #[cfg(any(feature = "group", feature = "local-queryable"))]
+    #[cfg(any(feature = "group", feature = "local-queryable", feature = "query"))]
     pub(super) fn addresses_a_node(self) -> bool {
         #[cfg(feature = "publish-targets")]
         if self.nodes.is_some() {

@@ -260,28 +260,18 @@ pub struct ScoutedHello {
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
 /// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
-/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]), and
-/// its chain judged by the build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules)):
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]):
 /// the heap list's read, whose host reads past wherever the build does; a window over lent bytes
-/// reads by the rules its host hands it ([`held_hello::HelloMarks::read_chains_by`]).
+/// reads by the rule its host hands it ([`held_hello::HelloMarks::read_chains_by`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
-    decode_scouted_hello_by(
-        bytes,
-        ScoutingExtRule::BUILD,
-        crate::ext_admit::ChainRules::BUILD,
-    )
+    decode_scouted_hello_by(bytes, ScoutingExtRule::BUILD)
 }
 
-/// [`decode_scouted_hello`] with its chain read by `rule` and judged by `rules`: the read of a
-/// session's window, which reads by its session's policies
-/// ([`hello_list::HelloList::read_chains_by`]).
-pub fn decode_scouted_hello_by(
-    bytes: &[u8],
-    rule: ScoutingExtRule,
-    rules: crate::ext_admit::ChainRules,
-) -> Option<ScoutedHello> {
+/// [`decode_scouted_hello`] with its chain read by `rule`: the read of a session's window, which
+/// reads by its session's policy ([`hello_list::HelloList::read_chains_by`]).
+pub fn decode_scouted_hello_by(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutedHello> {
     let mut hello = ScoutingHelloView::default();
-    let whatami = read_hello(bytes, rule, rules, &mut hello)?;
+    let whatami = read_hello(bytes, rule, &mut hello)?;
     let hello = hello.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
@@ -299,9 +289,9 @@ pub fn decode_scouted_hello_by(
 }
 
 /// The role the Hello `bytes` hold names, the Hello read into `view`, the caller's own, as a
-/// participant reads it: its chain judged as the read decodes it by `rules`, an unknown mandatory
-/// entry of it refused or read past as `rule` says, one of [`ScoutingExtRule::HELD`]. A view handed back by value was moved twice on
-/// its way to the caller. `None` for bytes that are no well-formed Hello, whose chain the read
+/// participant reads it: its chain judged as the read decodes it, an unknown mandatory entry of it
+/// refused or read past as `rule` says, one of [`ScoutingExtRule::HELD`]. A view handed back by
+/// value was moved twice on its way to the caller. `None` for bytes that are no well-formed Hello, whose chain the read
 /// refuses, or whose role bits name no role, as zenoh's decoder refuses them
 /// (`commons/zenoh-codec/src/scouting/hello.rs` @ `_ => return Err(DidntRead),`). The one read of a
 /// Hello for both forms a window keeps it in, and the one hook its chain is shown to, which the
@@ -310,22 +300,13 @@ pub fn decode_scouted_hello_by(
 fn read_hello<'a>(
     bytes: &'a [u8],
     rule: ScoutingExtRule,
-    rules: crate::ext_admit::ChainRules,
     view: &mut ScoutingHelloView<'a>,
 ) -> Option<WhatAmI> {
-    let mut hook = ChainAdmission::scouting(rules, rule, wire_const::S_MID_HELLO);
+    let mut hook = ChainAdmission::scouting(rule, wire_const::S_MID_HELLO);
     let mut cursor = SceCursor::new(bytes);
-    // A build that holds one rule names it as a type, as every other message's read does, and
-    // links no walk by a set.
-    if cfg!(feature = "scouting-ext-read-past") {
-        hook.judged_by_set(&mut cursor, |cursor, hook| {
-            ScoutingHelloView::decode_with(cursor, view, hook)
-        })
-    } else {
-        hook.judged(&mut cursor, |cursor, hook| {
-            cursor.read_frame(|reader| ScoutingHelloView::read_into_with(reader, view, hook))
-        })
-    }
+    hook.judged(&mut cursor, |cursor, hook| {
+        cursor.read_frame(|reader| ScoutingHelloView::read_into_with(reader, view, hook))
+    })
     .ok()?;
     WhatAmI::from_wire(view.body.cbyte)
 }
