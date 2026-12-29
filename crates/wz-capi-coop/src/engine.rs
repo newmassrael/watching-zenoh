@@ -31433,8 +31433,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "group",
-        feature = "app-transport",
-        feature = "multicast-beside-unicast"
+        feature = "multicast-beside-unicast",
+        any(
+            feature = "app-transport",
+            all(feature = "group-host", feature = "threads", target_os = "linux")
+        )
     ))]
     pub(crate) fn groups_holding(&self, zid: &[u8]) -> usize {
         self.live().map_or(0, |core| {
