@@ -298,6 +298,19 @@ impl<P: Storage> PeerTables<P> {
         self.subscribers.follow_link(event);
     }
 
+    /// `read` of the id and the key `declare`, a key's Declare the tables took, declared: the key it
+    /// spells out whole, kept by the tables or not, or the one they hold under the id where it names
+    /// it by another. `None`, `read` not called, for a retraction, and for a key named by an id
+    /// that names none.
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-declare", wz_lent_records))]
+    pub fn key_declared<U>(
+        &self,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        read: impl FnOnce(crate::wire_id::ExprId, &str) -> U,
+    ) -> Option<U> {
+        self.subscribers.key_declared(&self.keys, declare, read)
+    }
+
     /// Everything the peer declared to us, lent what the set lends: each kind's view.
     pub fn remote(&self) -> TableView<'_, RemoteDeclPeer<P>> {
         TableView::from_set(&self.remote, self.set_lent())

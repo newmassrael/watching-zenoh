@@ -448,6 +448,13 @@ pub(crate) trait RecordActions {
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
+    /// Take the peer's declaration of `key` under `id` as its word on the shared dictionary
+    /// (`SessionLinkActions::hear_key_declared`): how the face's tables read its ids from the next
+    /// record on, `None` where nothing moved. A group's form is stated for all its members, and no
+    /// one of them moves it.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(&self, id: ExprId, key: &str) -> Option<KeyTableReading>;
+
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
     #[cfg(feature = "interceptors")]
@@ -521,6 +528,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         self.note_request(record);
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(&self, id: ExprId, key: &str) -> Option<KeyTableReading> {
+        LinkActions::hear_key_declared(self, id, key)
     }
 
     #[cfg(feature = "interceptors")]
@@ -627,6 +639,14 @@ where
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
             link.keep_request_key(record);
+        }
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(&self, id: ExprId, key: &str) -> Option<KeyTableReading> {
+        match self {
+            FaceSink::Link(link) => link.hear_key_declared(id, key),
+            _ => None,
         }
     }
 
@@ -3318,7 +3338,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .control()
             .dispatch_key_declare(self.records.face, declare);
         self.tell_refused(core, declare, came.refused());
+        #[cfg(feature = "shared-key-ids")]
+        let came = came | self.hear_key_declared(core, declare);
         came.moved()
+    }
+
+    /// What a key the peer of a link declared says of the dictionary its link is read in
+    /// (`RecordActions::hear_key_declared`): where it says that the peer numbers keys of its own, the
+    /// face's tables read the records after it so, and the puts kept with a key named by the
+    /// dictionary are forgotten, as every put kept is by a write of the faces' tables.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> wz_session_core::declare::remote::DeclareCame {
+        use wz_session_core::declare::remote::DeclareCame;
+        if declare.sender() != 0 {
+            return DeclareCame::NOTHING;
+        }
+        let answer = &self.records.answer;
+        let moved =
+            core.hand()
+                .control()
+                .read_key_declared(self.records.face, declare, &mut |id, key| {
+                    answer.hear_key_declared(id, key)
+                });
+        DeclareCame::moving(moved)
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and

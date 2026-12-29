@@ -1421,22 +1421,24 @@ impl Default for HandshakeCookie {
 /// when the dictionary holds that exact pattern, a peer that announced itself a router is
 /// sent the declared form, and a reply on the key of a query that came by an id of the
 /// dictionary names it by that id and rest, its mapping bit turned. A node tells its peer
-/// in the handshake which dictionary it holds, and only where the peer told of the same one
-/// does `shared` name a key by it: to a peer that told of another, which the link's log
-/// says, or of none, the link is of `declared`. An id its peer declared no key by is read
-/// in the dictionary on the same links, whatever the node's own value; on any other the
-/// peer numbers keys of its own, and such an id names nothing. The value is the session's,
-/// and an endpoint the configuration dials or listens on may be stated a value of its own
-/// (zext/key-ids/links, zext_config_set_key_wire_form), which every link to or from that
-/// endpoint takes. A session opened with `shared`, for itself or an endpoint, and no
-/// dictionary is refused, and so is one whose value is not `declared` in a build without
-/// the key-wire-forms capability, and a router node, whose faces read no id of a
-/// dictionary, with any value but `declared`. Interests and liveliness interests name their
-/// keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability) declares a
-/// key expression of the node to a peer only just before the first message that names a key
-/// by it: a key expression no message names is never sent nor retracted there, and a token,
-/// a get and an Interest name their keys whole. A session opened with `on-use` in a build
-/// without that capability is refused.
+/// in the handshake which dictionary it holds: to a peer that told of another, which the
+/// link's log says, a link of `shared` is of `declared`. A peer that told of none is taken
+/// at the word of `shared` to hold the same one, until it declares another key under an id
+/// of the dictionary: the link's log says so, and names every key whole from there on. An
+/// id its peer declared no key by is read in the dictionary where the peer told of the same
+/// one, whatever the node's own value, or is taken to hold it; any other peer numbers keys
+/// of its own, and such an id names nothing. State `declared` for the endpoint of such a
+/// peer. The value is the session's, and an endpoint the configuration dials or listens on
+/// may be stated a value of its own (zext/key-ids/links, zext_config_set_key_wire_form),
+/// which every link to or from that endpoint takes. A session opened with `shared`, for
+/// itself or an endpoint, and no dictionary is refused, and so is one whose value is not
+/// `declared` in a build without the key-wire-forms capability, and a router node, whose
+/// faces read no id of a dictionary, with any value but `declared`. Interests and
+/// liveliness interests name their keys as under `declared`. `on-use` (the
+/// keyexpr-declare-on-use capability) declares a key expression of the node to a peer only
+/// just before the first message that names a key by it: a key expression no message names
+/// is never sent nor retracted there, and a token, a get and an Interest name their keys
+/// whole. A session opened with `on-use` in a build without that capability is refused.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.
