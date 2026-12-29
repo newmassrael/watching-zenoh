@@ -398,3 +398,6 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
