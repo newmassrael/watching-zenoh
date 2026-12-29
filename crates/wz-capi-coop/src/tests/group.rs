@@ -6011,6 +6011,7 @@ mod alive {
         use crate::tests::world_group::open_member_under;
         use crate::tests::{client_config, config_zid, listened};
         use std::net::{IpAddr, Ipv4Addr};
+        use wz_capi_port::SessionApi;
         use LivelinessSampleKind::{Delete, Put};
         const OF_LINK: &str = "demo/alive/link";
         const NODE: u8 = 0xc5;
