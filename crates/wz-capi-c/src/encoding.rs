@@ -46,11 +46,17 @@ use crate::result::{Z_EINVAL, Z_ENULL, Z_OK};
 
 /// The DEFAULT encoding, which is what an absent wire E-flag means: `zenoh/bytes`, table index
 /// [`ENCODING_ID_DEFAULT`](wz_codecs::encoding_ids::ENCODING_ID_DEFAULT).
+///
+/// It is the value of a gravestone too, as zenoh-c's is (`zenoh-c/src/encoding.rs` @
+/// `Encoding::default()`): an owned encoding holds it as its gravestone and never as a box.
+static DEFAULT_ENCODING: EncodingHint = EncodingHint {
+    packed_id: (wz_codecs::encoding_ids::ENCODING_ID_DEFAULT as u32) << 1,
+    schema: None,
+};
+
+/// A copy of [`DEFAULT_ENCODING`].
 pub(crate) fn default_encoding() -> EncodingHint {
-    EncodingHint {
-        packed_id: u32::from(wz_codecs::encoding_ids::ENCODING_ID_DEFAULT) << 1,
-        schema: None,
-    }
+    DEFAULT_ENCODING.clone()
 }
 
 /// The encoding a label names, in the dialect zenoh-c parses it in.
@@ -178,7 +184,7 @@ encoding_constants! {
     z_encoding_video_vp9 => 52,
 }
 
-/// The encoding behind a loaned one, or `None` when the loan is null or a gravestone.
+/// The encoding behind a loaned one, a gravestone's the default one; `None` when the loan is null.
 ///
 /// # Safety
 /// `this_` must be null, or a valid loaned encoding whose handle slot holds a
@@ -192,7 +198,8 @@ pub(crate) unsafe fn loaned_hint<'a>(
     // SAFETY: the caller's contract.
     let handle = unsafe { (*this_).handle };
     // SAFETY: as above: a non-null handle points at a live hint.
-    unsafe { handle.cast::<EncodingHint>().cast_const().as_ref() }
+    let held = unsafe { handle.cast::<EncodingHint>().cast_const().as_ref() };
+    Some(held.unwrap_or(&DEFAULT_ENCODING))
 }
 
 /// The label of a loaned encoding as zenoh-c renders it, for a test that reads one.
@@ -207,25 +214,41 @@ pub(crate) unsafe fn encoding_label(this_: *const z_loaned_encoding_t) -> Option
     })
 }
 
-/// CONSUME a moved encoding: read its wire projection, gravestone the caller's
-/// slot, and free the state when it was heap-owned.
+/// The encoding an options struct states, CONSUMED: `None` where the option points at none.
 ///
-/// Every options struct carries the encoding as `z_moved_encoding_t*`, which
-/// upstream documents as consumed on every path including the error ones. Before
-/// R311y564 this was a READ, justified by every label being `'static`; that
-/// justification expired with [`z_encoding_from_str`], and a read would now leak
-/// the caller's string and leave their owned value non-null.
+/// The option is left pointing at nothing and the caller's slot a gravestone, as zenoh-c leaves
+/// them (`zenoh-c/src/publisher.rs` @ `options.encoding.take()`): every options struct documents
+/// the encoding as consumed on every path including the error ones, and a second call through the
+/// same struct states none.
+///
+/// A moved gravestone states the default encoding, which overrides a publisher's own.
+///
+/// # Safety
+/// `option` must hold null, or a valid, writable moved encoding.
+pub(crate) unsafe fn take_stated_encoding(
+    option: &mut *mut z_moved_encoding_t,
+) -> Option<EncodingHint> {
+    let moved = std::mem::replace(option, std::ptr::null_mut());
+    if moved.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's contract.
+    Some(unsafe { take_moved_encoding(moved) }.unwrap_or_else(default_encoding))
+}
+
+/// The encoding a moved slot holds, the slot a gravestone after it: `None` for a null slot and a
+/// gravestone.
 ///
 /// # Safety
 /// `moved` must be null, or a valid, writable moved encoding.
-pub(crate) unsafe fn take_moved_encoding(moved: *mut z_moved_encoding_t) -> Option<EncodingHint> {
+unsafe fn take_moved_encoding(moved: *mut z_moved_encoding_t) -> Option<EncodingHint> {
     // SAFETY: the caller's contract; a live handle of an owned encoding is a `Box::into_raw` of
     // its own hint.
     unsafe { crate::abi::retire(moved, |v| *Box::from_raw(v.handle.cast::<EncodingHint>())) }
 }
 
-/// Install a fresh heap state into an owned encoding slot, freeing whatever was
-/// there.
+/// Write an encoding into an owned slot, freeing whatever was there: a box of its own, or the
+/// gravestone for the default one.
 ///
 /// # Safety
 /// `slot` must be valid and writable, and its current handle must be null or the
@@ -237,50 +260,40 @@ unsafe fn replace_state(slot: *mut z_owned_encoding_t, hint: EncodingHint) {
         // SAFETY: as in `take_moved_encoding`.
         drop(unsafe { Box::from_raw(old) });
     }
-    let boxed = Box::into_raw(Box::new(hint)) as Handle;
+    let held = if hint == DEFAULT_ENCODING {
+        z_owned_encoding_t::null_value()
+    } else {
+        z_owned_encoding_t::from_handle(Box::into_raw(Box::new(hint)) as Handle)
+    };
     // SAFETY: the caller's contract.
-    unsafe { *slot = z_owned_encoding_t::from_handle(boxed) };
+    unsafe { *slot = held };
 }
 
-/// A label or schema argument as text: `None` when `s` is null, `Some(Err)`
-/// when its bytes are not UTF-8.
-///
-/// zenoh-c refuses a label or a schema that is not UTF-8 with `Z_EINVAL`
-/// (`src/encoding.rs`, `z_encoding_from_substr` and
-/// `z_encoding_set_schema_from_substr`, each `match from_utf8(..)`), so the
-/// setters that read this answer the same.
+/// A label or schema argument as text: `None` when its bytes are not UTF-8, which zenoh-c refuses
+/// with `Z_EINVAL`. A null `s` is no text, whatever `len` says.
 ///
 /// # Safety
 /// `s` must be null, or point at `len` readable bytes.
-unsafe fn substr_to_text(s: *const c_char, len: usize) -> Option<Result<String, ()>> {
+unsafe fn substr_to_text(s: *const c_char, len: usize) -> Option<String> {
     if s.is_null() {
-        return None;
+        return Some(String::new());
     }
     // SAFETY: the caller's contract.
     let bytes = unsafe { std::slice::from_raw_parts(s.cast::<u8>(), len) };
-    Some(
-        std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| ()),
-    )
+    std::str::from_utf8(bytes).map(str::to_owned).ok()
 }
 
-/// [`substr_to_text`] over a NUL-terminated string.
+/// The length of a NUL-terminated string, zero of a null one.
 ///
 /// # Safety
 /// `s` must be null, or a valid NUL-terminated C string.
-unsafe fn cstr_to_text(s: *const c_char) -> Option<Result<String, ()>> {
+unsafe fn strlen_or_zero(s: *const c_char) -> usize {
     if s.is_null() {
-        return None;
+        return 0;
     }
     // SAFETY: the caller's contract.
-    let len = unsafe { std::ffi::CStr::from_ptr(s) }.to_bytes().len();
-    // SAFETY: `len` readable bytes precede the terminator.
-    unsafe { substr_to_text(s, len) }
+    unsafe { std::ffi::CStr::from_ptr(s) }.to_bytes().len()
 }
-
-/// The label of the default encoding, table entry 0, which a gravestone encoding stands for.
-const DEFAULT_ENCODING_LABEL: &str = "zenoh/bytes";
 
 /// The DEFAULT encoding, borrowed (zenoh-c `z_encoding_loan_default`).
 ///
@@ -293,11 +306,8 @@ pub extern "C" fn z_encoding_loan_default() -> *const z_loaned_encoding_t {
     z_encoding_zenoh_bytes()
 }
 
-/// Parse an encoding from a NUL-terminated label (zenoh-c `z_encoding_from_str`).
-///
-/// Cannot fail on a non-null input: an unrecognised prefix becomes the SCHEMA
-/// under the default id, which is upstream's documented fallback and what
-/// [`hint_from_str`](wz_session_core::encoding_hint::hint_from_str) reproduces.
+/// Parse an encoding from a NUL-terminated label (zenoh-c `z_encoding_from_str`), as
+/// [`z_encoding_from_substr`] parses a counted one.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `s` must be null or NUL-terminated.
@@ -306,26 +316,15 @@ pub unsafe extern "C" fn z_encoding_from_str(
     this_: *mut z_owned_encoding_t,
     s: *const c_char,
 ) -> crate::result::ZResult {
-    guarded(|| {
-        if this_.is_null() {
-            return Z_ENULL;
-        }
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = z_owned_encoding_t::null_value() };
-        // SAFETY: as above.
-        let label = match unsafe { cstr_to_text(s) } {
-            None => return Z_ENULL,
-            // The slot stays the default encoding, as zenoh-c leaves it.
-            Some(Err(())) => return Z_EINVAL,
-            Some(Ok(label)) => label,
-        };
-        // SAFETY: the slot was just gravestoned, so there is nothing to free.
-        unsafe { replace_state(this_, parsed(&label)) };
-        Z_OK
-    })
+    // SAFETY: the caller's contract; the bytes before the terminator are readable.
+    unsafe { z_encoding_from_substr(this_, s, strlen_or_zero(s)) }
 }
 
 /// Parse an encoding from a counted label (zenoh-c `z_encoding_from_substr`).
+///
+/// An unrecognised prefix is kept whole as the schema of the unknown id, and a null label is the
+/// default encoding, neither of them a refusal; a label that is not UTF-8 is one, `Z_EINVAL`, and
+/// leaves the default encoding.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `s` must be null or point at `len`
@@ -343,13 +342,10 @@ pub unsafe extern "C" fn z_encoding_from_substr(
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_encoding_t::null_value() };
         // SAFETY: as above.
-        let label = match unsafe { substr_to_text(s, len) } {
-            None => return Z_ENULL,
-            // The slot stays the default encoding, as zenoh-c leaves it.
-            Some(Err(())) => return Z_EINVAL,
-            Some(Ok(label)) => label,
+        let Some(label) = (unsafe { substr_to_text(s, len) }) else {
+            return Z_EINVAL;
         };
-        // SAFETY: the slot was just gravestoned.
+        // SAFETY: the slot was just gravestoned, so there is nothing to free.
         unsafe { replace_state(this_, parsed(&label)) };
         Z_OK
     })
@@ -376,7 +372,8 @@ pub unsafe extern "C" fn z_encoding_equals(
 }
 
 /// Replace an encoding's schema suffix from a NUL-terminated string (zenoh-c
-/// `z_encoding_set_schema_from_str`).
+/// `z_encoding_set_schema_from_str`), as [`z_encoding_set_schema_from_substr`] does from a
+/// counted one.
 ///
 /// # Safety
 /// `this_` must be null or a valid, writable loaned encoding obtained from
@@ -386,18 +383,13 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_str(
     this_: *mut z_loaned_encoding_t,
     s: *const c_char,
 ) -> crate::result::ZResult {
-    // SAFETY: the caller's contract.
-    let schema = match unsafe { cstr_to_text(s) } {
-        None => return Z_ENULL,
-        Some(Err(())) => return Z_EINVAL,
-        Some(Ok(schema)) => schema,
-    };
-    // SAFETY: as above.
-    unsafe { set_schema(this_, schema) }
+    // SAFETY: the caller's contract; the bytes before the terminator are readable.
+    unsafe { z_encoding_set_schema_from_substr(this_, s, strlen_or_zero(s)) }
 }
 
 /// Replace an encoding's schema suffix from a counted string (zenoh-c
-/// `z_encoding_set_schema_from_substr`).
+/// `z_encoding_set_schema_from_substr`): one of no bytes takes the schema away, a null one among
+/// them; a null one said to have bytes, and one that is not UTF-8, are refused with `Z_EINVAL`.
 ///
 /// # Safety
 /// `this_` must be null or a valid, writable loaned encoding obtained from
@@ -408,11 +400,12 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
     s: *const c_char,
     len: usize,
 ) -> crate::result::ZResult {
+    if s.is_null() && len != 0 {
+        return Z_EINVAL;
+    }
     // SAFETY: the caller's contract.
-    let schema = match unsafe { substr_to_text(s, len) } {
-        None => return Z_ENULL,
-        Some(Err(())) => return Z_EINVAL,
-        Some(Ok(schema)) => schema,
+    let Some(schema) = (unsafe { substr_to_text(s, len) }) else {
+        return Z_EINVAL;
     };
     // SAFETY: as above.
     unsafe { set_schema(this_, schema) }
@@ -434,16 +427,12 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
 /// one.
 unsafe fn set_schema(this_: *mut z_loaned_encoding_t, schema: String) -> crate::result::ZResult {
     guarded(|| {
-        if this_.is_null() {
+        // SAFETY: the caller's contract.
+        let Some(hint) = (unsafe { loaned_hint(this_) }) else {
             return Z_ENULL;
-        }
-        // SAFETY: the caller's contract. A gravestone encoding IS the default one in zenoh-c
-        // (`Encoding::default()`, `zenoh/bytes`), so a schema set on it extends that label:
-        // `zenoh/bytes;my_schema`, not a bare `;my_schema`.
-        let rendered = unsafe { loaned_hint(this_) }.map_or_else(
-            || DEFAULT_ENCODING_LABEL.to_owned(),
-            |hint| wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC),
-        );
+        };
+        let rendered =
+            wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC);
         let prefix = rendered
             .split(wz_codecs::encoding_ids::SCHEMA_SEPARATOR)
             .next()
@@ -502,13 +491,7 @@ pub unsafe extern "C" fn zc_internal_encoding_get_data(
     };
     guard_val(empty, || {
         // SAFETY: the caller's contract.
-        let Some(hint) = (unsafe { loaned_hint(this_) }) else {
-            return zc_internal_encoding_data_t {
-                id: wz_codecs::encoding_ids::ENCODING_ID_DEFAULT,
-                schema_ptr: std::ptr::null(),
-                schema_len: 0,
-            };
-        };
+        let hint = unsafe { loaned_hint(this_) }.unwrap_or(&DEFAULT_ENCODING);
         let (schema_ptr, schema_len) = match hint.schema.as_deref() {
             Some(schema) if !schema.is_empty() => (schema.as_ptr(), schema.len()),
             _ => (std::ptr::null(), 0),
@@ -556,7 +539,7 @@ pub unsafe extern "C" fn zc_internal_encoding_from_data(
 ///
 /// Every encoding is copied by VALUE, as upstream clones it: an owned one's, a
 /// sample's, a reply's or a query's may go first, and a constant's is one
-/// without a schema, so its copy is the box of a word.
+/// without a schema, so its copy is the box of a word. The default one's copy is a gravestone.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a valid loaned
@@ -571,16 +554,12 @@ pub unsafe extern "C" fn z_encoding_clone(
             return Z_ENULL;
         }
         unsafe { *dst = z_owned_encoding_t::null_value() };
-        if this_.is_null() {
-            return Z_ENULL;
-        }
         // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_).handle } as Handle;
-        if handle.is_null() {
+        let Some(hint) = (unsafe { loaned_hint(this_) }) else {
             return Z_ENULL;
-        }
-        // SAFETY: a non-null handle points at a live hint; `dst` was just gravestoned.
-        unsafe { replace_state(dst, (*handle.cast::<EncodingHint>()).clone()) };
+        };
+        // SAFETY: `dst` was just gravestoned.
+        unsafe { replace_state(dst, hint.clone()) };
         Z_OK
     });
 }
@@ -609,11 +588,9 @@ pub unsafe extern "C" fn z_encoding_to_string(
             return;
         }
         // SAFETY: the caller's contract.
-        // A gravestone renders as the default encoding it stands for, as zenoh-c's does.
-        let rendered = unsafe { loaned_hint(this_) }.map_or_else(
-            || DEFAULT_ENCODING_LABEL.to_owned(),
-            |hint| wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC),
-        );
+        let hint = unsafe { loaned_hint(this_) }.unwrap_or(&DEFAULT_ENCODING);
+        let rendered =
+            wz_session_core::encoding_hint::hint_to_string_in(hint, EncodingDialect::ZenohC);
         unsafe { *out_str = crate::string::owned_string_from(rendered.as_bytes()) };
     });
 }
@@ -664,8 +641,8 @@ pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     let _ = unsafe { take_moved_encoding(this_) };
 }
 
-/// `true` iff the owned encoding carries a label (zenoh-c
-/// `z_internal_encoding_check`).
+/// `true` iff the owned encoding is another than the default one (zenoh-c
+/// `z_internal_encoding_check`), which is held as a gravestone however it was made.
 ///
 /// # Safety
 /// `this_` must be null or a valid owned encoding.

@@ -976,9 +976,9 @@ unsafe fn taken_put_options(
     }
     // SAFETY: the caller's contract, for the three.
     let (encoding, attachment, timestamp) = unsafe {
-        let put = &(*options).put_options;
+        let put = &mut (*options).put_options;
         (
-            crate::encoding::take_moved_encoding(put.encoding),
+            crate::encoding::take_stated_encoding(&mut put.encoding),
             take_payload(put.attachment),
             crate::timestamp::timestamp_hint(put.timestamp),
         )
