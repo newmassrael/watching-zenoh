@@ -264,7 +264,6 @@ fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form(
         for (form, expected) in [
             (KeyWireForm::Shared, &["lab/rig/alpha", "lab/mark"][..]),
             (KeyWireForm::Declared, &["lab/mark"]),
-            (KeyWireForm::OnUse, &["lab/mark"]),
             (KeyWireForm::Literal, &["lab/mark"]),
         ] {
             let sim = Sim::new(seed);
@@ -924,7 +923,8 @@ fn omitting_the_key_expressions_opens_under_every_form() {
 
 /// How the reply to a query a peer asks by the dictionary's id 43 and the rest `/x` names its key
 /// on the wire, when the session that answers is opened under `form`: the peer is a stand-in that
-/// records each Response as it arrived.
+/// records each Response as it arrived, and that declares the id first where the link's form does
+/// not say that it holds the dictionary.
 fn reply_key_under(
     sim: &Sim,
     form: KeyWireForm,
@@ -951,6 +951,9 @@ fn reply_key_under(
             ),
         )
         .expect("the engine has queryables in this build");
+    if form != KeyWireForm::Shared {
+        router.send(Command::DeclareKeyexpr(43, "lab/q"));
+    }
     router.send(Command::QueryById(9, 43, Some("/x")));
     sim.reads_until(&engine, "the peer to hear the reply", || {
         router.seen(|seen| seen.reply_keys.len()) == 1

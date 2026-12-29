@@ -4698,7 +4698,7 @@ impl<P: Storage> SubscriberPeer<P> {
         };
         let spaces = self.mapping_spaces_over(keys, own);
         #[cfg(feature = "shared-key-ids")]
-        let spaces = spaces.or_shared(subs.key_ids_beside().filter(|_| self.reads_dictionary()));
+        let spaces = spaces.or_shared(subs.key_ids_beside());
         spaces
     }
 
@@ -5099,12 +5099,13 @@ impl<P: Storage> PeerNaming<P> {
                     .and_then(crate::wireexpr_resolve::OwnSpace::shared)
             });
         let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
-        #[cfg(feature = "static-key-ids")]
-        let spaces = spaces.reading_key_table(self.key_table);
         #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = shared.filter(|_| self.key_table.reads_dictionary()) {
-            return spaces.with_shared(ids);
-        }
+        let spaces = match shared {
+            Some(ids) => spaces.with_shared(ids),
+            None => spaces,
+        };
+        #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
+        let spaces = spaces.reading_key_table(self.key_table);
         spaces
     }
 }
