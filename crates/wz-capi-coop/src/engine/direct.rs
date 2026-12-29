@@ -2976,7 +2976,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Tell the face's peer all it is owed of the declarations before `asked`, its Interest, is
     /// answered (`Replays::owe_at_once`), written as the read writes what a face is left owing
-    /// (`Session::serve_debts`). What its link had no room for, or another send's hold kept from it,
+    /// (`Session::serve_debts`); a paced replay tells it in its turns, and the answer waits behind
+    /// the last of them. What its link had no room for, or another send's hold kept from it,
     /// is written before the answer goes on (`Session::step_link_answer`). An Interest with no
     /// CURRENT half has no answer. The hold the step is made under is let go of first, as the write
     /// takes the face's place before the session.
@@ -8101,7 +8102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             if left.waits_end && !left.waits_room {
                 told.waits_for_buffer = true;
             }
-            #[cfg(any(wz_leaves_answers, feature = "listen"))]
+            #[cfg(any(wz_leaves_answers, feature = "listen", feature = "interest-answer"))]
             if left.behind && !left.waits_room {
                 told.waits_for_buffer = true;
             }
@@ -9523,9 +9524,10 @@ struct DebtsLeft {
     /// Its read stops for that room, the input it holds left unread.
     stopped: bool,
     /// Its read stops behind the running call of a get (`owed::Debts::behind`), which the end of the
-    /// call or of the get has read on, or behind an older link of its peer
-    /// (`owed::Debts::behind_older`): it waits on nothing of the link.
-    #[cfg(any(wz_leaves_answers, feature = "listen"))]
+    /// call or of the get has read on, behind an older link of its peer
+    /// (`owed::Debts::behind_older`), or for the turn of an answer (`replay::AnswerTurn`): it waits on
+    /// nothing of the link.
+    #[cfg(any(wz_leaves_answers, feature = "listen", feature = "interest-answer"))]
     behind: bool,
     /// Its link owes its peer the end of the declarations, which the Requests kept wait for and not
     /// for the link's room: a read stopped by them waits on nothing of the link.
@@ -9544,7 +9546,7 @@ impl DebtsLeft {
         #[cfg(wz_replies_in_line)]
         behind_line: false,
         stopped: false,
-        #[cfg(any(wz_leaves_answers, feature = "listen"))]
+        #[cfg(any(wz_leaves_answers, feature = "listen", feature = "interest-answer"))]
         behind: false,
         #[cfg(wz_holds_chains)]
         waits_end: false,
@@ -20461,7 +20463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_replies_in_line)]
             behind_line: owes && !face.owed_spent() && self.line_goes_before_owed(face.at()),
             stopped: self.reads_stop_for_room(debts),
-            #[cfg(any(wz_leaves_answers, feature = "listen"))]
+            #[cfg(any(wz_leaves_answers, feature = "listen", feature = "interest-answer"))]
             behind: false,
             #[cfg(wz_holds_chains)]
             waits_end,
@@ -20488,14 +20490,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..left
         };
         // An Interest the step read may have left the rest of its answer owed, and the Interests
-        // read after it may fill the rows they are kept owed in: waited on for its room alone then.
+        // read after it may fill the rows they are kept owed in: waited on for its room alone then,
+        // or for the time of the turn it goes on in, which no room of the link's brings.
         #[cfg(feature = "interest-answer")]
-        let left = if debts.answer_owed() {
-            DebtsLeft {
-                waits_room: true,
-                stopped: left.stopped
-                    || records_of(read).is_some_and(|records| records.owed_answer.stops()),
-                ..left
+        let left = if let Some(records) = records_of(read).filter(|_| debts.answer_owed()) {
+            let stopped = left.stopped || records.owed_answer.stops();
+            if records.owed_answer.turn.waits() {
+                cold_path();
+                let due_ms = self
+                    .live()
+                    .and_then(|held| held.0.answer_waits_until(records.face.at()));
+                DebtsLeft {
+                    stopped,
+                    behind: left.behind || records.owed_answer.stops(),
+                    due_us: left
+                        .due_us
+                        .min(due_ms.map_or(pass.now_us(), |due_ms| due_ms.saturating_mul(1000))),
+                    ..left
+                }
+            } else {
+                DebtsLeft {
+                    waits_room: true,
+                    stopped,
+                    ..left
+                }
             }
         } else {
             left
@@ -20503,7 +20521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaves_answers)]
         let left = DebtsLeft {
             stopped: left.stopped || debts.behind(),
-            behind: debts.behind(),
+            behind: left.behind || debts.behind(),
             ..left
         };
         // A link read behind an older one looks for itself whether that one ran dry, which wakes it.
@@ -22976,8 +22994,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         // Kept owed while the peer is still to be told what it is owed of the declarations
-        // (`DirectSink::tell_before_answer`), which the face's read writes before it comes back here.
-        let sink = sink.filter(|_| !held.0.owes_at_once(face.at()));
+        // (`DirectSink::tell_before_answer`), which the face's read writes before it comes back here,
+        // and until the turn the session's pace has it go on in.
+        let waits = held.0.answer_waits_until(face.at()).is_some();
+        let sink = sink.filter(|_| !waits && !held.0.owes_before_answer(face.at()));
+        owed.turn = if waits {
+            super::replay::AnswerTurn::TO_COME
+        } else {
+            held.0.answer_turn()
+        };
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
@@ -22993,6 +23018,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .hand()
                 .step_link_answer(face, read, owed, keeps, sink)
         });
+        if !waits && owed.owes() && owed.turn.waits() {
+            held.0.answer_waits_a_turn(face.at());
+        }
         if wz_session_core::dropped::DroppedLog::WRITES && first_past {
             cold_path();
             super::dropped::tell(
