@@ -3009,7 +3009,34 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::Turn(_) => {}
     }
     // SAFETY: as above.
-    unsafe { pay_recoveries(shared, now, room) };
+    unsafe {
+        pay_recoveries(shared, now, room);
+        ask_rests(shared, now);
+    }
+}
+
+/// Ask once more for the history of each source ordered by time that let go of samples for the room
+/// while it waited, now that it handed on all that came before them ([`State::next_rest`]): again and
+/// again, as each get brings what the hold-back has room for, until an answer brings none of them
+/// back, which are lost. What is live meanwhile waits for it as for the first.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: every walk ends here, and hardly any finds one.
+#[inline(never)]
+unsafe fn ask_rests<E: SubscriberHost>(shared: &Shared<E>, now: u64) {
+    // SAFETY: the caller's.
+    while let Some((tag, source)) = unsafe { decide(shared, |state| state.next_rest(true)) } {
+        // SAFETY: the caller's.
+        unsafe {
+            if let Some(source) = source {
+                ask_begun(shared, &source, Finish::Source(tag));
+            }
+            // The count of its asking is given back.
+            let run = decide(shared, |state| state.recovery_ended(tag));
+            hand_run(shared, run, None, now);
+        }
+    }
 }
 
 /// A reply of a get, walked: a recovered sample, read where its answerer lent it
