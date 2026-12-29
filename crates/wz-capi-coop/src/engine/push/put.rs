@@ -198,9 +198,6 @@ pub(in crate::engine) enum PutNamed<'a> {
 pub(in crate::engine) struct PutKey<'p> {
     pub(in crate::engine) keyexpr: &'p str,
     pub(in crate::engine) wire: PutWire<'p>,
-    /// What the faces' peers are asked on the key (`FilterMatch::under`), a put no filter names
-    /// among them; `None` where the put goes to every face and every group.
-    pub(in crate::engine) matching: Option<FilterMatch<'p>>,
     /// The links its publisher is limited to, as the filter's row keeps them
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
@@ -279,6 +276,19 @@ pub(in crate::engine) struct PutOn<'a> {
 }
 
 impl<'a> PutOn<'a> {
+    /// The bytes the put carries, its payload and its attachment.
+    #[cfg(not(any(wz_send_lock, wz_one_link)))]
+    fn carries(&self) -> usize {
+        let attachment = match self.by {
+            PutBy::Options(opts) => opts.attachment,
+            PutBy::Bare(..) => self.by.body().and_then(|body| body.attachment),
+            PutBy::Plain(_) => None,
+        };
+        self.payload
+            .len()
+            .saturating_add(attachment.map_or(0, <[u8]>::len))
+    }
+
     /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
     /// sent; `None` for a plain put and for options that state none.
     #[cfg(wz_write_reports)]
@@ -362,13 +372,26 @@ impl<'a> PutOn<'a> {
         }
     }
 
-    /// The record of this put, which its take decided to send on `key` from `facts`: `planned` the
+    /// Where the put says it may go: `None` for a bare put of its filter's entity, which goes where
+    /// the entity does.
+    #[inline(always)]
+    pub(in crate::engine) fn destination(&self) -> Option<Locality> {
+        match self.by {
+            PutBy::Options(opts) => Some(opts.allowed_destination),
+            PutBy::Plain(params) => Some(params.destination),
+            PutBy::Bare(..) => None,
+        }
+    }
+
+    /// The record of this put, which its take decided to send on `key` from `facts` to the faces
+    /// `matching` asks (`Session::put_match`): `planned` the
     /// plan that names its key while it stands, and `plans` whether it plans its way
     /// (`Session::decide_put`).
     #[inline(always)]
     pub(in crate::engine) fn decided(
         &self,
         key: PutKey<'a>,
+        matching: Option<FilterMatch<'a>>,
         facts: PutFacts<'a>,
         planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
         plans: bool,
@@ -397,7 +420,7 @@ impl<'a> PutOn<'a> {
             Some(_) => self.reach(self.links(), None, None),
             None => key.reach_of(self.reach(
                 statements::of_put(self.links(), key.links),
-                key.matching,
+                matching,
                 key.node,
             )),
         };
@@ -2081,7 +2104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asked = Asked::new();
             // The put's one wait, which every pass of its legs spends.
             #[cfg(not(wz_dial_alone))]
-            let wait = SendWait::of(droppable);
+            let wait = SendWait::of(droppable).carrying(put.carries());
             let sent = if remote {
                 self.put_legs(
                     put,
@@ -2478,7 +2501,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(wire) => PutWire::Given(wire),
                     None => PutWire::Row(WireKey::literal()),
                 },
-                matching: Self::match_on(core, Plane::Subscribers, keyexpr, || None),
                 links: RowLinks::ANY,
                 node: None,
                 #[cfg(feature = "link-history-gate")]
@@ -2529,12 +2551,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         PutKey {
             keyexpr,
             wire: PutWire::Row(wire),
-            matching: Self::row_match(core, row, keyexpr),
             links: row.links(),
             node: row.node(),
             // Read by the caller, who holds the filter's id (`Self::gated_key`).
             #[cfg(feature = "link-history-gate")]
             gate: None,
+        }
+    }
+
+    /// What the faces' peers are asked on `keyexpr`, the key of a put whose write filter's row is
+    /// `row` and that says it may go to `destination` (`FilterMatch::under`), a put no filter names
+    /// among them; `None` where the put goes to every face and every group.
+    #[inline(always)]
+    pub(in crate::engine) fn put_match<'p>(
+        core: &EngineState<L, C, Abi>,
+        row: Option<
+            &wz_session_core::session_tables::WriteFilterRow<
+                <RowPolicy as wz_session_core::bounded::Storage>::Key,
+            >,
+        >,
+        keyexpr: &'p str,
+        destination: Option<Locality>,
+    ) -> Option<FilterMatch<'p>> {
+        match row {
+            Some(row) => Self::row_match(core, row, keyexpr, destination),
+            None => Self::match_on(core, Plane::Subscribers, keyexpr, || None),
         }
     }
 
@@ -2804,7 +2845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // held, by passes of the face's place (`Self::on_dial_unheld`).
         #[cfg(wz_dial_alone)]
         {
-            let wait = SendWait::of(droppable);
+            let wait = SendWait::of(droppable).carrying(put.carries());
             #[cfg(all(wz_link_pipeline, wz_send_waits))]
             wait.goes_first(put.by.block_first());
             self.on_dial_unheld(
@@ -3184,7 +3225,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let put = HeadPut::of(head, payload);
         let whole = put.saying(own.body);
         let put = KeptPut::of(named, &put, &whole, rides, beside);
-        let sent = self.send_prepared(Leg::Kept(&put), reached, droppable)?;
+        let beside = match own.body {
+            Some(KeptBody::Said(body)) => body.attachment.map_or(0, <[u8]>::len),
+            Some(KeptBody::Laid(laid)) => laid.len(),
+            None => 0,
+        };
+        let carries = payload.len().saturating_add(beside);
+        let sent = self.send_prepared(Leg::Kept(&put), reached, droppable, carries)?;
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -3243,8 +3290,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: Leg<'_, '_>,
         reached: &DroppedOn,
         droppable: bool,
+        carries: usize,
     ) -> Option<Result<usize, FanoutError>> {
-        let wait = SendWait::of(droppable);
+        let wait = SendWait::of(droppable).carrying(carries);
         let sent = wait.answer(self.legs_unheld(leg, reached, &wait).map_or(Ok(0), Err));
         (!self.lost_first(&sent, &wait, reached)).then_some(sent)
     }
@@ -3785,7 +3833,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(core);
         // The put's one wait, which every pass of its legs spends and the groups beside its faces
         // are told of as its faces are.
-        let wait = SendWait::of(droppable);
+        let wait = SendWait::of(droppable).carrying(put.carries());
         // Every end of the put is told through here, its links' loss read once whatever it states.
         let told = |answer, sent| {
             #[cfg(wz_puts_let_go)]
@@ -6867,19 +6915,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(filter) => Self::filter_row(core, Some(filter)).map(|row| {
                     // SAFETY: the row stands across the send, made under the take that read it.
                     let key = unsafe { Self::row_key(core, row) };
-                    Self::gated_key(core, key, filter)
+                    let to = Some(leg.options().allowed_destination);
+                    let matching = Self::put_match(core, Some(row), key.keyexpr, to);
+                    (Self::gated_key(core, key, filter), matching)
                 }),
-                None => Some(PutKey {
-                    keyexpr: leg.keyexpr(),
-                    wire: PutWire::Given(&whole),
-                    matching: Self::match_on(core, Plane::Subscribers, leg.keyexpr(), || None),
-                    links: RowLinks::ANY,
-                    node: None,
-                    #[cfg(feature = "link-history-gate")]
-                    gate: None,
-                }),
+                None => Some((
+                    PutKey {
+                        keyexpr: leg.keyexpr(),
+                        wire: PutWire::Given(&whole),
+                        links: RowLinks::ANY,
+                        node: None,
+                        #[cfg(feature = "link-history-gate")]
+                        gate: None,
+                    },
+                    Self::put_match(core, None, leg.keyexpr(), None),
+                )),
             };
-            if let Some(named) = named {
+            if let Some((named, matching)) = named {
                 let opts = leg.options();
                 let meta = opts.push_metadata();
                 let send = wz_session_core::session_actions::SendAs {
@@ -6893,7 +6945,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             link_sets::of_set(statements::of_publish(&opts)),
                             named.links,
                         ),
-                        named.matching,
+                        matching,
                     )
                     .of_row(named.node)
                     .of_publish(&opts),
@@ -7659,7 +7711,6 @@ mod put_record_tests {
         PutKey {
             keyexpr: "a/b",
             wire: PutWire::Row(WireKey::literal()),
-            matching: None,
             links: RowLinks::ANY,
             node: None,
             #[cfg(feature = "link-history-gate")]
@@ -7675,7 +7726,7 @@ mod put_record_tests {
         opts.attachment = Some(b"at");
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Options(&opts));
-        let decided = put.decided(key(), PutFacts::Options(&opts), None, false);
+        let decided = put.decided(key(), None, PutFacts::Options(&opts), None, false);
         let body = &decided.put.body;
         let meta = opts.push_metadata();
         assert_eq!(body.kind, SampleKind::Del);
@@ -7710,7 +7761,7 @@ mod put_record_tests {
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));
-        let decided = put.decided(key(), PutFacts::Plain(params), None, true);
+        let decided = put.decided(key(), None, PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);
         assert_eq!(body.meta.qos, params.qos);
@@ -7754,7 +7805,7 @@ mod put_record_tests {
             ..WriteOwn::NONE
         };
         let put = put_on(&wire, PutBy::Bare(&facts, own));
-        let decided = put.decided(key(), PutFacts::Plain(params), None, true);
+        let decided = put.decided(key(), None, PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Del);
         assert_eq!(body.meta.qos, params.qos);

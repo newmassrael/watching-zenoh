@@ -18,7 +18,9 @@ pub struct Receiver(());
 
 /// Ask the host to tell, with every datagram `socket` reads from now on, the address it was sent
 /// to and the interface it arrived on, and on Linux and Android to hand the socket only the
-/// datagrams of the groups it joined itself. `v6`: the socket is of the IPv6 family. Asked before
+/// datagrams of the groups it joined itself, where the kernel knows the option (an IPv6 socket's
+/// is of Linux 4.20): its reader keeps its own by their destination on every one.
+/// `v6`: the socket is of the IPv6 family. Asked before
 /// the socket joins any group, so none of a group's datagrams is read without it. The host's
 /// error number when it refuses.
 pub fn ask_destination(socket: RawSocket, v6: bool) -> Result<Receiver, c_int> {
@@ -35,9 +37,18 @@ pub fn ask_destination(socket: RawSocket, v6: bool) -> Result<Receiver, c_int> {
         } else {
             (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL)
         };
-        set_int(socket, level, name, 0)?;
+        where_known(set_int(socket, level, name, 0))?;
     }
     Ok(Receiver(()))
+}
+
+/// What setting an option came to, one the kernel does not know read as set.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn where_known(set: Result<(), c_int>) -> Result<(), c_int> {
+    match set {
+        Err(libc::ENOPROTOOPT) => Ok(()),
+        set => set,
+    }
 }
 
 impl Receiver {
@@ -323,4 +334,19 @@ fn wide(length: impl TryInto<usize>) -> usize {
 /// zero names none.
 fn index_of(index: impl TryInto<u32>) -> Option<u32> {
     index.try_into().ok().filter(|index| *index != 0)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests {
+    use super::*;
+
+    /// An option the kernel does not know leaves the ask standing, as an IPv6 socket's on a Linux
+    /// before 4.20 does, and any other refusal ends it. Turned red by an ask that fails on such a
+    /// kernel, or one that passes over a refusal of an option the kernel knows.
+    #[test]
+    fn an_option_the_kernel_does_not_know_is_no_refusal() {
+        assert_eq!(where_known(Err(libc::ENOPROTOOPT)), Ok(()));
+        assert_eq!(where_known(Err(libc::EBADF)), Err(libc::EBADF));
+        assert_eq!(where_known(Ok(())), Ok(()), "CONTROL");
+    }
 }

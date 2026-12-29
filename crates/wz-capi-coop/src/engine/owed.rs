@@ -210,7 +210,7 @@ impl LinkStores {
 /// Whose walk of what a place is owed is made (`Session::write_owed`).
 #[cfg(wz_owes_answers)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OwedWalk {
+pub(super) enum WalkBy {
     /// The read's, of everything the place is owed.
     Read,
     /// That of a reply made after others of its query, which leave before it.

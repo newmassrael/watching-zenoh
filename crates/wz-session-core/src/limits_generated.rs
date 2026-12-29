@@ -1235,11 +1235,11 @@ const _: LimitDomain = WaitBeforeDropUs::DOMAIN;
 pub type WaitBeforeDropUsHeld = Limited<WaitBeforeDropUs, { WaitBeforeDropUs::HELD }>;
 
 /// `WAIT_BEFORE_CLOSE_US`: How long, in microseconds, a message that may not be dropped (a
-/// blocking put, a get, a declaration, an answer) waits for a peer that takes nothing
-/// before it is given up on that link, where the session's document states no
-/// transport/link/tx/queue/congestion_control/block/wait_before_close, which stands over
-/// this whichever layer states it; a link that states its own wait is waited for as long as
-/// that, and none longer than the session's lease leaves.
+/// blocking put, a get, a declaration, an answer made in its query's callback) waits for a
+/// peer that takes nothing before it is given up on that link, where the session's document
+/// states no transport/link/tx/queue/congestion_control/block/wait_before_close, which
+/// stands over this whichever layer states it; a link that states its own wait is waited
+/// for as long as that, and none longer than the session's lease leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WaitBeforeCloseUs;
 

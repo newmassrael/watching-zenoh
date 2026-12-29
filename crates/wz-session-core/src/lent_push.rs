@@ -267,7 +267,7 @@ pub fn publication_len(
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
     let len = plain_push_len(mapping_id, suffix, put, value, qos);
     #[cfg(feature = "group-link-once")]
-    if let Some(number) = body.number.filter(|_| len != 0) {
+    if let Some(number) = body.number().filter(|_| len != 0) {
         return Some(
             len.saturating_add(1)
                 .saturating_add(vle_len(u64::from(number))),
@@ -373,12 +373,10 @@ struct BodyParts<'m> {
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
     attachment: Option<(u8, &'m [u8])>,
-    /// The timestamp stack the publication starts, on the outer chain after the QoS.
-    #[cfg(feature = "pubsub-ts-stack")]
-    stack: Option<&'m crate::ts_stack::TsStack>,
-    /// The number of a publication sent both on a link and to a group, last on the outer chain.
-    #[cfg(feature = "group-link-once")]
-    number: Option<u32>,
+    /// The metadata whose timestamp stack and number ride the outer chain after the QoS, read where
+    /// they lie; `None` for a write that gives neither.
+    #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+    outer: Option<&'m crate::metadata::PushMetadata<'m>>,
 }
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
@@ -389,10 +387,8 @@ impl<'m> BodyParts<'m> {
         encoding: None,
         source_info: None,
         attachment: None,
-        #[cfg(feature = "pubsub-ts-stack")]
-        stack: None,
-        #[cfg(feature = "group-link-once")]
-        number: None,
+        #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+        outer: None,
     };
 
     /// Whether no body field rides: a publication whose length is worked out from its parts.
@@ -444,20 +440,16 @@ impl<'m> BodyParts<'m> {
             }),
             #[cfg(not(feature = "pubsub-attachment"))]
             attachment: None,
-            #[cfg(feature = "pubsub-ts-stack")]
-            stack: None,
-            #[cfg(feature = "group-link-once")]
-            number: None,
+            #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+            outer: None,
         }
     }
 
     /// The fields of a publication's metadata, with the timestamp stack it starts and its number.
-    fn of(put: bool, meta: &'m crate::metadata::PushMetadata) -> Self {
+    fn of(put: bool, meta: &'m crate::metadata::PushMetadata<'m>) -> Self {
         Self {
-            #[cfg(feature = "pubsub-ts-stack")]
-            stack: meta.ts_stack.as_ref(),
-            #[cfg(feature = "group-link-once")]
-            number: meta.way_number,
+            #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+            outer: Some(meta),
             ..Self::read(
                 put,
                 meta.timestamp,
@@ -497,11 +489,23 @@ impl<'m> BodyParts<'m> {
             || (put && past_u32(value.len()))
     }
 
+    /// The timestamp stack the publication starts, on the outer chain after the QoS.
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn stack(&self) -> Option<&'m crate::ts_stack::TsStack> {
+        self.outer.and_then(|meta| meta.ts_stack.as_ref())
+    }
+
+    /// The number of a publication sent both on a link and to a group, last on the outer chain.
+    #[cfg(feature = "group-link-once")]
+    fn number(&self) -> Option<u32> {
+        self.outer.and_then(|meta| meta.way_number)
+    }
+
     /// Whether a timestamp stack rides the outer chain.
     fn has_stack(&self) -> bool {
         #[cfg(feature = "pubsub-ts-stack")]
         {
-            self.stack.is_some()
+            self.stack().is_some()
         }
         #[cfg(not(feature = "pubsub-ts-stack"))]
         {
@@ -627,7 +631,7 @@ fn lay_push(
     // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused Push,
     // in the order the owned builders refuse them.
     #[cfg(feature = "pubsub-ts-stack")]
-    let stack_bytes = body.stack.map(crate::ts_stack::TsStack::encode);
+    let stack_bytes = body.stack().map(crate::ts_stack::TsStack::encode);
     #[cfg(feature = "pubsub-ts-stack")]
     let stack = stack_bytes.as_deref();
     #[cfg(not(feature = "pubsub-ts-stack"))]
@@ -645,7 +649,7 @@ fn lay_push(
     let mut left = usize::from(with_qos).saturating_add(usize::from(stack.is_some()));
     #[cfg(feature = "group-link-once")]
     {
-        left = left.saturating_add(usize::from(body.number.is_some()));
+        left = left.saturating_add(usize::from(body.number().is_some()));
     }
     let mut header = wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_M;
     if suffix.is_some() {
@@ -668,7 +672,7 @@ fn lay_push(
         out.zbuf(stack);
     }
     #[cfg(feature = "group-link-once")]
-    if let Some(number) = body.number {
+    if let Some(number) = body.number() {
         left = left.saturating_sub(1);
         out.byte(chained(crate::way_number::WAY_NUMBER_EXT_HEADER, left));
         out.vle(u64::from(number));
