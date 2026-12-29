@@ -1,0 +1,13 @@
+family = "capi-c"
+summary = '''
+A key with a run of "*" that ends in "**" includes a key whose "**" stands elsewhere among as many
+other chunks: "*/**" over "**/door", "a/*/**/x" over "a/**/b/x". z_keyexpr_includes answers true and
+z_keyexpr_relation_to INCLUDES, where they answered false and INTERSECTS. Every other pair of keys in
+canon form answers as it did.
+'''
+change = "meaning"
+reason = '''
+The interface says a key includes another where its set contains every key of the other's, and each of
+these does; the walk took a "**" of the second key for no chunk but a "**".
+'''
+approved_by = "the owner's delegate, 2026-12-28"

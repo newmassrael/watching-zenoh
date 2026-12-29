@@ -154,7 +154,7 @@ pub fn pico_core_imports(core: &str) -> Option<String> {
 
 /// What the build script of the additional library emits: the SONAME of the library
 /// [`PICO_EXT_NAME_ENV`] names, `lib_name` (its cdylib target) when it names none
-/// ([`crate::emit_soname`]), and, in `OUT_DIR/core_imports.rs`, the macro [`pico_core_imports`]
+/// ([`crate::emit_c_library`]), and, in `OUT_DIR/core_imports.rs`, the macro [`pico_core_imports`]
 /// writes for the core [`PICO_CORE_NAME_ENV`] names, [`PICO_DEFAULT_CORE`] when it names none.
 /// On an MSVC target linked by the toolchain's own linker it emits the link without the SDK the
 /// core's library has ([`crate::emit_link_without_sdk`] of [`PICO_NAMED_SYSTEM_LIBRARIES`]): the
@@ -164,7 +164,7 @@ pub fn pico_core_imports(core: &str) -> Option<String> {
 ///
 /// # Panics
 ///
-/// As [`crate::emit_soname`] and [`crate::emit_link_without_sdk`] do, when the core's name is no
+/// As [`crate::emit_c_library`] and [`crate::emit_link_without_sdk`] do, when the core's name is no
 /// C identifier, and when the file cannot be written into `OUT_DIR`.
 pub fn emit_pico_ext_library(lib_name: &str) -> String {
     println!("cargo:rerun-if-env-changed={PICO_EXT_NAME_ENV}");
@@ -176,7 +176,7 @@ pub fn emit_pico_ext_library(lib_name: &str) -> String {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| default.to_owned())
     };
-    crate::emit_soname(&named(PICO_EXT_NAME_ENV, lib_name));
+    crate::emit_c_library(&named(PICO_EXT_NAME_ENV, lib_name));
     let core = named(PICO_CORE_NAME_ENV, PICO_DEFAULT_CORE);
     let text = pico_core_imports(&core).unwrap_or_else(|| {
         panic!("wz-cdylib-build: {PICO_CORE_NAME_ENV} names `{core}`, which is no C identifier")
@@ -204,7 +204,7 @@ pub fn pico_library_version<'a>(lib_name: &'a str, source: &str) -> Option<Libra
 }
 
 /// What the build script of a pico C library emits: the SONAME of `lib<lib_name>.so`
-/// ([`crate::emit_soname`], `lib_name` the crate's library target name), on an MSVC target linked
+/// ([`crate::emit_c_library`], `lib_name` the crate's library target name), on an MSVC target linked
 /// by the toolchain's own linker the import libraries of [`PICO_NAMED_SYSTEM_LIBRARIES`]
 /// ([`crate::emit_link_without_sdk`]), on an MSVC target the DLL's version resource of the ABI
 /// crate's major and revision ([`crate::emit_version_resource`]), named and versioned by the
@@ -215,12 +215,12 @@ pub fn pico_library_version<'a>(lib_name: &'a str, source: &str) -> Option<Libra
 ///
 /// # Panics
 ///
-/// As [`crate::emit_soname`], [`crate::emit_link_without_sdk`] and
+/// As [`crate::emit_c_library`], [`crate::emit_link_without_sdk`] and
 /// [`crate::emit_version_resource`] and [`pico_product_version`] do, and when
 /// [`PICO_REVISION_SOURCE`] cannot be read or does not state the major and the revision once
 /// each.
 pub fn emit_pico_library(lib_name: &str) {
-    crate::emit_soname(lib_name);
+    crate::emit_c_library(lib_name);
     crate::emit_link_without_sdk(PICO_NAMED_SYSTEM_LIBRARIES);
     for script in PICO_LINK_SCRIPTS {
         println!("cargo:rerun-if-changed={script}");

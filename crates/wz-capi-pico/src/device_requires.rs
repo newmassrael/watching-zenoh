@@ -954,19 +954,13 @@ mod against_the_open {
     /// names a file that is not there, which the same config over the system's transport is
     /// refused for. Turned red by a reading that resolves the TLS material before it judges the
     /// transport. Only a build with a TLS backend reads that material (`resolve_session_tls` of a
-    /// `tls/` or `quic/` link, or of Mbed TLS on the cooperative engine); one without resolves it
-    /// to none and opens the system's config, so there is no order to hold.
+    /// `tls/` link); one without has no link of such an endpoint, so there is no order to hold.
     #[cfg(all(
         feature = "app-transport",
         feature = "config-document",
-        any(
-            feature = "transport-link-tls",
-            feature = "transport-link-quic",
-            feature = "tls-mbedtls"
-        )
+        any(feature = "transport-link-tls", feature = "tls-mbedtls")
     ))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     #[cfg_attr(
         miri,
         ignore = "the control opens a root certificate file of the host's, which the interpreter keeps from its run"
@@ -982,7 +976,7 @@ mod against_the_open {
         /// The caller lets go of the config it is handed.
         unsafe fn made(document: &str) -> z_owned_config_t {
             let mut config = config(&[
-                (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+                (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7447"),
                 (
                     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
                     "/nonexistent/wz-door-root-ca.pem",

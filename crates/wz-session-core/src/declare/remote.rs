@@ -676,6 +676,25 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map(|(id, row)| (id, row.keyexpr.as_ref()))
     }
 
+    /// The least id of `ids` a declaration of `kind` is held under.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_declared(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        crate::id_map::least_bound(Self::declared_ref(&self.declared, keys, kind), ids)
+    }
+
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn iter_declared_info<'a>(
@@ -929,6 +948,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
         // SAFETY: as `declared_ref`'s.
         unsafe {
             PeerIds::unbind_lent(self.declared.of_mut(kind), keys, PeerSlot::Declarations, id)
+        }
+    }
+
+    /// Have the row `id` of `kind` say `said`, if the rows hold one.
+    #[cfg(feature = "codec-declare")]
+    pub(super) fn say(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, said: RowSaid) {
+        use crate::id_map::IdMap;
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        if let Some(row) = rows.find_mut(id) {
+            row.said = said;
         }
     }
 
@@ -2123,6 +2154,17 @@ impl RowSaid {
     pub fn token(given: crate::wire_id::EntityId) -> Self {
         let [a, b, c, d] = given.to_ne_bytes();
         Self([u16::from_ne_bytes([a, b]), u16::from_ne_bytes([c, d])])
+    }
+
+    /// Of a token its node took back by its word over another link of it, which every row it reaches
+    /// was told then: this link's row says nothing more, and stands only until the same word, or the
+    /// link's end, lets go of it. Kept as a token bound after the last entity id there is, which
+    /// none is.
+    pub const TAKEN_BACK: Self = Self([u16::MAX; 2]);
+
+    /// Whether the token's node took it back over another link of it ([`Self::TAKEN_BACK`]).
+    pub fn taken_back(self) -> bool {
+        self == Self::TAKEN_BACK
     }
 
     /// Whether the peer declared the subscriber or the queryable `complete`.

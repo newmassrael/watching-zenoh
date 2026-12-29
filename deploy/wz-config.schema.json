@@ -1400,7 +1400,7 @@
                 "tick",
                 "after-last-send"
               ],
-              "default": "tick",
+              "default": "after-last-send",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

@@ -183,6 +183,27 @@ impl KeyStore {
         Some((at, bytes as u32))
     }
 
+    /// Whether the bytes of the far area no block has reached hold a block of `len` bytes.
+    #[cfg(wz_owes_interest)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn far_holds(&self, len: usize) -> bool {
+        let Some(area) = self.far.first().map(|far| far.bytes.get() as usize) else {
+            return false;
+        };
+        let reached = self.far().map_or(0, |far| {
+            // SAFETY: the state as in `take_far`, read alone.
+            unsafe { (*far.as_ptr()).blocks.reached_bytes() }
+        });
+        let need = len
+            .checked_add(HEADER_AT + BLOCK_HEADER)
+            .and_then(|need| need.checked_next_multiple_of(GRANULE));
+        need.is_some_and(|need| {
+            let used = head_bytes(area).saturating_add(reached);
+            area.saturating_sub(used) >= need
+        })
+    }
+
     /// Hang the far block at `at`, its text written, in the tree.
     #[cold]
     #[inline(never)]

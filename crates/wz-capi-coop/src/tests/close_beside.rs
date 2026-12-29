@@ -54,9 +54,19 @@ fn listener(sim: &Sim) -> EngineHold<IpEngine> {
 /// The dialling session of `listener`, its block taken of `memory`, both up and at rest, and
 /// neither turned by the world from here on.
 fn dialled(sim: &Sim, listener: &EngineHold<IpEngine>, memory: AnyMemory) -> EngineHold<IpEngine> {
+    dialled_with(sim, listener, memory, client_config())
+}
+
+/// [`dialled`], the dialling session of `config`.
+fn dialled_with(
+    sim: &Sim,
+    listener: &EngineHold<IpEngine>,
+    memory: AnyMemory,
+    config: super::Stated,
+) -> EngineHold<IpEngine> {
     let turned = sim.beside(listener);
     let endpoint = super::listened(listener).pop().expect("one port is bound");
-    let dialler = open_of(sim, memory, endpoint).expect("the dialler opens");
+    let dialler = open_with(sim, memory, endpoint, config).expect("the dialler opens");
     sim.turns_until("the listener to take the dialler", || {
         listener.faces_up() == 1 && dialler.faces_up() == 1
     });
@@ -71,7 +81,17 @@ fn open_of(
     memory: AnyMemory,
     endpoint: String,
 ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
-    let config = client_config().dial(vec![endpoint]);
+    open_with(sim, memory, endpoint, client_config())
+}
+
+/// [`open_of`] of `config`.
+fn open_with(
+    sim: &Sim,
+    memory: AnyMemory,
+    endpoint: String,
+    config: super::Stated,
+) -> Result<EngineHold<IpEngine>, crate::OpenError> {
+    let config = config.dial(vec![endpoint]);
     let policy = crate::engine::resolve_policy(&config);
     crate::Session::open_made_in(
         sim.ip_links(DIALLER_HOST),
@@ -170,6 +190,97 @@ fn the_first_to_close_waits_for_no_peer_and_the_others_steps_read_it_out() {
         );
         SessionDrive::close(&*listener);
     });
+}
+
+/// A session of the thread that is the peer of the one that closes, and read nothing for a while,
+/// hears every put its full link took, in order, once the program steps it again, and the Close
+/// behind them; the close waits for no room only the program's steps of the peer can make. So where
+/// the peer closes next instead, though it hears no more: its close waits for no peer that cannot
+/// end. The CONTROLs are the put the link had no room for, and that the peer heard none before.
+/// Turned red, where a link keeps what its stream did not take, by a close that drains a link to a
+/// session of its own thread before it returns, which waits out the linger and lets go of the rest
+/// (`Session::drain_links`).
+// Where the world bounds its streams (`Sim::bound_streams`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_close_leaves_what_a_full_link_took_to_the_steps_of_a_peer_on_its_thread() {
+    const MOST: usize = 4_096;
+    for steps in [true, false] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            sim.close_as_tcp();
+            let listener = listener(&sim);
+            let heard = heard_by(&listener);
+            // A put given up on leaves the link up.
+            let queued = client_config().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    wait_before_close_us: 50_000,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let memory = AnyMemory::of(&AllocatorMemory);
+            let dialler = dialled_with(&sim, &listener, memory, queued);
+            sim.bound_streams(2_000);
+            sim.spend_idle_waits();
+            let blocking = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(wz_session_core::qos::CongestionControl::Block);
+            let took = (0..MOST)
+                .take_while(|_| {
+                    dialler
+                        .publish_on_wire_all(KEY, &WireKey::literal(), &[7; 700], &blocking)
+                        .is_ok()
+                })
+                .count();
+            assert!(
+                (1..MOST).contains(&took),
+                "CONTROL seed {seed:#x}: {took} taken by a link that is full"
+            );
+            assert_eq!(
+                heard.load(Ordering::SeqCst),
+                0,
+                "CONTROL seed {seed:#x}: the peer reads nothing"
+            );
+            assert_eq!(
+                dialler.owes_write(),
+                cfg!(wz_runtime_link_owes),
+                "CONTROL seed {seed:#x}: whether the link keeps what its stream did not take"
+            );
+            let clock = sim.clock();
+            let from_us = wz_runtime_coop::ClockSource::now_us(&clock);
+            SessionDrive::close(&*dialler);
+            let waited_us = wz_runtime_coop::ClockSource::now_us(&clock) - from_us;
+            assert!(
+                waited_us < 100_000,
+                "seed {seed:#x}: the close waited {waited_us} us for a peer it keeps from reading"
+            );
+            drop(dialler);
+            if steps {
+                assert!(
+                    (0..MOST).any(|_| {
+                        let _ = SessionDrive::step_once(&*listener, 0);
+                        sim.stream_ends() == 0
+                    }),
+                    "seed {seed:#x}: the other session's steps let the closed one's stream go"
+                );
+                assert_eq!(
+                    (heard.load(Ordering::SeqCst), listener.faces_up()),
+                    (took, 0),
+                    "seed {seed:#x}: every put taken, and the Close"
+                );
+            }
+            let from_us = wz_runtime_coop::ClockSource::now_us(&clock);
+            SessionDrive::close(&*listener);
+            let waited_us = wz_runtime_coop::ClockSource::now_us(&clock) - from_us;
+            assert!(
+                waited_us < 100_000,
+                "seed {seed:#x}, stepped {steps}: the last close waited {waited_us} us"
+            );
+            assert_eq!(sim.stream_ends(), 0, "seed {seed:#x}: every stream let go");
+        });
+    }
 }
 
 /// The last session to close lets the ones closed before it go: the program steps none after the

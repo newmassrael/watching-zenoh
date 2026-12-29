@@ -9,19 +9,21 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, WireKey};
+use wz_capi_port::{GetOf, GetOrder, ReplyCallback, SessionDrive, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
     is_turning, turn_beside, Beside, IpEngine, SetClock, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
 };
-use super::{client_config, config_zid, CatchAll, ROUTER_ZID};
+use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
 const KEY: &str = "demo/close/rest";
@@ -32,8 +34,10 @@ const WINDOW: usize = 2_000;
 /// The most puts a link takes before its stream is full.
 const MOST: usize = 4_096;
 
-/// How long a put waits for its link's room, so that the one that finds none ends soon.
+/// How long a put waits for its link's room, so that the one that finds none ends soon. Its peer
+/// was silent for as long as a close made after it begins.
 const PUT_WAIT_US: u64 = 50_000;
+const PUT_WAIT_MS: u64 = PUT_WAIT_US / 1_000;
 
 const LINGER_MS: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 / 1_000;
 
@@ -75,7 +79,7 @@ fn dialled(sim: &Sim, lease_ms: u64) -> (Rc<StandIn>, EngineHold<IpEngine>) {
 fn dialled_with(
     sim: &Sim,
     lease_ms: u64,
-    with: fn(CoopConfig) -> CoopConfig,
+    with: impl FnOnce(CoopConfig) -> CoopConfig,
 ) -> (Rc<StandIn>, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, lease_ms, CatchAll::Held);
     let engine = sim.open_ip(
@@ -257,6 +261,60 @@ fn a_full_links_puts_of_every_priority_are_heard() {
     assert_eq!(all, took, "closed in {took_ms} ms");
 }
 
+/// A peer that stopped before its session closed is let go of a lease after it stopped, which the
+/// close waits the rest of: a put that waited for it for most of the lease leaves the close little,
+/// and one of which the lease is over leaves it nothing. The CONTROL is the peer that read again
+/// after the put gave up, which has the whole lease from the close on.
+/// Turned red by a close that counts its peers' silence from its first turn
+/// (`Session::tell_silences`), or by one that takes the rest of a peer that read since for its silence
+/// (`PeerProgress::rests_for_us`).
+#[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
+#[test]
+fn a_peer_that_stopped_before_the_close_is_waited_for_from_there() {
+    // The lease, how long the put waited, how long the program did nothing after, whether the peer
+    // read meanwhile, and how long the close is to take.
+    for (lease_ms, put_ms, idle_ms, reads, holds_ms) in [
+        (10_000, 5_000, 0, false, 5_000),
+        (1_000, 500, 0, false, 500),
+        (1_000, 50, 0, false, 950),
+        (10_000, 50, 4_000, false, 5_950),
+        (1_000, 50, 2_000, false, 0),
+        (1_000, 500, 0, true, 1_000),
+    ] {
+        let case = format!("lease {lease_ms}, a put of {put_ms}, {idle_ms} after, reads {reads}");
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled_with(&sim, lease_ms, |config| {
+            let mut config = queued(config);
+            config.tx_queue.wait_before_close_us = put_ms * 1_000;
+            config
+        });
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let clock = sim.clock();
+        let from_us = clock.now_us();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, 700, &blocking()))
+            .count();
+        assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
+        let waited_ms = (clock.now_us() - from_us) / 1_000;
+        assert_eq!(waited_ms, put_ms, "CONTROL {case}: the last put waited");
+        clock.advance_ms(idle_ms);
+        if reads {
+            router.thaw();
+            sim.turns_to_rest();
+            router.freeze();
+        }
+        assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&clock, &engine);
+        assert!(
+            (holds_ms..holds_ms + 10).contains(&took_ms),
+            "{case}: closed in {took_ms} ms"
+        );
+    }
+}
+
 /// A peer that never reads again holds the close of a link that owes it puts for the lease it said,
 /// and for the linger where that is the shorter, as one does that has every byte.
 /// Turned red by a close that waits its linger for a rest whatever the peer's lease says, or by one
@@ -276,9 +334,56 @@ fn a_peer_that_reads_no_more_holds_a_full_links_close_for_its_lease() {
         let _beside = read_again(&sim, vec![], 0);
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         assert!(
-            (holds_ms..holds_ms + 10).contains(&took_ms),
+            (holds_ms - PUT_WAIT_MS..holds_ms + 10).contains(&took_ms),
             "lease {lease_ms}: closed in {took_ms} ms"
         );
+    }
+}
+
+/// A close that gives up on its peer says in the library's log how much never left: every byte of the
+/// puts its link took past what the peer's stack holds. One whose peer reads to its end says nothing.
+/// The CONTROL is the count of the puts, more than the peer's stack holds.
+/// Turned red by a warning that says no number, or by a close that says what its ring held after it
+/// let go of it (`StreamFlow::close_turn_by` in `wz-runtime-coop`).
+#[test]
+fn a_close_that_gives_up_says_how_much_never_left() {
+    const PUT: usize = 700;
+    for reads_again in [false, true] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        warnings::keep();
+        let (router, engine) = dialled(&sim, 1_000);
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, PUT, &blocking()))
+            .count();
+        assert!(took * PUT > WINDOW, "CONTROL: {took} taken");
+        let reads = if reads_again {
+            vec![Rc::clone(&router)]
+        } else {
+            vec![]
+        };
+        let _beside = read_again(&sim, reads, 100);
+        let _ = warnings::take_of_links();
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        let told = warnings::take_of_links();
+        if reads_again {
+            assert_eq!(told, Vec::<String>::new(), "a peer that read all");
+            continue;
+        }
+        let [told] = told.as_slice() else {
+            panic!("one warning for the one link, closed in {took_ms} ms: {told:?}");
+        };
+        let numbers: Vec<usize> = told
+            .split(' ')
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        let [frames, bytes] = numbers[..] else {
+            panic!("the frames and their bytes: {told}");
+        };
+        assert!(frames > 0, "{told}");
+        assert!(bytes + WINDOW >= took * PUT, "{took} puts taken: {told}");
     }
 }
 
@@ -314,13 +419,75 @@ fn a_close_waits_its_linger_once_however_many_of_its_peers_hang() {
         let _beside = read_again(&sim, vec![], 0);
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         assert!(
-            (LINGER_MS..LINGER_MS + 10).contains(&took_ms),
+            (LINGER_MS - PUT_WAIT_MS..LINGER_MS + 10).contains(&took_ms),
             "the second hangs {second_hangs}: closed in {took_ms} ms"
         );
         sim.turns_to_rest();
         if !second_hangs {
             assert!(heard(&peers[1]).len() >= took);
         }
+    }
+}
+
+/// A get that stands as its session closes ends with the close and not with the close's wait for a
+/// peer that never reads again: within the time it was asked with, whichever wait that is, the one for
+/// room of a link that owes its peer puts, or the one for the end of a peer that has every byte in its
+/// stack. The CONTROLs are the get, which stands as the close begins, and the close, which waits past
+/// the get's time.
+/// Turned red by a close that ends its gets after either wait (`Session::close`).
+#[test]
+fn a_get_ends_as_its_session_closes_whatever_the_close_waits_for() {
+    const TIMEOUT_MS: u32 = 3_000;
+
+    /// Notes the world's clock as the get's callback is let go of.
+    struct LetGo(SetClock, Arc<Mutex<Option<u64>>>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            *self.1.lock().unwrap() = Some(self.0.now_us());
+        }
+    }
+
+    for owes in [true, false] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled(&sim, 30_000);
+        router.send(super::Command::Silence);
+        sim.rest(&engine);
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let asked = sim.clock().now_us();
+        let ended = Arc::<Mutex<Option<u64>>>::default();
+        let held = LetGo(sim.clock(), Arc::clone(&ended));
+        let mut opts = super::get::remote_get();
+        opts.timeout_ms = TIMEOUT_MS;
+        let issued = engine.issue_get(
+            &GetOrder::plain(
+                "demo/close/ask",
+                &WireKey::literal(),
+                GetOf::Query(opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(1));
+        if owes {
+            let took = (0..MOST)
+                .take_while(|&n| put(&engine, n, 700, &blocking()))
+                .count();
+            assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        }
+        assert_eq!(*ended.lock().unwrap(), None, "CONTROL: owes {owes}");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        assert!(took_ms >= LINGER_MS, "CONTROL: closed in {took_ms} ms");
+        let ended = ended.lock().unwrap().expect("the close ended the get");
+        let lasted_ms = (ended - asked) / 1_000;
+        assert!(
+            lasted_ms <= u64::from(TIMEOUT_MS),
+            "owes {owes}: the get ended after {lasted_ms} ms"
+        );
     }
 }
 

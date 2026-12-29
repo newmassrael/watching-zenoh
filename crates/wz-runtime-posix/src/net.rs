@@ -668,6 +668,24 @@ unsafe fn set_option_bytes(
     }
 }
 
+/// The bytes the kernel says the buffer `name` (`SO_SNDBUF`, `SO_RCVBUF`) of `fd` holds; `None` where it
+/// refuses to say.
+pub(crate) fn buffer_held(fd: c_int, name: c_int) -> Option<c_int> {
+    let mut bytes: c_int = 0;
+    let mut len = size_of::<c_int>() as libc::socklen_t;
+    // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            (&mut bytes as *mut c_int).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0).then_some(bytes)
+}
+
 /// Switch the boolean socket option `name` of `level` on for `fd`. Out of line: every socket a
 /// stack opens sets its flags here, one body for the call and the read of `errno`.
 #[inline(never)]
@@ -1392,6 +1410,14 @@ impl DatagramSocket for PosixUdpSocket {
         bind_device(self.fd, iface)
     }
 
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), PosixNetError>> {
+        Some(crate::stream::size_buffers(self.fd, buffers))
+    }
+
     #[cfg(feature = "link-socket-place")]
     fn mark_packets(&self, class: u32) -> Option<Result<bool, PosixNetError>> {
         Some(set_traffic_class(
@@ -1541,20 +1567,9 @@ impl DatagramSocket for PosixUdpSocket {
     // 576 at least, those of the packet (`struct sk_buff`, `struct skb_shared_info`) and none of the
     // headers. Another host charges the bytes and the source's address.
     fn receive_room(&self) -> ReceiveRoom {
-        let mut bytes: c_int = 0;
-        let mut len = size_of::<c_int>() as libc::socklen_t;
-        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
-        let rc = unsafe {
-            libc::getsockopt(
-                self.fd,
-                libc::SOL_SOCKET,
-                libc::SO_RCVBUF,
-                (&mut bytes as *mut c_int).cast(),
-                &mut len,
-            )
-        };
+        let bytes = buffer_held(self.fd, libc::SO_RCVBUF).unwrap_or(0);
         match u32::try_from(bytes) {
-            Ok(bytes) if rc == 0 && bytes > 0 => ReceiveRoom {
+            Ok(bytes) if bytes > 0 => ReceiveRoom {
                 bytes,
                 beside: if cfg!(any(target_os = "linux", target_os = "android")) {
                     576

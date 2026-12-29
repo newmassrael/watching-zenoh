@@ -375,7 +375,8 @@ fn a_close_waits_for_a_holder_by_its_own_waits_where_the_sessions_clock_stands()
 ))]
 #[test]
 fn the_let_go_of_a_send_place_ends_the_wait_of_a_close_for_it() {
-    const HELD_MS: u64 = 10;
+    // No whole count of a walk's looks (`READER_LOOK_US`), so a look alone finds the place later.
+    const HELD_MS: u64 = 15;
     every_schedule(|sim| {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
@@ -423,6 +424,101 @@ fn a_close_gives_the_holders_of_two_places_the_one_time() {
     every_schedule(move |sim| {
         let waited = closed_under_holds(sim, 2, None);
         assert_eq!(waited, bound, "one time for both rows");
+    });
+}
+
+/// Two walks that let the rows of a closed session go, each asleep for the holder of a place of its
+/// own row on the session's one wake, both go on as the holders let go: the wake of one may end the
+/// sleep of the other. One is the reader's a close left its rows to, as it stands up, the other an
+/// owner's or a second read's, which walks with the seat taken. The links are datagrams', whose
+/// peers no walk reads out for a time the holders would spend. Turned red, a walk asleep for its
+/// whole `wait_before_close`, by a walk that keeps the wake it went on by
+/// (`Session::place_to_close` without `Session::pass_wake_on`).
+#[cfg(all(
+    wz_leaders,
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "connectivity",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+#[test]
+fn two_walks_asleep_on_one_wake_both_go_on_as_their_holders_let_go() {
+    const HELD_MS: u64 = 15;
+    let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    every_schedule(move |sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(second_at, 0xd9, CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        engine
+            .attach_face(&format!("udp/{second_at}"))
+            .expect("a free face is dialled");
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 2, "CONTROL: a link on each row");
+        let held = [const { Parker::new() }; 2];
+        let from_ns = now_ns();
+        scope(|threads| {
+            let engine = &engine;
+            let holders: Vec<_> = held
+                .iter()
+                .enumerate()
+                .map(|(row, held)| {
+                    let holder = threads.spawn(move || {
+                        let ran = engine.holding_the_send_place_of(row, || {
+                            held.unpark();
+                            wz_host_sync::sleep_ms(HELD_MS);
+                        });
+                        assert!(ran.is_some(), "CONTROL: the row has a link to hold");
+                    });
+                    held.park();
+                    holder
+                })
+                .collect();
+            let walk = engine.sit_as_reader(|| {
+                SessionDrive::close(&**engine);
+                assert_eq!(engine.links_held(), 2, "CONTROL: the close left its rows");
+                threads.spawn(|| engine.let_go_links_released())
+            });
+            walk.join();
+            for holder in holders {
+                holder.join();
+            }
+        });
+        let took_us = (now_ns() - from_ns) / 1_000;
+        assert_eq!(engine.links_held(), 0, "each row went with its link");
+        assert!(
+            took_us < WAIT_BEFORE_CLOSE_US / 10,
+            "a walk slept past its holder: {took_us} us"
+        );
+    });
+}
+
+/// A reader that stands up on a session that closed rings the wake it sat on again: what it took
+/// off it may have been a walk's, asleep for the holder of a place. The CONTROL is the reader still
+/// in the seat, the wake quiet. Turned red by a reader that keeps it (`Session::hand_over_close`
+/// without `Session::pass_wake_on`).
+#[cfg(all(
+    wz_leaders,
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "connectivity",
+    feature = "listen",
+    feature = "push",
+    debug_assertions
+))]
+#[test]
+fn a_reader_that_stands_up_on_a_closed_session_passes_its_wake_on() {
+    every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        sim.rest(&engine);
+        engine.sit_as_reader(|| {
+            SessionDrive::close(&*engine);
+            sim.quiet_wakes();
+            assert_eq!(sim.woken_wakes(), 0, "CONTROL: nothing rings it yet");
+        });
+        assert_eq!(sim.woken_wakes(), 1, "the wake it sat on is rung again");
     });
 }
 

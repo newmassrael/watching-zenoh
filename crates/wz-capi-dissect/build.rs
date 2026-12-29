@@ -9,5 +9,5 @@
 //! and the platform rule live in `wz_cdylib_build`.
 
 fn main() {
-    wz_cdylib_build::emit_soname("wz_capi_dissect");
+    wz_cdylib_build::emit_c_library("wz_capi_dissect");
 }
