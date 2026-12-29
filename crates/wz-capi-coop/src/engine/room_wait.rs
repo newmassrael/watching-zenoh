@@ -229,7 +229,7 @@ pub(super) struct SendWait {
     says_none: bool,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
-        any(wz_links_end_apart, feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -461,7 +461,7 @@ impl SendWait {
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             says_none: false,
             #[cfg(all(
-                any(wz_links_end_apart, feature = "link-facts"),
+                any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
                 feature = "publish-targets",
                 wz_promises
             ))]
@@ -623,7 +623,7 @@ impl SendWait {
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
     /// is spent ends it for all of them.
     #[cfg(all(
-        any(wz_links_end_apart, feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -813,24 +813,26 @@ impl SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     pub(super) fn offered(&self, legs: usize) {
         self.legs.set(legs);
+        // A set's lost links are counted once for all its passes.
         #[cfg(all(feature = "push", feature = "call-cause"))]
-        self.noted.set(0);
+        if !self.is_of_a_set() {
+            self.noted.set(0);
+        }
         #[cfg(feature = "link-facts")]
         self.unmet.set(if self.says_none { 0 } else { legs });
     }
 
-    /// The pass at hand found a face of the message's set lost, which is none of the faces the
-    /// message waits on: its sender notes it once the wait is over (`Session::note_lost_of`), and the
-    /// reading of the wait's legs notes none.
-    #[cfg(all(
-        feature = "publish-targets",
-        feature = "call-cause",
-        wz_promises,
-        wz_waits_find_lost,
-        not(wz_dial_alone)
-    ))]
-    pub(super) fn notes_past_it(&self) {
-        self.noted.set(usize::MAX);
+    /// Whether the message goes to a set of faces: a face of it lost may be none of those the message
+    /// waits on, so its sender notes the lost ones once the wait is over (`Session::note_lost_of`), and
+    /// the reading of the wait's legs notes none.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    fn is_of_a_set(&self) -> bool {
+        #[cfg(all(feature = "publish-targets", wz_promises))]
+        {
+            self.whole.get()
+        }
+        #[cfg(not(all(feature = "publish-targets", wz_promises)))]
+        false
     }
 
     /// How many legs of the pass at hand noted, as their send failed, that their link is lost.
@@ -1678,6 +1680,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
             match legs {
+                _ if wait.is_of_a_set() => {}
                 Some((asked, no_room)) => self.note_went(asked, no_room, wait.told_lost()),
                 None => self.note_last_end(),
             }
@@ -1687,9 +1690,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.lost.set(Some(fails));
     }
 
-    /// Note the links that went of the faces `of` a message of the calling thread's is made to or to
-    /// none, one of which was lost in its wait: each that says so, one unknown where none does, or the
-    /// end of the session where that is what went.
+    /// Note the links that went of the faces `of` the message of `wait` is made to, or to none, where
+    /// its wait found one lost: each that says so, one unknown where none does, or the end of the
+    /// session where that is what went. The sends noted some of them as they failed
+    /// (`SendWait::told_lost`): those are counted already, whichever they were.
     #[cfg(all(
         feature = "publish-targets",
         feature = "call-cause",
@@ -1698,16 +1702,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn note_lost_of(&self, of: &DroppedOn) {
-        if self.live().is_none() {
-            return self.note_last_end();
+    pub(super) fn note_lost_of(&self, wait: &SendWait, of: &DroppedOn) {
+        if !wait.lost() {
+            return;
         }
-        let (mut from, mut unsaid) = (0, true);
+        let mut told = wait.told_lost();
+        let mut unsaid = told == 0;
+        if self.live().is_none() {
+            if unsaid {
+                self.note_last_end();
+            }
+            return;
+        }
+        let mut from = 0;
         while let Some(at) = of.next_from(from) {
             from = at.saturating_add(1);
-            if let Some(cause) = self.lost_at(at) {
+            let Some(cause) = self.lost_at(at) else {
+                continue;
+            };
+            if told == 0 {
                 self.note_link_at(at, cause);
                 unsaid = false;
+            } else {
+                told = told.saturating_sub(1);
             }
         }
         if unsaid {

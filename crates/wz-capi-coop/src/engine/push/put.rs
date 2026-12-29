@@ -5175,7 +5175,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(any(wz_links_end_apart, feature = "link-facts"))]
+        #[cfg(any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first = begun.is_none();
@@ -5215,10 +5215,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A face that promised is asked again with those that had no room, and a face
                     // lost is a leg that says nothing of itself (`Self::legs_left`).
                     wait.offered(no_room.len().saturating_add(unsent.lost_a_face()));
-                    #[cfg(feature = "call-cause")]
-                    if unsent == NodesPass::Lost {
-                        wait.notes_past_it();
-                    }
                     return unsent;
                 }
                 wait.go_to_the_end();
@@ -5252,9 +5248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(feature = "call-cause")]
-        if ended == NodesPass::Lost && wait.lost() {
-            self.note_lost_of(reached);
-        }
+        self.note_lost_of(wait, reached);
         ended
     }
 
@@ -5693,7 +5687,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(any(wz_links_end_apart, feature = "link-facts"))]
+        #[cfg(any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let ended = 'pass: {
@@ -5784,10 +5778,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A face that promised is asked again with those that had no room, and a face
                 // lost is a leg that says nothing of itself (`Self::legs_left`).
                 wait.offered(no_room.len().saturating_add(ended.lost_a_face()));
-                #[cfg(feature = "call-cause")]
-                if ended == NodesPass::Lost {
-                    wait.notes_past_it();
-                }
             }
             ended
         };
@@ -5804,9 +5794,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(feature = "call-cause")]
-        if ended == NodesPass::Lost && wait.lost() {
-            self.note_lost_of(verdicts.asked());
-        }
+        self.note_lost_of(wait, verdicts.asked());
         ended
     }
 
