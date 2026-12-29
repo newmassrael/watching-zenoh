@@ -4689,6 +4689,15 @@ impl<
                 .is_some_and(|(row, table)| table.note_answered(row))
     }
 
+    /// The member whose records are handed under the tag `sender` declared something by the number of
+    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_unread(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_unread(row);
+        }
+    }
+
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
     /// Interest is news (`MulticastDispatcher::news_at`). Under the session's lock.
     #[cfg(feature = "liveliness")]
