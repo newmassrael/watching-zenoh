@@ -180,8 +180,6 @@ fn a_blocking_put_is_refused_and_counted_where_another_link_took_it() {
 /// peer's end, which come of the program's own calls after the close alone. Each put a full link kept
 /// is counted lost there. The CONTROL is that the full link kept one. Turned red by a close that waits
 /// out its links' time (`Session::drain_links`), or by a kept put it lets go of uncounted.
-// On one thread the peers are the thread's own sessions, whose links a close leaves to their steps.
-#[cfg(feature = "threads")]
 #[test]
 fn a_close_waits_for_nothing_of_the_transport_and_counts_what_it_leaves() {
     for full in [false, true] {
@@ -193,6 +191,9 @@ fn a_close_waits_for_nothing_of_the_transport_and_counts_what_it_leaves() {
         let took = said.iter().filter(|said| said.is_ok()).count();
         assert_ne!(took, 0, "CONTROL: full {full}: the link holds a put");
         let before = lost(&world);
+        // On one thread a peer open beside the session has its link left to its own steps.
+        #[cfg(not(feature = "threads"))]
+        wz_capi_port::SessionDrive::close(&*world.peers[0].engine);
         let engine = &world.subject.engine;
         let counted = Arc::new(std::sync::OnceLock::new());
         let into = Arc::clone(&counted);
