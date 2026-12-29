@@ -1635,6 +1635,13 @@ mod stated_waits {
                 layers.push((std::format!("profile: \"{profile}\""), (10_000, 500_000)));
             }
         }
+        let declared = option_env!("WZ_SESSION_PROFILES_FILE")
+            .is_some_and(|file| file.ends_with("tests/profiles/build_profiles.toml"));
+        assert_eq!(
+            layers.len(),
+            if declared { 1 + PROFILES.len() } else { 1 },
+            "a build of the file holds each profile"
+        );
         let own = (90_000, 700_000);
         let transport = std::format!(
             "transport: {{ link: {{ tx: {{ queue: {{ congestion_control: {{ \
