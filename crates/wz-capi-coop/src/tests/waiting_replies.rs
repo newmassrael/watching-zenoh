@@ -33,9 +33,7 @@ const REPLIES: u8 = 12;
 const RID: u32 = 21;
 
 /// What each reply of a callback came to, and when, in the order they were made.
-type Told = Arc<Mutex<Vec<Came>>>;
-/// What one reply came to, and when.
-type Came = (Result<(), ReplyError>, u64);
+type Told = Arc<Mutex<Vec<(Result<(), ReplyError>, u64)>>>;
 
 /// [`answering_with`] of [`REPLIES`] replies.
 fn answering(sim: &Sim, dial: &[std::net::SocketAddr]) -> (EngineHold<IpEngine>, Told) {
@@ -1077,7 +1075,7 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         declare(&engine, "demo/held/**", move |engine, _, row| {
             *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
-        let told: Arc<Mutex<Option<Came>>> = Arc::default();
+        let told: Arc<Mutex<Option<(Result<(), ReplyError>, u64)>>> = Arc::default();
         let (into, clock) = (told.clone(), sim.clock());
         declare(&engine, "demo/behind/**", move |engine, query, row| {
             room_again(STAND_IN_AT);
