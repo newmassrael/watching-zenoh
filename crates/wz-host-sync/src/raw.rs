@@ -62,9 +62,9 @@ pub unsafe trait RawMutex: Sized {
     unsafe fn unlock(&self);
 }
 
-/// The bits a note left to a lock's holder may set ([`NotedRawMutex`]): three, the rest of a note's
+/// The bits a note left to a lock's holder may set ([`NotedRawMutex`]): four, the rest of a note's
 /// byte not kept.
-pub const NOTE_BITS: u8 = 0b111;
+pub const NOTE_BITS: u8 = 0b1111;
 
 /// A raw lock whose word also keeps what a thread that found it held leaves its holder to do: the
 /// bits of a note, which the holder takes out in the exchange that would have freed the lock, so a
