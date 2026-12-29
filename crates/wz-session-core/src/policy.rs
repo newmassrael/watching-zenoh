@@ -1276,16 +1276,13 @@ mod tests {
             original_default("group-tx-coalesce", Original::ZenohC),
             None
         );
-        // zenoh-pico's peers share one transmit lock, so a droppable put that finds it held is
-        // dropped for every face; zenoh queues it on each transport's own queue.
+        // zenoh queues a droppable put on each transport's own queue, which is the default, and
+        // zenoh-pico's own value is its preset's and its profile's, not what its ABI opens at.
         assert_eq!(
             original_default("held-publish-drop", Original::ZenohPico),
             None
         );
-        assert_eq!(
-            original_default("held-publish-drop", Original::Zenoh),
-            Some("held-faces")
-        );
+        assert_eq!(original_default("held-publish-drop", Original::Zenoh), None);
         assert_eq!(
             original_default("link-refusal", Original::ZenohC),
             Some("close-with-reason")
@@ -1617,9 +1614,10 @@ mod tests {
     }
 
     /// Every policy defaults to zenoh-pico's own value, or to the one it promises where its value
-    /// breaks its promise, the core's default, but `keep-alive-pace`, which defaults to zenoh's in a
-    /// build that carries its code (`owner_default` in deploy/wz-config.toml); zenoh and zenoh-c
-    /// state theirs in `original_default` and their ABIs open at it. A build whose environment
+    /// breaks its promise, the core's default, but `held-publish-drop` and, in a build that carries
+    /// their code, `keep-alive-pace` and `tx-held-wait`, which default to zenoh's (`owner_default`
+    /// in deploy/wz-config.toml); zenoh and zenoh-c state theirs in `original_default` and their
+    /// ABIs open at it. A build whose environment
     /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
     /// a policy only the build decides at that original's value. The TLS refusal is `on` only
     /// where the build carries its code, and folds to `off` where it does not. Turned red by a
@@ -1639,7 +1637,11 @@ mod tests {
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
         pico!(HandshakeCookie, HandshakeCookie::Drawn);
-        pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
+        assert_eq!(
+            HeldPublishDrop::DEFAULT,
+            HeldPublishDrop::HeldFaces,
+            "held-publish-drop: a put is dropped on the held faces alone"
+        );
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
         pico!(ScoutMulticastInterfaces, ScoutMulticastInterfaces::Off);
@@ -1667,6 +1669,15 @@ mod tests {
         assert!(
             KeepAlivePace::STATED || KeepAlivePace::DEFAULT == pace,
             "keep-alive-pace: the build default is an interval after the last send"
+        );
+        let waits = if cfg!(feature = "carries-tx-held-wait") {
+            TxHeldWait::On
+        } else {
+            TxHeldWait::Off
+        };
+        assert!(
+            TxHeldWait::STATED || TxHeldWait::DEFAULT == waits,
+            "tx-held-wait: a droppable message waits behind another's wait"
         );
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On

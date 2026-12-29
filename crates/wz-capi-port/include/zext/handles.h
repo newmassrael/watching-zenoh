@@ -78,7 +78,7 @@ extern "C" {
  * @arm-end
  */
 
-/* How many callbacks the library did not run: 0 in every library, as none
+/* How many callbacks the library did not run: 0 in every build, as none
  * refuses a callback. */
 #if defined(ZEXT_FEATURE_CALLBACKS_REFUSED) && ZEXT_FEATURE_CALLBACKS_REFUSED == 1
 ZEXT_API size_t ZEXT_CALL zext_callbacks_get_refused(void);

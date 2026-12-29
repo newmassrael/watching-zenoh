@@ -1736,6 +1736,138 @@ fn a_retraction_a_link_refuses_ends_a_peers_link() {
     });
 }
 
+/// When a session makes a declaration of [`a_declaration_with_no_link_to_tell_is_told_the_next`],
+/// by what became of its link.
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Declared {
+    /// Never: the CONTROL of what the next link hears of the rest.
+    Never,
+    /// While the first link was up.
+    BeforeTheLoss,
+    /// Once the first link failed a retraction, before the session read its end.
+    AfterARefusal,
+    /// Once the session read the end of the first link.
+    AfterTheLoss,
+    /// Once the next link's peer opened it, before the session read that it did.
+    AsTheNextOpens,
+}
+
+/// A declaration a session makes while it has no link to tell is told the next link its redial
+/// brings up, as one made before the loss is: the next router hears the same of both, by the
+/// counts of its declarations by kind and of its Interests, whether the session read its link's end
+/// yet or the next link's handshake is under way. The CONTROL is a session that declares nothing of
+/// it, whose next router hears less. Every case is judged before any is reported. Turned red by a
+/// declaration such a session answers as made and tells nobody (`Replays::start_replay` passing a
+/// row over).
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_declaration_with_no_link_to_tell_is_told_the_next() {
+    use super::sim::STAND_IN_AT;
+    /// What the next router hears of a session that declared `told` at `when`, and whether the
+    /// session took the declaration.
+    fn heard(seed: u64, whatami: WhatAmI, told: Told, when: Declared) -> ([usize; 5], bool) {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            whatami,
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config
+        }));
+        engine
+            .set_replay_pacing(None)
+            .expect("every build tells a replay in one turn");
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let gone = declare_subscriber(&engine, "demo/gone", &dropped).expect("a link takes it");
+        let _standing =
+            declare_subscriber(&engine, "demo/standing", &dropped).expect("a link takes it");
+        let mut made = None;
+        if when == Declared::BeforeTheLoss {
+            made = Some(told.declare(&engine));
+        }
+        sim.rest(&engine);
+        if when == Declared::AfterARefusal {
+            sim.lose_writes_to(STAND_IN_AT);
+        }
+        engine.undeclare_entity(gone);
+        if when == Declared::AfterARefusal {
+            // A peer is not told that its link lost a change, so its face leaves the view at the
+            // next one, which the closed gate refuses.
+            assert_eq!(
+                engine.excluded_faces(),
+                usize::from(whatami == WhatAmI::Client),
+                "CONTROL: {whatami:?}: the link refused it"
+            );
+            assert_eq!(engine.faces_up(), 1, "CONTROL: its end is not read");
+            made = Some(told.declare(&engine));
+        } else {
+            sim.rest(&engine);
+            first.send(super::Command::Close);
+        }
+        drop(first);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        sim.take_writes_to(STAND_IN_AT);
+        if when == Declared::AfterTheLoss {
+            made = Some(told.declare(&engine));
+        }
+        let next = sim.stand_in(CatchAll::None);
+        if when == Declared::AsTheNextOpens {
+            sim.steps_with_time(&engine, 10, "the router to open the next link", || {
+                next.establishes_unread()
+            });
+            assert_eq!(engine.faces_up(), 0, "CONTROL: the session has not read it");
+            made = Some(told.declare(&engine));
+            next.thaw();
+        }
+        sim.steps_with_time(&engine, 10, "the next link to come up", || {
+            engine.faces_up() == 1
+        });
+        sim.rest(&engine);
+        let heard = next.seen(|seen| {
+            [
+                seen.declares,
+                seen.interests,
+                seen.keyexprs.len(),
+                seen.subscribers.len(),
+                #[cfg(feature = "queryable")]
+                seen.queryables.len(),
+                #[cfg(not(feature = "queryable"))]
+                0,
+            ]
+        });
+        (heard, made.is_none_or(|made| made.is_ok()))
+    }
+    each_seed(|seed| {
+        let mut untold = std::vec::Vec::new();
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            for &told in Told::EVERY {
+                let (without, _) = heard(seed, whatami, told, Declared::Never);
+                let (want, taken) = heard(seed, whatami, told, Declared::BeforeTheLoss);
+                assert!(taken, "CONTROL: {whatami:?} {told:?}: a link takes it");
+                assert_ne!(
+                    want, without,
+                    "CONTROL: {whatami:?} {told:?}: the next link hears one made before the loss"
+                );
+                for when in [
+                    Declared::AfterARefusal,
+                    Declared::AfterTheLoss,
+                    Declared::AsTheNextOpens,
+                ] {
+                    let (got, taken) = heard(seed, whatami, told, when);
+                    if !taken || got != want {
+                        untold.push((whatami, told, when, taken, got, want));
+                    }
+                }
+            }
+        }
+        assert!(
+            untold.is_empty(),
+            "seed {seed:#x}: (who, what, when, taken, heard, want): {untold:#?}"
+        );
+    });
+}
+
 /// A client's one link that refused a retraction left the view, as one that refused a get's leg
 /// did, so a declaration made before the link is gone is told to no link and stands for its next
 /// one, in every form of the session. The link's writer is lost (`Sim::lose_writes_to`), which
@@ -1829,11 +1961,13 @@ fn a_clients_declaration_after_a_refused_replay_waits_for_the_next_link() {
 
 /// A declaration a stream that ended refuses fails whole in a client's session and stands in a
 /// peer's, as one a datagram link refuses does
-/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]), and leaves
-/// the stream to its receive: no face leaves the view for it. The CONTROL is the declaration made
-/// before the end. Turned red by a refusal of an ended stream the operation is not told of, in a
-/// form that writes it under the session's lock (`Replays::tell_owed`), and by one answered as a
-/// link's that writes is, which excludes the face (`replay::ended_stream`).
+/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The stream is
+/// left to its receive to end, so the face stays up; it is out of the view once a change found the end,
+/// and the next declaration stands in both, for the next link to be told. The CONTROL is the
+/// declaration made before the end. Turned red by a refusal of an ended stream the operation is not
+/// told of, in a form that writes it under the session's lock (`Replays::tell_owed`), by a face
+/// left in the view, whose closed gate refuses the next (`Replay::sends_ended`), and by a link
+/// ended before its receive (`replay::ended_stream`).
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
 #[test]
 fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a_peers() {
@@ -1853,10 +1987,8 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
                 "{whatami:?}: CONTROL: the declaration before the end is made"
             );
             sim.end_stream_at(STAND_IN_AT);
-            // The write that finds the stream ended.
-            let _ = declare_subscriber(&engine, "demo/r/b", &dropped);
             let before = dropped.load(Ordering::SeqCst);
-            let refused = declare_subscriber(&engine, "demo/r/c", &dropped);
+            let refused = declare_subscriber(&engine, "demo/r/b", &dropped);
             if whatami == WhatAmI::Client {
                 assert_eq!(
                     refused,
@@ -1871,10 +2003,18 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
                 usize::from(whatami == WhatAmI::Client),
                 "{whatami:?}: a callback is let go of where its declaration failed"
             );
+            // A peer is told no loss of one link, so its face leaves the view at the next change.
             assert_eq!(
-                engine.excluded_faces(),
-                0,
-                "{whatami:?}: the ended stream's face is left to its receive"
+                (engine.excluded_faces(), engine.faces_up()),
+                (usize::from(whatami == WhatAmI::Client), 1),
+                "{whatami:?}: a client's is out of the view, and left to its receive"
+            );
+            let next = declare_subscriber(&engine, "demo/r/c", &dropped);
+            assert!(next.is_ok(), "{whatami:?}: no link refuses it: {next:?}");
+            assert_eq!(
+                (engine.excluded_faces(), engine.faces_up()),
+                (1, 1),
+                "{whatami:?}: out of the view, and left to its receive"
             );
         }
     });
