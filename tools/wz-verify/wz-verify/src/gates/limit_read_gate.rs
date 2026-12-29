@@ -112,6 +112,16 @@ pub const ALLOWED: &[Site] = &[
         "the refusal of a delivery path whose dispatch lane states more events than a lane holds, a lane being storage the constant sizes (each runtime's lane of the build's events); a statement may ask fewer, never more",
     ),
     Site::new(
+        "crates/wz-session-core/src/session_init_params.rs",
+        "WAIT_BEFORE_DROP_US",
+        "the wait of a queue configuration no session is there to state (TxQueueConf::upstream), the default of a zenoh node's file; a session's queue has the wait of its own limits through TxQueueConf::of_snapshot",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/session_init_params.rs",
+        "WAIT_BEFORE_CLOSE_US",
+        "the wait of a link's writer until a session hands the link its own (TxPipeline::DEFAULT), and of a queue configuration no session is there to state; a session's queue has the wait of its own limits through TxQueueConf::of_snapshot",
+    ),
+    Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",
         "LARGEST_MESSAGE",
         "a constant that sizes the blocks of the process's payload pools by the largest message the build's batches and rejoining hold; the pools are reserved once for the process, apart from any session's limits",
