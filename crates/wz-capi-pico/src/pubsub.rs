@@ -371,8 +371,8 @@ const PICO_SAMPLE_PAYLOAD_OFFSET: usize = 6 * core::mem::size_of::<*const c_void
 #[repr(C)]
 pub(crate) struct SampleShape {
     /// The words of pico's `_z_sample_t.keyexpr` after the first, which the handle takes. INERT:
-    /// wz never reads them, and a program that does reads zeroes; the key a program is to use comes
-    /// from `z_sample_keyexpr`.
+    /// wz never reads them, and a program that does reads nothing of the key; the key a program is
+    /// to use comes from `z_sample_keyexpr`.
     _pico_keyexpr:
         [*const c_void; PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
     /// pico `_z_sample_t.payload`: a borrowed view of the sample's payload, empty in an empty cell.
@@ -1053,6 +1053,7 @@ crate::abi::impl_boxed_element!(
     free_sample_marshal,
     keep_sample,
     sample_holding,
+    crate::handlers::ChannelElement::Sample,
     z_internal_sample_null,
     z_internal_sample_check,
     z_sample_loan,

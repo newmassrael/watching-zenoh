@@ -570,6 +570,7 @@ crate::abi::impl_boxed_element!(
     free_reply_marshal,
     keep_reply,
     reply_holding,
+    crate::handlers::ChannelElement::Reply,
     z_internal_reply_null,
     z_internal_reply_check,
     z_reply_loan,

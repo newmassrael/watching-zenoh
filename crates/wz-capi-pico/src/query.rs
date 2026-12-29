@@ -912,6 +912,7 @@ crate::abi::impl_boxed_element!(
     free_query_marshal,
     keep_query,
     query_holding,
+    crate::handlers::ChannelElement::Query,
     z_internal_query_null,
     z_internal_query_check,
     z_query_loan,
