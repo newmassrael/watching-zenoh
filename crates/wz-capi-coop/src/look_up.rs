@@ -292,13 +292,24 @@ impl PlaceHolder {
     }
 }
 
+/// Why a look found no node.
+#[derive(Clone, Copy)]
+enum NoneFound {
+    /// No Scout left a socket.
+    NotAsked,
+    /// One left, and no node answered it.
+    NotAnswered,
+    /// One left, and every socket was lost before an answer came in by it.
+    SocketsLost,
+}
+
 /// What a dial walk that looks its node up keeps: who holds the place of its looks, and the node
 /// the last look found.
 pub(crate) struct Lookup {
     place: PlaceHolder,
     found: Option<NodeZid>,
-    /// Whether a Scout of the last look left a socket, read as the look ends ([`Self::why_none`]).
-    asked: bool,
+    /// What the last look came to where it found no node, read as it ends ([`Self::why_none`]).
+    none: NoneFound,
 }
 
 // SAFETY: the room and the place are the session's arena's or the allocator's, reached only
@@ -315,7 +326,7 @@ impl Lookup {
         Some(Self {
             place: PlaceHolder::over(port, room)?,
             found: None,
-            asked: false,
+            none: NoneFound::NotAsked,
         })
     }
 
@@ -331,7 +342,7 @@ impl Lookup {
     ) -> bool {
         self.end();
         self.found = None;
-        self.asked = false;
+        self.none = NoneFound::NotAsked;
         let Some(held) = self.place.begin() else {
             return false;
         };
@@ -393,23 +404,25 @@ impl Lookup {
     // Out of line: a look begun, one that found none, an answer read and a give-up each end one.
     #[inline(never)]
     fn end(&mut self) {
-        if let Some(looking) = self
-            .place
-            .held()
-            .and_then(|held| held.state().looking.as_ref())
-        {
-            self.asked = looking.asked();
+        if let Some(held) = self.place.held() {
+            if let Some(looking) = &held.state().looking {
+                self.none = match (looking.asked(), held.at.gone()) {
+                    (false, _) => NoneFound::NotAsked,
+                    (true, false) => NoneFound::NotAnswered,
+                    (true, true) => NoneFound::SocketsLost,
+                };
+            }
         }
         self.place.let_go();
     }
 
-    /// Why the last look ended with no node: none answered, or none was asked, as no Scout left a
-    /// socket.
+    /// Why the last look ended with no node: none answered, none was asked, as no Scout left a
+    /// socket, or none could be heard, as the sockets it left by were lost.
     pub(crate) fn why_none(&self) -> Refusal {
-        if self.asked {
-            Refusal::NoNodeFound
-        } else {
-            Refusal::ScoutNotSent
+        match self.none {
+            NoneFound::NotAsked => Refusal::ScoutNotSent,
+            NoneFound::NotAnswered => Refusal::NoNodeFound,
+            NoneFound::SocketsLost => Refusal::ScoutSocketsLost,
         }
     }
 

@@ -8839,11 +8839,15 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::KeyUnread => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`), and one whose
-        // Scout did not leave, which pico's scout answers with no Hello as well
-        // (`vendor/zenoh-pico/src/session/scout.c` @
-        // `if (_z_scout_send(&scout, what, &zid) != _Z_RES_OK) {`). The log names which.
+        // Scout did not leave, or whose sockets failed after it did, which pico's scout answers
+        // with no Hello as well (`vendor/zenoh-pico/src/session/scout.c` @
+        // `if (_z_scout_send(&scout, what, &zid) != _Z_RES_OK) {` and
+        // `_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`). The log
+        // names which.
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        Refusal::NoNodeFound | Refusal::ScoutNotSent => crate::result::Z_ERR_SCOUT_NO_RESULTS,
+        Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost => {
+            crate::result::Z_ERR_SCOUT_NO_RESULTS
+        }
         // A node the lookup found whose locators name no link this build carries: the endpoints a
         // config states are judged before the open (`crate::endpoint::checked`), so only
         // a found one reaches the walk so, and pico's open answers it as it answers a stated one
@@ -9233,7 +9237,11 @@ mod coop_open_refusal_tests {
             Z_ERR_TRANSPORT_OPEN_FAILED,
             "CONTROL"
         );
-        for none in [Refusal::NoNodeFound, Refusal::ScoutNotSent] {
+        for none in [
+            Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
+        ] {
             assert_eq!(
                 first(none),
                 crate::result::Z_ERR_SCOUT_NO_RESULTS,

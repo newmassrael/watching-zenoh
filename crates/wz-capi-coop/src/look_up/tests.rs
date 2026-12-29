@@ -315,6 +315,34 @@ fn a_look_that_asked_nobody_does_not_say_that_nobody_answered() {
     assert_eq!(lookup.why_none(), Refusal::ScoutNotSent, "no cell is left");
 }
 
+/// A look whose sockets are lost after its Scout left says so, whether a step of it finds them lost
+/// or it is given up first, and not that nobody answered: the CONTROL is the look that keeps its
+/// socket. One whose Scout no socket sent asked nobody, whatever became of the socket. Turned red
+/// by a look that says of its sockets only whether they sent.
+#[test]
+fn a_look_whose_sockets_are_lost_does_not_say_that_nobody_answered() {
+    for (sends, lost, why) in [
+        (true, false, Refusal::NoNodeFound),
+        (true, true, Refusal::ScoutSocketsLost),
+        (false, true, Refusal::ScoutNotSent),
+    ] {
+        reset();
+        SENDS.with(|on| on.set(sends));
+        let ask = ask(50, false);
+        let mut place = Place::FREE;
+        let mut lookup = lookup(&mut place);
+        assert!(lookup.begin(&ask, None, &Clock));
+        LOST.with(|on| on.set(lost));
+        assert_eq!(lookup.step(50_000), LookStep::NoneFound);
+        assert_eq!(lookup.why_none(), why, "sends {sends}, lost {lost}");
+        LOST.with(|on| on.set(false));
+
+        assert!(lookup.begin(&ask, None, &Clock));
+        LOST.with(|on| on.set(lost));
+        assert_eq!(lookup.give_up(), Some(why), "sends {sends}, lost {lost}");
+    }
+}
+
 /// A look that asks again asked a node once any of its Scouts left, though the first did not. Turned
 /// red by a look judged by its first Scout alone.
 #[cfg(feature = "scout-survey")]
