@@ -4951,6 +4951,14 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# A peer that restarts at the address its old link stands on, over `udp/` (`udp-listen`) and over TCP,
+# and a node that dials from the address of its session of before.
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1" = "wz-capi-coop|hook|tests::restarted_peer::|"
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 connectivity" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 query" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 queryable" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 udp-listen" = ""
+
 # How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
 # (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
 # resolver answers late, retried in the open and behind it.
@@ -8161,6 +8169,11 @@
 "wz-capi-pico:link_settings:::48f66ad6 session-step" = ""
 "wz-capi-pico:link_settings:::48f66ad6 time-base" = ""
 
+# The same door with nothing beside it: a build whose every send ends in its call waits for no link
+# outside one, and has none of the bodies that wait asks a link's own lease by.
+"wz-capi-pico:link_settings:::5d9aa174" = "wz-capi-pico|hook|link_settings::|"
+"wz-capi-pico:link_settings:::5d9aa174 link-settings" = ""
+
 # What one link is opened with apart from the session's (`link-settings`), its times among it
 # (`link-times`): the door's unit
 # tests, the integration file that reads it on the wire (`files::link_settings::` of `it`) in the
@@ -10709,6 +10722,30 @@
 # rest, read off their keys.
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
+
+# The sessions of a build that carries `keep-alive-after-send`, whose `keep-alive-pace` is
+# `after-last-send` where nothing states it: a test that reads `tick` and does not say so is green
+# in every row whose build has tick alone, and red here. The features are the lend-only unicast
+# set with a group, the batch and a link's own times. The filter is EMPTY so a test added later is
+# claimed without touching this row.
+"wz-session-core:*:1ba10ec5" = "wz-session-core|hook||"
+"wz-session-core:*:1ba10ec5 carries-keep-alive-after-send" = ""
+"wz-session-core:*:1ba10ec5 codec-close" = ""
+"wz-session-core:*:1ba10ec5 codec-frame" = ""
+"wz-session-core:*:1ba10ec5 codec-init-body" = ""
+"wz-session-core:*:1ba10ec5 codec-keep-alive" = ""
+"wz-session-core:*:1ba10ec5 codec-open-body" = ""
+"wz-session-core:*:1ba10ec5 codec-push" = ""
+"wz-session-core:*:1ba10ec5 link-times" = ""
+"wz-session-core:*:1ba10ec5 pubsub-put" = ""
+"wz-session-core:*:1ba10ec5 session-multicast" = ""
+"wz-session-core:*:1ba10ec5 session-unicast" = ""
+"wz-session-core:*:1ba10ec5 session-unicast-accept" = ""
+"wz-session-core:*:1ba10ec5 session-unicast-open" = ""
+"wz-session-core:*:1ba10ec5 storage-profile" = ""
+"wz-session-core:*:1ba10ec5 transport-batching" = ""
+"wz-session-core:*:1ba10ec5 transport-keepalive" = ""
+"wz-session-core:*:1ba10ec5 tx-lend-only" = ""
 
 # The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
 # read by the message that names the key by the alias, whose tests (the plan's compile, its count

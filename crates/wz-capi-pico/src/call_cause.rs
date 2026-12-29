@@ -319,6 +319,33 @@ pub(crate) fn in_callback(call: impl FnOnce()) {
     }
 }
 
+/// Whether the calling thread has something a callback of the program's must not read: what
+/// [`in_callback`] keeps in its frame. While no call of the process has failed nothing is read of the
+/// thread.
+#[inline(always)]
+pub(crate) fn thread_has_any() -> bool {
+    #[cold]
+    #[inline(never)]
+    fn read() -> bool {
+        LAST.read() != [0; WORDS] || write_failure::noted()
+    }
+    write_failure::any_noted() && read()
+}
+
+/// A callback began on a thread that had nothing ([`thread_has_any`]) returned: what its calls left
+/// is not the thread's.
+#[inline(always)]
+pub(crate) fn callback_left() {
+    #[cold]
+    #[inline(never)]
+    fn clear() {
+        record_back([0; WORDS]);
+    }
+    if write_failure::any_noted() {
+        clear();
+    }
+}
+
 /// What a thread had as a callback began: its record, and what a write that is still being made
 /// noted of its links.
 struct Before {
@@ -330,12 +357,28 @@ struct Before {
 #[cold]
 #[inline(never)]
 fn set_aside() -> Before {
-    let record = LAST.read();
-    set_record([0; WORDS]);
     Before {
-        record,
+        record: record_aside(),
         write: write_failure::set_aside(),
     }
+}
+
+/// The calling thread's record, which reads as none after.
+#[cold]
+#[inline(never)]
+pub(crate) fn record_aside() -> [usize; WORDS] {
+    let record = LAST.read();
+    set_record([0; WORDS]);
+    record
+}
+
+/// `record` as the calling thread's again, with no link of a write noted: a callback returned that
+/// was called outside any.
+#[cold]
+#[inline(never)]
+pub(crate) fn record_back(record: [usize; WORDS]) {
+    set_record(record);
+    write_failure::forget();
 }
 
 /// What the calling thread had, as `before` kept it.
@@ -579,6 +622,46 @@ mod tests {
                 assert_eq!(last(), inside);
             });
             assert_eq!(last(), outside);
+        });
+    }
+
+    /// A callback called through the one door every plane has starts with no failure and leaves the
+    /// thread what it had: nothing, a record, or the links a write that is still being made noted.
+    /// Turned red by a door that asks the record alone, or that leaves what the callback's calls
+    /// failed of where the thread had none.
+    #[test]
+    fn a_called_callback_leaves_the_thread_what_it_had() {
+        use wz_session_core::link::LinkCause;
+        unsafe extern "C" fn fails(_: *const core::ffi::c_void, calls: *mut core::ffi::c_void) {
+            assert_eq!(last().result, 0, "a callback starts with none");
+            assert!(!write_failure::noted(), "nor with a write's links");
+            guarded(|| Z_EINVAL);
+            write_failure::on_link(Some(9), LinkCause::new(LinkCauseKind::SendRoom, 0));
+            // SAFETY: the counter `call` hands.
+            unsafe { *calls.cast::<usize>() += 1 };
+        }
+        in_callback(|| {
+            let mut calls = 0usize;
+            let mut call = || {
+                let calls = core::ptr::from_mut(&mut calls).cast();
+                // SAFETY: `fails` reads no argument, and its context is the counter.
+                unsafe { InCallback::call(fails, core::ptr::null(), calls) };
+            };
+            call();
+            assert_eq!(last().serial, 0, "a callback's failure is not the thread's");
+            assert!(!write_failure::noted());
+
+            let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+            write_failure::on_link(Some(2), reset);
+            call();
+            let kept = write_failure::take().expect("the write's own");
+            assert_eq!((kept.links, kept.slot, kept.cause), (1, Some(2), reset));
+
+            guarded(|| Z_ERR_SESSION_CLOSED);
+            let outside = last();
+            call();
+            assert_eq!(last(), outside);
+            assert_eq!(calls, 3);
         });
     }
 }

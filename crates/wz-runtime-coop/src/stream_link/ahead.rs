@@ -102,6 +102,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             held = held.saturating_sub(start);
             start = 0;
+            // Told at once: a read that ends the link leaves what was moved for the next receive.
+            self.rx.spent.set(start);
+            self.rx.held.set(held);
         }
         let room = bytes.get_mut(held..).unwrap_or_default();
         let asked = room.len();

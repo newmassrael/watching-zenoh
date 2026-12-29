@@ -532,6 +532,14 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn behind_another(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.behind_another(),
+            Self::Lane { .. } => false,
+        }
+    }
+
     fn refuses_address(error: &S::Error) -> bool {
         S::refuses_address(error)
     }

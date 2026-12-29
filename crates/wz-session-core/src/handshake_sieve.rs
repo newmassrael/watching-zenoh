@@ -27,6 +27,9 @@
 //!   (`AuthChains` of the session's credentials), and is passed over otherwise: the session then
 //!   reads the message as one with no authentication, which a session that runs none reads alike
 //!   and a session that runs one refuses on its own;
+//! - the digest of the peer's key-id dictionary (`crate::extkeytable`), in a build that reads one,
+//!   stays on an Init: the buffers are counted with it, and a peer whose digest was passed over
+//!   would be read in a dictionary it said it does not hold;
 //! - any other is passed over.
 //!
 //! An extension passed over is taken out of the bytes the buffer holds, its body as it arrives,
@@ -233,6 +236,12 @@ impl HandshakeSieve {
         }
         if eid == AUTH {
             return len <= usize::from(self.room).saturating_sub(HANDSHAKE_MESSAGE_MAX_BYTES);
+        }
+        #[cfg(feature = "shared-key-ids")]
+        if message & MID_MASK == wire_const::T_MID_INIT
+            && header & !EXT_FLAG_Z == crate::extkeytable::DICTIONARY_EXT_HEADER
+        {
+            return true;
         }
         declared_identities(ExtCarrier::Transport(message & MID_MASK))
             .is_some_and(|declared| declared.contains(&eid))
@@ -454,6 +463,27 @@ mod tests {
         );
         let only = joined(&[&init_syn_head(true), &zbuf(0x0d, false, false, &unknown)]);
         assert_eq!(sifted(&only, room(0), 3), Ok(init_syn_head(false)));
+    }
+
+    /// The digest of the peer's dictionary stays on an Init past an extension passed over, and is
+    /// passed over on an Open, which states none. Turned red by a sieve that keeps what the
+    /// release states alone.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_dictionarys_digest_stays_on_an_init() {
+        let digest = [crate::extkeytable::DICTIONARY_EXT_HEADER, 0x2a];
+        let unknown = zbuf(0x0d, false, true, &[0x44; 40]);
+        let wire = joined(&[&init_syn_head(true), &unknown, &digest]);
+        assert_eq!(
+            sifted(&wire, room(0), 3),
+            Ok(joined(&[&init_syn_head(true), &digest]))
+        );
+        let open_ack = |flags: u8| [wire_const::T_MID_OPEN | flags, 0x90, 0x4e, 7];
+        let chained = open_ack(wire_const::FLAG_T_OPEN_A | wire_const::FLAG_T_Z);
+        assert_eq!(
+            sifted(&joined(&[&chained, &digest]), room(0), 3),
+            Ok(open_ack(wire_const::FLAG_T_OPEN_A).to_vec())
+        );
     }
 
     /// A mandatory extension stays, known or not: the session's reader refuses a message whose
