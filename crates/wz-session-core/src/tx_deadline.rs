@@ -221,15 +221,29 @@ pub const fn refused_answer(rid: crate::wire_id::RequestId) -> u64 {
     ((ANSWERS - 1) as u64) << 32 | rid as u64
 }
 
-/// Whether a chain kept under `sender` is an answer's that no one holds up the others for
-/// ([`refused_answer`]).
+/// The name of every send of a session its program drives, just before those of the refused answers
+/// ([`refused_answer`]), as a chain kept under it gives way as theirs does: such a send waits for no
+/// room, and nothing tells whether the program comes back with the message it was refused.
+pub const PROGRAM_SENDER: u64 = 0xffff_fffc_ffff_ffff;
+
+/// Whether no one holds up the others for a chain kept under `sender`: a refused answer's
+/// ([`refused_answer`]), or one of a session its program drives ([`PROGRAM_SENDER`]). Its maker may
+/// come back with the message and goes on with the chain then, but the next message of any other sender
+/// with room cuts it.
 #[cfg(any(feature = "replay-cache", feature = "tx-kept-chain"))]
-pub const fn names_no_ones_answer(sender: u64) -> bool {
-    sender >> 32 == (ANSWERS - 1) as u64
+pub const fn waits_for_no_maker(sender: u64) -> bool {
+    sender.wrapping_sub(PROGRAM_SENDER) <= 1 << 32
 }
 
+#[cfg(any(feature = "replay-cache", feature = "tx-kept-chain"))]
+const _: () = {
+    assert!(PROGRAM_SENDER + 1 == refused_answer(0));
+    assert!(waits_for_no_maker(PROGRAM_SENDER) && waits_for_no_maker(refused_answer(u32::MAX)));
+    assert!(!waits_for_no_maker(PROGRAM_SENDER - 1) && !waits_for_no_maker(answer_sender(0)));
+};
+
 #[cfg(feature = "tx-kept-chain")]
-const _: () = assert!(refused_answer(0) & MANY_MESSAGES != 0);
+const _: () = assert!(refused_answer(0) & PROGRAM_SENDER & MANY_MESSAGES != 0);
 
 /// Whether the names `one` and `other` are the same sender's, whichever messages each says it
 /// sends ([`MANY_MESSAGES`]).

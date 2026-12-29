@@ -621,10 +621,36 @@ impl PskVersions {
 /// (nothing here allocates). The key's bytes are wiped when the value is dropped.
 #[cfg(feature = "psk")]
 pub struct Psk {
-    key: [u8; PSK_KEY_MAX],
-    key_len: usize,
-    identity: [u8; PSK_IDENTITY_MAX],
-    identity_len: usize,
+    key: Held<PSK_KEY_MAX>,
+    identity: Held<PSK_IDENTITY_MAX>,
+}
+
+/// At most `N` bytes in a buffer of their own.
+#[cfg(feature = "psk")]
+struct Held<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+#[cfg(feature = "psk")]
+impl<const N: usize> Held<N> {
+    /// Whether the buffer takes `bytes`, at least one of them.
+    const fn fits(bytes: &[u8]) -> bool {
+        !bytes.is_empty() && bytes.len() <= N
+    }
+
+    /// `bytes`, which the buffer takes ([`Self::fits`]).
+    const fn of(bytes: &[u8]) -> Self {
+        let mut held = Self {
+            bytes: [0; N],
+            len: bytes.len(),
+        };
+        held.bytes
+            .split_at_mut(bytes.len())
+            .0
+            .copy_from_slice(bytes);
+        held
+    }
 }
 
 #[cfg(feature = "psk")]
@@ -651,35 +677,24 @@ impl Psk {
 
     /// Whether `key` and `identity` each hold at least one byte and fit their buffers.
     const fn fits(key: &[u8], identity: &[u8]) -> bool {
-        !key.is_empty()
-            && key.len() <= PSK_KEY_MAX
-            && !identity.is_empty()
-            && identity.len() <= PSK_IDENTITY_MAX
+        Held::<PSK_KEY_MAX>::fits(key) && Held::<PSK_IDENTITY_MAX>::fits(identity)
     }
 
     /// The value of `key` and `identity`, which fit their buffers ([`Self::fits`]).
     const fn filled(key: &[u8], identity: &[u8]) -> Self {
-        let mut psk = Self {
-            key: [0; PSK_KEY_MAX],
-            key_len: key.len(),
-            identity: [0; PSK_IDENTITY_MAX],
-            identity_len: identity.len(),
-        };
-        psk.key.split_at_mut(key.len()).0.copy_from_slice(key);
-        psk.identity
-            .split_at_mut(identity.len())
-            .0
-            .copy_from_slice(identity);
-        psk
+        Self {
+            key: Held::of(key),
+            identity: Held::of(identity),
+        }
     }
 
     /// The key and its identity as the C side reads them, borrowed from this value.
     fn raw(&self) -> ffi::PskRef {
         ffi::PskRef {
-            key: self.key.as_ptr(),
-            key_len: self.key_len,
-            identity: self.identity.as_ptr(),
-            identity_len: self.identity_len,
+            key: self.key.bytes.as_ptr(),
+            key_len: self.key.len,
+            identity: self.identity.bytes.as_ptr(),
+            identity_len: self.identity.len,
             #[cfg(feature = "psk-legacy-suite")]
             tls12: 0,
         }
@@ -687,14 +702,14 @@ impl Psk {
 
     /// The identity the key is named by.
     pub fn identity(&self) -> &[u8] {
-        &self.identity[..self.identity_len]
+        &self.identity.bytes[..self.identity.len]
     }
 }
 
 #[cfg(feature = "psk")]
 impl Drop for Psk {
     fn drop(&mut self) {
-        for byte in &mut self.key {
+        for byte in &mut self.key.bytes {
             // SAFETY: a live byte of this value's own buffer; the volatile write keeps the wipe
             // from being dropped as a store nothing reads.
             unsafe { ptr::write_volatile(byte, 0) };

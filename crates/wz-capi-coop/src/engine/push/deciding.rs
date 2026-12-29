@@ -115,7 +115,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
         // hold no more has no entity to name it, and sends nothing.
         let Some(key) = Self::key_of(core, put, row) else {
-            return PutGoes::Unsent(Answer::HeldBack);
+            return PutGoes::Unsent(Answer::Gone);
         };
         // A bare put of the row's way, where no group the session joined is sent it the general
         // way, is sent from the plan while it stands, and plans the way once it is sent otherwise.

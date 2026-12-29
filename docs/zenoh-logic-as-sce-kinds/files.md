@@ -487,6 +487,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dropped.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/endpoint_facts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ends_in_the_call.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_order.rs` | excluded: test | Test-only file by its name. |
@@ -624,6 +625,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/wire_legality.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/work_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/world_group.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/world_group/last_word.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/time_base.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/dtls.rs` | S7 | |
@@ -635,6 +637,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/plain_documents.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/config_policy/tests/protections.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/owned_rule.rs` | S7 | |
 | `crates/wz-capi-pico/src/additional.rs` | S12 | |
 | `crates/wz-capi-pico/src/door_reads.rs` | S12 | |
@@ -755,6 +758,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/process_pool.rs` | S12 | |
 | `crates/wz-capi-pico/src/program_call_world.rs` | excluded: test | The doors of this ABI called from inside a transport's own calls, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/proto_file.rs` | S12 | |
+| `crates/wz-capi-pico/src/protections.rs` | S7 | |
 | `crates/wz-capi-pico/src/publication.rs` | S7 | |
 | `crates/wz-capi-pico/src/publish_retry.rs` | S7 | |
 | `crates/wz-capi-pico/src/publisher_metadata.rs` | S7 | |
@@ -815,6 +819,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/tls_config.rs` | S7 | |
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |
 | `crates/wz-capi-pico/src/token_state.rs` | S7 | |
+| `crates/wz-capi-pico/src/told_names.rs` | S7 | |
 | `crates/wz-capi-pico/src/transfer_endpoint.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_endpoint/binding.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_endpoint/binding_tests.rs` | excluded: test | Test-only file by its name. |
@@ -1521,6 +1526,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/encoding.rs` | S2 | |
 | `crates/wz-session-core/src/encoding_hint.rs` | S2 | |
 | `crates/wz-session-core/src/endpoint.rs` | S1 | |
+| `crates/wz-session-core/src/endpoint_tries.rs` | S1 | |
 | `crates/wz-session-core/src/entity_global_id.rs` | S10 | |
 | `crates/wz-session-core/src/entity_ids.rs` | S1 | |
 | `crates/wz-session-core/src/entropy.rs` | S1 | |
