@@ -9,6 +9,7 @@ use crate::protections::Unkept;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_OK};
 use crate::session::OpenRefused;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 const CONNECT: u8 = crate::config::Z_CONFIG_CONNECT_KEY;
 const TCP: &str = "tcp/127.0.0.1:7447";
@@ -60,23 +61,37 @@ fn a_protection_a_document_asks_for_refuses_the_open_by_its_name() {
         ),
         (
             "{ transport: { auth: { usrpwd: { user: 'a', password: null } } } }",
-            "transport/auth",
+            "transport/auth/usrpwd/user",
         ),
         (
             "{ transport: { auth: { usrpwd: { user: null, dictionary_file: '/d' } } } }",
-            "transport/auth",
+            "transport/auth/usrpwd/dictionary_file",
         ),
         (
             "{ transport: { auth: { pubkey: { known_keys_file: '/k' }, usrpwd: {} } } }",
-            "transport/auth",
+            "transport/auth/pubkey/known_keys_file",
+        ),
+        (
+            "{ transport: { auth: { usrpwd: { user: 'a', password: 'b' }, \
+               pubkey: { key_size: 2048 } } } }",
+            "transport/auth/usrpwd/user, transport/auth/usrpwd/password, \
+             transport/auth/pubkey/key_size",
+        ),
+        (
+            "{ transport: { auth: { user: 'a', usrpwd: { password: 'b', key_size: 1 } } } }",
+            "transport/auth, transport/auth/usrpwd/password",
+        ),
+        (
+            "{ transport: { link: { tls: { bogus: 1 } } } }",
+            "transport/link/tls",
         ),
         (
             "{ transport: { link: { tls: { enable_mtls: true } } } }",
-            "transport/link/tls",
+            "transport/link/tls/enable_mtls",
         ),
         (
             "{ transport: { link: { tls: { close_link_on_expiration: true } } } }",
-            "transport/link/tls",
+            "transport/link/tls/close_link_on_expiration",
         ),
         (
             "{ transport: { link: { tls: { enable_mtls: false, root_ca_certificate: '/c' } } } }",
@@ -111,7 +126,7 @@ fn a_protection_a_document_asks_for_refuses_the_open_by_its_name() {
         unkept(&dialling(TCP, &[both])),
         Some((
             ZEXT_ERR_UNSUPPORTED,
-            "access_control, transport/auth".to_string()
+            "access_control, transport/auth/usrpwd/user".to_string()
         )),
         "each is named"
     );
@@ -195,7 +210,10 @@ fn a_listener_whose_document_alone_asks_for_mutual_tls_is_refused() {
     assert_eq!(config.state_mut().insert(key, listen), Z_OK);
     assert_eq!(
         unkept(&config),
-        Some((ZEXT_ERR_UNSUPPORTED, "transport/link/tls".to_string()))
+        Some((
+            ZEXT_ERR_UNSUPPORTED,
+            "transport/link/tls/enable_mtls".to_string()
+        ))
     );
 }
 
@@ -233,6 +251,59 @@ fn a_later_document_takes_back_the_ask_it_states_off() {
         )),
         refused("access_control")
     );
+    const AUTH: &str = "{ transport: { auth: { usrpwd: { user: 'a' } }, \
+                          link: { tls: { enable_mtls: true } } } }";
+    assert_eq!(
+        unkept(&dialling(
+            TCP,
+            &[
+                AUTH,
+                "{ transport: { auth: { usrpwd: { password: 'b' } } } }"
+            ]
+        )),
+        refused("transport/link/tls/enable_mtls, transport/auth/usrpwd/password"),
+        "the names of the member it states again are its own"
+    );
+}
+
+/// Every name zenoh's config has within the two members is told by its own path, and by no other.
+/// Turned red by a name left out of the table, or by one whose path is another's.
+#[test]
+fn each_name_within_a_member_is_told_by_its_path() {
+    for path in [
+        "transport/auth/usrpwd/user",
+        "transport/auth/usrpwd/password",
+        "transport/auth/usrpwd/dictionary_file",
+        "transport/auth/pubkey/public_key_pem",
+        "transport/auth/pubkey/private_key_pem",
+        "transport/auth/pubkey/public_key_file",
+        "transport/auth/pubkey/private_key_file",
+        "transport/auth/pubkey/key_size",
+        "transport/auth/pubkey/known_keys_file",
+        "transport/link/tls/root_ca_certificate",
+        "transport/link/tls/root_ca_certificate_base64",
+        "transport/link/tls/listen_private_key",
+        "transport/link/tls/listen_private_key_base64",
+        "transport/link/tls/listen_certificate",
+        "transport/link/tls/listen_certificate_base64",
+        "transport/link/tls/enable_mtls",
+        "transport/link/tls/connect_private_key",
+        "transport/link/tls/connect_private_key_base64",
+        "transport/link/tls/connect_certificate",
+        "transport/link/tls/connect_certificate_base64",
+        "transport/link/tls/close_link_on_expiration",
+    ] {
+        let names: Vec<&str> = path.split('/').collect();
+        let opened: String = names
+            .iter()
+            .map(|name| alloc::format!("{{ {name}: "))
+            .collect();
+        let document = opened + "'secret'" + &" }".repeat(names.len());
+        assert_eq!(
+            unkept(&dialling(TCP, &[&document])),
+            Some((ZEXT_ERR_UNSUPPORTED, path.to_string()))
+        );
+    }
 }
 
 /// zenoh's own reference document asks for no protection: a peer that listens where its program
