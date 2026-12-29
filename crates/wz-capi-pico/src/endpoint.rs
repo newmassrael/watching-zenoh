@@ -80,7 +80,7 @@ pub(crate) struct Checked<'a> {
 /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
 /// 0 among them: a listen locator takes one under `listen-port-zero` on
-/// ([`Side::Listen`]). A host in brackets that is no IPv6 address is refused with that code too: the
+/// ([`Side::Listen`]). A host in brackets that holds a `:` and is no IPv6 address is refused with that code too: the
 /// cell `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address`.
 ///
 /// A key its link does not read refuses nothing here: the open judges the keys of every endpoint
@@ -709,6 +709,7 @@ mod tests {
             "tcp/[]:9000",
             "tcp/[::zz]:9000",
             "tcp/[h]:9000",
+            "tcp/[h:1]:9000",
             "tcp/h:0",
             "tcp/h: 0",
         ] {
@@ -878,7 +879,7 @@ mod tests {
 
     /// An address pico's validators refuse names no link, for a dial and for a listener: a port of
     /// 0, none, one past 65535, or an empty host, after the reading, which refuses first; nor does
-    /// one whose brackets hold no IPv6 address, which pico's resolver knows no host by. A
+    /// one whose brackets hold a `:` and no IPv6 address, which pico's resolver knows no host by. A
     /// listener on a port of 0 written as digits is taken under `listen-port-zero` on. Turned red
     /// by an address handed to the engine, which answers it as a dial that failed, or by a port of
     /// 0 taken at the policy's default.
@@ -892,7 +893,6 @@ mod tests {
             "tcp/:7447",
             "tcp/[]:7447",
             "tcp/[::zz]:7447",
-            "tcp/[localhost]:7447",
         ] {
             for side in [Side::Dial, Side::Peer, listening(false), listening(true)] {
                 let any_port = side == listening(true) && refused == "tcp/127.0.0.1:0";
@@ -916,7 +916,16 @@ mod tests {
                 "{refused}"
             );
         }
-        assert_eq!(checked_endpoint("tcp/127.0.0.1:7447"), Ok(()), "CONTROL");
+        for taken in [
+            "tcp/127.0.0.1:7447",
+            "tcp/[127.0.0.1]:7447",
+            "tcp/[localhost]:7447",
+            "tcp/[::1]:7447",
+        ] {
+            for side in [Side::Dial, Side::Peer, listening(false)] {
+                assert_eq!(checked(taken, side), Ok(()), "CONTROL: {taken} {side:?}");
+            }
+        }
         // pico's reading refuses the config before its validators read the port; zenoh's takes
         // the config, and the port is refused.
         assert_eq!(

@@ -304,15 +304,15 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
     }
 }
 
-/// A host in brackets that is no IPv6 address, to listen on and to connect to beside a listener:
-/// zenoh-pico looks the text up as a name, so it listens on an IPv4 address so written and opens
-/// without a word of a text no resolver knows, wz refuses the open, the cell
+/// A host in brackets that holds a `:` and is no IPv6 address, to connect to beside a listener:
+/// zenoh-pico looks the text up as a name and opens without a word of it, wz refuses the open, the
+/// cell
 /// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address`. The host is a network of the test's
-/// own, so the ports are free. Turned red by a wz that opens on either.
+/// own, so the ports are free. Turned red by a wz that opens on the listener.
 ///
 /// # Control
 ///
-/// The listener opens on each library, its address written without brackets.
+/// The listener opens on each library, its IPv4 address written without brackets and in them.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
 #[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
@@ -332,33 +332,28 @@ fn a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone() {
     let (real, wz) = probes(dir.path());
     let listen = "tcp/127.0.0.1:7447";
     for exe in [&real, &wz] {
-        let code = open_code(exe, "peer", "listen", &[listen.to_owned()]);
-        assert_eq!(code, "rc=0", "CONTROL: {}", exe.display());
+        for taken in [listen, "tcp/[127.0.0.1]:7447"] {
+            let code = open_code(exe, "peer", "listen", &[taken.to_owned()]);
+            assert_eq!(code, "rc=0", "CONTROL: {taken} {}", exe.display());
+        }
     }
-    for (key, endpoints) in [
-        ("listen", vec!["tcp/[127.0.0.1]:7447".to_owned()]),
-        (
-            "listen+connect",
-            vec![listen.to_owned(), "tcp/[::zz]:7448".to_owned()],
-        ),
-    ] {
-        let code = |exe| (key, open_code(exe, "peer", key, &endpoints));
-        // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
-        // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`.
-        each_its_own(
-            &[JudgedCell::named(
-                "z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address",
-            )],
-            Answer {
-                said: code(&real),
-                own: (key, "rc=0".to_owned()),
-            },
-            Answer {
-                said: code(&wz),
-                own: (key, "rc=-92".to_owned()),
-            },
-        );
-    }
+    let endpoints = [listen.to_owned(), "tcp/[::zz]:7448".to_owned()];
+    let code = |exe| open_code(exe, "peer", "listen+connect", &endpoints);
+    // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+    // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`.
+    each_its_own(
+        &[JudgedCell::named(
+            "z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address",
+        )],
+        Answer {
+            said: code(&real),
+            own: "rc=0".to_owned(),
+        },
+        Answer {
+            said: code(&wz),
+            own: "rc=-92".to_owned(),
+        },
+    );
 }
 
 /// A peer told to go on past a listener it cannot open, whose one listen is of a scheme no link has:

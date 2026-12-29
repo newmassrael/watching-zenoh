@@ -2702,9 +2702,9 @@
 "z_mutex_unlock 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_threads_functions_hold_their_rows_against_real_libzenohpico"
 "z_mutex_unlock 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_threads_functions_hold_their_rows_against_real_libzenohpico"
 
-# A host in brackets that is no IPv6 address. zenoh-pico takes the brackets off and hands what is left
-# to its resolver, so it reads an IPv4 address or a name no other zenoh reads there, and opens on its
-# other endpoints without a word of a text no resolver knows. zenoh looks the text up as it is written.
+# A host in brackets that holds a `:` and is no IPv6 address, beside an endpoint that opens. zenoh-pico
+# takes the brackets off, hands what is left to its resolver, which knows no such host, and opens on the
+# other endpoint without a word. An IPv4 address or a name in brackets both libraries open.
 "z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address" = "pico-defect `vendor/zenoh-pico/src/link/endpoint.c` @ `host_start = _z_cptr_char_offset(host_start, 1);` against `io/zenoh-link-commons/src/lib.rs` @ `let iter = tokio::net::lookup_host(address.as_str().to_string())` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone"
 
 # A config that states `Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY` and then the one endpoint to listen on.
