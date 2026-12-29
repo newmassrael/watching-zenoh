@@ -31,7 +31,9 @@ use wz_capi_port::{FanoutError, WireKey};
 use wz_runtime_coop::group_transport::GroupOpen;
 #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
 use wz_runtime_coop::group_transport::{on_one_port, GroupsApart};
-use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
+use wz_runtime_coop::group_transport::{
+    GroupReceive, GroupTransport, InterfaceLook, JoinedGroup, LookedAt, SplitGroup,
+};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
@@ -1594,11 +1596,11 @@ struct JoinFacts {
         all(feature = "admin-space", feature = "listen")
     ))]
     listed_at: Option<SocketAddr>,
-    /// The address the group is sent to from, as the stack said at the join: this node's end of
-    /// the link a member is reported on. `None` from a stack that names none, or that chooses the
+    /// The address the group is sent to from, as the stack said at the join, or as its link was
+    /// laid again (`GroupPump::sent_from`): this node's end of the link a member is reported on. `None` from a stack that names none, or that chooses the
     /// address at each send.
     #[cfg(feature = "connectivity")]
-    sent_from: Option<SocketAddr>,
+    sent_from: Cell<Option<SocketAddr>>,
     /// How many keepalives the group sends in a lease where its endpoint states it
     /// (`link-times`), told the session's step as it is opened.
     #[cfg(feature = "link-times")]
@@ -2153,7 +2155,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             ))]
             listed_at,
             #[cfg(feature = "connectivity")]
-            sent_from,
+            sent_from: Cell::new(sent_from),
             #[cfg(feature = "link-times")]
             keep_alives,
             #[cfg(feature = "transport-shm")]
@@ -2763,7 +2765,7 @@ impl<
     /// The address the group is sent to from, where its stack named one.
     #[cfg(feature = "connectivity")]
     fn sent_from(&self) -> Option<SocketAddr> {
-        self.facts().sent_from
+        self.facts().sent_from.get()
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -5573,6 +5575,10 @@ pub(super) struct GroupPump<
     came: Came,
     /// When what became of the interface of the join the slot holds is asked next.
     looks: Looks,
+    /// Whether the join's link was laid again since the owner of the row last asked
+    /// (`Self::take_laid_again`).
+    #[cfg(wz_owners)]
+    laid_again: bool,
 }
 
 /// When what became of a group's interface is asked, once the host refused the group a send
@@ -5720,6 +5726,8 @@ impl<
             row,
             came: Came::Nothing,
             looks: Looks::default(),
+            #[cfg(wz_owners)]
+            laid_again: false,
         }
     }
 
@@ -5863,20 +5871,27 @@ impl<
     /// of the interface the group was joined by (`GroupReceive::look_at_interface`), where one of
     /// two owes it: the session's beacon is due and the group's endpoint names an interface, or the
     /// host refused the group a send, or found the interface away, and the time to ask is come
-    /// (`Looks`). One another took the place of has the half's carrier down, which ends the session
-    /// at the step made next, and the group's life joins again. One that is away leaves the group
-    /// as it is, and its return is told the members by a JOIN at this step: they heard nothing of
-    /// the session meanwhile.
-    pub(super) fn look_at_interface(&mut self, now_us: u64) {
+    /// (`Looks`). Where another took its place the half lays the link again there, and the address it
+    /// sends from now is answered: the session goes on as it is, its members, numbers and
+    /// declarations its own still. Where the half laid none its carrier is down, which ends the
+    /// session at the step made next, and the group's life joins again; as it does of a group whose
+    /// rules judge it by the interface it was joined on. One that is away leaves the group as it is.
+    /// A link laid again and one whose interface is back are told the members by a JOIN at this
+    /// step: they heard nothing of the session meanwhile.
+    pub(super) fn look_at_interface(&mut self, now_us: u64) -> Option<SocketAddr> {
         let now_ms = self.row.clock.ms_at(now_us);
         let row = self.row.slot;
-        let iface = row.slot().udp().and_then(|group| group.iface());
+        let group = row.slot().udp();
         let refused = self.looks.are_due(now_us, self.has_refused_send());
-        let beacon = iface.is_some()
+        let beacon = group.is_some_and(|group| group.iface().is_some())
             && (self.place().step.as_ref()).is_some_and(|step| step.owes_beacon(now_ms));
         if !(beacon || refused) {
-            return;
+            return None;
         }
+        #[cfg(feature = "access-acl-multicast")]
+        let lays_again = !row.row().cells().governs();
+        #[cfg(not(feature = "access-acl-multicast"))]
+        let lays_again = true;
         let place = self.place_mut();
         // Taken ahead of the question, so a send refused after it has it asked again.
         if refused {
@@ -5884,13 +5899,40 @@ impl<
                 transport.actions.take_refused_send();
             }
         }
-        let Some(receive) = place.receive_mut() else {
-            return;
+        let looked = place.receive_mut()?.look_at_interface(InterfaceLook {
+            group,
+            refused,
+            lays_again,
+        });
+        let away = looked == LookedAt::Away;
+        let back = self.looks.told(away, now_us, self.row.looks_apart_us);
+        let laid = match looked {
+            LookedAt::LaidAgain(from) => Some(from),
+            LookedAt::Stands | LookedAt::Away => None,
         };
-        let away = receive.look_at_interface(iface, refused);
-        if self.looks.told(away, now_us, self.row.looks_apart_us) {
+        #[cfg(wz_owners)]
+        {
+            self.laid_again |= laid.is_some();
+        }
+        if back || laid.is_some() {
             row.row().cells().ask_join();
         }
+        laid
+    }
+
+    /// Say that the group is sent to from `from`, the address its link was laid again on
+    /// (`Self::look_at_interface`). Under the session's lock, as every reader of it is.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn sent_from(&self, from: SocketAddr) {
+        let named = Some(from).filter(|from| !from.ip().is_unspecified());
+        self.row.slot.row().facts().sent_from.set(named);
+    }
+
+    /// Whether the link was laid again since this was last asked: a set that waits on the group's
+    /// socket forgot the one closed, whose number the new one has.
+    #[cfg(wz_owners)]
+    pub(super) fn take_laid_again(&mut self) -> bool {
+        core::mem::take(&mut self.laid_again)
     }
 
     /// Whether the host refused the group a send its interface was not asked for yet.
@@ -5919,6 +5961,10 @@ impl<
         }
         self.came = Came::Nothing;
         self.looks = Looks::default();
+        #[cfg(wz_owners)]
+        {
+            self.laid_again = false;
+        }
         self.place_mut().leave();
         self.take_due_back();
     }
@@ -8561,7 +8607,7 @@ mod place_tests {
             ))]
             listed_at: None,
             #[cfg(feature = "connectivity")]
-            sent_from: None,
+            sent_from: Cell::new(None),
             #[cfg(feature = "link-times")]
             keep_alives: None,
             #[cfg(feature = "transport-shm")]

@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_runtime_coop::group_transport::{
     GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupSocket, GroupTransport,
-    JoinedGroup, OverGroup, RxBytes, SplitGroup,
+    InterfaceLook, JoinedGroup, LookedAt, OverGroup, RxBytes, SplitGroup,
 };
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::session_drive::WaitOn;
@@ -108,13 +108,18 @@ impl SplitGroup for Sender {
     type Receive = Receiver;
 }
 
+/// The address a link a half laid again sends from ([`Lan::lays_again`]).
+const LAID_AGAIN_ON: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 77)), 7_700);
+
 /// What a test holds of the interface a member's endpoint names: the names the member asked it
-/// by, whether the name moved since, which the next ask finds once, whether the interface is away,
-/// and how often the member joined by it.
+/// by, whether the name moved since, which the next ask finds once, whether the half then lays its
+/// link again beneath the session, whether the interface is away, and how often the member joined
+/// by it.
 #[derive(Debug, Default)]
 struct Lan {
     asked: std::sync::Mutex<Vec<String>>,
     moved: std::sync::atomic::AtomicBool,
+    lays_again: std::sync::atomic::AtomicBool,
     away: std::sync::atomic::AtomicBool,
     joins: std::sync::atomic::AtomicUsize,
     /// The one number each join's socket is waited on by, as a host gives a socket the number of
@@ -138,14 +143,25 @@ impl GroupReceive for Receiver {
         self.gone
     }
 
-    fn look_at_interface(&mut self, iface: Option<&str>, _refused: bool) -> bool {
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        use std::sync::atomic::Ordering::Relaxed;
+
         let Some(lan) = self.lan else {
-            return false;
+            return LookedAt::Stands;
         };
-        let iface = iface.unwrap_or_default().to_owned();
-        lan.asked.lock().unwrap().push(iface);
-        self.gone |= lan.moved.swap(false, std::sync::atomic::Ordering::Relaxed);
-        lan.away.load(std::sync::atomic::Ordering::Relaxed)
+        let iface = look.group.and_then(|group| group.iface());
+        (lan.asked.lock().unwrap()).push(iface.unwrap_or_default().to_owned());
+        if lan.moved.swap(false, Relaxed) {
+            if look.lays_again && lan.lays_again.load(Relaxed) {
+                return LookedAt::LaidAgain(LAID_AGAIN_ON);
+            }
+            self.gone = true;
+        }
+        if lan.away.load(Relaxed) {
+            LookedAt::Away
+        } else {
+            LookedAt::Stands
+        }
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
@@ -563,8 +579,9 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
 /// its socket: the set forgot the socket the turn closed, so the new one goes back to the seat,
 /// which gives it to a set anew, and the number is let go of by nobody. CONTROL: a turn that joins
 /// nothing keeps the row, and a row whose hold is of the link it has now is not held again. Turned
-/// red by an owner that tells its row's socket by its number alone (`Owned::is_of`): it would wait
-/// on a set that never finds the group ready, and read it at the group's own dues.
+/// red by an owner that tells its row's socket by its number alone (`Owned::is_of`), or that is not
+/// told of a link laid again beneath the session (`GroupPump::take_laid_again`): it would wait on a
+/// set that never finds the group ready, and read it at the group's own dues.
 #[cfg(all(
     wz_owners,
     feature = "std",
@@ -652,7 +669,145 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
         assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
         assert_eq!(counts[0].load(Relaxed), 1, "the new socket ({seed:#x})");
         assert_eq!(counts[1].load(Relaxed), 0, "a number that may be another's");
+        lan.lays_again.store(true, Relaxed);
+        lan.moved.store(true, Relaxed);
+        assert_eq!(turn(), (true, None), "another under its number ({seed:#x})");
+        assert_eq!(lan.joins.load(Relaxed), 2, "CONTROL: joined in no turn");
+        assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
+        assert_eq!(turn(), (false, held), "CONTROL: told once ({seed:#x})");
+        assert_eq!(counts[0].load(Relaxed), 2, "the socket laid ({seed:#x})");
+        assert_eq!(counts[1].load(Relaxed), 0, "a number that is another's");
         SessionDrive::close(&*member);
+    });
+}
+
+/// A group the session's rules govern is joined again where another device took its interface's
+/// place, by a half that would lay the link again too: the rules judge it by the interface it was
+/// joined on, which is read at the join. CONTROL: the member whose group no rule governs is joined
+/// once. Turned red by a pump that lets a governed group's link be laid again
+/// (`GroupPump::look_at_interface`).
+#[cfg(all(
+    feature = "access-acl-multicast",
+    feature = "multicast-beside-unicast",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_governed_groups_link_is_joined_again_and_not_laid_again() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::policy::GovernMulticast;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        for (govern, joins) in [(GovernMulticast::Off, 1), (GovernMulticast::On, 2)] {
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups {
+                host: SESSION_HOST,
+                lan: Some(lan),
+            };
+            let member = open_member_on(
+                &sim,
+                groups,
+                0xb7,
+                |_| {},
+                |policy| {
+                    policy
+                        .select_govern_multicast(govern)
+                        .expect("a build carrying access-acl-multicast admits either");
+                },
+            );
+            lan.lays_again.store(true, Relaxed);
+            lan.moved.store(true, Relaxed);
+            for _ in 0..8 {
+                sim.advance_ms(500);
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+            assert!(!lan.moved.load(Relaxed), "CONTROL: asked ({seed:#x})");
+            assert_eq!(lan.joins.load(Relaxed), joins, "{govern:?} ({seed:#x})");
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
+/// A member whose interface another took the place of goes on in its group where its half lays the
+/// link again: the group is told of it by a JOIN at once, it is joined by nothing, the peer it knew
+/// is its peer still, on the link it was, and that link's row says the address the member sends from
+/// now. CONTROL: before, the row says the address the member joined from. Turned red by a pump that
+/// ends the session of a link laid again, or that tells the group at its next beacon alone
+/// (`GroupPump::look_at_interface`), or a row that keeps the join's address
+/// (`GroupPump::sent_from`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+        let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = open_member(&sim, other, 0xa1, |_| {});
+        let turn = |ms| {
+            sim.advance_ms(ms);
+            for _ in 0..3 {
+                for session in [&member, &peer] {
+                    assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{seed:#x}");
+                }
+            }
+        };
+        let link = || {
+            let faces = member.face_snapshots();
+            let link = faces.first()?.links.first()?;
+            Some((link.src.to_string(), link.dst.to_string()))
+        };
+        for _ in 0..4 {
+            turn(1_000);
+        }
+        let (from, to) = link().expect("CONTROL: the member knows its peer");
+        assert!(from.starts_with(&format!("udp/{SESSION_HOST}:")), "{from}");
+        lan.lays_again.store(true, Relaxed);
+        lan.moved.store(true, Relaxed);
+        turn(0);
+        assert!(
+            lan.moved.load(Relaxed),
+            "CONTROL: nothing asked ({seed:#x})"
+        );
+        let sent = sim.sent_to_group(GROUP_AT);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+        // The member's next word is refused, and the one after is the JOIN of the link laid again.
+        for _ in 0..4 {
+            turn(500);
+        }
+        assert!(!lan.moved.load(Relaxed), "asked and laid ({seed:#x})");
+        assert!(sim.sent_to_group(GROUP_AT) > sent, "it speaks ({seed:#x})");
+        assert_eq!(lan.joins.load(Relaxed), 1, "joined once ({seed:#x})");
+        assert_eq!(
+            link(),
+            Some((format!("udp/{LAID_AGAIN_ON}"), to)),
+            "one peer, on one link (seed {seed:#x})"
+        );
+        SessionDrive::close(&*member);
+        SessionDrive::close(&*peer);
     });
 }
 

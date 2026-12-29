@@ -1676,6 +1676,46 @@ wz_runtime_coop::with_heap_link_seams! {
         pub(crate) fn room_wait(&self) -> Option<WaitOn> {
             wait_on(self.fd)
         }
+
+        /// The descriptor the kernel knows this socket by.
+        pub(crate) fn number(&self) -> c_int {
+            self.fd
+        }
+
+        /// Have the kernel close the socket at the descriptor `number` and put this one there in the
+        /// one call, in the mode of waiting and closed at an exec as that one was. `false`, that
+        /// one untouched, where the kernel refused.
+        ///
+        /// # Safety
+        ///
+        /// `number` is of a socket that is open and stays so for the call.
+        pub(crate) unsafe fn take_number(self, number: c_int) -> bool {
+            // SAFETY: plain system calls with value arguments.
+            unsafe {
+                let mode = libc::fcntl(number, libc::F_GETFL);
+                if mode < 0 || libc::fcntl(self.fd, libc::F_SETFL, mode) < 0 {
+                    return false;
+                }
+            }
+            // This socket's own descriptor is closed as it goes, the kernel holding the socket by
+            // `number` from here on.
+            loop {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                // SAFETY: the caller's; no value of this process but the number's holder is read.
+                let put = unsafe { libc::dup3(self.fd, number, libc::O_CLOEXEC) };
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                // SAFETY: as above.
+                let put = unsafe { libc::dup2(self.fd, number) };
+                if put >= 0 {
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                    let _ = set_close_on_exec(number);
+                    return true;
+                }
+                if errno() != libc::EINTR {
+                    return false;
+                }
+            }
+        }
     }
 }
 

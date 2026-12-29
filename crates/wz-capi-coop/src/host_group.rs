@@ -32,7 +32,7 @@ use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-beside-unicast")]
 use wz_runtime_posix::multicast::links_read_their_own;
 use wz_runtime_posix::multicast::{
-    bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
+    bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 #[cfg(feature = "multicast-loopback")]
@@ -202,16 +202,7 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
 /// What the two sockets of `group`'s link are made by: every key its endpoint states, the loopback
 /// `loopback`, and whether a link whose endpoint chose no interface is refused.
 fn config_of(group: &UdpGroup, link_requires_iface: bool, loopback: Loopback) -> SocketConfig<'_> {
-    SocketConfig {
-        iface: group.iface(),
-        #[cfg(feature = "multicast-locator-keys")]
-        sends: group.sends(),
-        extra_joins: group.joins(),
-        loopback,
-        link_requires_iface: link_requires_iface || !UNPINNED_LINKS,
-        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
-        iface_rule: IfaceRule::NONE,
-    }
+    SocketConfig::of_group(group, link_requires_iface || !UNPINNED_LINKS, loopback)
 }
 
 /// The refusal of a join of `group` the host answered with `e`, told: one no join of it again
