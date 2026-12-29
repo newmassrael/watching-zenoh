@@ -22,7 +22,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn};
+use super::sim::{
+    answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn, STAND_IN_AT,
+};
 use super::{client_config, CatchAll, Command, Stated};
 use crate::{CoopLinks, EngineHold, OpenError, OpenUntil, Session};
 
@@ -92,6 +94,34 @@ fn an_open_reads_each_answer_whenever_it_comes() {
                 );
             });
         }
+    }
+}
+
+/// An open that waits over datagrams whose first question is lost, once and more often, asks its peer
+/// again over a link of its own each time and is made: a second after the first and two after the
+/// next, within the time the open has. CONTROL: with none lost the open spends none of
+/// it. Turned red by an open that waits for one answer all of its time
+/// (`UnicastLink::ask_in_turns`), and by one whose waits do not grow, which would ask a peer that
+/// answers late over and over before each answer.
+#[test]
+fn an_open_over_datagrams_asks_again_where_its_question_was_lost() {
+    for (lost, took_ms) in [(0, 0), (1, 1_000), (2, 3_000)] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.stand_in(CatchAll::None);
+            sim.spend_idle_waits();
+            sim.waits_block();
+            sim.lose_datagrams(lost);
+            let from_us = sim.clock().now_us();
+            let engine = sim.open_ip(client_config().dial(vec![format!("udp/{STAND_IN_AT}")]));
+            assert_eq!(engine.faces_up(), 1, "seed {seed:#x}, {lost} lost");
+            let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
+            assert!(
+                (took_ms..=took_ms + 10).contains(&spent_ms),
+                "seed {seed:#x}, {lost} lost: {spent_ms} ms"
+            );
+            SessionDrive::close(&*engine);
+        });
     }
 }
 

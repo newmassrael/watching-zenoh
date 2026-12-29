@@ -321,6 +321,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.datagram().is_some()
     }
 
+    /// Whether what either end sends over the link may be lost untold
+    /// (`SessionDatagramLink::loses_untold`): a datagram socket's.
+    pub(crate) fn loses_untold(&self) -> bool {
+        self.is_datagram()
+    }
+
     /// The peer every send goes to, once one is known; none for a stream's link.
     pub fn peer(&self) -> Option<SocketAddr> {
         self.datagram().and_then(|peer| peer.binding.peer())
