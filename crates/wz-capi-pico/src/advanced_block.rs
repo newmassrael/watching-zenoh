@@ -396,6 +396,9 @@ pub(crate) struct AdvPubKept {
     /// ([`cache_room_came`]), one for all of them, written before the queryable stands.
     #[cfg(feature = "replay-cache")]
     room: Option<wz_capi_port::AfterAnswer>,
+    /// The runs of [`cache_room_came`] made since the one under way began, with it; none while none is.
+    #[cfg(feature = "replay-cache")]
+    runs: AtomicU32,
     /// The publisher was let go of: its cache owes nothing from here ([`Block::end_answers`]).
     #[cfg(feature = "replay-cache")]
     ended: AtomicBool,
@@ -726,14 +729,14 @@ unsafe fn wait_for_room(
 }
 
 /// A run the session makes once a link has room for the rest of an answer of the cache's: every answer it
-/// owes goes on, as the session does not say whose link it is.
+/// owes goes on, as the session does not say whose link it is. One made while another is under way, from
+/// inside it or on another thread, has that one go through them once more.
 ///
 /// # Safety
 /// `context` is the object of an advanced publisher's place, a keep of which was parted for this run
 /// ([`wait_for_room`]).
 #[cfg(feature = "replay-cache")]
 unsafe extern "C" fn cache_room_came(context: *mut c_void) {
-    use wz_capi_port::SessionApi;
     let place = context.cast::<AdvPubState>();
     // SAFETY: the caller's: the keep holds the place, its kept part and its lender for the run, whose
     // engine is the one that makes it.
@@ -745,6 +748,34 @@ unsafe extern "C" fn cache_room_came(context: *mut c_void) {
             crate::object_slot::entity_engine(place.cast_const()),
         )
     };
+    if kept.runs.fetch_add(1, Ordering::AcqRel) != 0 {
+        return;
+    }
+    loop {
+        let seen = kept.runs.load(Ordering::Acquire);
+        // SAFETY: as above.
+        unsafe { answers_go_on(place, kept, engine) };
+        let over = kept
+            .runs
+            .compare_exchange(seen, 0, Ordering::AcqRel, Ordering::Relaxed);
+        if over.is_ok() {
+            return;
+        }
+    }
+}
+
+/// Go on with every answer the cache of `kept` owes, as far as the link of each has room
+/// ([`cache_room_came`]).
+///
+/// # Safety
+/// `place` is an advanced publisher's, held by the caller, `kept` its kept part and `engine` its session's.
+#[cfg(feature = "replay-cache")]
+unsafe fn answers_go_on(
+    place: *mut AdvPubState,
+    kept: &AdvPubKept,
+    engine: &crate::session::Engine,
+) {
+    use wz_capi_port::SessionApi;
     let Some(cache) = kept.cache else {
         return;
     };
@@ -752,20 +783,24 @@ unsafe extern "C" fn cache_room_came(context: *mut c_void) {
     let mut came = true;
     while let Some(row) = cache.next_ready(&stands, came) {
         came = false;
-        // SAFETY: as above.
-        let ended = unsafe {
-            match kept.go_on(engine, row, true) {
-                Some(Owes::Nothing) => true,
-                Some(Owes::Still) => {
-                    let over =
-                        !wait_for_room(place, engine, row) && cache.owes_no_more(&stands, row);
-                    if over {
-                        SessionApi::give_up_answer(engine, row);
-                    }
-                    over
+        // The replies are made with the cache's memory held, which a run of the program's may put into.
+        let mut went = None;
+        // SAFETY: the caller's.
+        SessionApi::answer_kept(engine, row, &mut || {
+            went = unsafe { kept.go_on(engine, row, true) }
+        });
+        let ended = match went {
+            Some(Owes::Nothing) => true,
+            Some(Owes::Still) => {
+                // SAFETY: the caller's.
+                let waits = unsafe { wait_for_room(place, engine, row) };
+                let over = !waits && cache.owes_no_more(&stands, row);
+                if over {
+                    SessionApi::give_up_answer(engine, row);
                 }
-                None => false,
+                over
             }
+            None => false,
         };
         if ended {
             SessionApi::release_query(engine, row);
