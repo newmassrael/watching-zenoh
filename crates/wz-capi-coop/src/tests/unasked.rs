@@ -193,17 +193,20 @@ impl World {
         )
     }
 
-    /// Fill what the link of the peer `n`, whose room is taken, holds of its own, with no send's wait
-    /// spent on it: a peer found at rest by one is waited for by no send after it until it takes more
-    /// (`Session::progress_left_us`). Its peer reads what found it full, and the puts its link then
+    /// Take the room of the links of `stalled`, and fill what each holds of its own, with no send's
+    /// wait spent on them: a peer found at rest by one is waited for by no send after it until it takes more
+    /// (`Session::progress_left_us`). Each reads what found its link full, and the puts the links then
     /// held are made again.
     #[cfg(not(wz_in_place))]
-    fn fill_unwaited(&self, n: usize) {
-        let held = self.stall(&[n]);
-        let peer = self.peers[n].1;
-        room_again(peer);
+    fn fill_unwaited(&self, stalled: &[usize]) {
+        let held = self.stall(stalled);
+        for &n in stalled {
+            self.sim.give_room(self.peers[n].1);
+        }
         self.sim.rest(&self.engine);
-        self.sim.withhold_room(peer);
+        for &n in stalled {
+            self.sim.withhold_room(self.peers[n].1);
+        }
         let waited = Rc::new(Cell::new(false));
         let full = Rc::clone(&waited);
         self.sim.beside_withheld_room(move || full.set(true));
@@ -292,7 +295,7 @@ fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
             #[cfg(wz_in_place)]
             world.sim.withhold_room(slow);
             #[cfg(not(wz_in_place))]
-            world.fill_unwaited(0);
+            world.fill_unwaited(&[0]);
             let waited = Rc::new(Cell::new(false));
             let gives = Rc::clone(&waited);
             world.sim.beside_withheld_room(move || {
@@ -493,6 +496,69 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
     });
 }
 
+/// A put that states an admission retry is lost once on each link that had no room on its last
+/// pass, whatever it is answered, and in a session its program drives too: no pass follows it. The
+/// CONTROL is the same put whose link has room again in the pause. Turned red by an offer that
+/// counts nothing where the retry ends with it (`Session::given_up_for`), or by one that counts each.
+#[cfg(all(feature = "link-facts", feature = "admission-retry"))]
+#[test]
+fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    let lost = |engine: &IpEngine| {
+        wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
+    };
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            for stalled in [&[0][..], &[0, 1]] {
+                let case = format!("seed {seed:#x}, {congestion:?}, full {stalled:?}");
+                let world = World::under(seed, |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                        .expect("the test build's domain holds every value");
+                    policy
+                });
+                let put = || {
+                    let before = lost(&world.engine);
+                    let answer = world.engine.publish_on_wire_all(
+                        "demo/fill",
+                        &WireKey::literal(),
+                        &[b'r'; 512],
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(congestion)
+                            .with_admission_retry(
+                                AdmissionRetry::new(3, 1_000).expect("further passes"),
+                            ),
+                    );
+                    (answer, lost(&world.engine) - before)
+                };
+                world.stall(stalled);
+                let full = stalled.len() as u64;
+                let spent = if stalled.len() == 2 {
+                    Err(FanoutError::RetrySpent)
+                } else {
+                    Ok(0)
+                };
+                assert_eq!(put(), (spent, full), "{case}");
+                #[cfg(feature = "app-transport")]
+                {
+                    world.engine.driven_by_program();
+                    assert_eq!(put(), (spent, full), "{case}: driven");
+                }
+                let slow: Vec<SocketAddr> = stalled.iter().map(|&n| world.peers[n].1).collect();
+                world
+                    .sim
+                    .beside_a_retry_pause(move || slow.into_iter().for_each(room_again));
+                assert_eq!(put(), (Ok(0), 0), "CONTROL: {case}: room in the pause");
+            }
+        }
+    });
+}
+
 /// A get made inside a reply callback, on the session's reader, which waits for no link's room
 /// either, is told of the peer whose link is full as any other. Turned red as
 /// [`a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full`] is.
@@ -632,7 +698,7 @@ fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
             for (stalled, closes) in [(&[0][..], false), (&[0], true), (&[0, 1], true)] {
                 let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}, closes {closes}");
                 let world = World::new(seed, true);
-                world.stall(stalled);
+                world.fill_unwaited(stalled);
                 let slow = world.peers[0].1;
                 let session = EngineHold::downgrade(&world.engine);
                 let waited = Rc::new(Cell::new(false));

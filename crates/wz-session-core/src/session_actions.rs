@@ -7184,8 +7184,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::tx_queue_shape`] over the batch `batch`, the link's negotiated one as read by the
-    /// caller. A write that waits for its stream to begin a frame waits within what the lease
-    /// leaves ([`Self::lease_left_us`]), as any blocking send does.
+    /// caller. A write that waits for its stream waits within what the lease leaves
+    /// ([`Self::lease_left_us`]), as any blocking send does.
     fn tx_queue_shape_over(&self, batch: usize) -> crate::link::TxQueueShape {
         let mut shape = self.params.tx_queue.shape(
             self.negotiated_qos(),
@@ -7193,8 +7193,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.params.effective_batch_size() as usize,
             self.keepalive_interval_ms().saturating_mul(1_000),
         );
-        let begin_wait_us = &mut shape.pipeline.begin_wait_us;
-        *begin_wait_us = self.lease_left_us().min(*begin_wait_us);
+        let write_wait_us = &mut shape.pipeline.write_wait_us;
+        *write_wait_us = self.lease_left_us().min(*write_wait_us);
         shape
     }
 
@@ -21456,6 +21456,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.peer_sync_bits
                 .fetch_and(!SYNC_NOT_PEER, Ordering::AcqRel);
         }
+    }
+
+    /// Whether the session's link brings each message its peer sends once
+    /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)): what makes a
+    /// declaration that did not arrive one the peer did not make.
+    #[cfg(feature = "codec-frame")]
+    pub fn brings_each_once(&self) -> bool {
+        self.link.brings_each_once()
     }
 
     /// Whether this node accepted the link, as the establishment it ran says

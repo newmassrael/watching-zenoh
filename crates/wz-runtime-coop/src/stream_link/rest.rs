@@ -36,6 +36,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (tx.region().owes() && !tx.region().parked()) || self.framing().owes_control()
     }
 
+    /// No rest is told apart from what else the ring owes ([`Self::owes_held`]), which every step
+    /// of the link writes.
+    pub(super) fn leaves_rest(&self) -> bool {
+        false
+    }
+
     /// Whether a write to the stream returns without waiting for it: always for a stream that
     /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
     /// it says it has room now. A write is made under the holds a send is made under, so one that
@@ -312,8 +318,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // failed.
     //
     // A datagram socket takes each datagram whole at its send, so a datagram link's ring owes
-    // nothing.
+    // nothing. One that keeps a datagram for its socket's room owes that.
     pub(crate) fn owes_write(&self) -> bool {
+        #[cfg(feature = "app-link")]
+        if self.tx.keeps_for_room() {
+            return true;
+        }
         self.owes_its_end() || (!self.framing().opening() && self.owes())
     }
 

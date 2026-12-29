@@ -147,7 +147,27 @@ enum Meet {
     /// As `Dialled(None)`, past another publisher's node, which stands linked: each a peer, or each a
     /// client, which ends no declarations.
     Second { peers: bool },
+    /// As `Dialled(None)`, or as `Dials(0)` with the dial answered late, the node reached once the
+    /// time of the get the subscriber asked as it was declared is over.
+    Reached { dials: bool },
+    /// As `Dials`, its open long done, and nothing said on the link arrives from the subscriber's
+    /// declaration on; the time of its get is over before the link is lost and dialled again.
+    Unheard,
 }
+
+impl Meet {
+    /// How long the subscriber's gets are given, in milliseconds: 0 for the default, which is as
+    /// long as a link that says nothing is given.
+    fn timeout_ms(self) -> u64 {
+        match self {
+            Self::Reached { .. } | Self::Unheard => GET_MS,
+            _ => 0,
+        }
+    }
+}
+
+/// The time of a get that ends before its link does.
+const GET_MS: u64 = 2_000;
 
 /// One order of a publisher's node and a late subscriber's.
 #[derive(Clone, Copy, Debug)]
@@ -192,11 +212,13 @@ unsafe fn publisher(
 /// A subscriber on `key` that recovers what it missed and asks for every value, of the
 /// publishers it `detects` later too. Where `tail`, it hears the publisher's beacon, which tells the
 /// last values the link had no room for beside what else it carried, as nothing is put after them.
+/// Each of its gets is given `timeout_ms` ([`Meet::timeout_ms`]).
 unsafe fn subscriber(
     node: &z_owned_session_t,
     key: &z_view_keyexpr_t,
     detects: bool,
     tail: bool,
+    timeout_ms: u64,
     told: &Told,
 ) -> ze_owned_advanced_subscriber_t {
     let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
@@ -205,6 +227,7 @@ unsafe fn subscriber(
     options.history.is_enabled = true;
     options.history.detect_late_publishers = detects;
     options.recovery.last_sample_miss_detection.is_enabled = tail;
+    options.query_timeout_ms = timeout_ms;
     let mut closure = std::mem::zeroed();
     let context = told as *const Told as *mut c_void;
     let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
@@ -253,7 +276,9 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
     let tail = case.puts != 0 || case.extra != 0;
     let joins = |hears: &z_owned_session_t| {
         let held = others(hears, "h", case.extra);
-        (held, subscriber(hears, &key, case.detects, tail, &told))
+        let timeout_ms = case.meet.timeout_ms();
+        let subscriber = subscriber(hears, &key, case.detects, tail, timeout_ms, &told);
+        (held, subscriber)
     };
     let put_on = |publisher: &_, turns: u32| {
         for _ in 0..turns {
@@ -288,6 +313,48 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
                 world.turn();
             }
             streams.lose();
+            put_on(&publisher, case.puts);
+            nodes = vec![hears, writes];
+        }
+        Meet::Reached { dials: false } => {
+            let hears = streams.open_listening(&world, &mut config(case.hears));
+            let joined = joins(&hears);
+            world.for_ms(2 * GET_MS);
+            let writes = streams.open_dialling(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            put_on(&publisher, case.puts);
+            nodes = vec![writes, hears];
+        }
+        Meet::Reached { dials: true } => {
+            let writes = streams.open_listening(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            let from = streams.next_session();
+            streams.answer_dials(from, Streams::LOCATOR, Answers::Late);
+            let hears = streams.open_dialling(&world, &mut config(case.hears));
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            world.for_ms(2 * GET_MS);
+            assert_eq!(world.faces_up(&hears), 0, "CONTROL: no link stands");
+            streams.answer_dials(from, Streams::LOCATOR, Answers::AtOnce);
+            put_on(&publisher, case.puts);
+            nodes = vec![hears, writes];
+        }
+        Meet::Unheard => {
+            let writes = streams.open_listening(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            let hears = streams.open_dialling(&world, &mut config(case.hears));
+            world.for_ms(1_000);
+            streams.hold();
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            world.for_ms(GET_MS + 500);
+            assert_eq!(world.faces_up(&hears), 1, "CONTROL: the link stands");
+            streams.lose();
+            streams.let_go();
             put_on(&publisher, case.puts);
             nodes = vec![hears, writes];
         }
@@ -595,10 +662,30 @@ fn what_a_recovery_held_goes_on_when_its_node_never_comes_back() {
     assert_eq!(handed, [0, 4]);
 }
 
+/// A subscriber whose get for the history ran out of time asking no node, or one whose link was lost
+/// with nothing said on it, is handed the whole of it by the node its session reaches next, detecting
+/// late publishers or not. Turned red by a get that ran out of time taken for one that was answered.
+#[test]
+fn a_history_out_of_time_is_asked_of_the_node_that_comes_next() {
+    let mut forms = Vec::new();
+    for meet in [
+        Meet::Reached { dials: false },
+        Meet::Reached { dials: true },
+        Meet::Unheard,
+    ] {
+        for puts in [0, 10] {
+            for detects in [false, true] {
+                forms.push((meet, puts, detects));
+            }
+        }
+    }
+    all_whole(&forms);
+}
+
 /// A subscriber declared while its session's first dials are out is handed what the node at the end
 /// of each keeps, whichever of the endpoints answers last and detecting late publishers or not: what
 /// an open that waited for its links would have had the declaration ask. Turned red by a history
-/// asked of the links that stand alone (`Session::opening_node_after` answering that none comes).
+/// asked of the links that stand alone (`Session::node_after` answering that none comes).
 #[test]
 fn a_subscriber_declared_while_its_node_dials_is_handed_each_nodes_cache() {
     let mut forms = Vec::new();
