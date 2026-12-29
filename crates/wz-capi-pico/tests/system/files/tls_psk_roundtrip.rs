@@ -59,8 +59,16 @@ fn a_dial_of_the_listeners_key_and_name_alone_opens_a_session() {
         "the tls/ listener",
     );
     let dial = |key, name| open(&time, Z_CONFIG_CONNECT_KEY, &at(key, name));
-    assert!(dial(OTHER_KEY, NAME).is_err(), "a dial of another key");
-    assert!(dial(KEY, "wz-other").is_err(), "a dial of another name");
+    for (key, name, what) in [(OTHER_KEY, NAME, "key"), (KEY, "wz-other", "name")] {
+        assert!(dial(key, name).is_err(), "a dial of another {what}");
+        // Why, though the last dial of the open's time may have been cut before its answer.
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            super::call_cause::record().kind,
+            wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_SECURE,
+            "a dial of another {what}"
+        );
+    }
     let client = opened(dial(KEY, NAME), "the dial over tls/");
     each_hears_the_other(&client, &listener);
 }
