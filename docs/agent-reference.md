@@ -26,11 +26,10 @@ The second line registers, under the name `.gitattributes` gives each
 (`wz-<name>`), every merge driver a `[land.merge.<name>]` of `bx.toml`
 declares: the row tables, the tokio exit ratchet, the red lanes, the size
 ledger, the derived files, the notes' row tables and the build profiles.
-Each is the declared command followed by
-`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`, which
-gives a branch whose copy of the program predates its arguments git's text
-merge; %L keeps the conflicts of git's inner merge of two merge bases inside
-the outer one. Run it again when a landing changes a declaration. A clone
+Each is the declared command followed by the second half `merge_drivers.py`
+states: where the branch's copy of the program predates its arguments, it
+writes git's text merge into the file and leaves the path unmerged, so the
+merge stops there and a person reads it. Run it again when a landing changes a declaration. A clone
 without a driver falls back to git's text merge of its paths, silently, so
 `merge_drivers.py --check --clone` refuses it by the driver's name in the
 land preflight and in pre-push gate 0d. The landing queue's integrator does

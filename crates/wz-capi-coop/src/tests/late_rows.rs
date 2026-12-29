@@ -218,8 +218,34 @@ fn shared(sim: &Sim, limits: SessionLimits) -> usize {
         .sum()
 }
 
+/// The bytes of the receive buffers a session under `limits` shares among its links past the two its open
+/// commits: none where its links hold theirs themselves, or its rows lie among them.
+#[cfg(not(wz_links_lent))]
+fn received(_: &Sim, _: SessionLimits) -> usize {
+    0
+}
+
+/// As above, where the arena lends the links their buffers.
+#[cfg(wz_links_lent)]
+fn received(sim: &Sim, limits: SessionLimits) -> usize {
+    if !(ROWS_BESIDE && crate::arena::LINKS_SHARE_POOLS) {
+        return 0;
+    }
+    let config = config_under(sim, limits);
+    let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
+    let region = regions.region_at(0).expect("the limits lay a region out");
+    let rows = region.plan().transport().link_rows();
+    let stride =
+        wz_session_core::byte_cells::CountedByteCells::<core::cell::Cell<bool>>::stride_for(
+            rows.rx_len,
+        )
+        .expect("the buffers are laid out");
+    stride * rows.rx_buffers.saturating_sub(2)
+}
+
 /// The build guarantees every row of the application's tables, so its open leaves nothing waiting
-/// but the keys past those an arena walks and the rows the peers share, and one with neither asks
+/// but the keys past those an arena walks, the rows the peers share and the receive buffers past two its
+/// links share, and one with none of them asks
 /// its memory for one block whole and for no commit. Turned red by rows left waiting under that
 /// default, by an open that commits the keys' or the shared rows' addresses, or by one that asks a
 /// door with nothing to leave.
@@ -233,7 +259,8 @@ fn the_builds_default_leaves_no_row_waiting() {
     let engine = open(&sim, SessionLimits::defaults()).expect("the session opens");
     // The pages each part shares with what lies beside it are committed.
     let waiting = engine.waiting_bytes();
-    let late = keys - near + shared(&sim, SessionLimits::defaults());
+    let limits = SessionLimits::defaults();
+    let late = keys - near + shared(&sim, limits) + received(&sim, limits);
     assert!(
         waiting <= late && waiting + 6 * PAGE > late,
         "{waiting} waiting of {late}"
@@ -248,7 +275,8 @@ fn the_builds_default_leaves_no_row_waiting() {
         l.select_key_arena_bytes(near)?;
         l.select_max_peer_keyexpr_aliases(Quota::at_most(1))?;
         l.select_max_remote_decls(Quota::at_most(1))?;
-        l.select_max_inbound_sub_interests(Quota::at_most(1))
+        l.select_max_inbound_sub_interests(Quota::at_most(1))?;
+        l.select_rx_pool_buffers(2)
     });
     assert_eq!(shared(&sim, limits), 0, "CONTROL: every row is kept");
     let engine = open(&sim, limits).expect("the session opens");
@@ -369,6 +397,101 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
     answer(None);
     declare(2 * KEYS + 1..2 * KEYS + 2);
     assert_eq!(held(), kept + 1);
+}
+
+/// A receive buffer the links share past the first two has its pages committed as a link first holds it:
+/// each of several connections that sent part of a batch holds one. Where the memory has no page for the
+/// next, that connection's input waits in its stream and the others go on, and it is read once the memory
+/// answers. Turned red by a buffer lent before its pages are committed (the test ends), by an open that
+/// commits them all, or by a connection the refusal ends.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_links_lent
+))]
+#[test]
+fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
+    use super::listen::{closed_by_peer, init_syn, raw_dial, waiting};
+    use wz_runtime_coop::stream_link::StreamSocket;
+    const HOLD: u8 = 6;
+    let sim = Sim::new(0x5eed_c0e7);
+    let limits = lowered(|l| {
+        l.select_max_faces(Quota::at_most(16))?;
+        l.select_rx_pool_buffers(16)
+    });
+    let config = || {
+        super::client_config()
+            .under(limits)
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                max_faces: 16,
+                accept_pending: 16,
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")])
+    };
+    let policy = wz_session_core::policy::SessionPolicy::defaults();
+    let engine = open_as(&sim, limits, policy, config).expect("the session opens");
+    let endpoint = super::listened(&engine).pop().expect("one port is bound");
+    let engine = sim.hand(engine);
+    let _ = committed();
+    let opened = engine.waiting_bytes();
+    let speaks = |last: u8| {
+        let stream = raw_dial(&endpoint, last);
+        assert!(matches!(stream.write(&init_syn(last)[..4]), Ok(4)));
+        stream
+    };
+    let read = || {
+        sim.turns_to_rest();
+        committed().into_iter().sum::<usize>()
+    };
+    let held: Vec<_> = (0..HOLD).map(|at| speaks(3 + at)).collect();
+    let grown = read();
+    if !ROWS_BESIDE {
+        assert_eq!(
+            grown, 0,
+            "a build that lays them among the rows commits them whole"
+        );
+        return;
+    }
+    assert!(
+        grown > 0,
+        "a buffer past the first two is committed as it is held"
+    );
+    assert_eq!(engine.waiting_bytes(), opened - grown);
+
+    // Past what the chunks committed hold.
+    answer(Some(0));
+    let refused: Vec<_> = (0..HOLD).map(|at| speaks(30 + at)).collect();
+    assert_eq!(read(), 0);
+    for (stream, zid) in held.iter().zip(3..) {
+        assert!(matches!(stream.write(&init_syn(zid)[4..]), Ok(5)));
+    }
+    assert_eq!(read(), 0);
+    for stream in &held {
+        assert!(
+            waiting(stream) > 0,
+            "a connection that held a buffer is answered"
+        );
+    }
+
+    answer(None);
+    for (stream, zid) in refused.iter().zip(30..) {
+        assert!(
+            !closed_by_peer(stream),
+            "a connection that found none stands"
+        );
+        assert!(matches!(stream.write(&init_syn(zid)[4..]), Ok(5)));
+    }
+    let _ = read();
+    for stream in &refused {
+        assert!(
+            waiting(stream) > 0,
+            "a connection that found none is answered"
+        );
+    }
 }
 
 /// The Interests a client asks past the rows kept for each peer take rows whose pages are committed

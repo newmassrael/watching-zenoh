@@ -16,6 +16,10 @@
 //! other north-bound end, ended its initial declarations and holds no subscriber its key meets, and
 //! so does a put no filter names: a peer hat's face tells all its peer holds, so what is not told
 //! is not there, and before the end it may be on its way.
+//!
+//! A peer on a link that may lose a message unseen, a datagram's, has under no value told all it
+//! holds (`FaceRow::loses_unseen`), so no write is held back from it; a matching status counts what
+//! was declared alone, over every link.
 
 #[cfg(feature = "group")]
 use wz_capi_port::group::GroupDeclarations;
@@ -385,7 +389,7 @@ impl<'k> Reach<'k> {
 
     /// Whether this reach is addressed to one node or to a set of nodes: a write or a get that
     /// goes to those nodes' faces alone. Never in a build that addresses neither.
-    #[cfg(any(feature = "group", feature = "local-queryable"))]
+    #[cfg(any(feature = "group", feature = "local-queryable", feature = "query"))]
     pub(super) fn addresses_a_node(self) -> bool {
         #[cfg(feature = "publish-targets")]
         if self.nodes.is_some() {

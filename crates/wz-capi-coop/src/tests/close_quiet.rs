@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 
 use wz_capi_port::{SessionDrive, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
@@ -246,6 +247,60 @@ fn a_close_waits_for_a_peer_whose_callback_is_slow() {
             (CALLBACK_MS..CALLBACK_MS + 10 * WAIT_MS).contains(&took_ms),
             "CONTROL {who:?}: the close took {took_ms} ms"
         );
+    }
+}
+
+/// A close gives up on a silent peer no sooner than an open link does: one that says nothing for less
+/// than the lease it said, then speaks and reads, reads every put either way, and one silent for
+/// longer than that lease, which its own words call gone, loses what it had not read either way.
+/// The CONTROL is the peer before it speaks, which had read none.
+/// Turned red by a close that lets go of its peer inside its lease (`StreamState::keep_quiet` in
+/// `wz-runtime-coop`), or by an open link that keeps a peer silent for longer than its lease.
+#[test]
+fn a_close_gives_up_on_a_silent_peer_no_sooner_than_an_open_link() {
+    const LEASE_MS: u64 = 1_000;
+    const STEP_MS: u32 = 10;
+    // An open link looks at its peer's lease at turns of its own and lets go within the lease and
+    // not before its half.
+    for (silent_ms, reads) in [(LEASE_MS / 2 - 100, PUTS), (3 * LEASE_MS, 0)] {
+        for closes in [false, true] {
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (peer, engine, at) = behind(&sim, Peer::Dialled { lease_ms: LEASE_MS });
+            assert_eq!(heard(&peer), 0, "CONTROL: nothing is read");
+            let (clock, from_us) = (sim.clock(), sim.clock().now_us());
+            let silent = move || clock.now_us() - from_us < silent_ms * 1_000;
+            if closes {
+                let (clock, says_nothing) = (sim.clock(), silent.clone());
+                let (peer, spoke) = (Rc::clone(&peer), Cell::new(false));
+                sim.beside_stream_waits(move || {
+                    if says_nothing() {
+                        clock.advance_ms(u64::from(STEP_MS));
+                    } else if !spoke.replace(true) {
+                        speak_beside(at);
+                    } else {
+                        peer.thaw();
+                        turn_beside();
+                    }
+                });
+                SessionDrive::close(&*engine);
+                while silent() {
+                    sim.clock().advance_ms(u64::from(STEP_MS));
+                }
+            } else {
+                sim.steps_with_time(&engine, STEP_MS, "the peer's silence", || !silent());
+            }
+            // A close that heard the peer out returned once it had read.
+            if heard(&peer) == 0 {
+                speak_beside(at);
+                peer.thaw();
+                sim.turns_to_rest();
+            }
+            assert_eq!(
+                heard(&peer),
+                reads,
+                "silent for {silent_ms} ms, the session closed: {closes}"
+            );
+        }
     }
 }
 

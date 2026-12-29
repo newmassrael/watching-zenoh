@@ -121,7 +121,16 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
- * has and a zenoh-pico session has no counterpart of is stepped over. A name zenoh's config does not have, a
+ * has and a zenoh-pico session has no counterpart of is stepped over. The waits
+ * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
+ * reads them (a negative one is no end), are the session's: a message that may
+ * not be dropped is given up once a peer took nothing for
+ * block/wait_before_close, in place of a window the build states under
+ * tx-no-progress-deadline and beside one the session states, the shorter
+ * ending it; a link that states send_ms (zext/links.h) waits that instead.
+ * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
+ * one that may be dropped waits, and how much longer its fragments may have
+ * it wait. A name zenoh's config does not have, a
  * value of a form it does not take (null for an object such as connect or
  * scouting among them), a member stated twice, mode "router", more than one
  * locator of listen/endpoints, an id or a namespace other than null and a

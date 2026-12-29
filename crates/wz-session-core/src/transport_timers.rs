@@ -313,11 +313,14 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     }
     // The KeepAlive the tick owes is sent here, and one owed since its link had no room is tried at
     // each turn, not woken for: a wake at
-    // once would spin on a link whose room has not come back. One that another send's hold kept
-    // out is due at once: the take that refused it waited its turn in the lock's line first, so the
+    // once would spin on a link whose room has not come back. So is one that another send's hold
+    // kept out where that send makes it due as it lets go (`EventSink::sends`). Elsewhere it is due
+    // at once: the take that refused it waited its turn in the lock's line first, so the
     // next one waits likewise, and a turn that only tried would miss every gap between two sends. A
-    // reading without a judge, which cannot tell the two apart, leaves an owed one to the turn at
-    // once, as it leaves a deadline reached: read by the deadlines alone it is due a tick on.
+    // reading without a judge leaves such a one to the turn at once, as it leaves a deadline
+    // reached: read by the deadlines alone it is due a tick on. One the link has no room for it
+    // leaves out as the turn does: read as due, it had every step made at once while the link stood
+    // full.
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
         match actions.send_owed_keep_alive(sink) {
@@ -330,7 +333,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
         if let Some(outcome) = ended {
             sink.event(IterationEvent::KeepAlive(outcome));
         }
-    } else if actions.owes_keep_alive() {
+    } else if actions.keep_alive_kept_out() {
         reached = true;
     }
     // A retraction owed since its link had no room is not sent here. This step is the read's,
