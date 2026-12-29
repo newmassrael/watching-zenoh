@@ -787,14 +787,20 @@ pub(crate) struct StatedWaits {
 const BUILD_WINDOW_US: Option<u64> =
     TxQueueConf::pico_of_snapshot(&opening_policy(), &opening_limits()).no_progress_us;
 
+/// How long a message that may be dropped waits in all for the room of its peers' links, in
+/// microseconds, where the config states none: long beside a round trip of a network whose peer
+/// reads, and short beside what a caller may be held for one that does not. A judgement of this
+/// library's: zenoh-pico's put stands in the socket for as long as the peer takes nothing.
+const WAIT_BEFORE_DROP_US: u64 = 100_000;
+
 impl StatedWaits {
-    /// `queue` with each wait the document states in the place of its own, and of the window the
-    /// build has (`build_window_us`): what a session states is before what its build does, and a link
+    /// `queue` with each wait the document states in the place of its own, the wait before a drop
+    /// [`WAIT_BEFORE_DROP_US`] where it states none, and of the window the build has (`build_window_us`): what a session states is before what its build does, and a link
     /// that states its own (`send_ms`) before either. A window the session states bounds the wait
     /// beside `wait_before_close`, the shorter ending it.
     fn over(self, queue: TxQueueConf, build_window_us: Option<u64>) -> TxQueueConf {
         TxQueueConf {
-            wait_before_drop_us: self.before_drop_us.unwrap_or(queue.wait_before_drop_us),
+            wait_before_drop_us: self.before_drop_us.unwrap_or(WAIT_BEFORE_DROP_US),
             max_wait_before_drop_fragments_us: self
                 .drop_fragments_us
                 .unwrap_or(queue.max_wait_before_drop_fragments_us),
@@ -11554,7 +11560,7 @@ mod build_numbers {
     }
 
     /// A wait the document states takes the place of the queue's own, zero among them, and one it
-    /// does not state leaves it. Turned red by an open that keeps pico's waits whatever is stated.
+    /// does not state leaves it, or, before a drop, is this library's. Turned red by an open that keeps pico's waits whatever is stated.
     #[test]
     fn the_queue_waits_as_the_document_states() {
         let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
@@ -11566,7 +11572,11 @@ mod build_numbers {
             }
             .over(queue, None)
         };
-        assert_eq!(over(None, None), queue);
+        let unstated = TxQueueConf {
+            wait_before_drop_us: WAIT_BEFORE_DROP_US,
+            ..queue
+        };
+        assert_eq!(over(None, None), unstated);
         assert_eq!(
             over(Some(500_000), None),
             TxQueueConf {
@@ -11590,7 +11600,7 @@ mod build_numbers {
             fragments.over(queue, None),
             TxQueueConf {
                 max_wait_before_drop_fragments_us: 70_000,
-                ..queue
+                ..unstated
             }
         );
     }

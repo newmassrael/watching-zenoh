@@ -878,9 +878,20 @@ impl StreamSocket for PosixTcpSocket {
                 &mut len,
             )
         };
-        (rc == 0 && len >= size).then_some(wz_runtime_coop::session_drive::PeerCounts {
+        if rc != 0 || len < size {
+            return None;
+        }
+        let mut held: c_int = 0;
+        // SAFETY: `held` is a live, writable `c_int`, which the request writes.
+        let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
+        Some(wz_runtime_coop::session_drive::PeerCounts {
             acked: info[15] as u32,
             came: info[16] as u32,
+            held: if rc == 0 {
+                u32::try_from(held).unwrap_or(0)
+            } else {
+                0
+            },
         })
     }
 
