@@ -58,13 +58,31 @@ pub(super) const DISPATCH_TASK: &str = "dispatch";
 pub(in super::super) struct Came {
     class: Option<ClassId>,
     link: FaceLink,
+    /// The place of the face a Push of a number came on, and how it came.
+    #[cfg(feature = "group-link-once")]
+    way: Option<(usize, super::super::two_ways::Way)>,
 }
 
 impl Came {
     /// A sample of a face whose peer's class is `class`, over the link `link`.
     #[cfg(feature = "push")]
     pub(in super::super) const fn new(class: Option<ClassId>, link: FaceLink) -> Self {
-        Self { class, link }
+        Self {
+            class,
+            link,
+            #[cfg(feature = "group-link-once")]
+            way: None,
+        }
+    }
+
+    /// It, of a Push that came on the face at a place as a way says, judged as it is handed: one the
+    /// lane loses was handed to nobody.
+    #[cfg(all(feature = "push", feature = "group-link-once"))]
+    pub(in super::super) fn numbered(
+        self,
+        way: Option<(usize, super::super::two_ways::Way)>,
+    ) -> Self {
+        Self { way, ..self }
     }
 }
 
@@ -246,6 +264,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let record = sample.record();
             if let Some(held) = self.live() {
                 let mut fan = PinnedFanOut::new(record.keyexpr, came.class).through(came.link);
+                #[cfg(feature = "group-link-once")]
+                let mut held = held;
+                #[cfg(feature = "group-link-once")]
+                if let Some((at, way)) = came.way {
+                    fan = fan.told_through(way.told_through(&mut held.0, at));
+                }
                 let reached = self.pin_and_call(held, Walk::Sample(&record, &mut fan), false);
                 #[cfg(all(test, feature = "push"))]
                 if reached > 0 {

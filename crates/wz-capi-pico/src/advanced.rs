@@ -3733,6 +3733,132 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// One publisher keeps samples longer than the bytes one subscriber holds back, and one longer than
+    /// the caches' own bytes, where no subscriber is, and every subscriber declared above them is
+    /// declared. Turned red by a cache that borrows each place for itself alone.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn one_publisher_keeps_samples_longer_than_a_subscriber_holds_back() {
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+        use wz_session_core::caps::{
+            ADVANCED_CACHE_BYTES, ADVANCED_SUBSCRIBER_PENDING_BYTES, MAX_ADVANCED_SUBSCRIBERS,
+        };
+
+        const BYTES: usize = ADVANCED_SUBSCRIBER_PENDING_BYTES / 20 * 21;
+        const LONGEST: usize = ADVANCED_CACHE_BYTES + ADVANCED_CACHE_BYTES / 32;
+        const SUBSCRIBERS: usize = MAX_ADVANCED_SUBSCRIBERS / 8;
+        let most = ADVANCED_CACHE_BYTES / BYTES
+            + (MAX_ADVANCED_SUBSCRIBERS - SUBSCRIBERS) * ADVANCED_SUBSCRIBER_PENDING_BYTES / BYTES;
+        let few = most / 4;
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2 * most;
+        let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/long", &options);
+        let kept = || {
+            // SAFETY: the publisher is live until its undeclare below.
+            unsafe { crate::advanced_block::cached_samples(publisher.handle.cast()) }
+        };
+        // Lent: the process's payloads have no room for a copy so long.
+        let put = |bytes: &[u8]| {
+            let mut payload = z_moved_bytes_t {
+                _this: crate::abi::z_owned_bytes_t::null_value(),
+            };
+            // SAFETY: the payload is writable, the bytes stand past the put, whose payload is moved once,
+            // and null options are pico's defaults.
+            unsafe {
+                let lent = crate::platform::z_bytes_from_static_buf(
+                    &mut payload._this,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                );
+                assert_eq!(lent, Z_OK);
+                ze_advanced_publisher_put(
+                    ze_advanced_publisher_loan(&publisher),
+                    &mut payload,
+                    core::ptr::null_mut(),
+                )
+            }
+        };
+        let sample = vec![7; BYTES];
+        let longest = vec![9; LONGEST];
+        for _ in 0..few {
+            assert_eq!(put(&sample), Z_OK);
+        }
+        assert_eq!(kept(), few);
+
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/held".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        let drops = std::sync::atomic::AtomicUsize::new(0);
+        for round in 0..2 {
+            let mut subscribers: Vec<_> = (0..SUBSCRIBERS)
+                .map(|index| {
+                    let mut callback = counted_sample_closure(&drops);
+                    let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+                    // SAFETY: every pointer is live; null options are pico's defaults.
+                    let code = unsafe {
+                        ze_declare_advanced_subscriber(
+                            loaned,
+                            &mut subscriber,
+                            crate::keyexpr::z_view_keyexpr_loan(&view),
+                            &mut callback,
+                            core::ptr::null_mut(),
+                        )
+                    };
+                    assert_eq!(code, Z_OK, "subscriber {index}");
+                    subscriber
+                })
+                .collect();
+            if round == 0 {
+                assert_eq!(kept(), few, "the first places are the last ones borrowed");
+            }
+            for subscriber in &mut subscribers {
+                // SAFETY: the subscriber is live and owned here, and given up by this call.
+                let code = unsafe {
+                    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(subscriber))
+                };
+                assert_eq!(code, Z_OK);
+            }
+            for _ in 0..2 * most {
+                assert_eq!(put(&sample), Z_OK);
+            }
+            assert!(kept() >= most - 1, "{} of {most}", kept());
+            // One longer than all of the caches' own. The oldest go in their order, which may pass the
+            // end of the run and the caches' own before as many lie together.
+            let before = kept();
+            assert_eq!(put(&longest), Z_OK);
+            assert!(
+                before - kept() < 3 * (LONGEST / BYTES + 1),
+                "{before} {}",
+                kept()
+            );
+        }
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A cached publisher's cache reads a query's `_time` as its session's `advanced-time-grammar`
     /// policy says: as zenoh-pico's cache where it is off, as by default, and with zenoh's whole
     /// grammar where the session states it on; a build without the capability refuses it on.
@@ -4792,7 +4918,10 @@ mod tests {
         let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
         let before = free(&engine);
         let planned = table_bytes(wz_session_core::caps::ADVANCED_CACHE_BYTES);
-        assert_eq!(before, planned - CacheTable::control_bytes(planned));
+        let lent = crate::object_slot::SUBSCRIBER_PLACE.layout().size()
+            * wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS;
+        let control = CacheTable::control_bytes(planned + lent);
+        assert_eq!(before, planned - control);
         let drops = AtomicUsize::new(0);
         for _ in 0..2 {
             let mut callback = counted_sample_closure(&drops);

@@ -877,6 +877,8 @@ impl<'a> PublishOptions<'a> {
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.clone().or_else(|| self.ts_stack.clone()),
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         }
     }
 
@@ -1069,6 +1071,8 @@ impl<'a> WriteBody<'a> {
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         }
     }
 

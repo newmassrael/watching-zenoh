@@ -14,6 +14,11 @@
 //!   sixteen with the length said one longer and one byte more of it: upstream refuses it
 //!   (`commons/zenoh-codec/src/core/timestamp.rs` @ `uhlc::ID::MAX_SIZE`) and so does wz, by the
 //!   bound the codec's document states. The frame upstream wrote is the control, read alike.
+//! * A Push wz writes with the number of a message sent both on a link and to a group
+//!   (`wz_session_core::way_number`), an extension no message of zenoh states: upstream reads it as
+//!   the Push without it (`commons/zenoh-codec/src/network/push.rs` @
+//!   `has_ext = extension::skip(reader, "Push", ext)?;`). The entry marked mandatory is the
+//!   control, refused.
 
 use std::borrow::Cow;
 
@@ -197,4 +202,50 @@ fn a_timestamp_identity_past_sixteen_bytes_is_refused_by_both() {
         Err("LengthOutOfRange".to_string()),
         "wz refuses it as past the field's bound"
     );
+}
+
+#[test]
+fn a_numbered_push_is_read_by_upstream_as_one_with_no_number() {
+    use wz_session_core::metadata::PushMetadata;
+    use wz_session_core::push_build::{
+        build_push_del_literal_with_meta, build_push_literal_with_meta,
+    };
+    use wz_session_core::sample::QosLevel;
+    use wz_session_core::way_number::WAY_NUMBER_EXT_HEADER;
+    const MANDATORY: u8 = 0x10;
+    let read = |mut bytes: &[u8]| {
+        let push: Option<Push> = Zenoh080.read(&mut bytes).ok();
+        assert!(push.is_none() || bytes.is_empty(), "upstream reads it all");
+        push
+    };
+    let sent = |put: bool, qos, way_number| {
+        let meta = PushMetadata {
+            qos,
+            way_number,
+            ..Default::default()
+        };
+        if put {
+            build_push_literal_with_meta("demo/ways", b"said both ways", &meta)
+        } else {
+            build_push_del_literal_with_meta("demo/ways", &meta)
+        }
+        .expect("wz builds the Push")
+        .encode_to_vec()
+    };
+    for put in [true, false] {
+        for qos in [None, Some(QosLevel::from_raw(0x1a))] {
+            let plain = read(&sent(put, qos, None));
+            assert!(plain.is_some(), "upstream reads the Push of no number");
+            for number in [0, 127, 128, u32::MAX] {
+                let mut bytes = sent(put, qos, Some(number));
+                assert_eq!(read(&bytes), plain, "{number}: {bytes:02x?}");
+                let at = bytes
+                    .iter()
+                    .position(|&byte| byte == WAY_NUMBER_EXT_HEADER)
+                    .expect("the number is on the chain");
+                bytes[at] |= MANDATORY;
+                assert_eq!(read(&bytes), None, "CONTROL: {number}");
+            }
+        }
+    }
 }
