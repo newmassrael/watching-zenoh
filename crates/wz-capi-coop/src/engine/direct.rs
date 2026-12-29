@@ -4983,9 +4983,9 @@ enum StepWalked {
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
     for RowRx<'_, L, C, Abi>
 {
-    fn take<F: EventSink>(&mut self, now_ms: u64, _on: bool, sink: &mut F) -> TakeEnd {
+    fn take<F: EventSink>(&mut self, now_ms: u64, on: bool, sink: &mut F) -> TakeEnd {
         let Self { rx, peer, rest } = self;
-        rx.stepped(|pump| pump.take_input_now(peer, now_ms, rest, sink))
+        rx.stepped(|pump| pump.take_input_now(peer, now_ms, on, rest, sink))
     }
 
     fn runs<F: EventSink>(&mut self, begun: bool, sink: &mut F) {
