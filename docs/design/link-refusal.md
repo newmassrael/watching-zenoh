@@ -29,7 +29,7 @@ is read, and keeps its own policy (`accept-pending-close`), as zenoh closes it w
 
 | | Meaning | wz mechanism | A caller's part | How a gain is measured |
 |---|---|---|---|---|
-| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream) or `fin` (zenoh-pico's own value, the default). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program whose peers are to read why states `close-with-reason`, unless clients of zenoh-pico are among them (§3.1). | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
+| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream) or `fin` (zenoh-pico's own value, the default). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program whose peers are to read why states `close-with-reason`, unless clients of zenoh-pico are among them (§3.2). | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
 
 ## 3. The refusal
 
@@ -51,23 +51,54 @@ reset alone.
 
 Under `fin` the link is let go of unread, and its end is what the peer reads.
 
-A link of datagrams (`udp/`, `dtls/`, `quic/` with `rel=0`, a serial line) has no end to read. A
-peer refused with nothing written on one waits for the answer until its own handshake's time is
-spent, though the refusal was made at once, so the Close is written under `fin` too, and the link
-let go of behind it: `fin` states what a peer reads, the end of its link, and there the Close is
-that end. Which links these are is the link's to say (`LinkKind::brings_each_once`). Upstream
-writes the Close on a link of any kind (`io/zenoh-transport/src/unicast/link.rs` @
-`pub(crate) async fn close(&self, reason: Option<u8>) -> ZResult<()>`), and zenoh-pico listens on no
-`udp/` endpoint (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
-`static z_result_t _z_udp_posix_listen(`), so its silence is a stream's alone.
-
 The link admission refuses the second link to a node the session holds the same way, at the
 OpenSyn, and a link past the count its listening address states (`max_links`): both had their
 InitAck, then read the Close, or the end alone under `fin`. The listener ends such a link in the
 turn that refuses it, under either value, and its place is free for the next connection whether or
-not the peer keeps its own end open. A node that died with no word and opens again is refused until the lease of its old link
-ends it, and the Close is what lets it dial again at its own pace in the meantime, but where it is a
-client of zenoh-pico, which the Close stops (§3.1).
+not the peer keeps its own end open. A node that died with no word and opens again is refused until
+the lease of its old link ends it, and dials again at its own pace in the meantime, but where it is a
+client of zenoh-pico, which a Close stops (§3.2).
+
+### 3.1 A link of datagrams
+
+A `udp/` link has no end to read, and nor has a serial line. What `fin` leaves its peer to read is
+decided by what the link was refused for:
+
+| refused for | `fin` | `close-with-reason` |
+|---|---|---|
+| the faces the session holds (`max_faces`), at the InitSyn | nothing | Close, `MAX_LINKS` |
+| the links its address states (`max_links`), at the OpenSyn | nothing | Close, `MAX_LINKS` |
+| a node the session holds by another link, at the OpenSyn | Close, `MAX_LINKS` | Close, `MAX_LINKS` |
+
+Past a count nothing is said because a Close is the last word to a client of zenoh-pico (§3.2). Told
+nothing, that client gives up its dial after 10 s (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+`set(Z_TRANSPORT_CONNECT_TIMEOUT 10000 CACHE STRING`), dials again a second later, and is taken once there is
+room. A node of this library gives a dial over datagrams a turn of its handshake's time, dials again
+as the turn ends, and once the whole time is spent tells `ZEXT_LINK_CAUSE_TIMEOUT`, where a Close
+is `ZEXT_LINK_CAUSE_PEER_FULL` at once: over `udp/` a full listener of `fin` is told from no
+listener by nothing.
+
+A second link to a node held is told, under `fin` too: it is the node itself, started again before
+its old link's lease ended, and with nothing said it would be back only at the end of a turn that
+began before that. Where one address is past its count and holds the node as well, the node is the
+reason. Which of the two refused is the admission's to say (`LinkAdmission::port_refused`).
+
+zenoh-pico listens on no `udp/` endpoint (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+`static z_result_t _z_udp_posix_listen(`), so it has no such refusal of its own to follow, and zenoh
+writes the Close on a link of any kind (`io/zenoh-transport/src/unicast/link.rs` @
+`pub(crate) async fn close(&self, reason: Option<u8>) -> ZResult<()>`).
+
+The refused link's place on the port is free in the same turn, and the port keeps nothing of its
+peer: a datagram that comes again is judged as the first was. An InitSyn opens a link, which is
+refused as that one; an OpenSyn finds none and is dropped.
+
+A `dtls/` listener cannot be silent. It knows its peer's first message only once the secure channel
+stands, so it has answered the client hello and the handshake by then, and closing the link ends the
+channel with that protocol's own alert (`DtlsPort::forget_peer`). Where `fin` says nothing that
+alert is all that is said: the peer reads the link's end, as over `tls/`, and no Close of the
+session. Where a Close is written it goes sealed, ahead of the alert. The alert is one datagram, sent
+once: where it is lost the peer waits its time out as over `udp/`. zenoh-pico dials no `dtls/`
+endpoint.
 
 The log of a build that has one says both ends of it. The listener tells a link it has no face for
 by its peer's locator and by `max_faces`, at the first and at each doubling
@@ -75,7 +106,7 @@ by its peer's locator and by `max_faces`, at the first and at each doubling
 far`), and the node that dialled tells each of its tries (`dial 0: handshake_closed_by_peer`, or
 `handshake_link_lost` where the link's end is all it reads).
 
-### 3.1 What a client of zenoh-pico does with it
+### 3.2 What a client of zenoh-pico does with it
 
 A client of zenoh-pico that lost its link opens again by a task of its own
 (`Z_FEATURE_AUTO_RECONNECT`), and the two values end that task differently:
@@ -98,8 +129,10 @@ A client of zenoh-pico that lost its link opens again by a task of its own
 Of several locators it dials, one that answers with a Close is enough to end the task where no other
 opens (`vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`). So
 `close-with-reason` serves peers that read the reason, and `fin` serves clients of zenoh-pico that
-are to come back by themselves. Over a link of datagrams, where the Close is written under either
-value, such a client stops under both.
+are to come back by themselves. Over `udp/`, where `fin` says nothing, such a client reads no answer
+for its handshake's time (`vendor/zenoh-pico/src/transport/common/rx.c` @
+`ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`), which is one of the errors it tries again on, and is
+taken as well.
 
 ## 4. Costs
 
@@ -113,8 +146,11 @@ keeps one count for the session.
   (`fin`, with its control), `a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says`
   (the admission's refusal of a stream),
   `a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it` (each of the
-  three bounds: the Close read behind a late message, no wait and no place held), `a_link_refused_over_datagrams_reads_why_under_either_link_refusal`
-  (both refusals of a link of datagrams), `a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake`
+  three bounds: the Close read behind a late message, no wait and no place held), `a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says`
+  (each refusal of a link of datagrams, and the same datagram sent again),
+  `a_pico_client_refused_over_datagrams_is_taken_once_there_is_room` (the redial of §3.2 over
+  `udp/`), `a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake`
   (what the refused node does with it, as a client and as a peer).
+- `wz-capi-coop` `psk_sessions`: `a_full_dtls_listener_under_fin_says_only_that_the_channel_ends`.
 - `wz-capi-coop` `link_unplaced`: what the log says of a refused link at the listener and at the
   node that dialled.

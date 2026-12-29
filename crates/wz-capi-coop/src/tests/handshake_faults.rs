@@ -410,7 +410,8 @@ fn a_close_over_datagrams_is_answered_by_nothing() {
                         Held::NoRoom => {
                             other.opens(&sim, Node::ZID + 1)?;
                             let told = node.says(&sim, &Node::init_syn(Node::ZID));
-                            if told != [[0x03, 0x04]] {
+                            // Refused as the default of `link-refusal`, `fin`, has it.
+                            if !told.is_empty() {
                                 return Err(format!("CONTROL: refused by {told:02x?}"));
                             }
                         }
