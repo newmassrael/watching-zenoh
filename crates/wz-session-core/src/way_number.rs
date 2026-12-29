@@ -23,11 +23,14 @@
 //! that opened anew, heard beside a link its last life left standing, are none of those marked.
 //!
 //! A number told behind a newer one forgets the newer ones ([`ToldNumbers::tell`]), so the copies
-//! of those still to come are told once more: a program that keeps the last value of a key is left
-//! with the newest, as it is where both copies of every number are told.
+//! of those still to come are told once more. So is the copy of a number told while a callback of
+//! the other way's ran on another thread ([`WayNumbers::begun`]): that callback, of an older
+//! number, may return after it, and the copy comes behind it on its own way. A program that keeps
+//! the last value of a key is thus left with the newest, as it is where both copies of every number
+//! are told.
 
 use core::cell::Cell;
-use core::num::NonZeroU32;
+use core::num::NonZeroU16;
 
 use wz_heap::Block;
 
@@ -84,6 +87,11 @@ impl ToldNumbers {
             };
         }
     }
+
+    /// The newest is told no more: its other copy is told as it comes.
+    fn forget_newest(&mut self) {
+        self.told &= !1;
+    }
 }
 
 /// The numbers of one link's peer the program was handed.
@@ -94,7 +102,9 @@ struct LinkWays {
     /// (`SessionTables::rows_written`).
     rows: u32,
     /// The place of the group that is the link's other way, one added, once one is.
-    group: Option<NonZeroU32>,
+    group: Option<NonZeroU16>,
+    /// How many calls of what came on the link run ([`WayNumbers::begun`]).
+    calls: u8,
 }
 
 impl LinkWays {
@@ -102,18 +112,28 @@ impl LinkWays {
         told: ToldNumbers::NONE,
         rows: 0,
         group: None,
+        calls: 0,
     };
 
-    /// Whether `number` was handed to the rows as they stand (`rows`), and handed from here on.
-    fn tell(&mut self, number: u32, rows: u32) -> bool {
+    /// Whether `number` was handed to the rows as they stand (`rows`), and handed from here on; one
+    /// that was not, told `beside` a call of the link's other way, only by the way it came.
+    fn tell(&mut self, number: u32, rows: u32, beside: bool) -> bool {
         if self.rows != rows {
             self.told = ToldNumbers::NONE;
             self.rows = rows;
         }
         let told = self.told.holds(number);
         self.told.tell(number);
+        if beside && !told {
+            self.told.forget_newest();
+        }
         told
     }
+}
+
+/// The bit of [`WayNumbers::groups`] of the group at place `group`: `None` for one past them.
+fn group_bit(group: usize) -> Option<u32> {
+    1u32.checked_shl(u32::try_from(group).ok()?)
 }
 
 /// What a session of links and of groups whose policy is on keeps: the next number it gives, and of
@@ -124,6 +144,9 @@ impl LinkWays {
 /// is handed on, as with no number.
 pub struct WayNumbers {
     next: Cell<u32>,
+    /// The groups a call of what came through runs ([`Self::begun`]), a bit each by its place. A
+    /// group whose place has none is taken for one that always runs a call.
+    groups: u32,
     links: Block<[LinkWays]>,
 }
 
@@ -141,7 +164,13 @@ impl WayNumbers {
     pub fn of(places: usize, first: u32) -> Option<Block<Self>> {
         let links = Block::try_from_fn(places, |_| LinkWays::NEW)?;
         let next = Cell::new(first);
-        Block::try_new(Self { next, links }).ok()
+        let groups = 0;
+        Block::try_new(Self {
+            next,
+            groups,
+            links,
+        })
+        .ok()
     }
 
     /// How many places of faces it keeps numbers for.
@@ -156,10 +185,35 @@ impl WayNumbers {
         number
     }
 
-    /// The link at place `at` came up: nothing its peer says was handed.
+    /// The link at place `at` came up: nothing its peer says was handed. A call of the link before
+    /// it that runs still ends as one of this place's ([`Self::ended`]).
     pub fn link_up(&mut self, at: usize) {
         if let Some(link) = self.links.get_mut(at) {
-            *link = LinkWays::NEW;
+            *link = LinkWays {
+                calls: link.calls,
+                ..LinkWays::NEW
+            };
+        }
+    }
+
+    /// The rows are called with what came on the face at place `at`, a group's where `in_group`,
+    /// from here until [`Self::ended`]: what a session read by several threads says of each number
+    /// [`Self::on_link`] or [`Self::in_group`] knew no other copy of, under the hold that asked it.
+    pub fn begun(&mut self, at: usize, in_group: bool) {
+        if in_group {
+            // One thread at a time reads a group, so it runs one call.
+            self.groups |= group_bit(at).unwrap_or(0);
+        } else if let Some(link) = self.links.get_mut(at) {
+            link.calls = link.calls.saturating_add(1);
+        }
+    }
+
+    /// The call [`Self::begun`] said ran returned.
+    pub fn ended(&mut self, at: usize, in_group: bool) {
+        if in_group {
+            self.groups &= !group_bit(at).unwrap_or(0);
+        } else if let Some(link) = self.links.get_mut(at) {
+            link.calls = link.calls.saturating_sub(1);
         }
     }
 
@@ -168,9 +222,17 @@ impl WayNumbers {
     /// here on.
     pub fn on_link(&mut self, at: usize, number: u32, rows: u32) -> Option<usize> {
         let link = self.links.get_mut(at)?;
-        let told = link.tell(number, rows);
+        let beside = match link.group {
+            Some(group) => {
+                let bit = group_bit(group.get().saturating_sub(1).into());
+                bit.is_none_or(|bit| self.groups & bit != 0)
+            }
+            // Which group is the other way is not known yet: any may be.
+            None => self.groups != 0,
+        };
+        let told = link.tell(number, rows, beside);
         let group = link.group.filter(|_| told)?.get();
-        Some(group.saturating_sub(1) as usize)
+        Some(group.saturating_sub(1).into())
     }
 
     /// [`Self::on_link`] of a message a member of the group at place `group` said: the place of the
@@ -183,14 +245,15 @@ impl WayNumbers {
         rows: u32,
         is_member: impl Fn(usize) -> bool,
     ) -> Option<usize> {
-        let group = NonZeroU32::MIN.checked_add(u32::try_from(group).ok()?)?;
+        let group = NonZeroU16::MIN.checked_add(u16::try_from(group).ok()?)?;
         let mut told = None;
         for (at, link) in self.links.iter_mut().enumerate() {
             if link.group.is_some_and(|other| other != group) || !is_member(at) {
                 continue;
             }
             link.group = Some(group);
-            if link.tell(number, rows) {
+            let beside = link.calls != 0;
+            if link.tell(number, rows, beside) {
                 told = told.or(Some(at));
             }
         }
@@ -221,6 +284,56 @@ mod tests {
         assert_eq!(ways.on_link(1, 6, 10), Some(2));
         ways.link_up(1);
         assert_eq!(ways.on_link(1, 6, 10), None, "another link");
+    }
+
+    /// A number told while a call of the other way's runs is told again by its other copy, from
+    /// either way, and known from then on; the number that call is of is known all along. A call
+    /// told behind a newer one has the newer told again too. The CONTROL is the same number told
+    /// once the call returned. Turned red by a number kept as told beside the other way's call, in
+    /// either direction.
+    #[test]
+    fn a_number_told_beside_the_other_ways_call_is_told_again() {
+        let peer = |at| at == 1;
+        // What came on the link, and in the group at place 2, known by its other copy or not.
+        type Hears = fn(&mut WayNumbers, u32) -> bool;
+        let on_link: Hears = |ways, number| ways.on_link(1, number, 0).is_some();
+        let in_group: Hears = |ways, number| ways.in_group(2, number, 0, |at| at == 1).is_some();
+        for (first, (at, group), other) in [
+            (on_link, (1, false), in_group),
+            (in_group, (2, true), on_link),
+        ] {
+            let mut ways = WayNumbers::of(3, 0).expect("a block");
+            // The link and the group are known for one another's other way.
+            let _ = ways.in_group(2, 0, 0, peer);
+            assert!(!first(&mut ways, 1), "the first copy");
+            ways.begun(at, group);
+            assert!(other(&mut ways, 1), "the number the call is of");
+            assert!(!other(&mut ways, 2), "the next, told beside the call");
+            ways.ended(at, group);
+            assert!(!first(&mut ways, 2), "its copy, told behind the call");
+            assert!(other(&mut ways, 2), "known from here on");
+            assert!(!first(&mut ways, 3), "CONTROL: told with no call running");
+            assert!(other(&mut ways, 3), "CONTROL: its copy known");
+        }
+    }
+
+    /// Before a link's group is known a call of any group's is one of its other way's, and a link
+    /// that comes up again keeps the calls that run of the one before it. Turned red by a link that
+    /// comes up beside a call and takes its numbers for told.
+    #[test]
+    fn a_link_that_comes_up_beside_a_call_counts_it() {
+        let mut ways = WayNumbers::of(3, 0).expect("a block");
+        ways.begun(2, true);
+        assert_eq!(ways.on_link(1, 1, 0), None);
+        assert_eq!(ways.in_group(2, 1, 0, |at| at == 1), None, "told again");
+        ways.ended(2, true);
+        ways.begun(1, false);
+        ways.link_up(1);
+        assert_eq!(ways.in_group(2, 2, 0, |at| at == 1), None);
+        assert_eq!(ways.on_link(1, 2, 0), None, "told again");
+        ways.ended(1, false);
+        assert_eq!(ways.on_link(1, 3, 0), None);
+        assert_eq!(ways.in_group(2, 3, 0, |at| at == 1), Some(1), "CONTROL");
     }
 
     /// Of two groups a link's peer is in, the first it is heard in is the link's other way: what
