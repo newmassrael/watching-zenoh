@@ -2221,24 +2221,23 @@ impl Default for SimWaits {
 }
 
 /// A read's sleep of `us` with nothing to wait on, on this thread's world: a wait on no entry,
-/// which spends its bound of the world's clock as any wait at rest does
-/// (`Sim::spend_idle_waits`). `false`, nothing done, where no world of this thread spends its
-/// idle waits.
+/// which turns the world as any wait does, and spends its bound of the world's clock where a wait at
+/// rest does (`Sim::spend_idle_waits`). `false`, nothing done, on a thread of no world, whose sleep
+/// is its host's: a session of a world never sleeps the host's time, which moves no clock of the
+/// world's and is what the test alone would take.
 pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
+    if !WORLD.with(|world| world.live.get()) {
+        return false;
+    }
     // Where the waits for room end at once the session's sleep is what passes the time, as a
     // host's sleep passes its own.
-    if WORLD.with(|world| world.live.get()) {
-        let net = WORLD.with(World::net);
-        if net.state().room_waits_at_once {
-            net.spend_us(us);
-            return true;
-        }
-    }
-    let spends = WORLD.with(|world| world.live.get() && world.spends_idle.get());
-    if spends {
+    let net = WORLD.with(World::net);
+    if net.state().room_waits_at_once {
+        net.spend_us(us);
+    } else {
         SimWaits::default().wait(&[], us);
     }
-    spends
+    true
 }
 
 /// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep_until_rung`), on this
@@ -2247,12 +2246,14 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
 /// thread of no world, whose sleep is the lock's own.
 #[cfg(wz_behind_waiters)]
 pub(crate) fn passes_in_the_world(us: u64) -> bool {
-    let live = WORLD.with(|world| world.live.get());
-    if live && !sleeps_in_the_world(us) {
-        SimWaits::default().wait(&[], us);
-        WORLD.with(World::net).spend_us(us);
+    let slept = sleeps_in_the_world(us);
+    if slept && !WORLD.with(|world| world.spends_idle.get()) {
+        let net = WORLD.with(World::net);
+        if !net.state().room_waits_at_once {
+            net.spend_us(us);
+        }
     }
-    live
+    slept
 }
 
 /// Step `engine` once, waiting at most `most_ms`, or read it as its own reader does where the test asked
@@ -10084,16 +10085,20 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     );
 }
 
-/// A read's sleep with nothing to wait on spends its bound of the clock of a world that spends idle
-/// waits, and does nothing in one that does not (the CONTROL), where the read sleeps as a host's
-/// does. Turned red by a sleep that leaves that clock standing, whose read never sees a deadline
-/// come.
+/// A read's sleep with nothing to wait on is a wait of its world: it is asked of the world with its
+/// bound, spends that bound of the clock of a world that spends idle waits, and leaves the clock of
+/// one that does not (the CONTROL) where the test set it. Once the world is gone, the thread's sleep
+/// is its host's. Turned red by a sleep of a world's session left to the host, which takes the
+/// host's time and turns nothing, and by one that leaves the clock of a world that spends its idle
+/// waits standing, whose read never sees a deadline come.
 #[test]
 fn a_reads_sleep_spends_the_clock_of_a_world_that_spends_idle_waits() {
     let sim = Sim::new(0x5eed_1d1e);
     let clock = sim.clock();
     let start = clock.now_us();
-    assert!(!sleeps_in_the_world(10_000), "CONTROL");
+    let _none = sim.take_waits();
+    assert!(sleeps_in_the_world(10_000), "a world that spends none");
+    assert_eq!(sim.take_waits(), [10_000], "the wait asked of the world");
     assert_eq!(clock.now_us(), start, "CONTROL");
     sim.spend_idle_waits();
     // At least one wait in `MOST_DEFERRED_WAITS` + 1 turns the world.
@@ -10105,6 +10110,8 @@ fn a_reads_sleep_spends_the_clock_of_a_world_that_spends_idle_waits() {
         spent >= 10_000 && spent.is_multiple_of(10_000),
         "the sleeps spent whole bounds: {spent} us"
     );
+    drop(sim);
+    assert!(!sleeps_in_the_world(10_000), "a thread of no world");
 }
 
 /// A wait of a world whose waits block (`Sim::waits_block`) ends only at its input or its bound:

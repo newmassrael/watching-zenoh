@@ -10806,9 +10806,8 @@ fn sleep_us(us: u64) {
 
 /// [`sleep_us`] for a wait made with nothing of its session held, a read's (`direct`) or a send's
 /// look for room (`room_wait`), or by the open alone, a port's to listen on it again
-/// (`LinkPlan::listen_retrying`): in a simulated world whose idle waits spend its clock, a wait of
-/// that world, which the system's sleep moves not at all, so a waiter that sleeps between two
-/// looks would look again for good.
+/// (`LinkPlan::listen_retrying`): in a simulated world a wait of that world, whose clock the system's
+/// sleep moves not at all, so a waiter that slept there between two looks would look again for good.
 fn sleep_idle(us: u64) {
     #[cfg(all(test, feature = "std"))]
     if crate::tests::sleeps_in_the_world(us) {
