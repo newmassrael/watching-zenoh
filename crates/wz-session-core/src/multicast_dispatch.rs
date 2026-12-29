@@ -723,12 +723,17 @@ impl NodeDebt {
     }
 
     /// The node was met at one address more, by a JOIN that says it had sent something reliably
-    /// before it (`missed`) or nothing. One heard whole till then is asked for its tokens only where
-    /// its answer leaves out one it said before ([`Self::answered`]): a zenoh-pico member that opens
-    /// its transport anew at two others' tokens of one id would at each answer to an ask for them,
-    /// and be met at another address again. Of any other, all that was owed is, its tokens too.
+    /// before it (`missed`) or nothing. One no token was owed of till then is asked for its tokens
+    /// only where its answer leaves out one it said before ([`Self::answered`]): a zenoh-pico member
+    /// that opens its transport anew at two others' tokens of one id would at each answer to an ask
+    /// for them, and be met at another address again. Of any other, all that was owed is, its tokens
+    /// too.
     fn moved(&self, missed: bool) {
-        let whole = matches!(self.at(), Self::NONE | Self::HEARD);
+        let whole = match self.at() {
+            Self::NONE | Self::HEARD => true,
+            Self::OWED => self.why() & (Self::WHY_RETURNED | Self::WHY_MISSED) == 0,
+            _ => false,
+        };
         let (step, why) = if missed {
             (Self::HOLED, self.why() & Self::WHY_RETURNED)
         } else if whole {
@@ -1473,6 +1478,9 @@ pub struct MulticastDispatcher<
     asks_from_ms: u64,
     /// Whether the JOIN heard last is one the group is asked at ([`Self::asks_returned`]).
     asks: bool,
+    /// Whether the JOIN heard last is the first word of a member that began again at its address
+    /// ([`Self::began_again`]).
+    anew: bool,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
     /// ([`Self::takes_back`]).
@@ -2106,6 +2114,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 stood_until_ms: _,
                 asks_from_ms: _,
                 asks: _,
+                anew: _,
                 forgotten: _,
                 join_refusals: _,
                 incompatible_joins: _,
@@ -2151,6 +2160,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).stood_until_ms).write(0);
             addr_of_mut!((*at).asks_from_ms).write(0);
             addr_of_mut!((*at).asks).write(false);
+            addr_of_mut!((*at).anew).write(false);
             addr_of_mut!((*at).forgotten).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
@@ -2758,6 +2768,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         );
         let judges_rejoin = ZENOH_JOIN_RULE_BUILT && judges_rejoin;
         self.asks = false;
+        self.anew = false;
         let mut found = self.find_by_src(src);
         let (agreed, admits) = match terms {
             JoinTerms::Agreed {
@@ -2890,6 +2901,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     self.asks_from_ms = paused;
                 }
                 if began_again {
+                    self.anew = true;
                     self.asks_from_ms = self.asks_from_ms.max(paused);
                 }
                 if opened_anew {
@@ -3066,6 +3078,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             stood_until_ms,
             asks_from_ms,
             asks,
+            anew,
             forgotten: _,
             join_refusals,
             incompatible_joins,
@@ -3103,6 +3116,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *stood_until_ms = 0;
         *asks_from_ms = 0;
         *asks = false;
+        *anew = false;
         *join_refusals = 0;
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
@@ -3185,6 +3199,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// again of itself. `false` for a row no member holds.
     pub fn returned_at(&self, row: usize) -> bool {
         self.debt_at(row).is_some_and(NodeDebt::returned)
+    }
+
+    /// Whether the JOIN heard last is the first word of a member that began again at its address: it
+    /// declares nothing of what it said there before until it says it again.
+    pub fn began_anew(&self) -> bool {
+        self.anew
     }
 
     /// Whether the JOIN heard last is one at which the host asks the group for what its members

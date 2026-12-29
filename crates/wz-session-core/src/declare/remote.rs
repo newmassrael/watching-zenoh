@@ -740,8 +740,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
     /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, or, where `to` declared
-    /// another key by that id, under one it declares nothing by; but one whose id `to` declared the
-    /// same key by, and a token its node took back, whose rows stay. Whether any
+    /// another key by that id and did not say it since, under one it declares nothing by; but one whose
+    /// id `to` declared something by itself, and a token its node took back, whose rows stay. Whether any
     /// went over. No key's reach changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
@@ -773,15 +773,15 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 if stays {
                     continue;
                 }
-                // Its node declares by one id once at a time, but which of the two it holds is not
-                // known until it answers.
-                let goes_on = if own.is_some() {
-                    match self.free_id(keys, kind, to) {
+                // Its node holds one of the two by that id: the one it said at `to` since it came
+                // there, or, where it said that one before, which is not known until it answers.
+                let goes_on = match own {
+                    None => goes_on,
+                    Some(own) if !own.said.unheard() => continue,
+                    Some(_) => match self.free_id(keys, kind, to) {
                         Some(free) => free,
                         None => continue,
-                    }
-                } else {
-                    goes_on
+                    },
                 };
                 // The application is told its end under the id it was told it by.
                 #[cfg(feature = "declaration-repeats-once")]
@@ -907,6 +907,27 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ) {
         let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
         self.mark_unheard_of(keys, &kinds, asks);
+    }
+
+    /// Mark each row of the member `sender` unheard, as it began again.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn mark_member_unheard(&mut self, keys: &P::Keys, sender: u64) {
+        use crate::id_map::IdMap;
+        use crate::wire_id::sender_entity_id;
+        let end = sender_entity_id(sender, u64::MAX);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            let mut next = sender_entity_id(sender, 0);
+            while let Some(id) = self.least_declared(keys, kind, next..=end) {
+                next = id.saturating_add(1);
+                // SAFETY: as `declared_ref`'s.
+                let mut rows = unsafe {
+                    PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations)
+                };
+                if let Some(row) = rows.find_mut(id) {
+                    row.said = row.said.marked(true);
+                }
+            }
+        }
     }
 
     /// [`Self::mark_unheard`] of `kinds` alone, the marks of the others left as they are.
@@ -1529,6 +1550,19 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     pub fn mark_unheard(&mut self, asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool) {
         let (peer, keys) = self.parts();
         peer.mark_unheard(keys, asks);
+    }
+
+    /// Mark what the member tagged `sender` of a group declared unheard ([`Self::mark_unheard`]), as it
+    /// began again and says anew what it declares.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn mark_member_unheard(&mut self, sender: u64) {
+        let (peer, keys) = self.parts();
+        peer.mark_member_unheard(keys, sender);
     }
 
     /// [`Self::mark_unheard`] of every subscriber and queryable, as the peer is asked for those alone:

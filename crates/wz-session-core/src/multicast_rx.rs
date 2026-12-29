@@ -634,6 +634,9 @@ where
                             whatami,
                         }));
                     }
+                    if dispatcher.get(on_event.hold()).began_anew() {
+                        on_event.event(IterationEvent::MulticastPeerBeganAnew(src));
+                    }
                     let table = dispatcher.get(on_event.hold());
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
                         && (table.asks_returned() || table.ends_ask())
