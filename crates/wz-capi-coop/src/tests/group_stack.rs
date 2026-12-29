@@ -725,6 +725,27 @@ impl Turns {
 
     /// Step every member once, a closed one not at all, and move the clock on.
     pub(super) fn turn(&self) {
+        self.step_every();
+        self.sim.advance_ms(TURN_MS);
+    }
+
+    /// Step every member `steps` times and then move the clock on by `ms`: what a member's
+    /// answers bring by then waits for no time.
+    #[cfg(all(
+        feature = "liveliness",
+        feature = "multicast-beside-unicast",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn turn_of(&self, steps: usize, ms: u64) {
+        for _ in 0..steps {
+            self.step_every();
+        }
+        self.sim.advance_ms(ms);
+    }
+
+    /// Step every member once, a closed one not at all.
+    fn step_every(&self) {
         // A copy of the list: a member's callbacks run inside its step.
         let members = self.members.borrow().clone();
         for engine in &members {
@@ -733,7 +754,6 @@ impl Turns {
                 Err(refused) => panic!("a member the turns step runs no read task: {refused:?}"),
             }
         }
-        self.sim.advance_ms(TURN_MS);
     }
 
     /// [`Self::for_ms`] while nothing steps the `nth` member opened, as where its process is stopped.
