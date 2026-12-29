@@ -12469,8 +12469,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The link did not take the calling thread's write, whose send failed on it: noted for the
-    /// cause the link ended for, the one its stack gave the send where nothing told the link's end
-    /// yet or the link stands, and `otherwise` where neither says why. A send the link refuses once an
+    /// cause the link ended for ([`Self::lost_for`]), the one its stack gave the send where the link
+    /// stands, and `otherwise` where neither says why. A send the link refuses once an
     /// earlier one ended it is told what that one met.
     #[cfg(feature = "call-cause")]
     #[cold]
@@ -12485,12 +12485,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 None => refused = LinkCause::from_bits(self.send_ended.load(Ordering::Relaxed)),
             }
         }
-        let end = self.end_cause();
-        self.note_unsent(if end.is_stated() {
-            end
+        let lost = self.lost_for();
+        self.note_unsent(if lost.is_stated() {
+            lost
         } else {
             refused.unwrap_or(LinkCause::new(otherwise, 0))
         });
+    }
+
+    /// Why the link takes no more: what its session was told of its end, which the link's departure
+    /// is told with, or, until it is told, what the link's driver met
+    /// ([`BoxedLinkDriver::failed_for`]). Unstated while the link stands.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn lost_for(&self) -> crate::link::LinkCause {
+        let end = self.end_cause();
+        if end.is_stated() {
+            return end;
+        }
+        (self.link.tx.hold()).map_or(crate::link::LinkCause::UNSTATED, |link| link.failed_for())
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the

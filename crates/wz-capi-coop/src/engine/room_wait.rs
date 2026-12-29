@@ -213,6 +213,14 @@ pub(super) struct SendWait {
     /// ([`Self::offered`]).
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     legs: core::cell::Cell<usize>,
+    /// Those of them whose send noted that its link is lost ([`Self::failed_on`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "call-cause",
+        wz_waits_find_lost,
+        not(wz_dial_alone)
+    ))]
+    noted: core::cell::Cell<usize>,
     /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
@@ -441,6 +449,13 @@ impl SendWait {
             lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
             legs: core::cell::Cell::new(0),
+            #[cfg(all(
+                feature = "push",
+                feature = "call-cause",
+                wz_waits_find_lost,
+                not(wz_dial_alone)
+            ))]
+            noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
@@ -798,8 +813,24 @@ impl SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     pub(super) fn offered(&self, legs: usize) {
         self.legs.set(legs);
+        #[cfg(all(feature = "push", feature = "call-cause"))]
+        self.noted.set(0);
         #[cfg(feature = "link-facts")]
         self.unmet.set(if self.says_none { 0 } else { legs });
+    }
+
+    /// How many legs of the pass at hand noted, as their send failed, that their link is lost.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    fn told_lost(&self) -> usize {
+        #[cfg(not(wz_dial_alone))]
+        {
+            self.noted.get()
+        }
+        // The one link of the one face is asked by no pass once it is gone.
+        #[cfg(wz_dial_alone)]
+        {
+            0
+        }
     }
 
     /// One leg of the pass at hand said what became of it.
@@ -868,6 +899,9 @@ impl SendWait {
         #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
         if !lost {
             self.legs.set(self.legs.get().saturating_sub(1));
+        } else {
+            #[cfg(feature = "call-cause")]
+            self.noted.set(self.noted.get().saturating_add(1));
         }
         // A send that waits in place waited inside the link that says it is lost.
         if self.misses(failed) || (lost && cfg!(wz_in_place)) {
@@ -1630,7 +1664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
             match legs {
-                Some((asked, no_room)) => self.note_went(asked, no_room),
+                Some((asked, no_room)) => self.note_went(asked, no_room, wait.told_lost()),
                 None => self.note_last_end(),
             }
         }
@@ -1641,11 +1675,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Note the links that went of those at the places `asked` a message of the calling thread's
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
-    /// gone, where others of them took the message or refused it.
+    /// gone, where others of them took the message or refused it. The sends of the pass noted `told`
+    /// of them as they failed: those are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
-    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn) {
+    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn, mut told: usize) {
         let next = |mut from: usize| loop {
             let at = asked.next_from(from)?;
             from = at.saturating_add(1);
@@ -1663,7 +1698,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_dial_alone)]
             let went = alone;
             if went {
-                self.note_unsent_at(at, FanoutError::LinkLost);
+                if told == 0 {
+                    self.note_went_at(at);
+                } else {
+                    told = told.saturating_sub(1);
+                }
             }
             match next(from) {
                 Some(then) => (at, from) = then,

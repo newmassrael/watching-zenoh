@@ -11277,10 +11277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .face(at)
                         .is_some_and(|face| face.facts.standing().is_some())
                 {
-                    let link = self.face.words.link_slot.link();
-                    self.engine
-                        .last_end
-                        .tell(super::link_sets::slot_of(link), cause);
+                    (self.face.words.link_slot).tell_end(&self.engine.last_end, cause);
                 }
                 state.note_link_lost(at, cause);
             }
@@ -20411,7 +20408,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
     #[cfg(any(
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused
+        wz_counts_refused,
+        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
     ))]
     pub(super) fn of_waited_link<U>(
         &self,
@@ -26528,15 +26526,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn note_unsent_at(&self, at: usize, failed: FanoutError) {
-        let slot = self
-            .direct
-            .get(at)
-            .and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
-        // The place of a link that went tells nothing of its end, which the session keeps.
-        let cause = matches!(failed, FanoutError::LinkLost)
-            .then(|| self.last_end.of_slot(slot))
-            .flatten()
-            .unwrap_or_else(|| super::room_wait::cause_of_unsent(failed));
+        let slot = self.direct.get(at).map(|row| &row.words.link_slot);
+        // The place of a link that went tells nothing of its end, which its row keeps.
+        let ended = slot
+            .filter(|_| matches!(failed, FanoutError::LinkLost))
+            .map(super::link_sets::SlotWord::end)
+            .filter(|cause| cause.is_stated());
+        let cause = ended.unwrap_or_else(|| super::room_wait::cause_of_unsent(failed));
+        let slot = slot.and_then(|slot| super::link_sets::slot_of(slot.link()));
+        wz_session_core::write_failure::on_link(slot, cause);
+    }
+
+    /// The link of the row at place `at` failed the calling thread's message, which waited on it:
+    /// noted as [`Self::note_unsent_at`] notes a link that went, but by what the link itself says
+    /// where it lies there still. A write that met the loss, or the read that did, ends the wait
+    /// before the look that carries out the link's end tells the row of it.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_went_at(&self, at: usize) {
+        let lost = self
+            .live()
+            .and_then(|core| self.of_waited_link(&core.0, at, LinkActions::lost_for))
+            .filter(|cause| cause.is_stated());
+        let Some(cause) = lost else {
+            return self.note_unsent_at(at, FanoutError::LinkLost);
+        };
+        let row = self.direct.get(at);
+        let slot = row.and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
         wz_session_core::write_failure::on_link(slot, cause);
     }
 
