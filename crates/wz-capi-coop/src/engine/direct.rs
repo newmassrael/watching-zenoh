@@ -24510,23 +24510,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// let go of, and leaves the line once `waiting` returns. What `waiting` answered.
     #[cfg(all(
         test,
-        feature = "std",
+        debug_assertions,
+        wz_place_turns,
+        not(wz_put_marks),
+        wz_face_places,
+        wz_drops_whole,
+        wz_behind_waiters,
         feature = "listen",
+        feature = "local-queryable",
+        feature = "model",
+        feature = "push",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        wz_face_places,
-        wz_behind_waiters
+        feature = "std",
+        feature = "threads"
     ))]
     pub(crate) fn holding_then_waiting_on<U>(
         &self,
         at: usize,
-        held: impl FnOnce(),
         waiting: impl FnOnce() -> U,
     ) -> Option<U> {
         let mut line = self.rooms.waiting();
         self.holding_the_send_place_of(at, || {
-            held();
             let mut full = DroppedOn::none(0);
             full.insert(at);
             line.stand(&full);
