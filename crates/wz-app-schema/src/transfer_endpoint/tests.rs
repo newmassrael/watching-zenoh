@@ -2629,8 +2629,8 @@ fn an_answer_the_session_had_no_room_for_is_put_again() {
 }
 
 /// The words a place owes are put in the order they came to be owed, the later of two answers to one
-/// question alone, and one owed again while its put is on its way is put again. Turned red by the
-/// words said in one order whatever came first, or by `settle` letting go of the later word.
+/// question alone, and one owed again while its put is on its way is put again. Turned red by an
+/// answer kept for each time the end is asked for.
 #[test]
 fn the_words_of_a_place_are_said_in_their_order() {
     let plan = plan(ASKED);
@@ -2662,7 +2662,7 @@ fn the_words_of_a_place_are_said_in_their_order() {
 }
 
 /// A place given to another transfer before the word it owed was put still has it said, of the
-/// transfer it was of. Turned red by `open` giving a place away with what it owes.
+/// transfer it was of.
 #[test]
 fn a_place_taken_over_still_says_what_it_owed() {
     let (plan, mut receiver) = judging(1);
@@ -2692,8 +2692,7 @@ fn a_place_taken_over_still_says_what_it_owed() {
 
 /// More answers of no place than the endpoint has room for are none of them lost to a caller that
 /// asks first: it puts one at once and hands the sample on, and each is said, whatever was on its
-/// way meanwhile. Turned red by `answers_full` counting one answer less than `receive` may add,
-/// or by `answer_now` leaving the one it wrote.
+/// way meanwhile. Turned red by `answers_full` never saying so.
 #[test]
 fn answers_past_the_room_for_them_are_put_as_they_come() {
     let wide = edited(ASKED, &[(r#""width":4"#, r#""width":16"#)]);

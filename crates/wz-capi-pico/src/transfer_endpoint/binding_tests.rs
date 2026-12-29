@@ -589,8 +589,7 @@ fn offer(id: u8) -> [u8; 16] {
 
 /// Every offer a bound receiver of one place hears between two of its drives is answered: one is
 /// taken, and each other told the receiver is busy, those past the room for answers from the
-/// callback that hears the next. Turned red by a binding that hands the endpoint a sample while
-/// its answers are full.
+/// callback that hears the next.
 #[test]
 fn a_bound_receiver_answers_every_offer_it_hears_between_two_drives() {
     const OFFERS: usize = 150;

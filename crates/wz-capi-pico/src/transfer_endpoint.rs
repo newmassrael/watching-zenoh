@@ -1212,8 +1212,7 @@ mod tests {
     }
 
     /// A receiver nobody puts for refuses the offer whose answer it would have no room for, nothing
-    /// of it taken, and hears it once its puts were asked for: none of the answers is lost. Turned
-    /// red by `receive` in `body.rs` handing the endpoint a sample while its answers are full.
+    /// of it taken, and hears it once its puts were asked for: none of the answers is lost.
     #[test]
     fn an_offer_past_the_room_for_answers_is_refused_until_the_puts_are_asked_for() {
         const OFFERS: u8 = 200;

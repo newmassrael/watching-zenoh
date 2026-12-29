@@ -162,7 +162,7 @@ impl Shared {
 
     /// Put one answer from the callback that needs its room: more transfers no place names were
     /// heard of since the last drive than the endpoint keeps answers for. One its link has no room
-    /// for either is lost, as the network loses one.
+    /// for either is lost, as the network loses one, and the log says so.
     // Out of line: its frame is no other callback's.
     #[inline(never)]
     fn answer_now(&self) {
@@ -176,7 +176,11 @@ impl Shared {
         });
         if let Some((channel, len, node)) = answer {
             let bytes = out.get(..len).unwrap_or_default();
-            let _ = self.put(channel, bytes, node.map(zid_of));
+            if self.put(channel, bytes, node.map(zid_of)) == Outcome::Later {
+                wz_session_core::diag_warn!(
+                    "transfer: an answer is lost, the endpoint and its link being full of them"
+                );
+            }
         }
     }
 }
