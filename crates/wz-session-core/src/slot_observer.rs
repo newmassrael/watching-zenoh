@@ -5100,6 +5100,44 @@ mod placed_tests {
         assert_eq!(observer.flush_declarations_on_link_loss(&mut peers), 0);
     }
 
+    /// A declaration the link may have lost leaves the peer's subscribers and queryables read as
+    /// reaching every key, told once or again, until the link is gone. CONTROL: before it the peer
+    /// that declared nothing reaches none. Turned red by an event no plane reads, or a mark one of
+    /// the kinds is left without.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable"
+    ))]
+    #[test]
+    fn what_a_link_may_have_lost_reaches_every_entity_until_it_is_gone() {
+        const KEY: &str = "demo/any";
+        let mut observer = observer_with(2);
+        let mut peers = PeerTables::new();
+        let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
+        let reached = |peers: &PeerTables| {
+            (
+                peers.remote_subscribers().has_matching(KEY),
+                peers.remote_queryables().answers_query(KEY, false),
+            )
+        };
+        assert_eq!(reached(&peers), (false, false), "CONTROL");
+        for _ in 0..2 {
+            observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                IterationEvent::DeclarationsMissed,
+                &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
+            );
+            let reacts = crate::sn::GAPS_ARE_REACTED_TO;
+            assert_eq!(reached(&peers), (reacts, reacts));
+        }
+        observer.flush_declarations_on_link_loss(&mut peers);
+        assert_eq!(reached(&peers), (false, false), "the link is gone");
+    }
+
     /// The peers of a session's faces compose every key their Declares name in the session's one
     /// room, an alias's and a subscriber's alike, each over what the last one left there, and each
     /// row keeps its own. A key past the room is refused and counted, the rows as they were. Turned
