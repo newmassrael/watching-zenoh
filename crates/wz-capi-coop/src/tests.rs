@@ -8723,6 +8723,15 @@ mod held_close;
     feature = "connectivity"
 ))]
 mod heard_to_end;
+// A peer that restarted at the address its old link stands on.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity"
+))]
+mod restarted_peer;
 // The callbacks of what one read holds let no link's lease run out.
 #[cfg(all(
     wz_keeps_between,
