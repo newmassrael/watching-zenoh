@@ -2083,17 +2083,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// The holders of the key of the token `room`'s news tells of beside that token, which its rows
-    /// are asked of: in a session told of keys every other (`HeldKeys::news_holders`), and every
-    /// link the key is said over by another node for a token that went with a member that left, or
-    /// came again with one that returned, whose loss told the key gone to none that hears such a
-    /// link (`super::pinned::still_said`). Read under the hold that bound the token or let go of
-    /// it, so of two faces' news on one key one alone is the first or the last.
+    /// are asked of, and whether the token goes over them too: in a session told of keys every other
+    /// (`HeldKeys::news_holders`), every link the key is said over by another node for a token that
+    /// went with a member that left, or came again with one that returned, whose loss told the key
+    /// gone to none that hears such a link (`super::pinned::still_said`), and for any other the
+    /// links its node tells the same token over (`super::pinned::said_by_node`), which it goes over
+    /// too as its node takes it back. Read under the hold that bound the token or let go of it, so
+    /// of two faces' news on one key one alone is the first or the last.
     #[cfg(feature = "liveliness")]
     fn said_beside(
         &self,
-        core: &EngineState<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         room: &super::registry::TokenRoom,
-    ) -> wz_session_core::link_restriction::KeyHolders {
+    ) -> (wz_session_core::link_restriction::KeyHolders, bool) {
         #[cfg(feature = "liveliness-by-key")]
         let holders = core.news_holders(&room.news, self.records.face.at());
         #[cfg(not(feature = "liveliness-by-key"))]
@@ -2101,10 +2103,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "group")]
         if room.returned || self.group.as_ref().is_some_and(|group| group.left) {
             let at = self.records.face.at();
-            return super::pinned::still_said(core, &room.news, at, holders);
+            let holders = super::pinned::still_said(core, &room.news, at, holders);
+            return (holders, false);
+        }
+        // A session told of keys counts each row that holds one, whichever node said it.
+        #[cfg(wz_counts_others)]
+        if !holders.any() {
+            let links = super::pinned::said_by_node(core, self.records.face.at(), &room.news);
+            let along = room.news.sample().kind == LivelinessSampleKind::Delete;
+            // Every row hears every link in a build that keeps no set, the token's own among them.
+            #[cfg(not(feature = "link-sets"))]
+            let links = if along { holders } else { links };
+            return (links, along);
         }
         let _ = (core, room);
-        holders
+        (holders, false)
     }
 
     /// Hand `record`, a record of a frame lent where it lies, by its kind `kind`
@@ -3048,15 +3061,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if matches!(room.lent, TokenLent::Nothing) {
             return moved;
         }
-        let holders = match room.lent {
-            TokenLent::News { .. } => self.said_beside(&core.0, &room),
+        let (holders, along) = match room.lent {
+            TokenLent::News { .. } => self.said_beside(&mut core.0, &room),
             _ => Default::default(),
         };
-        // Every row hears every link in a build that keeps no set, so a key another node says is
-        // told to none: its caller ends the hold as one that lent nothing.
+        // Every row hears every link in a build that keeps no set, so a key another node says, or a
+        // token its node says over another link, is told to none: its caller ends the hold as one
+        // that lent nothing.
         #[cfg(not(feature = "link-sets"))]
-        if holders.any() {
-            return moved;
+        {
+            let _ = along;
+            if holders.any() {
+                return moved;
+            }
         }
         let Some(held) = held.take() else {
             return moved;
@@ -3087,6 +3104,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &room.news,
                     #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                     holders,
+                    #[cfg(feature = "link-sets")]
+                    along,
                     #[cfg(feature = "advanced")]
                     missed,
                     false,
