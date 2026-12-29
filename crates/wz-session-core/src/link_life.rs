@@ -1141,6 +1141,9 @@ impl Anew {
     const NONE: Self = Self(0);
     /// The bit of a dial that is to be made as the handshake under way ends.
     const OWED: u8 = 0x80;
+    /// The bit of one owed that waits for the end of the turn under way ([`UnicastLink::ask_in_turns`]),
+    /// and is no further one of these.
+    const IN_TURN: u8 = 0x40;
     /// The wait before the second dial anew; the first is made at once.
     const FIRST_WAIT_US: u64 = 100_000;
 
@@ -1153,21 +1156,34 @@ impl Anew {
         self.0 != 0 && !self.is_owed()
     }
 
-    const fn owed(self) -> Self {
-        Self(self.0 | Self::OWED)
+    const fn owed(self, in_turn: bool) -> Self {
+        Self(self.0 | Self::OWED | if in_turn { Self::IN_TURN } else { 0 })
+    }
+
+    const fn waits_for_turn(self) -> bool {
+        self.0 & Self::IN_TURN != 0
+    }
+
+    /// How many were made.
+    const fn count(self) -> u8 {
+        self.0 & !(Self::OWED | Self::IN_TURN)
     }
 
     /// The one owed made. Counted no further than the wait grows.
     const fn made(self) -> Self {
-        let made = self.0 & !Self::OWED;
-        Self(if made < 5 { made.wrapping_add(1) } else { made })
+        let made = self.count();
+        Self(if made < 5 && !self.waits_for_turn() {
+            made.wrapping_add(1)
+        } else {
+            made
+        })
     }
 
     /// How long the endpoint is left alone before the next: each wait twice the last, up to the turn
     /// of a link whose answers may be lost ([`FIRST_ASK_US`]), so that a node whose every answer is
     /// lost is dialled no more often than one that answers nothing, to the end of the time.
     fn wait_us(self) -> u64 {
-        match self.0 & !Self::OWED {
+        match self.count() {
             0 => 0,
             made => (Self::FIRST_WAIT_US << made.wrapping_sub(1)).min(FIRST_ASK_US),
         }
@@ -2193,7 +2209,10 @@ impl UnicastLink {
     /// dial was given: what an open that waits for the link asks where the node would answer its next
     /// dial otherwise (`HandshakeLoss::answers_anew`): its OpenAck was lost, or it held a session with
     /// this end's address, which the Close of the handshake ended. At once the first time, and after
-    /// a wait that grows each time after ([`Anew::wait_us`]), as often as that time holds. Told by the
+    /// a wait that grows each time after ([`Anew::wait_us`]), as often as that time holds. But a node
+    /// that refused a message (`in_turn`) is dialled when the turn under way is over
+    /// ([`Self::ask_in_turns`]), as one that answered nothing is, while a turn comes after it: it may
+    /// refuse the next as well. Told by the
     /// engine that kept the refusal, before the end is told. Whether it does at `now_us`: of a link that
     /// was never up, and not of one no open waits for, which its retry dials again
     /// ([`Self::dial_behind`]).
@@ -2201,14 +2220,16 @@ impl UnicastLink {
     /// By a link of its own, and not by the OpenSyn sent again on the one it has: a node that opened
     /// passes over an OpenSyn (`io/zenoh-transport/src/unicast/universal/rx.rs` @
     /// `"Transport: {}. Message handling`), so no OpenAck would come of it.
-    pub fn dial_anew(&mut self, now_us: u64) -> bool {
+    pub fn dial_anew(&mut self, now_us: u64, in_turn: bool) -> bool {
+        let whole_us = self.data.whole_us();
+        let in_turn = in_turn && self.data.deadline_us < whole_us;
         let dials = !self.dials_behind()
-            && now_us.saturating_add(self.data.anew.wait_us()) < self.data.whole_us()
+            && (in_turn || now_us.saturating_add(self.data.anew.wait_us()) < whole_us)
             && !self.data.has_been_up
             && matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
             && self.engine.get_current_state() == UnicastLinkState::Handshaking;
         if dials {
-            self.data.anew = self.data.anew.owed();
+            self.data.anew = self.data.anew.owed(in_turn);
         }
         dials
     }
@@ -2465,14 +2486,18 @@ impl UnicastLink {
                         Some(UnicastLinkEvent::HandshakeDone)
                     }
                     LinkInput::Ended if self.data.anew.is_owed() => {
+                        let dials_at = if self.data.anew.waits_for_turn() {
+                            self.data.deadline_us
+                        } else {
+                            now_us.saturating_add(self.data.anew.wait_us())
+                        };
                         self.data.deadline_us = self.data.whole_us();
-                        Some(match self.data.anew.wait_us() {
-                            0 => self.dial_again(),
+                        Some(if dials_at <= now_us {
+                            self.dial_again()
+                        } else {
                             // Past the wait the machine leaves `Backoff` by the dial.
-                            wait_us => {
-                                self.data.until_us = now_us.saturating_add(wait_us);
-                                FROM_HANDSHAKING.exhausted
-                            }
+                            self.data.until_us = dials_at;
+                            FROM_HANDSHAKING.exhausted
                         })
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
@@ -3118,8 +3143,8 @@ impl FaceLife {
     }
 
     /// [`UnicastLink::dial_anew`].
-    pub fn dial_anew(&mut self, now_us: u64) -> bool {
-        self.0.dial_anew(now_us)
+    pub fn dial_anew(&mut self, now_us: u64, in_turn: bool) -> bool {
+        self.0.dial_anew(now_us, in_turn)
     }
 
     /// [`UnicastLink::ask_in_turns`].
@@ -6481,7 +6506,7 @@ mod tests {
         let refused = made(&mut slot, times, 1);
         refused.input(LinkInput::Open, 0);
         begun(refused, 0);
-        assert!(refused.dial_anew(500 * MS));
+        assert!(refused.dial_anew(500 * MS, false));
         assert_eq!(
             refused.input(LinkInput::Ended, 500 * MS).dial(),
             Some(0),
@@ -6489,7 +6514,7 @@ mod tests {
         );
         begun(refused, 500);
         assert_eq!(refused.wake_at(0), Some(2_500 * MS), "the second turn");
-        assert!(refused.dial_anew(600 * MS));
+        assert!(refused.dial_anew(600 * MS, false));
         assert_eq!(refused.input(LinkInput::Ended, 600 * MS).dial(), None);
         assert_eq!(refused.wake_at(0), Some(700 * MS), "left alone first");
         assert_eq!(refused.input(LinkInput::Tick, 700 * MS).dial(), Some(0));
@@ -6504,6 +6529,58 @@ mod tests {
         );
     }
 
+    /// An endpoint whose node refused a message is dialled again when the turn under way is over, each
+    /// turn twice the last one's, and in the last turn at the waits of one whose answer was lost, to the
+    /// end of the first dial's time; a link that is not asked in turns goes by those waits alone.
+    #[test]
+    fn an_endpoint_that_refused_a_message_is_dialled_again_as_its_turn_ends() {
+        const OPEN_MS: u64 = 4_000;
+        let times = LinkTimes {
+            open_timeout_ms: OPEN_MS,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.input(LinkInput::Open, 0);
+        for (at_ms, until_ms) in [(0, 1_000), (1_000, 3_000)] {
+            link.input(LinkInput::DialMade, at_ms * MS);
+            link.ask_in_turns(at_ms * MS);
+            link.input(LinkInput::HandshakeBegun, at_ms * MS);
+            let ends_at = (at_ms + 10) * MS;
+            assert!(link.dial_anew(ends_at, true), "at {at_ms} ms");
+            assert_eq!(link.input(LinkInput::Ended, ends_at).dial(), None);
+            assert_eq!(link.wake_at(ends_at), Some(until_ms * MS));
+            assert_eq!(
+                link.input(LinkInput::Tick, until_ms * MS).dial(),
+                Some(0),
+                "at {until_ms} ms"
+            );
+        }
+        for (at_ms, wait_ms) in [(3_000, 0), (3_000, 100), (3_100, 200)] {
+            link.input(LinkInput::DialMade, at_ms * MS);
+            link.ask_in_turns(at_ms * MS);
+            link.input(LinkInput::HandshakeBegun, at_ms * MS);
+            assert_eq!(link.wake_at(at_ms * MS), Some(OPEN_MS * MS), "the last");
+            assert!(link.dial_anew(at_ms * MS, true), "at {at_ms} ms");
+            let mut dialled = link.input(LinkInput::Ended, at_ms * MS).dial();
+            if wait_ms != 0 {
+                let dials_at = (at_ms + wait_ms) * MS;
+                assert_eq!(dialled, None, "at {at_ms} ms");
+                assert_eq!(link.wake_at(at_ms * MS), Some(dials_at));
+                dialled = link.input(LinkInput::Tick, dials_at).dial();
+            }
+            assert_eq!(dialled, Some(0), "at {at_ms} ms");
+        }
+
+        let mut slot = MaybeUninit::uninit();
+        let whole = made(&mut slot, times, 1);
+        whole.input(LinkInput::Open, 0);
+        whole.input(LinkInput::DialMade, 0);
+        whole.input(LinkInput::HandshakeBegun, 0);
+        assert!(whole.dial_anew(MS, true));
+        assert_eq!(whole.input(LinkInput::Ended, MS).dial(), Some(0));
+    }
+
     /// An endpoint whose OpenAck was lost is dialled anew at once, whatever the open's retry, and again
     /// after a wait that doubles for each OpenAck lost since, all within the time its first dial was
     /// given: given up where no wait fits in that time, or where it ends under a handshake. The
@@ -6514,17 +6591,20 @@ mod tests {
     fn an_endpoint_whose_open_acks_are_lost_is_dialled_anew_in_its_time() {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 2);
-        assert!(!link.dial_anew(0), "no handshake runs");
+        assert!(!link.dial_anew(0, false), "no handshake runs");
         link.input(LinkInput::Open, 0);
         for row in 0..2u64 {
             let from = row * 1000 * MS;
             link.input(LinkInput::DialMade, from);
             link.input(LinkInput::HandshakeBegun, from);
-            assert!(!link.dial_anew(from + 1000 * MS), "past its time");
+            assert!(!link.dial_anew(from + 1000 * MS, false), "past its time");
             // When each OpenAck is told lost, and the wait before the dial after it.
             for (at_ms, wait_ms) in [(50, 0), (100, 100), (250, 200), (500, 400)] {
                 let (at, dials_at) = (from + at_ms * MS, from + (at_ms + wait_ms) * MS);
-                assert!(link.dial_anew(at), "endpoint {row}, lost at {at_ms} ms");
+                assert!(
+                    link.dial_anew(at, false),
+                    "endpoint {row}, lost at {at_ms} ms"
+                );
                 let mut dialled = link.input(LinkInput::Ended, at).dial();
                 if wait_ms != 0 {
                     assert_eq!(dialled, None, "endpoint {row}, lost at {at_ms} ms");
@@ -6542,7 +6622,10 @@ mod tests {
                     "in the time of the first"
                 );
             }
-            assert!(!link.dial_anew(from + 950 * MS), "no wait fits any more");
+            assert!(
+                !link.dial_anew(from + 950 * MS, false),
+                "no wait fits any more"
+            );
             let over = link.input(LinkInput::Tick, from + 1000 * MS);
             if row == 0 {
                 assert_eq!(over.dial(), Some(1), "the endpoint after it");
@@ -6556,7 +6639,7 @@ mod tests {
         behind.input(LinkInput::Open, 0);
         behind.input(LinkInput::DialMade, 0);
         behind.input(LinkInput::HandshakeBegun, 0);
-        assert!(!behind.dial_anew(MS), "its retry dials it");
+        assert!(!behind.dial_anew(MS, false), "its retry dials it");
         let mut slot = MaybeUninit::uninit();
         let up = made(&mut slot, TIMES, 1);
         bring_up(up, 0);
@@ -6569,7 +6652,7 @@ mod tests {
             matches!(up.phase(), LinkPhase::Handshaking { .. }),
             "CONTROL: dialled again after its loss"
         );
-        assert!(!up.dial_anew(2 * MS), "a link that was up");
+        assert!(!up.dial_anew(2 * MS, false), "a link that was up");
     }
 
     /// A link is ahead from its first dial until it is up or given up, through the waits of its retry,
