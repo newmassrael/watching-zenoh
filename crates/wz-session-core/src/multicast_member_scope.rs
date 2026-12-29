@@ -208,6 +208,15 @@ pub struct Retraction {
 }
 
 impl Retraction {
+    /// Of the token the rows hold under `id`, which its member declares another by now.
+    #[cfg(feature = "liveliness")]
+    pub const fn of_token(id: u64) -> Self {
+        Self {
+            kind: DeclKind::Token,
+            id,
+        }
+    }
+
     /// Hand `hand` the undeclaration as a record the member sent, its Declare as a frame read in
     /// place carries one: the id-only form, with no extension.
     pub fn lend(self, hand: impl FnOnce(InPlaceRecord<'_, '_>)) {

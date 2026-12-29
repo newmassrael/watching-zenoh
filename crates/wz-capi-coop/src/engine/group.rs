@@ -4987,14 +4987,6 @@ impl<
         member_tag(self.member_table()?.heir_of(zid)?)
     }
 
-    /// The member tagged `sender` holds what its node declared at an address that ended, and is
-    /// owed asking for (`MulticastDispatcher::note_unread`). Under the session's lock.
-    pub(super) fn note_handed(&self, sender: u64) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_unread(row);
-        }
-    }
-
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
     /// it stood, and was met again (`MulticastDispatcher::returned_at`). Under the session's lock.
     #[cfg(feature = "liveliness")]
@@ -5084,11 +5076,22 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say, or holds what its node declared at an address that ended
+    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` declared a token by the id of
+    /// another it held (`MulticastDispatcher::note_renumbered`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn note_renumbered(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_renumbered(row);
         }
     }
 
