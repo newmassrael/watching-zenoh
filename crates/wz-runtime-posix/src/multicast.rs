@@ -61,8 +61,10 @@ use crate::group::Arrival;
 use crate::group::GROUP_RX_SLOTS;
 use crate::group::{CallFailure, CallText, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, MulticastInterface};
+wz_runtime_coop::with_heap_link_seams! {
 #[cfg(feature = "host-multicast")]
 use crate::interfaces::{LaidOn, Standing};
+}
 
 /// Whether a same-host member of a group observes what a socket sends, as the
 /// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does,
@@ -753,11 +755,12 @@ pub struct LinkSockets<S> {
     /// The datagrams the joined socket's reader keeps, by where they were sent.
     #[cfg(feature = "host-multicast")]
     pub destinations: Destinations,
-    /// What the link stands on; none for one that stands on no interface.
+    /// What the link stands on, which its receive half is told.
     #[cfg(feature = "host-multicast")]
-    pub stands: Option<Stands>,
+    pub stands: StandsOn,
 }
 
+wz_runtime_coop::with_heap_link_seams! {
 /// What a link was laid on: what the host is asked of again while the link runs
 /// ([`HostGroupReceive::stand_on`]).
 #[cfg(feature = "host-multicast")]
@@ -874,6 +877,30 @@ impl Stands {
     const fn asked_at_a_beacon(self) -> bool {
         cfg!(target_os = "linux") && matches!(self.laid, Laid::Name | Laid::NameAndAddress(_))
     }
+}
+
+/// What a link stands on, as the half that receives holds it: none for one that stands on no
+/// interface.
+#[cfg(feature = "host-multicast")]
+pub type StandsOn = Option<Stands>;
+
+/// What a link of `plan` as `cfg` states it stands on.
+#[cfg(feature = "host-multicast")]
+fn stands_on(plan: &Plan<'_>, cfg: &SocketConfig<'_>) -> StandsOn {
+    Stands::of(plan, cfg)
+}
+}
+
+wz_runtime_coop::without_heap_link_seams! {
+/// What a link stands on, in a build that makes no half that receives: nothing asks for it.
+#[cfg(feature = "host-multicast")]
+pub type StandsOn = PhantomData<()>;
+
+/// See the heap profile's form.
+#[cfg(feature = "host-multicast")]
+fn stands_on(_plan: &Plan<'_>, _cfg: &SocketConfig<'_>) -> StandsOn {
+    PhantomData
+}
 }
 
 /// What a joined socket is asked to tell of each datagram it reads.
@@ -1183,7 +1210,7 @@ fn lay_link_told<S: MulticastSocket>(
         #[cfg(feature = "host-multicast")]
         destinations,
         #[cfg(feature = "host-multicast")]
-        stands: Stands::of(&plan, cfg),
+        stands: stands_on(&plan, cfg),
     })
 }
 
@@ -1523,7 +1550,7 @@ pub struct HostGroupReceive<S: MulticastSocket, L: RxBytes = ByteBuf> {
     /// The receive timeout last set on the joined socket, in milliseconds.
     armed_ms: Option<c_int>,
     /// What the link was laid on, which the host is asked of again.
-    stands: Option<Stands>,
+    stands: StandsOn,
 }
 
 /// A datagram a group's receive half read, where it lies in the half's buffer: its length and
@@ -2186,7 +2213,7 @@ wz_runtime_coop::with_heap_link_seams! {
 
         /// The half as that of a link laid on `stands` ([`LinkSockets::stands`]), which the host is
         /// asked of again while the link runs.
-        pub fn stand_on(&mut self, stands: Option<Stands>) {
+        pub fn stand_on(&mut self, stands: StandsOn) {
             self.stands = stands;
         }
     }
