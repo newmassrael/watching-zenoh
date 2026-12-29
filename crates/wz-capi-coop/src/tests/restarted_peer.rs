@@ -87,6 +87,14 @@ impl Listening {
         peer
     }
 
+    /// Step the session with no clock moved until nothing of it is due: a step that took a link leaves
+    /// the next due at once, which a rest of the world does not read.
+    fn settle(&self, sim: &Sim) {
+        for _ in 0..8 {
+            sim.rest(&self.engine);
+        }
+    }
+
     /// `peer` puts `value`, which the program takes with no clock moved.
     fn takes(&self, sim: &Sim, peer: &StandIn, value: &'static [u8; 1]) {
         peer.push(KEY, value);
@@ -117,7 +125,7 @@ fn a_peer_restarted_at_its_address_is_linked_at_once() {
         let before = sim.kept_datagrams().len();
         sim.bind_next_at(at.port());
         let new = sim.udp_stand_in_dialling(PEER_HOST, LISTENER, PEER_ZID, WhatAmI::Client);
-        sim.rest(&listening.engine);
+        listening.settle(&sim);
         assert_eq!(
             sim.kept_datagrams()[before].from,
             at,
@@ -163,7 +171,7 @@ fn what_opened_a_link_sent_again_ends_nothing() {
         for again in [&[init][..], &[open], &[init, open], &[open, init, open]] {
             for datagram in again {
                 sim.send_again(datagram);
-                sim.rest(&listening.engine);
+                listening.settle(&sim);
             }
             assert_eq!(*listening.lost.lock().unwrap(), 0, "seed {seed:#x}");
             assert_eq!(listening.engine.faces_up(), 1, "seed {seed:#x}");
