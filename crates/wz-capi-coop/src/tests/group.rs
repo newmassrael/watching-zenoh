@@ -6691,7 +6691,7 @@ mod alive {
 
     /// A token a node says over the group and over a link to it is told alive once and gone once,
     /// whichever of the two takes it back first. The node is two sessions of one zid, one in the
-    /// group and one at the end of the link, which took as many ids before the token. The CONTROLs
+    /// group and one at the end of the link, whose ids begin at the token's. The CONTROLs
     /// are the link up, the one id and the second token of the link's session, which it alone says. Turned
     /// red by a member of a group read as another node than the peer of the link
     /// (`FaceGroups::node_at`, `FaceGroups::tag_at`). Run under each seed of `SEEDS`, the clock
@@ -6750,12 +6750,7 @@ mod alive {
                 let of_member = say(&member, SHARED);
                 sim.turns_until("CONTROL: the member's token", || has(SHARED));
                 // The member asked its group as it joined, by an id of its own.
-                let before = member
-                    .entity_id_of(of_member)
-                    .map_or(0, |id| u64::from(id).saturating_sub(1));
-                for _ in 0..before {
-                    link.undeclare_entity(say(&link, "demo/other"));
-                }
+                link.entity_ids_from(member.entity_id_of(of_member));
                 let of_link = say(&link, SHARED);
                 assert_eq!(
                     link.entity_id_of(of_link),
@@ -7090,6 +7085,8 @@ mod alive_now {
                     .expect("the link opens");
                 let _link_turned = sim.beside(&link);
                 let of_member = say(&member, SHARED);
+                // The member asked its group as it joined, by an id of its own.
+                link.entity_ids_from(of_member);
                 assert_eq!(say(&link, SHARED), of_member, "CONTROL: one id");
                 say(&link, OF_LINK);
                 say(&another, SHARED);
