@@ -7968,13 +7968,15 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
 
-# The `tls/` link of a key through the C symbols, its peer of TLS 1.2 alone among them
-# (`tests/system/files/tls_psk_roundtrip.rs`).
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e" = "wz-capi-pico|hook|files::tls_psk_roundtrip::|"
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-dtls" = ""
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-tls-psk-legacy-suite" = ""
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e object-pool" = ""
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e time-base" = ""
+# The `tls/` link of a key through the C symbols, its peer of TLS 1.2 alone among them, and what an
+# open whose key or name is another's tells (`call-cause`;
+# `tests/system/files/tls_psk_roundtrip.rs`).
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30" = "wz-capi-pico|hook|files::tls_psk_roundtrip::|"
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 call-cause" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 link-dtls" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 link-tls-psk-legacy-suite" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 object-pool" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 time-base" = ""
 
 # That every exported function that answers a code tells the thread's record of its failure, read
 # off the crate's sources.
@@ -10213,6 +10215,14 @@
 "wz-runtime-coop:static_tests:::03fce7ab session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::1ed0b3c0" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::1ed0b3c0 quic" = ""
+
+# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
+# inside a unit is told apart from one that ends between two, and a link that failed a write says why
+# before its receive ends it.
+"wz-runtime-coop:stream_link::tests:::37991a77" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::37991a77 alloc" = ""
+"wz-runtime-coop:stream_link::tests:::37991a77 call-cause" = ""
+"wz-runtime-coop:stream_link::tests:::37991a77 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::43f3d306" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::43f3d306 quic-datagram" = ""
 
@@ -11415,6 +11425,13 @@
 # and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
 "wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
 "wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
+
+# Why the endpoint a face's life tried came to no link, kept with the answer of the try before it where
+# it was answered nothing (`call-cause`).
+"wz-session-core:face_table:::22e0a49b" = "wz-session-core|hook|face_table::|"
+"wz-session-core:face_table:::22e0a49b call-cause" = ""
+"wz-session-core:face_table:::22e0a49b session-unicast" = ""
+"wz-session-core:face_table:::22e0a49b storage-profile" = ""
 
 # The unicast handshake driven through the session's own receive over the tests' runtime, clock and
 # link (`tests/it/files/handshake`), whose module asks for this whole form: both roles, the codecs of

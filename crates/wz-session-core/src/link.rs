@@ -2005,6 +2005,14 @@ pub trait BoxedLinkDriver {
         false
     }
 
+    /// Why the link writes nothing more, as whichever of its holders met its failure found it: known
+    /// before the session is told of the link's end, which its next receive tells. Unstated while the
+    /// link stands. The default knows of no failure.
+    #[cfg(feature = "call-cause")]
+    fn failed_for(&self) -> LinkCause {
+        LinkCause::UNSTATED
+    }
+
     /// Whether the rest of a frame its stream took in part waits in the link for the session's next
     /// send: the peer can use no byte of that frame yet, so it is no speech in its keep-alive tick,
     /// and the KeepAlive the tick owes writes the rest on. The default is a link that leaves none to

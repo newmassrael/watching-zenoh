@@ -213,6 +213,14 @@ pub(super) struct SendWait {
     /// ([`Self::offered`]).
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     legs: core::cell::Cell<usize>,
+    /// Those of them whose send noted that its link is lost ([`Self::failed_on`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "call-cause",
+        wz_waits_find_lost,
+        not(wz_dial_alone)
+    ))]
+    noted: core::cell::Cell<usize>,
     /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
@@ -221,7 +229,7 @@ pub(super) struct SendWait {
     says_none: bool,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
-        any(wz_links_end_apart, feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -441,12 +449,19 @@ impl SendWait {
             lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
             legs: core::cell::Cell::new(0),
+            #[cfg(all(
+                feature = "push",
+                feature = "call-cause",
+                wz_waits_find_lost,
+                not(wz_dial_alone)
+            ))]
+            noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             says_none: false,
             #[cfg(all(
-                any(wz_links_end_apart, feature = "link-facts"),
+                any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
                 feature = "publish-targets",
                 wz_promises
             ))]
@@ -608,7 +623,7 @@ impl SendWait {
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
     /// is spent ends it for all of them.
     #[cfg(all(
-        any(wz_links_end_apart, feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -798,8 +813,40 @@ impl SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     pub(super) fn offered(&self, legs: usize) {
         self.legs.set(legs);
+        // A set's lost links are counted once for all its passes.
+        #[cfg(all(feature = "push", feature = "call-cause"))]
+        if !self.is_of_a_set() {
+            self.noted.set(0);
+        }
         #[cfg(feature = "link-facts")]
         self.unmet.set(if self.says_none { 0 } else { legs });
+    }
+
+    /// Whether the message goes to a set of faces: a face of it lost may be none of those the message
+    /// waits on, so its sender notes the lost ones once the wait is over (`Session::note_lost_of`), and
+    /// the reading of the wait's legs notes none.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    fn is_of_a_set(&self) -> bool {
+        #[cfg(all(feature = "publish-targets", wz_promises))]
+        {
+            self.whole.get()
+        }
+        #[cfg(not(all(feature = "publish-targets", wz_promises)))]
+        false
+    }
+
+    /// How many legs of the pass at hand noted, as their send failed, that their link is lost.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    fn told_lost(&self) -> usize {
+        #[cfg(not(wz_dial_alone))]
+        {
+            self.noted.get()
+        }
+        // The one link of the one face is asked by no pass once it is gone.
+        #[cfg(wz_dial_alone)]
+        {
+            0
+        }
     }
 
     /// One leg of the pass at hand said what became of it.
@@ -868,6 +915,9 @@ impl SendWait {
         #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
         if !lost {
             self.legs.set(self.legs.get().saturating_sub(1));
+        } else {
+            #[cfg(feature = "call-cause")]
+            self.noted.set(self.noted.get().saturating_add(1));
         }
         // A send that waits in place waited inside the link that says it is lost.
         if self.misses(failed) || (lost && cfg!(wz_in_place)) {
@@ -1630,7 +1680,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
             match legs {
-                Some((asked, no_room)) => self.note_went(asked, no_room),
+                _ if wait.is_of_a_set() => {}
+                Some((asked, no_room)) => self.note_went(asked, no_room, wait.told_lost()),
                 None => self.note_last_end(),
             }
         }
@@ -1639,13 +1690,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.lost.set(Some(fails));
     }
 
+    /// Note the links that went of the faces `of` the message of `wait` is made to, or to none, where
+    /// its wait found one lost: each that says so, one unknown where none does, or the end of the
+    /// session where that is what went. The sends noted some of them as they failed
+    /// (`SendWait::told_lost`): those are counted already, whichever they were.
+    #[cfg(all(
+        feature = "publish-targets",
+        feature = "call-cause",
+        wz_promises,
+        wz_waits_find_lost
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_lost_of(&self, wait: &SendWait, of: &DroppedOn) {
+        let mut told = wait.told_lost();
+        let mut unsaid = told == 0;
+        if self.live().is_none() {
+            if unsaid {
+                self.note_last_end();
+            }
+            return;
+        }
+        let mut from = 0;
+        while let Some(at) = of.next_from(from) {
+            from = at.saturating_add(1);
+            let Some(cause) = self.lost_at(at) else {
+                continue;
+            };
+            if told == 0 {
+                self.note_link_at(at, cause);
+                unsaid = false;
+            } else {
+                told = told.saturating_sub(1);
+            }
+        }
+        if unsaid {
+            let unknown = cause_of_unsent(FanoutError::LinkLost);
+            wz_session_core::write_failure::on_link(None, unknown);
+        }
+    }
+
     /// Note the links that went of those at the places `asked` a message of the calling thread's
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
-    /// gone, where others of them took the message or refused it.
+    /// gone, or says that it takes no more, where others of them took the message or refused it; and
+    /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
+    /// are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
-    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn) {
+    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn, mut told: usize) {
         let next = |mut from: usize| loop {
             let at = asked.next_from(from)?;
             from = at.saturating_add(1);
@@ -1657,18 +1750,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
+        let mut unsaid = told == 0;
+        let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
             #[cfg(not(wz_dial_alone))]
             let went = alone || self.link_went(at, asked);
             #[cfg(wz_dial_alone)]
             let went = alone;
-            if went {
-                self.note_unsent_at(at, FanoutError::LinkLost);
+            let lost = self.lost_at(at);
+            if went || lost.is_some() {
+                if told == 0 {
+                    self.note_link_at(at, lost.unwrap_or(unknown));
+                    unsaid = false;
+                } else {
+                    told = told.saturating_sub(1);
+                }
             }
             match next(from) {
                 Some(then) => (at, from) = then,
-                None => return,
+                None => break,
             }
+        }
+        if unsaid {
+            wz_session_core::write_failure::on_link(None, unknown);
         }
     }
 

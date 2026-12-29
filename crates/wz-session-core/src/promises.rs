@@ -150,6 +150,11 @@ impl<const WORDS: usize> Verdicts<WORDS> {
         }
     }
 
+    /// The faces some pass asked the gate of: those the publish is made to.
+    pub const fn asked(&self) -> &FaceSlots<WORDS> {
+        &self.answered
+    }
+
     /// Keep what the gate of the face at `at` answered when it was first asked: a later answer
     /// does not replace it.
     // Out of line: a pass notes an answer at each place it asks a gate, so the image holds it once.

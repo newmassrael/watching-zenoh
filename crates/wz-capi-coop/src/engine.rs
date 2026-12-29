@@ -16384,7 +16384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             return;
         }
         #[cfg(feature = "call-cause")]
-        ends.0.tell(link_sets::slot_of(ends.1.link()), cause);
+        ends.1.tell_end(ends.0, cause);
         // Counted lost as it stops being counted among the links up. A link the program's close
         // ended is no loss.
         #[cfg(feature = "link-facts")]
