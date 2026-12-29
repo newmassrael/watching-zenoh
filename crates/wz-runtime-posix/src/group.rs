@@ -145,6 +145,14 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
         Ok(())
     }
 
+    /// Ask the host to hand this socket the datagrams of its own memberships alone, each a group on
+    /// the interface it was joined on, where the host would hand it a group another socket joined on
+    /// another interface. Asked before the socket joins any group. The provided form asks nothing:
+    /// the host hands a socket no other.
+    fn receive_own_groups(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// [`DatagramSocket::try_recv`], with what the host told of the datagram's arrival. The
     /// provided form tells nothing.
     #[cfg(feature = "host-multicast")]
@@ -409,6 +417,11 @@ impl MulticastSocket for PosixUdpSocket {
 
     fn set_multicast_interface(&self, interface: GroupInterface) -> Result<(), PosixNetError> {
         PosixUdpSocket::set_multicast_interface(self, interface)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn receive_own_groups(&self) -> Result<(), PosixNetError> {
+        PosixUdpSocket::receive_own_groups(self)
     }
 
     fn set_multicast_hops(&self, hops: u8) -> Result<(), PosixNetError> {
