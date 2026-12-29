@@ -140,12 +140,20 @@ struct Nodes {
 
 impl Nodes {
     fn open(sim: &Sim, once: GroupLinkOnce) -> Self {
+        Self::open_hearing(sim, once, |_| {})
+    }
+
+    /// [`Self::open`], the one that hears under what `also` selects beside.
+    fn open_hearing(sim: &Sim, once: GroupLinkOnce, also: impl FnOnce(&mut SessionPolicy)) -> Self {
         let hears = open_member_under(
             sim,
             SESSION_HOST,
             HEARS,
             |config| config.set_listen([format!("tcp/{LINK_AT}")]),
-            |policy| select(policy, once),
+            |policy| {
+                select(policy, once);
+                also(policy);
+            },
         );
         let hears_turned = sim.beside(&hears);
         let says = open_sayer(sim, host(5), once, (true, true));
@@ -201,6 +209,104 @@ impl Late {
         }
         sim.turns_to_rest();
     }
+}
+
+/// A value the group brings while the callback of the one before it, which the link brought, runs on
+/// another thread is heard again as the link's copy comes after that callback, so what a program that
+/// keeps the last value of a key is left with is the value put last. The callbacks are counted as
+/// they return. The other direction, the link's value beside the group's callback, is a test of
+/// `wz_session_core::way_number`: these two threads read by steps, and a step turns a group in the
+/// reader's seat, beside which no other step reads. CONTROL: the callback of the second value
+/// returned before that of the first. Turned red by a value known as handed though the other way's
+/// callback ran beside it (`WayNumbers::begun`).
+#[cfg(all(wz_leaders, feature = "std"))]
+#[test]
+fn the_value_heard_last_is_the_one_put_last_where_both_ways_callbacks_run_at_once() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    use wz_session_core::policy::ConcurrentReads;
+
+    /// More steps than either way's datagrams and frames take, and longer than any step runs.
+    const STEPS: usize = 64;
+    const BOUND: Duration = Duration::from_secs(10);
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let nodes = Nodes::open_hearing(&sim, GroupLinkOnce::On, |policy| {
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build whose reads lead and follow admits it");
+        });
+        let returned = Heard::default();
+        let (begins, begun) = channel::<()>();
+        let (lets_go, let_go) = channel::<()>();
+        let held = Mutex::new(Some((begins, let_go)));
+        let into = Arc::clone(&returned);
+        let ask = ListenerAsk::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                // The first callback alone is held, until the test lets it go.
+                let first = held.lock().unwrap().take();
+                if let Some((begins, let_go)) = first {
+                    let _ = begins.send(());
+                    let _ = let_go.recv_timeout(BOUND);
+                }
+                into.lock().unwrap().push(sample.payload.to_vec());
+            }),
+        );
+        nodes
+            .hears
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        let Nodes {
+            says,
+            hears,
+            says_turned,
+            _hears_turned: hears_turned,
+        } = nodes;
+        // The test's two threads read the session from here on.
+        drop(hears_turned);
+        let step_until = |heard: usize| {
+            for _ in 0..STEPS {
+                if returned.lock().unwrap().len() >= heard {
+                    return;
+                }
+                SessionDrive::step_once(&*hears, 0).expect("the session is read");
+            }
+        };
+        Late::Group.hold(&sim);
+        put(&says, &[1]);
+        sim.turns_to_rest();
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| step_until(1));
+            begun
+                .recv_timeout(BOUND)
+                .expect("the first value's callback runs on the other thread");
+            Late::Link.hold(&sim);
+            put(&says, &[2]);
+            Late::Group.carry(&sim);
+            step_until(1);
+            assert_eq!(
+                taken(&returned),
+                payloads([2]),
+                "CONTROL: the second value's callback returned first"
+            );
+            let _ = lets_go.send(());
+            reading.join().expect("the other thread's read returned");
+        });
+        assert_eq!(taken(&returned), payloads([1]));
+        let hears_turned = sim.beside(&hears);
+        Late::Link.carry(&sim);
+        assert_eq!(taken(&returned), payloads([2]), "the last value again");
+        Nodes {
+            says,
+            hears,
+            says_turned,
+            _hears_turned: hears_turned,
+        }
+        .close();
+    });
 }
 
 /// The payloads `values` are.

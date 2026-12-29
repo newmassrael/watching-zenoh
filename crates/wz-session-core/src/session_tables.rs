@@ -9167,6 +9167,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         {
             return ReplyAdmitted::Dropped;
         }
+        row.answered();
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
