@@ -6160,7 +6160,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-# Many times the publishers a peer of this build holds (MAX_PUBLISHERS), and not every row a pool
+# Some four times the publishers a peer of this build holds (MAX_PUBLISHERS), and not every row a pool
 # names: each declaration of the session walks the Interests a peer asked.
 default = 4096
 storage = "both"
