@@ -9856,6 +9856,13 @@
 "wz-runtime-coop:stream_link::tests:::561b2707" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::561b2707 room-promises" = ""
 
+# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
+# inside a unit is told apart from one that ends between two.
+"wz-runtime-coop:stream_link::tests:::a8a471df" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::a8a471df alloc" = ""
+"wz-runtime-coop:stream_link::tests:::a8a471df session-unicast" = ""
+"wz-runtime-coop:stream_link::tests:::a8a471df wz-session-core/call-cause" = ""
+
 # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
 # reads each batch behind a length of four bytes, and a length past its buffer ends it.
 "wz-runtime-coop:stream_link::tests:::c4578ed0" = "wz-runtime-coop|hook|stream_link::tests::|"
@@ -10795,6 +10802,12 @@
 "wz-session-core:after_answer::tests:::397137e2 model" = ""
 "wz-session-core:after_answer::tests:::397137e2 replay-cache" = ""
 
+# The table where a link's end is told by the kinds that fit it (`call-cause`), with a place of a
+# stream's storage lent: a commit or a send past what was handed out is told as this side's finding.
+"wz-session-core:app_link_table:::2cafb46d" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::2cafb46d app-link-lend" = ""
+"wz-session-core:app_link_table:::2cafb46d call-cause" = ""
+
 # The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
 # in its hold, the waker kept by its side until a wait or the release, and counted as every other.
 "wz-session-core:app_link_table:::72ce76f8" = "wz-session-core|hook|app_link_table::|"
@@ -11278,6 +11291,11 @@
 # pipeline's (`link-pipeline`): the module path covers its tests (`link::lanes::`).
 "wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
 "wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
+
+# Why a link was lost where its end is told by the kinds that fit it (`call-cause`): an end inside
+# a unit apart from one between two, and what each lets a session do with its peer.
+"wz-session-core:link::tests:::d4da4fcd" = "wz-session-core|hook|link::tests::|"
+"wz-session-core:link::tests:::d4da4fcd call-cause" = ""
 
 # The kind of wz's own DTLS link (`link-dtls`): its row of the kind table and the protocol a
 # rule names it by.
