@@ -1755,8 +1755,17 @@ impl Net {
     /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
     /// room given on the clock to the peer of a stream end it waits on, where one falls within its
     /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
-    /// or at its bound. Whether such a room ended it.
+    /// or at its bound. Whether such a room ended it. Where the peer of one of them acts behind its
+    /// full stack, it does so beside the wait (`Self::wait_beside_its_peer`).
     fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            let mut of = on.iter().copied();
+            let beside = of.find(|on| self.state().peer_acts_behind_a_stack(*on));
+            if let Some(on) = beside {
+                return self.wait_beside_its_peer(on, us);
+            }
+        }
         let first = uncounted(|| {
             let state = self.state();
             let until = state.clock.now_us().saturating_add(us);
@@ -2654,10 +2663,6 @@ impl LinkWaits for SimWaits {
                     return true;
                 }
             }
-            #[cfg(wz_owes_answers)]
-            if self.net.state().peer_acts_behind_a_stack(on) {
-                return self.net.wait_beside_its_peer(on, timeout_us);
-            }
             return self.net.spend_waiting(&[on], timeout_us);
         }
         room
@@ -2909,7 +2914,7 @@ impl SimWaits {
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         WORLD.with(|world| world.asked(timeout_us, on.len()));
-        if !Self::room_alone(on)
+        if !Self::for_room(on)
             && WORLD.with(|world| world.live.get() && world.blocks.get() && !world.turning.get())
         {
             return self.ready_when_blocked(on, timeout_us);
@@ -2921,7 +2926,7 @@ impl SimWaits {
         let moved = turned && turn_world();
         let mut ready = self.found_ready(on);
         let mut spent = false;
-        if ready == 0 && Self::room_alone(on) {
+        if ready == 0 && Self::for_room(on) {
             // Nothing but the test gives room it withheld: the wait is a wait for room, which
             // spends its bound as one finding none does (`LinkWaits::wait_room`).
             if timeout_us > 0 {
@@ -2986,13 +2991,13 @@ impl SimWaits {
         panic!("a blocked wait's world neither rested nor brought it input within {STEPS} turns")
     }
 
-    /// Whether every entry of `on` waits for a stream's room alone (`LinkWait::room`), as a
-    /// closing link's drain waits: none of them ends on input the world's turn could bring.
-    fn room_alone(on: &[LinkWait]) -> bool {
+    /// Whether `on` is what a sender or a closing link's drain waits on: every entry a stream's
+    /// room, with its input or not, and none a face's, which a read waits on.
+    fn for_room(on: &[LinkWait]) -> bool {
         !on.is_empty()
-            && on
-                .iter()
-                .all(|wait| !wait.input && matches!(wait.on, WaitOn::Socket(_)))
+            && on.iter().all(|wait| {
+                (wait.room || !wait.input) && wait.face == 0 && matches!(wait.on, WaitOn::Socket(_))
+            })
     }
 
     /// Sort the ready waits of `on` to its front: how many are ready.

@@ -164,6 +164,14 @@ pub trait LinkReadiness {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
+    /// [`SessionDatagramLink::read_ahead`].
+    #[cfg(wz_link_owes)]
+    fn fact_read_ahead(&self) -> Option<bool>;
+
+    /// [`SessionDatagramLink::holds_input`].
+    #[cfg(any(wz_link_owes, wz_waits_in_call))]
+    fn fact_holds_input(&self) -> bool;
+
     /// [`SessionDatagramLink::peer_counts`].
     #[cfg(wz_link_owes)]
     fn fact_peer_counts(&self) -> Option<PeerCounts>;
@@ -195,6 +203,16 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause> {
         self.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_read_ahead(&self) -> Option<bool> {
+        self.read_ahead()
+    }
+
+    #[cfg(any(wz_link_owes, wz_waits_in_call))]
+    fn fact_holds_input(&self) -> bool {
+        self.holds_input()
     }
 
     #[cfg(wz_link_owes)]
@@ -520,6 +538,17 @@ pub trait SessionDatagramLink: LinkReadiness {
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         Ok(())
+    }
+
+    /// Read what the link's stack holds, handing none of it over, before a wait for the link's room
+    /// that nothing reads the link beside: a send of the session's one thread. The link's next step
+    /// is handed all of it, in its order. Whether the wait is to end on the link's input too, or
+    /// `None` where the peer left, by a Close among what the link holds or by the stream's end: the
+    /// link writes nothing more then, as one whose stack failed a write. The provided form reads
+    /// nothing: a link another thread reads, or one that does not tell its peer's leaving so.
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        Some(false)
     }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
@@ -1420,6 +1449,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).write_owed_now()
     }
 
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
     }
@@ -1546,6 +1580,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).write_owed_now()
     }
 
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
     }
@@ -1670,6 +1709,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -5240,11 +5284,12 @@ impl<
         &mut self,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        on: bool,
         rest: &mut TakeRest,
         on_event: &mut F,
     ) -> TakeEnd {
         self.session
-            .take_input_now(&mut self.transport, peer, now_ms, rest, on_event)
+            .take_input_now(&mut self.transport, peer, now_ms, on, rest, on_event)
     }
 
     /// Whether the walk whose takes left `rest` leaves the link holding input its next one reads
@@ -5277,6 +5322,11 @@ impl<
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
         self.session.owes_out_of_band()
+    }
+
+    /// Whether the lease of the link's peer ended by `now_ms` ([`LinkSession::lease_came`]).
+    pub fn lease_came(&self, now_ms: u64) -> bool {
+        self.session.lease_came(now_ms)
     }
 
     /// Keep the lease from ending a link whose input waits unread ([`LinkSession::hear_unread`]).
@@ -5510,9 +5560,11 @@ impl<
     /// ([`SessionDatagramLink::unit_after`]); one found behind another is taken only where the sink
     /// reads on to it ([`EventSink::reads_on`]). A record the sink is left to hand
     /// ([`EventSink::ask_place`]) ends the take in its unit ([`TakeEnd::Record`]), and the next take reads
-    /// on from there. None is taken while the Router is not lent to the receive, when the link holds
-    /// nothing, or when the link is gone, which the session is then told, after everything queued
-    /// before the end was read.
+    /// on from there. `on` where the walk handed a unit before, whichever let go of it: what is read
+    /// behind one is read at an instant of its own, and the sink told so
+    /// ([`EventSink::goes_on`]). None is taken while the Router is not lent to the receive, when the
+    /// link holds nothing, or when the link is gone, which the session is then told, after everything
+    /// queued before the end was read.
     // What the observer does runs on this frame and the dispatch's: a Push record arrives as
     // `IterationEvent::InPlace`, lent where the unit lies, and a Fragment is staged into its slot
     // from there.
@@ -5521,34 +5573,26 @@ impl<
         transport: &mut UnicastTransport<R>,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        on: bool,
         rest: &mut TakeRest,
         on_event: &mut F,
     ) -> TakeEnd {
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
-        // What is read behind a record or a unit handed already is read at an instant of its own,
-        // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
-        // would be older than the peer's silence, and the next walk would end its link by it.
-        let goes_on = |turn: &mut InputTurn<'_, R>, on_event: &mut F| {
-            let now_ms = actions.clock.now_monotonic_ms();
-            turn.read_at(now_ms);
-            on_event.goes_on(Some(now_ms));
-        };
-        let unit = match rest.unit.take() {
+        // The unit to read, and whether it lies behind something handed.
+        let (unit, behind) = match rest.unit.take() {
             // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
             // sink asked whether it reads on, by the walk.
             Some(unit) if rest.unread && turn.ready() => {
                 rest.unread = false;
-                goes_on(&mut turn, on_event);
-                unit
+                (unit, true)
             }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
                 if short && left && ready {
-                    goes_on(&mut turn, on_event);
-                    unit
+                    (unit, true)
                 } else if short || !ready {
                     // Let go of at the walk's end, as short as it is.
                     core::hint::cold_path();
@@ -5558,10 +5602,7 @@ impl<
                     match self.link.unit_after(unit) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
-                        Ok(next) if left || on_event.reads_on() => {
-                            goes_on(&mut turn, on_event);
-                            next
-                        }
+                        Ok(next) if left || on_event.reads_on() => (next, true),
                         Ok(next) => {
                             core::hint::cold_path();
                             (rest.unit, rest.unread) = (Some(next), true);
@@ -5586,9 +5627,18 @@ impl<
                     }
                     return TakeEnd::Nothing;
                 };
-                unit
+                // A walk that served the session's time let go of the unit it took before.
+                (unit, on)
             }
         };
+        // What is read behind a record or a unit handed already is read at an instant of its own,
+        // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
+        // would be older than the peer's silence, and the next walk would end its link by it.
+        if behind {
+            let now_ms = actions.clock.now_monotonic_ms();
+            turn.read_at(now_ms);
+            on_event.goes_on(Some(now_ms));
+        }
         // SAFETY: the link is this session's, and is told the unit is over once its records are
         // handed, by the next take or `Self::over`.
         let bytes = unsafe { unit.bytes() };
@@ -5766,6 +5816,16 @@ impl<
         self.actions().out_of_band_owed()
     }
 
+    /// Whether the lease of the link's peer ended by `now_ms`, as nothing read of the link since says
+    /// ([`wz_session_core::drive::lease_wake_deadline`]): asked of a link whose driver holds its input
+    /// back, it is the bound of that hold.
+    #[cold]
+    #[inline(never)]
+    pub fn lease_came(&self, now_ms: u64) -> bool {
+        wz_session_core::drive::lease_wake_deadline(self.actions())
+            .is_some_and(|due_ms| now_ms >= due_ms)
+    }
+
     /// Count the peer heard at `now_ms` where its lease ends by then with input of the link unread
     /// at this node: a unit the link hands and keeps. A link that could not read what may wait
     /// ([`SessionDatagramLink::may_hold_unread`]) says neither that its peer spoke nor that it was
@@ -5918,9 +5978,9 @@ impl<
         R: RxReassembly,
     > FaceRx for PumpRx<'_, C, L, D, K, R>
 {
-    fn take<F: EventSink>(&mut self, now_ms: u64, _on: bool, sink: &mut F) -> TakeEnd {
+    fn take<F: EventSink>(&mut self, now_ms: u64, on: bool, sink: &mut F) -> TakeEnd {
         self.session
-            .take_input_now(self.transport, self.peer, now_ms, &mut self.rest, sink)
+            .take_input_now(self.transport, self.peer, now_ms, on, &mut self.rest, sink)
     }
 
     fn runs<F: EventSink>(&mut self, begun: bool, sink: &mut F) {
@@ -6560,6 +6620,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        self.0.read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -7246,6 +7311,7 @@ mod wake_budget_tests {
         let taken = record.take_input_now(
             peer,
             now_ms,
+            false,
             &mut TakeRest::default(),
             &mut |event: IterationEvent<'_, '_>| {
                 if matches!(event, IterationEvent::AppWake) {
@@ -7486,6 +7552,7 @@ mod wake_budget_tests {
             pump.take_input_now(
                 &peer,
                 now_ms,
+                false,
                 &mut TakeRest::default(),
                 &mut |_event: IterationEvent<'_, '_>| {}
             ),
@@ -8847,7 +8914,7 @@ mod wake_budget_tests {
                 };
                 let mut rest = TakeRest::default();
                 let now = START_US / 1_000;
-                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                let took = record.take_input_now(peer, now, false, &mut rest, &mut sink);
                 assert_eq!(took, TakeEnd::Unit);
                 let (Some(first), false) = rest.unit() else {
                     panic!("CONTROL: the first unit is the walk's still");
@@ -8857,7 +8924,7 @@ mod wake_budget_tests {
                 };
                 assert!(matches!(rest.unit(), (Some(_), true)), "given, not read");
                 assert_eq!(link.left.get(), 1, "the first alone was let go of");
-                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                let took = record.take_input_now(peer, now, true, &mut rest, &mut sink);
                 assert_eq!(took, TakeEnd::Unit);
                 assert_eq!(link.left.get(), 1, "the unit given was read");
                 let (Some(second), false) = rest.unit() else {
@@ -8882,7 +8949,8 @@ mod wake_budget_tests {
                     asks: Cell::new(0),
                 };
                 let mut rest = TakeRest::default();
-                let took = record.take_input_now(peer, START_US / 1_000, &mut rest, &mut sink);
+                let took =
+                    record.take_input_now(peer, START_US / 1_000, false, &mut rest, &mut sink);
                 assert_eq!(took, TakeEnd::Unit);
                 let (Some(unit), false) = rest.unit() else {
                     panic!("CONTROL: the unit is the walk's still");
@@ -8890,6 +8958,49 @@ mod wake_budget_tests {
                 link.shut.set(true);
                 assert!(matches!(record.ends_with(unit), Ok(true)));
             });
+        }
+
+        /// Each unit behind the first of a walk is read at an instant of its own, which the sink is
+        /// told before the unit's records: behind the one after which the walk served the session's
+        /// time (`ReadInput::Due`) as behind any other. Turned red by a take that reads the walk's
+        /// next unit as its first, which reads no clock and tells nothing
+        /// (`LinkSession::take_input_now`).
+        #[test]
+        fn a_unit_behind_the_service_of_a_walk_is_read_at_an_instant_of_its_own() {
+            /// A sink that notes the instants it is told a walk goes on at.
+            #[derive(Default)]
+            struct Told(Vec<Option<u64>>);
+
+            impl EventSink for Told {
+                fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+                fn reads_on(&self) -> bool {
+                    true
+                }
+
+                fn takes_units(&mut self, _begun: bool) {}
+
+                fn goes_on(&mut self, now_ms: Option<u64>) {
+                    self.0.push(now_ms);
+                }
+            }
+
+            for input in [ReadInput::Resume, ReadInput::Due] {
+                let link = Whole::of(3);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let now_ms = record.session.now_ms();
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    let mut sink = Told::default();
+                    read.walk(input, now_ms, &mut sink);
+                    assert_eq!(read.taken(), 3, "CONTROL: one walk took them");
+                    assert_eq!(sink.0, [Some(now_ms); 2], "before the second and the third");
+                });
+            }
         }
 
         /// A walk that serves the session's time and takes nothing tells what the link holds, which

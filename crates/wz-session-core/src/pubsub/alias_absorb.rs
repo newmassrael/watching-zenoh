@@ -7,7 +7,6 @@
 
 use super::{PeerNaming, SubscriberPeer};
 use crate::bounded::{KeyMaker, KeyUnkept, Storage};
-use crate::caps;
 use crate::id_map::{KeyText, PeerAliasRow, PeerIds};
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::DeclareOwnedVariant;
@@ -25,11 +24,7 @@ fn alias_text<P: Storage>(
     literal: &str,
     quota: crate::limits::MaxKeyexprBytesHeld,
 ) -> Result<KeyText<P>, KeyUnkept> {
-    let len = literal.len();
-    let admitted = quota.admits_in::<P>(len)
-        || (const { P::ENFORCES_CAPACITY && caps::PEER_KEYS_RUN_LONGER }
-            && quota.admits_peer_key(len));
-    if !admitted {
+    if !quota.admits_peer_key_in::<P>(literal.len()) {
         return Err(KeyUnkept::TooLong);
     }
     keys.peer_key(literal)

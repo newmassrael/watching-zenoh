@@ -790,11 +790,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * which a peer whose links all ended still does ("before the transport",
  * above), a declaration is kept and told by the first link; a put or a delete
  * is sent nowhere and kept nowhere, answered as send-without-link says; a get
- * is answered by nobody, its closure dropped before it returns; and a batch
- * call answers ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A close lets the dial go. Where
- * the links do not come up the session is closed: z_session_is_closed answers
- * true, and the step that found it, as each after it, the code z_open would
- * have answered, which zext_session_get_state tells too. */
+ * is answered by nobody, its closure called once with the error reply "Not
+ * linked yet" (zext/routing.h, A CUT ANSWER) and dropped before it returns, by
+ * the drop alone where get-tells-cut-short is off; and a batch call answers
+ * ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A close lets the dial go. Where the links do
+ * not come up the session is closed: z_session_is_closed answers true, and the
+ * step that found it, as each after it, the code z_open would have answered,
+ * which zext_session_get_state tells too. */
 
 /* ================================================ where a session is in its life
  *
