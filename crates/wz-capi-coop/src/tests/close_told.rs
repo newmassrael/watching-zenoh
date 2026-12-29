@@ -430,7 +430,8 @@ fn a_close_gives_the_holders_of_two_places_the_one_time() {
 /// Two walks that let the rows of a closed session go, each asleep for the holder of a place of its
 /// own row on the session's one wake, both go on as the holders let go: the wake of one may end the
 /// sleep of the other. One is the reader's a close left its rows to, as it stands up, the other an
-/// owner's or a second read's, which walks with the seat taken. Turned red, a walk asleep for its
+/// owner's or a second read's, which walks with the seat taken. The links are datagrams', whose
+/// peers no walk reads out for a time the holders would spend. Turned red, a walk asleep for its
 /// whole `wait_before_close`, by a walk that sleeps for all that is left of its time
 /// (`Session::wait_for_a_holder`).
 #[cfg(all(
@@ -447,11 +448,11 @@ fn two_walks_asleep_on_one_wake_both_go_on_as_their_holders_let_go() {
     const HELD_MS: u64 = 15;
     let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
     every_schedule(move |sim| {
-        let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let _second = sim.tcp_stand_in(second_at, 0xd9, CatchAll::None);
-        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        let _router = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(second_at, 0xd9, CatchAll::None);
+        let engine = sim.open_ip(sim.config());
         engine
-            .attach_face(&format!("tcp/{second_at}"))
+            .attach_face(&format!("udp/{second_at}"))
             .expect("a free face is dialled");
         sim.rest(&engine);
         assert_eq!(engine.faces_up(), 2, "CONTROL: a link on each row");
