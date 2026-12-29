@@ -345,7 +345,7 @@ connect-joins-group = [
 # feature of the same name) (wz-own). Off, as zenoh-pico has none of it, no reading of an IPv4
 # datagram's destination is linked, and a later group on an earlier one's port is refused
 # (`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN`) on a host that does not itself hand each socket its own
-# group alone (Linux and Android do).
+# group alone (Linux and Android do, and Windows an IPv4 one's).
 group-shared-port = [
     "multicast-beside-unicast",
     "wz-capi-coop?/group-shared-port",

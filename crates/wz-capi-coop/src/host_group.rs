@@ -28,7 +28,7 @@ use wz_runtime_coop::group_transport::{
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::multicast::{
-    bind_link, links_read_arrivals, HostGroupTransport, IfaceRule, Loopback, MulticastError,
+    bind_link, links_read_their_own, HostGroupTransport, IfaceRule, Loopback, MulticastError,
     SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
@@ -109,10 +109,12 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         // Only a session that holds more than one group can join two on one port.
         #[cfg(feature = "group-port-kept")]
-        let given = joined.port_of(if cfg!(feature = "multicast-beside-unicast") {
-            GroupJoiner::<L>::groups_apart(self)
-        } else {
-            GroupsApart::Never
+        let given = joined.port_of(|v6| {
+            if cfg!(feature = "multicast-beside-unicast") {
+                GroupJoiner::<L>::groups_apart(self, v6)
+            } else {
+                GroupsApart::Never
+            }
         })?;
         let slots = slots_of(&rx);
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::NoMemory)?;
@@ -140,8 +142,8 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
     // Each group's reader is handed the datagrams of its group on its interface alone, by the
     // host or by the arrival the host tells of each.
     #[cfg(feature = "multicast-beside-unicast")]
-    fn groups_apart(&self) -> GroupsApart {
-        if links_read_arrivals::<S>() {
+    fn groups_apart(&self, v6: bool) -> GroupsApart {
+        if links_read_their_own::<S>(v6) {
             GroupsApart::ByInterface
         } else {
             GroupsApart::ByNothing
@@ -309,8 +311,7 @@ mod tests {
 
     /// A group on the port of a group the session joined, which nothing tells apart from it, is
     /// refused before the host is asked; the same group joined again is not refused by its port,
-    /// and reaches the host, whose sockets its keys make on none: `Unsupported`, which no join
-    /// again meets otherwise. Turned red by a joiner that asks the host to join a group it cannot
+    /// and reaches the host, whose sockets its keys make on none ([`no_socket`]). Turned red by a joiner that asks the host to join a group it cannot
     /// tell from a joined one, refuses a group's join again, or answers keys that make no socket
     /// as a refusal that may pass.
     #[cfg(feature = "multicast-beside-unicast")]
@@ -339,8 +340,18 @@ mod tests {
                 UNSIZED,
                 &JoinedGroup::read(joined.udp(), &port, kept)
             ),
-            Err(LinkOpenError::Unsupported)
+            Err(why) if why == no_socket()
         ));
+    }
+
+    /// Why no host makes a socket by an `#iface=` that is an address of the other family: for good
+    /// where an interface may be named by an address, and as a name no interface has yet otherwise.
+    fn no_socket() -> LinkOpenError {
+        if cfg!(feature = "multicast-locator-keys") {
+            LinkOpenError::Unsupported
+        } else {
+            LinkOpenError::Refused
+        }
     }
 
     /// A group whose keys make no socket is refused, and the refusal is the open's: an `#iface=`
@@ -354,7 +365,7 @@ mod tests {
                 UNSIZED,
                 &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
-            Err(LinkOpenError::Refused)
+            Err(why) if why == no_socket()
         ));
     }
 
@@ -635,23 +646,30 @@ mod tests {
     }
 
     /// The host's sockets tell the groups on one port apart, by address and by interface, where the
-    /// host hands each its own (Linux, Android) and where the build reads each datagram's arrival
-    /// (`group-shared-port`) of a host that tells it: the open then lets two groups share a port.
+    /// host hands each its own (Linux, Android, and Windows of IPv4 groups) and where the build reads
+    /// each datagram's arrival (`group-shared-port`) of a host that tells it: the open then lets two
+    /// groups share a port.
     /// Red when the joiner claims a reading the build did not link, or none where the host hands
     /// each link its own group alone.
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn the_hosts_sockets_tell_groups_apart_where_the_host_or_the_build_does() {
-        let told = cfg!(any(target_os = "linux", target_os = "android"))
-            || cfg!(all(feature = "group-shared-port", target_os = "macos"));
-        assert_eq!(
-            <HostGroups<host::UdpSocket> as GroupJoiner>::groups_apart(&groups()),
-            if told {
-                GroupsApart::ByInterface
-            } else {
-                GroupsApart::ByNothing
-            }
-        );
+        let reads = cfg!(any(target_os = "linux", target_os = "android"))
+            || cfg!(all(
+                feature = "group-shared-port",
+                any(target_os = "macos", target_os = "windows")
+            ));
+        for (v6, told) in [(false, reads || cfg!(target_os = "windows")), (true, reads)] {
+            assert_eq!(
+                <HostGroups<host::UdpSocket> as GroupJoiner>::groups_apart(&groups(), v6),
+                if told {
+                    GroupsApart::ByInterface
+                } else {
+                    GroupsApart::ByNothing
+                },
+                "IPv6: {v6}"
+            );
+        }
     }
 
     /// Each group takes its own loopback over the session's, at the socket: two groups, each of a
