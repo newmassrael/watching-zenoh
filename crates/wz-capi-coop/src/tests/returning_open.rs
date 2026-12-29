@@ -4,7 +4,8 @@
 //! A session whose open returned before its links (`link-activation` `at-first-run`): its first
 //! step begins them and the steps after it complete them, each waiting no longer than its caller
 //! said; no other call opens one; the time the config gives the connection counts from the first
-//! step; and links that do not come up end the session, why kept for the program.
+//! step; endpoints tried once that do not come up end the session, why kept for the program; and
+//! endpoints dialled again are dialled until one answers, whatever time the config gives an open.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list.
 
@@ -330,34 +331,34 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
     });
 }
 
-/// A client of nobody that is given `within_ms` to connect.
+/// A client of nobody that is given `within_ms` to connect, in one try.
 fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
     sim.config().with(|config| CoopConfig {
-        open_timeout_ms: 100,
+        open_timeout_ms: within_ms,
         persistence: OpenPersistence {
-            connect: OpenRetry::For { ms: within_ms },
+            connect: OpenRetry::Once,
             ..config.persistence
         },
         ..config
     })
 }
 
-/// The time the config gives the connection counts from the first step, however long the program
+/// The time the config gives the connection's try counts from the first step, however long the program
 /// waited before it, and is the time an open that waits is given: the CONTROL is that open, which
 /// counts from its call, its call and its first step being one. Either fails as unreachable. Turned
-/// red by a retry whose time counts from the open that returned, which the first step would find
+/// red by a try whose time counts from the open that returned, which the first step would find
 /// over. An open that leaves its dials alone to that step (`OpenUntil::PortsStand`) gives the same.
 #[test]
 fn the_time_of_the_connection_counts_from_the_first_step() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         sim.spend_idle_waits();
-        let engine = sim.assembled(unanswered(&sim, 1_000));
+        let engine = sim.assembled(unanswered(&sim, 100));
         let from_us = sim.clock().now_us();
         let waited = engine.open_links_until(OpenUntil::LinkUp);
         let given_us = sim.clock().now_us() - from_us;
         assert!(
-            matches!(waited, Err(OpenError::Unreachable(_))) && given_us >= 1_000_000,
+            matches!(waited, Err(OpenError::Unreachable(_))) && given_us >= 100_000,
             "CONTROL: seed {seed:#x}: {waited:?} after {given_us} us"
         );
 
@@ -365,11 +366,11 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
             let sim = Sim::new(seed);
             sim.spend_idle_waits();
             let engine = if ports_stand {
-                let engine = sim.assembled(unanswered(&sim, 1_000));
+                let engine = sim.assembled(unanswered(&sim, 100));
                 assert_eq!(engine.open_links_until(OpenUntil::PortsStand), Ok(()));
                 engine
             } else {
-                returned(&sim, unanswered(&sim, 1_000))
+                returned(&sim, unanswered(&sim, 100))
             };
             sim.advance_ms(600_000);
             let from_us = sim.clock().now_us();
@@ -390,7 +391,7 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
     });
 }
 
-/// Links that do not come up end the session: the step that finds it answers closed, as every one
+/// Links tried once that do not come up end the session: the step that finds it answers closed, as every one
 /// after it does, what the open would have answered is kept, and the close of the ended session
 /// keeps it no more than the program's reading of it. The CONTROLs are a session still opening and
 /// one whose links came up, neither failed. Turned red by a failure of the steps' opening kept
@@ -450,6 +451,83 @@ fn links_that_do_not_come_up_end_the_session_and_say_why() {
             "CONTROL: seed {seed:#x}: ended after its links came up"
         );
         SessionDrive::close(&*engine);
+    });
+}
+
+/// The endpoints of an open that waits for no link are dialled on past the connect timeout it states,
+/// a client's and a peer's: the second, which answers, though the first was silent all of that time
+/// and longer, and each again where nobody answered in many times it, so a node that comes later is
+/// linked. An open left to the first step, one that stands its ports, and one that returns with its
+/// dial begun. The CONTROL is the open that waits for its links, which fails with nobody there once
+/// its time is over. Turned red by a retry that keeps its time behind the open
+/// (`UnicastLink::dial_behind`), or a round cut at that time (`UnicastLink::walk`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
+    use crate::DialSet;
+    use wz_session_core::WhatAmI;
+    let ways = [
+        None,
+        Some(OpenUntil::PortsStand),
+        Some(OpenUntil::DialBegun),
+    ];
+    let roles = [
+        (DialSet::FirstAnswering, WhatAmI::Client),
+        (DialSet::Every, WhatAmI::Peer),
+    ];
+    each_seed(|seed| {
+        for (dial_set, whatami) in roles {
+            let config = |sim: &Sim| {
+                sim.config()
+                    .with(|config| CoopConfig {
+                        dial_set,
+                        whatami,
+                        open_timeout_ms: 300,
+                        persistence: OpenPersistence {
+                            connect: OpenRetry::For { ms: 100 },
+                            ..config.persistence
+                        },
+                        ..config
+                    })
+                    .dial(vec![
+                        "udp/10.0.0.77:7447".to_owned(),
+                        format!("udp/{STAND_IN_AT}"),
+                    ])
+            };
+            let sim = Sim::new(seed);
+            sim.spend_idle_waits();
+            let engine = sim.assembled(config(&sim));
+            let waited = engine.open_links_until(OpenUntil::LinkUp);
+            assert!(
+                matches!(waited, Err(OpenError::Unreachable(_))),
+                "CONTROL: seed {seed:#x}: {whatami:?}: {waited:?}"
+            );
+
+            for until in ways {
+                for late in [false, true] {
+                    let told = format!("seed {seed:#x}: {whatami:?}, {until:?}, late {late}");
+                    let sim = Sim::new(seed);
+                    sim.spend_idle_waits();
+                    let _early = (!late).then(|| sim.stand_in(CatchAll::None));
+                    let engine = sim.assembled(config(&sim));
+                    match until {
+                        None => engine.hold_links_to_first_step(),
+                        Some(until) => assert_eq!(engine.open_links_until(until), Ok(())),
+                    }
+                    if late {
+                        for _ in 0..500 {
+                            SessionDrive::step_once(&*engine, 0).expect("the session is open");
+                            sim.turn();
+                            sim.advance_ms(10);
+                        }
+                        assert_eq!(engine.faces_up(), 0, "{told}");
+                    }
+                    let _late = late.then(|| sim.stand_in(CatchAll::None));
+                    sim.steps_with_time(&engine, 10, &told, || engine.faces_up() == 1);
+                    SessionDrive::close(&*engine);
+                }
+            }
+        }
     });
 }
 
@@ -1174,7 +1252,7 @@ fn a_driven_sessions_get_is_told_while_its_dial_was_never_up() {
 
         // A dial given up, of a session that goes on by its port.
         let sim = Sim::new(seed);
-        let config = unanswered(&sim, 1_000)
+        let config = unanswered(&sim, 100)
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
                 zid: super::config_zid(0xa1),
@@ -1206,7 +1284,7 @@ fn a_filter_holds_no_queriers_get_back_while_a_node_is_ahead() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, false);
+        let engine = ports_standing(&sim, unanswered(&sim, 100), true, false);
         let filter = |plane| {
             let key = WireKey::literal();
             engine
@@ -1268,7 +1346,7 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
         for started in [false, true] {
             let case = format!("seed {seed:#x}: started {started}");
             let sim = Sim::new(seed);
-            let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, started);
+            let engine = ports_standing(&sim, unanswered(&sim, 100), true, started);
             past_the_opening(&sim, &engine);
             for tokens in TOKENS {
                 for _ in 0..2 {
