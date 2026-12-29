@@ -193,25 +193,32 @@ fn subscribers_take_their_places_back_and_the_caches_keep_the_rest() {
     const LONG: usize = 20_000;
     const PUTS: u32 = 700;
     let session = Session::of(PLACES, 2 << 20);
-    let long = session.declare(PUTS as usize);
-    let short = [4_000, 90, 10].map(|size| (session.declare(100), size));
-    let fill = || {
+    let declare = || {
+        let long = session.declare(PUTS as usize);
+        (
+            long,
+            [4_000, 90, 10].map(|size| (session.declare(100), size)),
+        )
+    };
+    let fill = |(long, short): &(CacheIn, [(CacheIn, usize); 3])| {
         for sn in 0..PUTS {
-            put(&long, sn, LONG);
+            put(long, sn, LONG);
             if sn < 100 {
-                for (cache, size) in &short {
+                for (cache, size) in short {
                     put(cache, sn, *size);
                 }
             }
         }
-        kept(&session, &long, LONG).len()
+        kept(&session, long, LONG).len()
     };
-    let filled = fill();
+    let caches = declare();
+    let filled = fill(&caches);
+    let (long, short) = &caches;
     assert!(session.is_borrowing());
     let mut left = filled;
     for index in 0..PLACES {
         session.hold(index);
-        let now = kept(&session, &long, LONG);
+        let now = kept(&session, long, LONG);
         assert_eq!(now, newest(PUTS, now.len()), "its newest without a hole");
         // The place, and the rest of the block that goes for the last of it.
         assert!(
@@ -219,27 +226,38 @@ fn subscribers_take_their_places_back_and_the_caches_keep_the_rest() {
             "{left} {now:?}"
         );
         left = now.len();
-        for (cache, size) in &short {
+        for (cache, size) in short {
             assert_eq!(kept(&session, cache, *size), newest(100, 100), "{size}");
         }
     }
     assert!(!session.is_borrowing());
     assert!(session.free() < 2 * (LONG + 128), "{} free", session.free());
-    put(&long, PUTS, LONG);
-    assert_eq!(kept(&session, &long, LONG).last(), Some(&PUTS));
+    put(long, PUTS, LONG);
+    assert_eq!(kept(&session, long, LONG).last(), Some(&PUTS));
     for index in 0..PLACES {
         session.give(index);
     }
-    assert_eq!(fill(), filled, "as many as before");
+    // Short samples moved out lie between the long ones, each place's bytes short of one of those.
+    let again = fill(&caches);
+    assert!(
+        again <= filled && filled - again <= 2 * (PLACES + 2),
+        "{again} {filled}"
+    );
     for index in (0..PLACES).rev() {
         session.hold(index);
         session.give(index);
     }
     let whole = Session::of(PLACES, 2 << 20).free();
-    long.retract();
-    for (cache, _) in short {
-        cache.retract();
-    }
+    let retract = |(long, short): (CacheIn, [(CacheIn, usize); 3])| {
+        long.retract();
+        for (cache, _) in short {
+            cache.retract();
+        }
+    };
+    retract(caches);
+    let caches = declare();
+    assert_eq!(fill(&caches), filled, "as many as before");
+    retract(caches);
     for index in 0..PLACES {
         session.hold(index);
     }
