@@ -7232,11 +7232,8 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         feature = "link-admission",
         wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once)),
-        all(
-            any(feature = "link-settings", feature = "link-facts"),
-            wz_send_waits,
-            not(wz_one_link)
-        )
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
+        wz_counts_refused
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
@@ -7613,11 +7610,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         feature = "link-admission",
         wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once)),
-        all(
-            any(feature = "link-settings", feature = "link-facts"),
-            wz_send_waits,
-            not(wz_one_link)
-        )
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
+        wz_counts_refused
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
@@ -19053,10 +19047,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What `read` reads of the actions of the link of the face at place `at`, which a send waits
     /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
-    #[cfg(all(
-        any(feature = "link-settings", feature = "link-facts"),
-        wz_send_waits,
-        not(wz_one_link)
+    #[cfg(any(
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
+        wz_counts_refused
     ))]
     pub(super) fn of_waited_link<U>(
         &self,
