@@ -45,6 +45,8 @@ use wz_runtime_coop::ClockSource;
 use super::keep_alive_judge::OnLease;
 use super::own_msg::OwnMsg;
 use super::replay::SendTo;
+#[cfg(feature = "query")]
+use super::time_out_gets;
 use super::{CoopLinks, DynSink, EndedGets, FaceWires, LinkActions, Session, Timing};
 
 /// What a turn of the keep-alives did ([`Session::lease_turn`]).
