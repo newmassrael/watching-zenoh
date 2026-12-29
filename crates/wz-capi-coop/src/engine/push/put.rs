@@ -5037,11 +5037,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link of the set, or the session, went in the wait, with no face sent the put.
             NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Short => {
-                // A droppable put of a sender that waits for no room was counted where its wait
-                // ended (`Self::until_room`).
-                if !(droppable && self.waits_for_no_room()) {
-                    self.count_unsent_drop();
-                }
+                // Whoever sent it: a pass that asks for promises alone counts no drop itself.
+                self.count_unsent_drop();
                 let sent = if droppable {
                     self.dropped_for_room()
                 } else {

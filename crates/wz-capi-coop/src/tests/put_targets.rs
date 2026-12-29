@@ -341,12 +341,34 @@ fn hearing(session: &IpEngine) -> Keys {
     heard
 }
 
+/// A put of `payload` by `listener` on `key` to the set of the two clients that dialled it
+/// ([`TwoClients`]) under `congestion`, with nothing for its own subscribers.
+fn put_from(
+    listener: &IpEngine,
+    key: &str,
+    congestion: CongestionControl,
+    payload: &[u8],
+) -> Result<usize, FanoutError> {
+    let id = |byte| padded(config_zid(byte).expect("the config's id"));
+    let set = [id(0xc1), id(0xc2)];
+    let nodes = TargetNodes::new(&set).expect("a set of nodes");
+    listener.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion)
+            .with_target_nodes(nodes),
+    )
+}
+
 /// A listener, the two clients that dialled it (hosts `10.0.0.3` and `10.0.0.4`, zids `0xc1`
 /// and `0xc2`), the keys each client heard on `demo/set/**`, and where each client's stream from
 /// the listener is read, which `Sim::withhold_room` names.
 struct TwoClients {
     listener: HandedSession,
-    _clients: [HandedSession; 2],
+    clients: [HandedSession; 2],
     heard: [Keys; 2],
     reads_at: [SocketAddr; 2],
 }
@@ -404,7 +426,7 @@ impl TwoClients {
         });
         Self {
             listener,
-            _clients: clients,
+            clients,
             heard,
             reads_at,
         }
@@ -455,18 +477,7 @@ impl TwoClients {
         congestion: CongestionControl,
         payload: &[u8],
     ) -> Result<usize, FanoutError> {
-        let id = |byte| padded(config_zid(byte).expect("the config's id"));
-        let set = [id(0xc1), id(0xc2)];
-        let nodes = TargetNodes::new(&set).expect("a set of nodes");
-        self.listener.publish_on_wire_all(
-            key,
-            &WireKey::literal(),
-            payload,
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(congestion)
-                .with_target_nodes(nodes),
-        )
+        put_from(&self.listener, key, congestion, payload)
     }
 
     /// Blocking puts to both clients, each on a key of its own under `prefix`, until one is
@@ -722,6 +733,78 @@ fn a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none() {
             answered,
             "the client whose link had room heard none of the expired put ({expired})"
         );
+    });
+}
+
+/// A put to both clients that finds no room on the first client's link is one dropped message of
+/// the session's counters, whether the program made it, whose wait is spent, or a callback, which
+/// waits for no room: a droppable one is told as a drop and a blocking one refused for room, each
+/// counted once. Turned red by a callback's droppable put left uncounted
+/// (`Session::nodes_answer`), or by one counted at its pass as well.
+#[cfg(feature = "transport-stats")]
+#[test]
+fn a_put_to_a_set_with_no_room_is_counted_once_whoever_made_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let answers: Arc<Mutex<Vec<Result<usize, FanoutError>>>> = Arc::default();
+        let into = answers.clone();
+        let listener = EngineHold::downgrade(world.listener.holder());
+        world
+            .listener
+            .declare_entity_on_wire(
+                "demo/ask",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let congestion = if sample.payload == b"drop" {
+                            CongestionControl::Drop
+                        } else {
+                            CongestionControl::Block
+                        };
+                        let Some(listener) = listener.upgrade() else {
+                            return;
+                        };
+                        let answer = put_from(&listener, "demo/set/called", congestion, b"v");
+                        into.lock().unwrap().push(answer);
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+        sim.turns_to_rest();
+        sim.withhold_room(world.reads_at[0]);
+        let (_, refused) = world.block_until_refused("demo/set/stalled");
+        assert!(refused.is_some(), "CONTROL: the first client's link filled");
+        let dropped = || world.listener.transport_stats().tx.n_dropped;
+        let before = dropped();
+        assert_eq!(
+            world.put_to_both("demo/set/own", CongestionControl::Drop),
+            Err(FanoutError::HeldConduit),
+            "CONTROL: the program's own put finds no room"
+        );
+        assert_eq!(dropped() - before, 1, "CONTROL: the program's put, once");
+        let asked: [(&[u8], FanoutError); 2] = [
+            (b"drop", FanoutError::HeldConduit),
+            (b"block", FanoutError::NoRoom),
+        ];
+        for (ask, told) in asked {
+            let before = dropped();
+            world.clients[1]
+                .publish_on_wire_all(
+                    "demo/ask",
+                    &WireKey::literal(),
+                    ask,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("the second client's link has room");
+            sim.turns_until("the callback's put to be answered", || {
+                !answers.lock().unwrap().is_empty()
+            });
+            assert_eq!(answers.lock().unwrap().pop(), Some(Err(told)));
+            assert_eq!(dropped() - before, 1, "a callback's put, once: {told:?}");
+        }
     });
 }
 
