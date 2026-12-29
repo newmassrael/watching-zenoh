@@ -323,17 +323,44 @@ impl EndpointView<'_> {
             if pair.is_empty() || read(pair) {
                 continue;
             }
-            let key = split_once_byte(pair, KEY_SEPARATOR).map_or("(a word)", |(key, _)| key);
             if self.scheme.is_sealed() {
+                let key = key_of(pair);
                 crate::diag_warn!(
                     "the endpoint {locator} is refused: its link reads no key `{key}`"
                 );
                 return false;
             }
-            crate::diag_warn!("the endpoint {locator}: the key `{key}` is passed over, unread");
+            self.tell_passed_over(pair);
         }
         true
     }
+
+    /// Name in the log each key of the metadata, for a reader that reads none of them and passes the
+    /// span over: a priority or a reliability the text asks for is one its link does not have, and
+    /// nothing else says so. A sealed link's text is told of as any other's, as no key of a metadata
+    /// is a check of the peer. A span the build's rule refuses is not told of: its open says so.
+    pub fn tell_unread_metadata(&self) {
+        if !cfg!(feature = "log") || (PairRule::OF_THE_BUILD.is_pico() && self.metadata_unread()) {
+            return;
+        }
+        for pair in split_byte(self.metadata, PAIR_SEPARATOR) {
+            if !pair.is_empty() {
+                self.tell_passed_over(pair);
+            }
+        }
+    }
+
+    /// Name in the log the key of `pair`, which the endpoint states and no reader reads.
+    fn tell_passed_over(&self, pair: &str) {
+        let (locator, key) = (self.locator, key_of(pair));
+        crate::diag_warn!("the endpoint {locator}: the key `{key}` is passed over, unread");
+    }
+}
+
+/// The key of a span's `pair`, as the log names it: its value may be a secret, and so may a pair
+/// that states no key.
+fn key_of(pair: &str) -> &str {
+    split_once_byte(pair, KEY_SEPARATOR).map_or("(a word)", |(key, _)| key)
 }
 
 /// The address an endpoint's text is written with.
