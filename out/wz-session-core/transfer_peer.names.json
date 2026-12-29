@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "transfer_peer",
-  "source_hash": "5a107e143fb507e6e9e72e7dc992f1367c9620f926742dcd8307576debf9dd10",
+  "source_hash": "6bfbb93b612f81febb412012c8f5d0904a7d18cb08d221b8c6b0884d25a527d2",
   "states": [
     "Offering",
     "Waiting",

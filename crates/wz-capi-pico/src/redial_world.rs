@@ -1841,3 +1841,48 @@ fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
         }
     }
 }
+
+/// A session whose open returned before its link and whose handshake over datagrams loses any one of
+/// its four messages holds its link, up at both ends, within a second of the loss: the node is dialled
+/// again from a socket of its own, a client as a peer, under each `link-activation` of a session the
+/// application drives. The CONTROL is the handshake that loses nothing, which dials once. Turned red
+/// by a dial that waits for one answer all of its time (`UnicastLink::ask_in_turns`), as
+/// zenoh-pico's and zenoh's do, which brings the link up ten seconds late.
+#[cfg(all(feature = "config-policy", feature = "udp-listen"))]
+#[test]
+fn a_handshake_over_datagrams_is_made_again_within_a_second_of_a_loss() {
+    /// The first of the waits for an answer, and what the turns around it take.
+    const WITHIN_MS: u64 = 1_000 + 100;
+    const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
+    let mut late = std::vec::Vec::new();
+    for (stated, peer) in RETURNING
+        .into_iter()
+        .flat_map(|stated| [(stated, false), (stated, true)])
+    {
+        for lost in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let named = lost.map(|at: usize| HANDSHAKE[at]);
+            let cell = format!("{stated:?}, peer {peer}, lost {named:?}");
+            let world = World::datagram();
+            let listening = world.listening();
+            if peer {
+                world.peer_next_open();
+            }
+            policies_next_open(&world, stated);
+            if let Some(at) = lost {
+                world.lose_batch(at);
+            }
+            let from_ms = world.now_ms();
+            let dialling = world.driven();
+            world.turns_until(&format!("the link: {cell}"), || {
+                faces_up(&dialling) == 1 && faces_up(&listening) == 1
+            });
+            let took_ms = world.now_ms() - from_ms;
+            let dials = world.dials();
+            if took_ms > WITHIN_MS || dials != if lost.is_some() { 2 } else { 1 } {
+                late.push(format!("{cell}: {took_ms} ms, {dials} dials"));
+            }
+            world.end([dialling, listening]);
+        }
+    }
+    assert!(late.is_empty(), "{}", late.join("\n"));
+}

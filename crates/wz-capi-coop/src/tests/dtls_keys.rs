@@ -65,6 +65,7 @@ fn host_of(endpoints: Vec<EndpointTls>, clock: SetClock) -> Host {
     let tls = SessionTls {
         session: CapiTlsConfig::default(),
         endpoints,
+        ..SessionTls::default()
     };
     HostDtls::from_session((), IpAddr::V4(Ipv4Addr::LOCALHOST), &tls, clock)
         .unwrap_or_else(|_| panic!("the keys make sessions"))
@@ -230,6 +231,7 @@ fn a_tls_link_takes_no_dtls_endpoints_key() {
             own(TlsRole::Dial, 0, DIALLED, keyed(KEY)),
             own(TlsRole::Listen, 0, "dtls/127.0.0.1:7448", keyed(KEY)),
         ],
+        ..SessionTls::default()
     };
     let made: HostTls<SimTcpDial, SetClock> = HostTls::from_session(
         SimTcpDial::on(IpAddr::V4(Ipv4Addr::LOCALHOST)),
