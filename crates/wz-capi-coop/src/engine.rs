@@ -3882,6 +3882,10 @@ impl Standing {
     }
 }
 
+/// What stands for the count of a drop under way (`Session::under_way`) in a build of one thread.
+#[cfg(not(feature = "threads"))]
+struct NotCounted;
+
 /// Which end of a row runs its callback's drop (`Session::drop_by`).
 #[derive(Clone, Copy)]
 enum LetGoBy {
@@ -21405,15 +21409,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::join`), unless the undeclaration is `DETACHED`; from inside a delivery, or
         // detached, the call lets it go as it returns.
         let joins = !DETACHED && self.joins();
-        let gone = match self.unreleased() {
-            Some(mut core) => self.decl_watches.undeclare(&mut core.0.app, id, joins),
-            None => None,
+        // Counted as under way from the hold that takes the watch out, as every undeclaration's
+        // row is (`Self::undeclare_row`).
+        let gone = self.unreleased().and_then(|mut core| {
+            let gone = self.decl_watches.undeclare(&mut core.0.app, id, joins)?;
+            Some((gone, self.under_way()))
+        });
+        let Some((gone, under_way)) = gone else {
+            return false;
         };
-        let found = gone.is_some();
-        if let Some(gone) = gone {
-            gone.let_go(|held| self.join(held), drop);
-        }
-        found
+        gone.let_go(
+            |held| self.join(held),
+            |sink| self.drop_by(LetGoBy::Undeclaration, sink),
+        );
+        self.over(under_way);
+        true
     }
 
     /// Run the callback of the queryable `entity`, a call begun on it, on `query`, answered by
@@ -22275,6 +22285,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // to come with no lock held: owed until they are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
             let _owed = ended_walk.then(|| self.deliveries.owe());
+            // One a canceller took is counted as under way instead, for a close made on another
+            // thread meanwhile (`Self::join_rest`).
+            let under_way = (!ended_walk).then(|| self.under_way());
             let after_calls = taken.callback.is_none();
             #[cfg(feature = "advanced")]
             if !after_calls {
@@ -22309,6 +22322,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
             // the session does, and the hand-out read them for the last time.
             unsafe { taken.held.give_back() };
+            if let Some(under_way) = under_way {
+                self.over(under_way);
+            }
             // The session's gets share its hold: what this one held may be the room another's waits for.
             #[cfg(wz_leaves_answers)]
             self.read_left_links();
@@ -23125,6 +23141,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut unsent = false;
         // The row the tables took out, let go of past the lock.
         let mut taken = None;
+        // Counted from the hold that retires the row until its callback's drop ended: a close on
+        // another thread finds the row stands no more, whether this undeclaration waits for a call
+        // of it still or drops it, and waits for the count (`Self::join_rest`).
+        let mut under_way = None;
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
@@ -23147,6 +23167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .and_then(|handle| tables(&core.app).tokens().get(handle))
                     .map(|token| u64::from(token.id()));
                 let removed = core.undo(row, word, Going::Told, joins, &mut taken, legs);
+                under_way = matches!(removed, Ok(Ok(_))).then(|| self.under_way());
                 #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
                 if let (Some(id), Some(_)) = (own_id, &taken) {
                     counted = self.counts_own_token(id, None);
@@ -23177,6 +23198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let removed =
                         core.0
                             .undo(row, word, Going::Told, joins, &mut taken, &mut untold);
+                    under_way = matches!(removed, Ok(Ok(_))).then(|| self.under_way());
                     #[cfg(all(feature = "router", feature = "open-plan"))]
                     retired.extend(core.0.engine.aggregation.take_retired());
                     removed
@@ -23216,7 +23238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let retraction =
             match found {
                 Some(Ok(Ok(_))) if taken.is_some() => {
-                    drop(taken);
+                    self.drop_by(LetGoBy::Undeclaration, taken);
                     ended
                 }
                 Some(Ok(Ok(joined))) => {
@@ -23248,17 +23270,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         tables_mut(&mut core.0.app).release_closed(row, word?)
                     }));
                     if !DETACHED && row.table.listener().is_some() {
+                        // Made inside a drop of this thread's, it waits for the row alone: that
+                        // drop is among those counted (`Self::join_rest`).
+                        let drops = self.drops_here();
                         self.join(&mut || {
                             let still_held = {
                                 let guard = self.lock_called();
                                 tables(&guard.0.app).holds_row(row, word)
                             };
-                            still_held || !self.releases().settled()
+                            still_held || (!drops && !self.releases().settled())
                         });
                     }
                     wz_capi_port::Retraction::Closed
                 }
             };
+        if let Some(under_way) = under_way {
+            self.over(under_way);
+        }
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         if counted {
             self.hand_own_token_counted();
@@ -23352,7 +23380,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::join`]), so no drop is counted.
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
-    fn under_way(&self) {}
+    fn under_way(&self) -> NotCounted {
+        NotCounted
+    }
+
+    /// What `under_way` counted ([`Self::under_way`]) is over: a wait for it is told.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn over(&self, under_way: wz_session_core::round::Releasing<'_>) {
+        drop(under_way);
+        self.deliveries.tell_let_go();
+    }
+
+    /// See the build with threads: no drop is counted, and no wait is told.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn over(&self, _: NotCounted) {}
+
+    /// Whether this thread is inside the drop of what an undeclaration of its own took out
+    /// (`Deliveries::drops_here`).
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn drops_here(&self) -> bool {
+        self.deliveries.drops_here()
+    }
+
+    /// See the build with threads: with one thread nothing waits for a drop.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn drops_here(&self) -> bool {
+        false
+    }
+
+    /// Return once nothing of the program's runs for the session on another thread: no drop of what
+    /// an undeclaration or a cancellation took out, no let-go owed, no delivery in flight. The last
+    /// wait of every close made outside the session's calls, so the program may let go of what its
+    /// callbacks hold once the close returned, as zenoh-pico's waits for its session's callbacks to
+    /// be dropped (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_z_sync_group_wait(&zn->_callback_drop_sync_group);`). One made inside an undeclaration's
+    /// drop waits for no such drop, its own among them; at once inside a delivery.
+    #[cfg(feature = "threads")]
+    fn join_rest(&self) {
+        // One of them may wait for what the frames below hold.
+        if self.is_in_program_call() || !self.joins() {
+            return;
+        }
+        // What the thread in the reader's seat would wait for may wait for that seat.
+        if self.seat.sits_here() {
+            return self.join_owed();
+        }
+        let drops = self.drops_here();
+        self.join(&mut || self.deliveries.owes() || (!drops && !self.releases().settled()));
+        // The end of a delivery tells no wait, as each would then ask whether one waits: looked at
+        // instead, the calls of the session's rows being over by now.
+        while !self.deliveries.at_rest() {
+            sleep_us(direct::READER_LOOK_US);
+        }
+    }
+
+    /// See the build with threads: everything runs on the one thread.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn join_rest(&self) {}
 
     /// Return once no let-go of the session is owed on another thread ([`Deliveries::owes`]): a
     /// get its deadline or its answer retired whose last call or drop still runs, a job's hold its
@@ -23405,19 +23494,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of the row `row`, whose undeclaration `joined` its calls in flight
     /// ([`Self::take_when_joined`]): the one body of it for an undeclaration and for the close.
-    /// The close's drop is counted as under way and its end told, as an undeclaration of the same row
-    /// made after the close waits for both. An undeclaration's is not: no other names its row, and one
-    /// its own drop makes of another row after the close would wait for itself.
+    /// Its drop is counted as under way and its end told, as an undeclaration of the same row made
+    /// after the close waits for both.
     #[cfg_attr(feature = "threads", inline(never))]
     fn release_joined(&self, row: DeclaredRow, joined: Option<Joined>, by: LetGoBy) {
         let taken = self.take_when_joined(joined, |tables| {
             // Dropped in this order: the row, then the count of its drop.
-            tables.release_entity(row).map(|taken| {
-                (
-                    taken,
-                    matches!(by, LetGoBy::Close).then(|| self.under_way()),
-                )
-            })
+            tables
+                .release_entity(row)
+                .map(|taken| (taken, self.under_way()))
         });
         self.drop_by(by, taken);
         #[cfg(feature = "threads")]
@@ -23427,17 +23512,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Drop `gone`, which holds a callback of the program's, with no lock held. The close's is a
     /// delivery, as every callback is: what the program asks of the session in it, a close again or an
     /// undeclaration, waits for no call, as it would wait for this close, below it on the stack. An
-    /// undeclaration's drop may wait for the calls of another row as its thread may.
+    /// undeclaration's drop may wait for the calls of another row as its thread may, and for no
+    /// other drop ([`Self::drops_here`]).
     #[inline(always)]
     fn drop_by<R>(&self, by: LetGoBy, gone: R) {
         #[cfg(feature = "threads")]
-        if matches!(by, LetGoBy::Close) {
-            return self.deliveries.within(|| drop(gone));
+        match by {
+            LetGoBy::Undeclaration => self.deliveries.dropping(|| drop(gone)),
+            LetGoBy::Close => self.deliveries.within(|| drop(gone)),
         }
         // With one thread nothing waits for a call.
         #[cfg(not(feature = "threads"))]
-        let _ = by;
-        drop(gone);
+        {
+            let _ = by;
+            drop(gone);
+        }
     }
 
     /// Let go of the rows of the session's own declarations, which its close emptied, and of its
@@ -28611,7 +28700,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_send_lock, wz_in_place))]
             drop(send);
             #[cfg(feature = "threads")]
-            if waits {
+            if waits && !self.drops_here() {
                 self.close_again();
             }
             return;
@@ -28737,9 +28826,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No Final leaves from here on, so what waits for one waits for nothing.
         #[cfg(feature = "replay-cache")]
         self.answered.close();
-        // Last, what the session's rows left owed on other threads: a get its deadline retired
-        // whose last call runs, a column's let-go deferred behind a delivery in flight.
-        self.join_owed();
+        // Last, what runs of the program's on other threads: a get its deadline retired whose last
+        // call runs, a column's let-go deferred behind a delivery in flight, an undeclaration's drop.
+        self.join_rest();
         // No call of the session runs any more where this close waited for them; elsewhere one does,
         // below this close, and the engine's last holder takes it out (`Drop`).
         #[cfg(all(feature = "query", feature = "threads"))]
@@ -28802,9 +28891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sleep_us(direct::READER_LOOK_US);
         }
         self.let_go_link(u64::MAX, &mut direct::HoldersWait::new());
-        while !self.deliveries.at_rest() {
-            sleep_us(direct::READER_LOOK_US);
-        }
+        self.join_rest();
     }
 
     /// The session's close where it owes the program nothing it asked for
@@ -29906,6 +29993,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces.listeners()
     }
 
+    /// Stop a listener of the faces by `stop`, which lets go of its closure on this thread: as an
+    /// entity's undeclaration does, counted for a close made on another thread meanwhile.
+    #[cfg(feature = "connectivity")]
+    pub fn stop_face_listener(&self, stop: impl FnOnce(&Abi::FaceListeners)) {
+        let under_way = self.under_way();
+        #[cfg(feature = "threads")]
+        self.deliveries.dropping(|| stop(self.faces.listeners()));
+        #[cfg(not(feature = "threads"))]
+        stop(self.faces.listeners());
+        self.over(under_way);
+    }
+
     /// Stop every watcher of the session's faces, as its close does (`FacePlane::close`): what a
     /// handle of the session that goes unclosed asks, so no listener of a program outlives it.
     #[cfg(feature = "connectivity")]
@@ -30074,11 +30173,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Read whether or not the session closed: a job a close found running keeps its row
         // until its runner lets it go (`Tickers::close`).
-        let stopped = self.lock_called().0.engine.tickers.stop(id);
+        let (stopped, under_way) = {
+            let mut core = self.lock_called();
+            (core.0.engine.tickers.stop(id), self.under_way())
+        };
         match stopped {
             // Let go of with no lock held, as a run's end lets a job go: the job, then its row's
             // hold of the column that owns it.
-            wz_session_core::periodic_jobs::Stopped::Taken(tick, _hold) => drop(tick),
+            wz_session_core::periodic_jobs::Stopped::Taken(tick, _hold) => {
+                self.drop_by(LetGoBy::Undeclaration, tick);
+            }
             // A run in flight: joined until its runner has let the job go and told so, at once
             // inside its own run or another delivery of the session, where the run's end lets it
             // go.
@@ -30087,6 +30191,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             wz_session_core::periodic_jobs::Stopped::Not => {}
         }
+        self.over(under_way);
     }
 
     /// Run `with` over the tables of the ABI's own (`EngineCallbacks::Places`), handed `arg`,
