@@ -11,6 +11,7 @@ wz-zenoh-c = "pass"
 
 [faults]
 SkipsRefused = "pass"
+EndsGetByError = "pass"
 TakesMandatory = "fail"
 GivesNothing = "inconc"
 MakesNoEntity = "inconc"
