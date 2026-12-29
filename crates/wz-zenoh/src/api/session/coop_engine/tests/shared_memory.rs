@@ -162,7 +162,7 @@ fn telling(
 /// What a callback finds of a payload it is handed: `Writable` shared memory that it may write as it
 /// holds it alone, `ReadOnly` of a buffer another holds a reference of, `HeldBeside` where the slice
 /// itself is held by another, so not even its kind is told by `as_shm_mut`, and `Bytes`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Found {
     Writable,
     ReadOnly,
@@ -304,12 +304,16 @@ fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
     }
 }
 
-/// A buffer of shared memory put to a session whose one subscriber it reaches is that subscriber's
-/// alone while its callback runs, so the callback may write it, as upstream moves the message into the
-/// last callback (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`): at a peer, and
-/// at a session that puts to itself alone.
+/// A buffer of shared memory put to a peer is the peer's one subscriber's alone while its callback
+/// runs, so the callback may write it, as upstream moves the message into the last callback
+/// (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`), each way across the link.
+/// Where two subscribers hear it, the first finds the message still held for the second, and the
+/// second is the last. The callback drops the buffer as it returns, so an engine that read the payload
+/// after its last call would read a buffer let go of, which `ReceivedBuffer` refuses in a build with
+/// debug assertions. Turned red by an engine that holds its reference through the last call, or marks
+/// an earlier call as the last.
 #[test]
-fn a_put_in_shared_memory_is_its_one_subscribers_to_write_in_the_callback() {
+fn a_put_in_shared_memory_is_its_last_subscribers_to_write_in_the_callback() {
     const BODY: &[u8] = b"a put to be written over";
     let linked = Linked::over(true, "");
     for (who, from, to, key) in [
@@ -325,23 +329,26 @@ fn a_put_in_shared_memory_is_its_one_subscribers_to_write_in_the_callback() {
             &linked.dialler,
             "lab/shm/own/out",
         ),
-        (
-            "the dialler itself",
-            &linked.dialler,
-            &linked.dialler,
-            "lab/shm/own/self",
-        ),
     ] {
         let (_subscriber, heard) = finding(to, key);
         linked.world.turns_to_rest();
         from.put(key, linked.in_shm(BODY)).wait().expect("puts");
         linked.world.turns_to_rest();
         assert_eq!(told(&heard), [Found::Writable], "{who}");
+        let (_second, heard_too) = finding(to, key);
+        linked.world.turns_to_rest();
+        from.put(key, linked.in_shm(BODY)).wait().expect("puts");
+        linked.world.turns_to_rest();
+        let mut both = [told(&heard), told(&heard_too)].concat();
+        both.sort();
+        assert_eq!(both, [Found::Writable, Found::HeldBeside], "{who}: two");
     }
 }
 
 /// A reply in a buffer of shared memory is the getter's alone while its callback runs, as upstream
-/// moves it out of the message (`zenoh/src/api/sample.rs` @ `payload: mem::take(&mut put.payload).into(),`).
+/// moves it out of the message (`zenoh/src/api/sample.rs` @
+/// `payload: mem::take(&mut put.payload).into(),`). Turned red by an engine that holds its reference
+/// through the get's call.
 #[test]
 fn a_reply_in_shared_memory_is_the_getters_to_write_in_the_callback() {
     const BODY: &[u8] = b"a reply to be written over";

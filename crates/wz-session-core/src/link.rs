@@ -3784,6 +3784,16 @@ impl RxBytes {
         }
     }
 
+    /// Whether no other bytes share the storage these are a range of: what lets their holder have the
+    /// storage let go of what it holds, as nothing else would read it after.
+    #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+    pub fn is_sole(&self) -> bool {
+        match &self.0 {
+            RxRepr::Shared { storage, .. } => alloc::sync::Arc::strong_count(storage) == 1,
+            RxRepr::Owned(_) | RxRepr::Leased { .. } => false,
+        }
+    }
+
     /// The host's own value behind these bytes, when they are a range of a storage that kept
     /// one ([`RxStorage::as_any`]): the range, and the value. `None` for every other storage.
     #[cfg(feature = "rx-shared-bytes")]

@@ -105,6 +105,10 @@ pub struct SampleRef<'a> {
     /// The storage `attachment` lies in, as `payload_shared`.
     #[cfg(feature = "alloc")]
     pub attachment_shared: Option<&'a crate::link::RxBytes>,
+    /// Where the producer says that the call under way is the last its payload is read in
+    /// ([`LastCall`]); `None` for a producer that never says so.
+    #[cfg(feature = "transport-shm")]
+    pub last_call: Option<&'a LastCall>,
     /// The frame `payload` is a range of, when the producer names it rather than a shared value
     /// of the payload itself: a keeper takes its reference to that range
     /// ([`Self::payload_shared_owned`]), and a sample no one keeps makes none.
@@ -124,6 +128,34 @@ pub struct SampleRef<'a> {
     /// it is handed to reads; `None` for a sample no judge judged.
     #[cfg(feature = "sample-verdict")]
     pub verdict: Option<&'a crate::frame_verdict::Verdict>,
+}
+
+/// Whether the call a sample is handed in is the last that reads its payload: once it is marked,
+/// neither the producer nor any sink it hands the sample to later reads the payload, so the call may
+/// have the storage let go of the producer's reference to a buffer of shared memory, and whoever it
+/// hands the buffer to then holds it alone.
+///
+/// Atomic, as a record is lent across threads; the mark and its reading are of one thread.
+#[cfg(feature = "transport-shm")]
+#[derive(Debug, Default)]
+pub struct LastCall(core::sync::atomic::AtomicBool);
+
+#[cfg(feature = "transport-shm")]
+impl LastCall {
+    /// Not the last call.
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// The call made next is the last.
+    pub fn mark(&self) {
+        self.0.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the call under way is the last.
+    pub fn is_marked(&self) -> bool {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// A session's judge of the samples it receives: asked once for each sample before the sample is
@@ -232,6 +264,8 @@ impl<'a> SampleRef<'a> {
             payload_shared: None,
             #[cfg(feature = "alloc")]
             attachment_shared: None,
+            #[cfg(feature = "transport-shm")]
+            last_call: None,
             #[cfg(feature = "alloc")]
             frame: None,
             #[cfg(feature = "alloc")]

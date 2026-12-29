@@ -108,6 +108,27 @@ pub(crate) mod transport {
             .then(|| ZBytes::from_shm_slice(holder.slice.clone()))
     }
 
+    /// Have the engine's bytes let go of the buffer of shared memory they are, once the message
+    /// [`payload_of`] read it into is made, so that the message holds it alone and the application may
+    /// write it in its callback, as upstream moves the message there. Bytes another holds as well, and
+    /// bytes of any other storage, are left as they are.
+    ///
+    /// # Safety
+    /// Neither `view` nor any bytes of it are read after: the engine told the call it handed them in
+    /// as the last that reads them (`wz_session_core::sink::LastCall`).
+    pub(crate) unsafe fn let_go(view: &RxBytes) {
+        if !view.is_sole() {
+            return;
+        }
+        if let Some(received) = view
+            .host_storage()
+            .and_then(|(any, _)| any.downcast_ref::<ReceivedBuffer>())
+        {
+            // SAFETY: the caller's, and no other bytes share the storage.
+            unsafe { received.let_go() };
+        }
+    }
+
     /// The buffer a put of `payload` is sent from, when it is one slice of shared memory: the
     /// application's, which a receiver of the session is handed as itself.
     pub(crate) fn send_handle_of(payload: &ZBytes) -> Option<ShmSendHandle> {

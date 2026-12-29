@@ -11226,6 +11226,17 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         Self { sink, shown }
     }
 
+    /// Whether a sample handed to this row is handed to its callback alone, and not walked through a
+    /// column whose sides share it (`Session::hand_subscriber`).
+    #[cfg(all(wz_hands_samples, feature = "transport-shm"))]
+    fn is_handed_alone(&self) -> bool {
+        #[cfg(feature = "advanced")]
+        let walked = self.sink.column_route().is_some() || self.column().is_some();
+        #[cfg(not(feature = "advanced"))]
+        let walked = false;
+        !walked
+    }
+
     /// Whether the callback sees each sample's timestamp.
     #[cfg(wz_hands_samples)]
     fn exposes(&self) -> bool {
