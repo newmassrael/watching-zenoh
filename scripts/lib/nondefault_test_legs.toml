@@ -8688,6 +8688,12 @@
 "wz-host-sync:files:::e3927ecf" = "wz-host-sync|hook|files::|"
 "wz-host-sync:files:::e3927ecf model" = ""
 
+# A thread on a small stack in a program whose thread-locals are wider than it (`thread-stacks`), as
+# a program that opens a session gives the library's threads: a process of its own, whose every thread
+# carries them (`tests/system/files/stacks.rs`).
+"wz-host-sync:files::stacks:::8389347d" = "wz-host-sync|hook|files::stacks::|"
+"wz-host-sync:files::stacks:::8389347d thread-stacks" = ""
+
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
