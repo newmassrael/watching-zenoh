@@ -1641,7 +1641,8 @@ pub(super) mod searches {
     #[test]
     #[cfg(feature = "remote-declaration-watch")]
     fn a_close_waits_for_the_drop_of_a_watch_undeclared_beside_it() {
-        use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchSink};
+        use wz_capi_port::DeclWatchSink;
+        use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
         every_schedule(|sim| {
             let (_router, engine) = opened(sim);
             let call = Arc::<Call>::default();
