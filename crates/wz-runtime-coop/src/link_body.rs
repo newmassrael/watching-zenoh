@@ -759,6 +759,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.step_due_ms())
     }
 
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        on_flow!(self, flow => flow.keeps_timer())
+    }
+
     #[cfg(feature = "dtls")]
     fn sealed(&self) -> Result<bool, LostCause> {
         on_flow!(self, flow => flow.sealed())

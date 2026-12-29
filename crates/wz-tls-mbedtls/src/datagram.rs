@@ -547,6 +547,10 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         session.timer_ms(&self.below)
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn wait_readable(&self, timeout_ms: c_int) {
         if !self.holds_datagram() {
             self.below.socket.wait_readable(timeout_ms);
@@ -1338,6 +1342,10 @@ where
             .filter(|peer| !peer.open)
             .filter_map(|peer| peer.session.timer_ms(&self.memory.below))
             .min()
+    }
+
+    fn keeps_timer(&self) -> bool {
+        true
     }
 
     // The link over `peer` closed: its open session's end is told to the peer (close_notify) and

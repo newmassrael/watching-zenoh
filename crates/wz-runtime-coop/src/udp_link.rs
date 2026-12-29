@@ -614,6 +614,14 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether the socket ever names such a time: one that answers [`Self::step_due_ms`] with one
+    /// says so here, or no wait on a link over it asks. The provided answer is a socket with no
+    /// timer.
+    #[cfg(feature = "dtls")]
+    fn keeps_timer(&self) -> bool {
+        false
+    }
+
     /// Whether the socket carries the session's datagrams yet: a socket whose own layer makes the
     /// link first (a DTLS dial, whose handshake comes before the session's first message) steps
     /// that making here without waiting, `Ok(false)` while it is under way and the failure once

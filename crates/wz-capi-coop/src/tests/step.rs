@@ -532,8 +532,8 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
 /// its life's due and its link's, and an instant that came, 0, while its link holds input, so the
 /// turn leaves the next step nothing to end by. The CONTROL is the rest told again once that input
 /// was read. Turned red by an answer that leaves the link's due out, or its life's, and by one that
-/// takes a row owing a step for one at rest (`Session::rests_until`). In a build with a link whose
-/// own layer keeps a timer (`wz_runtime_link_steps`) no row tells that it rests, and each answers 0.
+/// takes a row owing a step for one at rest (`Session::rests_until`), or one whose link's stack
+/// keeps no timer for one that is asked at each step.
 #[cfg(feature = "listen")]
 #[test]
 fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
@@ -543,13 +543,6 @@ fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
     sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
     sim.rest(&engine);
     let of_link = engine.up_row_rests_until(u64::MAX).expect("one link up");
-    if cfg!(wz_runtime_link_steps) {
-        assert_eq!(
-            of_link, 0,
-            "a link that may keep a timer is asked each step"
-        );
-        return;
-    }
     assert!(
         of_link > 1 && of_link != u64::MAX,
         "the link's own due: {of_link}"
@@ -562,6 +555,44 @@ fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
             Some(until_us),
             "holds input: {holds_input}"
         );
+    }
+}
+
+/// The row of a link whose stack keeps a timer never rests, so each step asks that stack, and the
+/// row rests again once a link whose stack keeps none is placed in it, whichever came first: what
+/// the row tells is its present link's, over each end and each dial anew. Turned red by a placing
+/// that tells no row of a stack with no timer, or tells it of every one
+/// (`SiteFacts::tell_untimed`), and by a timer told past its link's end.
+#[cfg(all(wz_runtime_link_steps, feature = "listen", feature = "push"))]
+#[test]
+fn a_row_dialled_anew_rests_as_its_present_link_s_stack_does() {
+    let sim = Sim::new(SEED);
+    let mut answers = Some(sim.stand_in(CatchAll::Held));
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config
+    }));
+    for timed in [false, true, true, false] {
+        sim.links_keep_a_timer(timed);
+        let router = answers
+            .take()
+            .unwrap_or_else(|| sim.stand_in(CatchAll::Held));
+        sim.steps_with_time(&engine, 10, "the link to come up", || {
+            engine.faces_up() == 1
+        });
+        sim.steps_with_time(&engine, 10, "the row to rest, or never", || {
+            timed || engine.up_row_rests_until(u64::MAX) > Some(1)
+        });
+        assert_eq!(
+            engine.up_row_rests_until(u64::MAX) == Some(0),
+            timed,
+            "keeps a timer: {timed}"
+        );
+        router.send(super::Command::Close);
+        drop(router);
+        sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+        assert_eq!(engine.up_row_rests_until(u64::MAX), None, "no link up");
     }
 }
 

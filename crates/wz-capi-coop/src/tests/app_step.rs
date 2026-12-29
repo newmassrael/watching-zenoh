@@ -1691,12 +1691,9 @@ fn a_short_step_finds_what_came_since_the_last() {
             Some(&sample),
             "CONTROL: the step hands it out"
         );
-        // A link whose stack may keep a timer rests by no word of its row, so the step after its
-        // turn looks.
-        let looks = usize::from(cfg!(wz_runtime_link_steps));
         assert_eq!(
             short(&world.subject, STEPS),
-            [STEPS - looks, looks],
+            [STEPS, 0],
             "the steps after sample {sample}"
         );
     }
@@ -1726,9 +1723,7 @@ fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
 /// A read the program makes of a session whose config waits for nothing ends as a step bounded at
 /// nothing does: with nothing asked where nothing came, and with the marked link's row turned where
 /// a sample did, which it hands out. The CONTROL is the sample. Turned red by a read that takes its
-/// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time. A
-/// build whose stacks keep a timer of their own marks no link.
-#[cfg(not(wz_runtime_link_steps))]
+/// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time.
 #[test]
 fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
     const READS: usize = 50;
@@ -1845,14 +1840,12 @@ fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
 
 /// The steps of `session` that turned the rows their door found marked, and those that asked its
 /// links' stack.
-#[cfg(not(wz_runtime_link_steps))]
 fn turned_or_asked(session: &Driven) -> [usize; 2] {
     let takes = &session.engine.takes;
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
 /// The steps of `session` that read a link's session for what its row tells of it.
-#[cfg(not(wz_runtime_link_steps))]
 fn sessions_read(session: &Driven) -> usize {
     session.engine.takes.sessions_read.load(Ordering::SeqCst)
 }
@@ -1863,10 +1856,7 @@ fn sessions_read(session: &Driven) -> usize {
 /// the later link's handshake had read. Turned red by a step that looks again before its turn
 /// (`Session::rows_named`) or after it (`Session::leaves_look`), by bits kept past a wait gathered anew
 /// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
-/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
-/// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
-/// moved.
-#[cfg(not(wz_runtime_link_steps))]
+/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`).
 #[test]
 fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
@@ -1930,7 +1920,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
 /// the samples. Turned red by a step that looks again once its rows were turned, by one that leaves
 /// nothing (`Session::leaves_look`), and by a turn by the marks that walks every row
 /// (`Session::pump`).
-#[cfg(all(feature = "push", not(wz_runtime_link_steps)))]
+#[cfg(feature = "push")]
 #[test]
 fn a_step_that_looked_leaves_its_look_past_its_turn() {
     let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
@@ -1960,7 +1950,6 @@ fn a_step_that_looked_leaves_its_look_past_its_turn() {
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
 /// mark to nobody (`ReaderOwn::others` in `Session::rows_named`).
-#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     let mut world = World::with_room(
@@ -2022,12 +2011,7 @@ fn a_step_handed_its_threads_word_reads_as_any_other() {
 /// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
 /// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
 /// its door read before another sat (`Session::pump_wait`).
-#[cfg(all(
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    not(wz_runtime_link_steps)
-))]
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     // A step bounded at nothing whose seat is taken only after `between` ran, its door having
