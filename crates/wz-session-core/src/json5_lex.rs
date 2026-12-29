@@ -16,8 +16,9 @@
 //! and `/* */` comments, bare member names, single- and double-quoted strings
 //! with their escapes (`\uXXXX` surrogate pairs and line continuations among
 //! them), numbers kept as their source text, `Infinity` and `NaN` among them, and
-//! the three keywords. Every document the grammar holds is read. A bare name is
-//! read wider than it: [`Lexer::member_name`] says where.
+//! the three keywords. Every document the grammar holds is read, and one it does
+//! not hold is refused at the byte it leaves the grammar at. A bare name is read
+//! wider than it: [`Lexer::member_name`] says where.
 
 /// Why a document could not be read, with the byte offset it failed at.
 #[derive(Debug, Clone, PartialEq, Eq)]
