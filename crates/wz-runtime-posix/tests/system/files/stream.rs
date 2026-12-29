@@ -586,6 +586,54 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         .is_err());
 }
 
+/// A `udp/` dial and port size their sockets as the endpoint's `#config` states, the kernel
+/// reporting what it reports of a socket set to the same sizes directly; an endpoint that states
+/// none (the CONTROL) leaves the system's own, and a value that is no size opens nothing. Turned red
+/// by a dial or a port that opens and leaves the buffers it was asked for unset (`size_socket`).
+#[cfg(feature = "stream-socket-buffers")]
+#[test]
+fn a_udp_dial_and_port_size_their_sockets_as_the_endpoint_states() {
+    use wz_runtime_coop::udp_link::{dial_socket, listen_socket, DatagramSocket as _};
+    use wz_session_core::policy::UdpInterfaceBind;
+
+    let (send, receive) = (
+        reported_of(sys::SO_SNDBUF, 8192),
+        reported_of(sys::SO_RCVBUF, 16384),
+    );
+    let by = UdpInterfaceBind::Address;
+    let listened = |config: &str| {
+        listen_socket::<host::UdpSocket>(&(), at(0), &format!("udp/127.0.0.1:0{config}"), by)
+    };
+    let port = listened("#so_sndbuf=8192;so_rcvbuf=16384").expect("a sized port");
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_RCVBUF), receive);
+    let peer = port.local();
+    let dial = |config: &str| {
+        dial_socket::<host::UdpSocket>(
+            &(),
+            LOOPBACK.into(),
+            peer,
+            &format!("udp/{peer}{config}"),
+            by,
+        )
+    };
+    let near = dial("#so_rcvbuf=16384;so_sndbuf=8192").expect("a sized dial");
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_RCVBUF), receive);
+
+    let plain = dial("").expect("CONTROL: a dial of an endpoint that states no buffer");
+    assert_ne!(
+        buffer(raw(plain.input_wait()), sys::SO_RCVBUF),
+        receive,
+        "CONTROL: the system's own buffer differs"
+    );
+    assert_eq!(
+        dial("#so_rcvbuf=big").err(),
+        Some(LinkOpenError::Unsupported)
+    );
+    assert!(listened("#so_sndbuf=-1").is_err());
+}
+
 /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
 /// buffer, the endpoint's own laid over it key by key, a dial no endpoint names and a port
 /// alike, each read back from the kernel against a socket set directly; the dial of no layer

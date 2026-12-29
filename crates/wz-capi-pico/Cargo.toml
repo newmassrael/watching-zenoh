@@ -631,8 +631,8 @@ static-key-ids = [
 # `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
 # has not, so off as the reference build is, and part of the unstable surface: it implies
-# `unstable-api`. The engine opens each link and group with its statement. A `tcp/` and a `tls/`
-# endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
+# `unstable-api`. The engine opens each link and group with its statement. A `tcp/`, a `tls/` and a
+# `udp/` endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
 # engine sizes the socket by (`wz-capi-coop`'s and `wz-runtime-posix`'s `stream-socket-buffers`).
 link-settings = [
     "unstable-api",
