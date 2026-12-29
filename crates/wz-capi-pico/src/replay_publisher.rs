@@ -86,6 +86,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
 use wz_host_sync::{Instant, ThreadsMutexGuard};
+use wz_session_core::after_answer::MOST_PUTS;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch, EveryFrameWent,
@@ -474,6 +475,26 @@ struct Release<'a> {
     room: &'a mut [u8],
     /// [`Lane::waits`], of the frame every link is owed.
     waits: Option<Option<Cut>>,
+    /// What waits was refused for the count of its run's puts ([`MOST_PUTS`]) and not for want of room,
+    /// so no link has any of it.
+    untried: bool,
+}
+
+/// How many puts a run made, the one the session refused among them.
+#[derive(Default)]
+struct Made(Cell<usize>);
+
+impl Made {
+    /// The run makes one more.
+    fn one_more(&self) {
+        self.0.set(self.0.get().saturating_add(1));
+    }
+
+    /// Whether the last was one past the count a run may make before it comes again.
+    fn past_the_count(&self) -> bool {
+        let before = self.0.get().saturating_sub(1);
+        before != 0 && before.is_multiple_of(MOST_PUTS as usize)
+    }
 }
 
 /// Who puts what every link is owed.
@@ -882,9 +903,10 @@ impl Shared {
         cut: Option<Cut>,
         held: bool,
         as_of: u32,
+        made: &Made,
     ) -> Result<ZResult, (ZResult, Option<Cut>)> {
         let mut live = self.pieces(&self.live_segments);
-        self.put_by(live.as_deref_mut(), frame, cut, held, as_of)
+        self.put_by(live.as_deref_mut(), frame, cut, held, as_of, made)
     }
 
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces the
@@ -892,7 +914,8 @@ impl Shared {
     /// of the first one a peer missed that another took (`crate::piece_put`). Refused, the code, and
     /// where the pieces stopped. A `held` frame lies in the program's storage, which nothing is read of
     /// once a callback of one of its puts dropped the cache. `as_of` is what links every piece passes over
-    /// ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says.
+    /// ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says. Each is counted
+    /// in `made`.
     fn put_by(
         &self,
         by: Option<&mut Option<SegmentSender>>,
@@ -900,6 +923,7 @@ impl Shared {
         cut: Option<Cut>,
         held: bool,
         as_of: u32,
+        made: &Made,
     ) -> Result<ZResult, (ZResult, Option<Cut>)> {
         let pieces = PiecePuts::new();
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
@@ -908,6 +932,7 @@ impl Shared {
             // doc), and the put consumes the payload on every path.
             let copied = unsafe {
                 with_payload(bytes, |payload| {
+                    made.one_more();
                     put = pieces.put_by(|report| put_left(&self.publisher, payload, as_of, report));
                     Z_OK
                 })
@@ -994,6 +1019,7 @@ impl Shared {
     /// again.
     fn release_held(&self, in_run: bool) -> bool {
         let thread = wz_host_sync::current_thread();
+        let made = Made::default();
         loop {
             let owes = locked(&self.cache)
                 .as_ref()
@@ -1009,7 +1035,7 @@ impl Shared {
                 return false;
             }
             let by = if in_run { Sends::Run } else { Sends::Call };
-            if self.send_held(&mut release, by, thread) {
+            if self.send_held(&mut release, by, thread, &made) {
                 return true;
             }
             if in_run {
@@ -1020,10 +1046,11 @@ impl Shared {
     }
 
     /// Put each frame every link is owed, as [`Self::release_held`] says, by `thread`, the calling
-    /// one. A frame no link takes is given up, and counted. The last sends put what some links took in
-    /// a run on none again, as only that run sends it to the rest alone: a whole frame, or a piece, which
-    /// the pieces behind it follow.
-    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize) -> bool {
+    /// one. A frame no link takes is given up, and counted. The last sends put what some links may have
+    /// taken in a run on none again, as only that run sends it to the rest alone: a whole frame, or a
+    /// piece, which the pieces behind it follow. What a run was refused for its count alone, which
+    /// `made` tells, no link has, and they put it.
+    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize, made: &Made) -> bool {
         self.releasing.store(thread, Ordering::Release);
         let comes = loop {
             let next = match locked(&self.cache).as_mut() {
@@ -1033,8 +1060,10 @@ impl Shared {
             let Some(next) = next else {
                 break false;
             };
-            let cut = release.waits.take().filter(|_| next.again).flatten();
-            let last = next.again && matches!(by, Sends::Last(_));
+            let waited = release.waits.take().filter(|_| next.again);
+            let untried = waited.is_some() && release.untried;
+            let cut = waited.flatten();
+            let last = next.again && matches!(by, Sends::Last(_)) && !untried;
             let gives_up = last && cut.is_none();
             let cut = cut.map(|cut| Cut {
                 sent: cut.sent.saturating_add(usize::from(last)),
@@ -1044,10 +1073,11 @@ impl Shared {
             let put = if gives_up {
                 Err((Z_EINVAL, None))
             } else {
-                self.put(frame, cut, true, next.as_of)
+                self.put(frame, cut, true, next.as_of, made)
             };
             if let (Err((ZEXT_ERR_BUSY, cut)), Sends::Run, false) = (&put, &by, self.is_gone()) {
                 release.waits = Some(*cut);
+                release.untried = made.past_the_count();
                 break true;
             }
             if let Some(cache) = locked(&self.cache).as_mut() {
@@ -1163,7 +1193,15 @@ impl Shared {
                 return false;
             }
             let frame = room.get(..next.len).unwrap_or_default();
-            let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true, 0);
+            let made = Made::default();
+            let put = self.put_by(
+                pieces.as_deref_mut(),
+                frame,
+                waited.flatten(),
+                true,
+                0,
+                &made,
+            );
             if let Err((ZEXT_ERR_BUSY, cut)) = &put {
                 // The session may have refused it for the count of the run's puts alone, for the sake
                 // of what is asked meanwhile: nothing more is recorded now, so the run ends as it is.
@@ -1260,7 +1298,8 @@ impl Shared {
             take()
         } else {
             let from = Instant::now();
-            self.send_held(&mut locked(&self.release), Sends::Last(from), thread);
+            let made = Made::default();
+            self.send_held(&mut locked(&self.release), Sends::Last(from), thread, &made);
             self.send_to_links(from, thread);
             let _release = locked(&self.release);
             take()
@@ -1837,6 +1876,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             release: ThreadsMutex::for_threads(Release {
                 room: release,
                 waits: None,
+                untried: false,
             }),
             releasing: AtomicUsize::new(0),
             comes_again: AtomicBool::new(false),
@@ -1980,7 +2020,7 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         if !sent.goes {
             return Z_OK;
         }
-        let put = shared.put(frame, None, false, sent.as_of);
+        let put = shared.put(frame, None, false, sent.as_of, &Made::default());
         if let Some(cache) = locked(&shared.cache).as_mut() {
             cache.send_went(&sent);
         }
@@ -2439,13 +2479,15 @@ mod tests {
     ))]
     mod in_a_world {
         use super::*;
+        use crate::ext_interface::zext_interface_bytes_view;
         use crate::get::z_query_consolidation_none;
         use crate::pubsub::{
             z_closure_sample, z_closure_sample_move, z_declare_publisher, z_declare_subscriber,
             z_loaned_sample_t, z_owned_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t,
-            z_publisher_drop, z_publisher_loan, z_publisher_move, z_subscriber_drop,
-            z_subscriber_move,
+            z_publisher_drop, z_publisher_loan, z_publisher_move, z_sample_payload,
+            z_subscriber_drop, z_subscriber_move,
         };
+        use crate::query::{z_declare_queryable, z_queryable_drop};
         use crate::sim_world::{Node, World};
         use crate::{
             z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
@@ -2490,8 +2532,19 @@ mod tests {
             get.ended.store(ended, Ordering::Relaxed);
         }
 
-        unsafe extern "C" fn on_sample(_: *const z_loaned_sample_t, context: *mut c_void) {
-            (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+        unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
+            let (mut data, mut len) = (core::ptr::null(), 0);
+            let read = zext_interface_bytes_view(z_sample_payload(sample), &mut data, &mut len);
+            let bytes = if read == Z_OK {
+                bytes_arg(data, len)
+            } else {
+                &[]
+            };
+            let heard = &*context.cast_const().cast::<Heard>();
+            heard
+                .lock()
+                .expect("no test failed in it")
+                .push(bytes.to_vec());
         }
 
         unsafe fn view(text: &CStr) -> z_view_keyexpr_t {
@@ -2509,18 +2562,42 @@ mod tests {
             cache: zext_owned_replay_publisher_t,
             _storage: Vec<u8>,
             /// The samples the peer heard.
-            heard: Box<AtomicUsize>,
+            heard: Box<Heard>,
         }
+
+        /// The payloads a peer heard, in the order they came.
+        type Heard = std::sync::Mutex<Vec<Vec<u8>>>;
+
+        /// A segment profile of a mark and four two-byte fields, synthetic, and the bytes they take
+        /// before a chunk.
+        const SEGMENTS: &CStr = c"{\"name\":\"in-a-world\",\"segments\":{\"fields\":[
+            {\"name\":\"mark\",\"bytes\":1,\"equals\":\"0x7E\"},
+            {\"name\":\"source\",\"bytes\":2},{\"name\":\"seq\",\"bytes\":2},
+            {\"name\":\"whole\",\"bytes\":2},{\"name\":\"pos\",\"bytes\":2}],
+            \"stream\":[\"source\"],\"transfer\":\"seq\",\"total\":\"whole\",\"offset\":\"pos\",
+            \"total_max\":1024}}";
+        const PIECE_HEADER: usize = 9;
 
         impl Served {
             /// A cache of the last two frames, one recorded, which holds its puts for an answer.
             unsafe fn new() -> Self {
+                Self::shaped(ReplayReplyShape::FramePerSample, 2, 1)
+            }
+
+            /// The same of the last `depth` frames of each of `instances`, which sends as `reply` says.
+            unsafe fn shaped(reply: ReplayReplyShape, depth: u32, instances: u32) -> Self {
+                let segmented = reply == ReplayReplyShape::Segmented;
                 let world = World::new();
                 let peer = world.listening();
                 world.configure_next_open(|config| {
+                    let shape = if segmented {
+                        c"segmented"
+                    } else {
+                        c"frame-per-sample"
+                    };
                     for (policy, value) in [
                         (c"replay-serve-holds-sends", c"on"),
-                        (c"replay-reply-shape", c"frame-per-sample"),
+                        (c"replay-reply-shape", shape),
                     ] {
                         // SAFETY: the config the open is about to consume, loaned, and two C strings.
                         let stated = unsafe {
@@ -2534,7 +2611,7 @@ mod tests {
                     }
                 });
                 let session = world.dialling();
-                let heard = Box::new(AtomicUsize::new(0));
+                let heard = Box::<Heard>::default();
                 let key = view(KEY);
                 let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
                 let context = core::ptr::from_ref(&*heard).cast_mut().cast();
@@ -2567,8 +2644,8 @@ mod tests {
                 let shape = zext_replay_shape_t {
                     struct_size: size_of::<zext_replay_shape_t>(),
                     frame_max: 8,
-                    depth: 2,
-                    instances: 1,
+                    depth,
+                    instances,
                 };
                 let mut size = 0;
                 assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
@@ -2597,12 +2674,25 @@ mod tests {
                     heard,
                 };
                 this.record();
+                // Three pieces a frame of eight bytes, so a count of sixteen puts ends inside one.
+                let pieces = zext_replay_serve_options_t {
+                    segment_profile: SEGMENTS.as_ptr(),
+                    segment_values: c"{\"source\":9}".as_ptr(),
+                    first_transfer: 1,
+                    chunk_bytes: 3,
+                    ..zext_replay_serve_options_t::default()
+                };
+                let options = if segmented {
+                    core::ptr::from_ref(&pieces)
+                } else {
+                    core::ptr::null()
+                };
                 assert_eq!(
                     zext_replay_publisher_serve(
                         this.loan(),
                         z_view_keyexpr_loan(&key),
                         c"/ask".as_ptr(),
-                        core::ptr::null(),
+                        options,
                         core::ptr::null_mut(),
                     ),
                     Z_OK
@@ -2633,6 +2723,13 @@ mod tests {
 
             /// Ask the cache from the peer, and turn the world until it rests.
             unsafe fn ask(&self) -> Arc<Get> {
+                let get = self.asks(ASKED);
+                self.world.turns_to_rest();
+                get
+            }
+
+            /// Ask `key` from the peer, the world not turned.
+            unsafe fn asks(&self, key: &CStr) -> Arc<Get> {
                 let get = Arc::<Get>::default();
                 let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
                 let context = Arc::into_raw(Arc::clone(&get)).cast_mut().cast();
@@ -2640,7 +2737,7 @@ mod tests {
                     z_closure_reply(&mut closure, Some(on_reply), Some(on_done), context),
                     Z_OK
                 );
-                let key = view(ASKED);
+                let key = view(key);
                 let mut options: z_get_options_t = core::mem::zeroed();
                 z_get_options_default(&mut options);
                 options.consolidation = z_query_consolidation_none();
@@ -2654,13 +2751,12 @@ mod tests {
                     ),
                     Z_OK
                 );
-                self.world.turns_to_rest();
                 get
             }
 
             fn heard(&self) -> usize {
                 self.world.turns_to_rest();
-                self.heard.load(Ordering::Relaxed)
+                self.heard.lock().expect("no test failed in it").len()
             }
 
             unsafe fn drop_the_cache(&mut self) {
@@ -2733,6 +2829,163 @@ mod tests {
                     let each = |at: usize| [frames[0], frames[1], before + at];
                     assert_eq!(told(), [each(1), each(2), each(3)], "dropped: {dropped}");
                     drop(shared);
+                    served.end();
+                }
+            }
+        }
+
+        /// The key of the queryable a test answers with the cache's own steps.
+        const BY_HAND: &CStr = c"demo/replay/by-hand";
+        /// Of each instance a link that is answered is owed the latest periodic frame, beside its events.
+        const INSTANCES: u32 = 8;
+
+        /// An answer of a cache, begun for a query of the test's, with frames put before it is over.
+        struct ByHand {
+            shared: Arc<Shared>,
+            cache: *const zext_loaned_replay_publisher_t,
+            now_ms: u64,
+            /// Whether the link of the query is told apart, so its lane's run puts them.
+            apart: bool,
+            /// The events put, behind which is one periodic frame of each instance.
+            events: usize,
+            told: std::sync::Mutex<Vec<(ZResult, u8)>>,
+        }
+
+        unsafe extern "C" fn answers_by_hand(query: *const z_loaned_query_t, context: *mut c_void) {
+            let by = &*context.cast_const().cast::<ByHand>();
+            let place = locked(&by.shared.cache)
+                .as_mut()
+                .and_then(|cache| cache.take_place());
+            let Some(answer) = place else {
+                return;
+            };
+            if by.apart {
+                by.shared.begin(answer, query);
+            } else if let Some(cache) = locked(&by.shared.cache).as_mut() {
+                cache.begin_answer(answer, 0);
+            }
+            for at in 0..by.events + INSTANCES as usize {
+                let frame = (at as u64).to_le_bytes();
+                let (instance, kind) = match at.checked_sub(by.events) {
+                    None => (0, ZEXT_REPLAY_SEND_EVENT),
+                    Some(instance) => (instance, ZEXT_REPLAY_SEND_PERIODIC),
+                };
+                let mut told = u8::MAX;
+                let code = zext_replay_publisher_put(
+                    by.cache,
+                    instance,
+                    by.now_ms,
+                    frame.as_ptr(),
+                    frame.len(),
+                    kind,
+                    &mut told,
+                );
+                by.told
+                    .lock()
+                    .expect("no test failed in it")
+                    .push((code, told));
+            }
+            let _: Settled = by.shared.over(answer, query, Told::short());
+        }
+
+        /// Whatever of the library puts in a run goes on past the count of the run's puts, though every
+        /// link has room: what a link is owed and what every link is, in whole frames and in pieces, the
+        /// count ending between two of a frame, and what is left as the cache is dropped while such a
+        /// run is to come again. Each frame reaches the peer once and in order, and none is given up. The
+        /// CONTROLS are that the frames were held, and that a run stopped with some of them left. Turned
+        /// red by a put refused for the count that is taken for one that failed, or, as the cache goes,
+        /// for one a link may have.
+        #[test]
+        fn every_run_goes_on_past_the_count_of_its_puts() {
+            use wz_session_core::caps::REPLAY_DEPTH_MAX;
+            let events = REPLAY_DEPTH_MAX / 2;
+            let frames = events + INSTANCES as usize;
+            assert!(frames > MOST_PUTS as usize, "CONTROL: more than a run puts");
+            let shapes = [
+                ReplayReplyShape::FramePerSample,
+                ReplayReplyShape::Segmented,
+            ];
+            let each = shapes.into_iter().flat_map(|shape| {
+                [(false, false), (false, true), (true, false), (true, true)]
+                    .map(|(apart, dropped)| (shape, apart, dropped))
+            });
+            for (shape, apart, dropped) in each {
+                let case = std::format!("{shape:?}, a link apart: {apart}, dropped: {dropped}");
+                // SAFETY: handles of this frame, over sessions of the world's, let go of below; what
+                // the queryable is lent outlives it.
+                unsafe {
+                    let depth = u32::try_from(REPLAY_DEPTH_MAX).expect("a depth");
+                    let mut served = Served::shaped(shape, depth, INSTANCES);
+                    let by = Box::new(ByHand {
+                        shared: served.shared(),
+                        cache: served.loan(),
+                        now_ms: served.world.now_ms(),
+                        apart,
+                        events,
+                        told: std::sync::Mutex::default(),
+                    });
+                    let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                    let context = core::ptr::from_ref(&*by).cast_mut().cast();
+                    assert_eq!(
+                        z_closure_query(&mut closure, Some(answers_by_hand), None, context),
+                        Z_OK
+                    );
+                    let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_declare_queryable(
+                            z_session_loan(served.session.place()),
+                            &mut queryable,
+                            z_view_keyexpr_loan(&view(BY_HAND)),
+                            z_closure_query_move(&mut closure),
+                            core::ptr::null(),
+                        ),
+                        Z_OK
+                    );
+                    served.world.turns_to_rest();
+                    let _get = served.asks(BY_HAND);
+                    let stopped = || {
+                        let mut lanes =
+                            each_answer(u32::MAX).filter_map(|at| by.shared.lanes.get(at));
+                        by.shared.comes_again.load(Ordering::Relaxed)
+                            || lanes.any(|lane| lane.waits.get().is_some())
+                    };
+                    served
+                        .world
+                        .turns_until("a run to stop for its count", stopped);
+                    if dropped {
+                        served.drop_the_cache();
+                    }
+                    served.world.turns_to_rest();
+                    let mut held = alloc::vec![(Z_OK, ZEXT_REPLAY_DEFERRED); events];
+                    held.resize(frames, (Z_OK, ZEXT_REPLAY_HELD));
+                    assert_eq!(
+                        *by.told.lock().expect("no test failed in it"),
+                        held,
+                        "{case}"
+                    );
+                    let header = match shape {
+                        ReplayReplyShape::FramePerSample => 0,
+                        ReplayReplyShape::Segmented => PIECE_HEADER,
+                    };
+                    let heard: Vec<u8> = served
+                        .heard
+                        .lock()
+                        .expect("no test failed in it")
+                        .iter()
+                        .flat_map(|sample| sample[header..].to_vec())
+                        .collect();
+                    let whole: Vec<u8> = (0..frames as u64).flat_map(u64::to_le_bytes).collect();
+                    assert_eq!(heard, whole, "{case}");
+                    if !dropped {
+                        let mut counts = zext_replay_publisher_counts_t::default();
+                        assert_eq!(
+                            zext_replay_publisher_get_counts(served.loan(), &mut counts),
+                            Z_OK
+                        );
+                        let given_up = [counts.deferred_overwritten, counts.periodic_replaced];
+                        assert_eq!(given_up, [0, 0], "{case}");
+                    }
+                    z_queryable_drop(z_queryable_move(&mut queryable));
                     served.end();
                 }
             }
