@@ -255,6 +255,13 @@ impl PicoPlaces {
         &mut self,
         (kind, at, lender): (EntityKind, NonNull<u8>, NonNull<crate::object_slot::Lender>),
     ) -> bool {
+        self.stand_no_more(lender);
+        self.give_back_object((kind, at))
+    }
+
+    /// Take the lender at `lender` off the places held standing, where it is among them.
+    #[cfg(feature = "advanced")]
+    fn stand_no_more(&mut self, lender: NonNull<crate::object_slot::Lender>) {
         let mut link = &mut self.standing;
         while let Some(mut standing) = *link {
             if standing == lender {
@@ -266,7 +273,19 @@ impl PicoPlaces {
             // SAFETY: as above.
             link = &mut unsafe { standing.as_mut() }.next;
         }
-        self.give_back_object((kind, at))
+    }
+
+    /// The memory of the session's caches that is to have the subscriber's place whose lender lies at
+    /// `lender`, which stands no more: these places read nothing in it from here. `None`, changing
+    /// nothing, where the caches borrow none ([`Self::borrowing_memory`]).
+    #[cfg(feature = "advanced")]
+    pub(crate) fn leave_to_caches(
+        &mut self,
+        lender: NonNull<crate::object_slot::Lender>,
+    ) -> Option<CacheMemoryAt> {
+        let memory = self.borrowing_memory(())?;
+        self.stand_no_more(lender);
+        Some(memory)
     }
 
     /// The session's value, which stands while the places do.
