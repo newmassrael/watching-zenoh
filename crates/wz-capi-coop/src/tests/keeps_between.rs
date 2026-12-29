@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -55,23 +56,32 @@ fn between_two_peers(
     several: bool,
     lease_ms: u64,
 ) -> (EngineHold<IpEngine>, [StandIn; 2]) {
+    beside_peers(sim, several, lease_ms, |_, _| {}, [(3, 0xc1), (4, 0xc2)])
+}
+
+/// [`between_two_peers`], its peers those of the hosts and the numbers `peers`, and what its
+/// config and its policies state changed by `tune`.
+fn beside_peers<const COUNT: usize>(
+    sim: &Sim,
+    several: bool,
+    lease_ms: u64,
+    tune: impl FnOnce(&mut CoopConfig, &mut SessionPolicy),
+    peers: [(u8, u8); COUNT],
+) -> (EngineHold<IpEngine>, [StandIn; COUNT]) {
     let listener = SocketAddr::new(SESSION_HOST, 7447);
-    let config = super::client_config()
+    let mut config = super::client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             lease_ms,
             ..config
         })
         .listen(vec![format!("tcp/{listener}")]);
+    let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(not(wz_leaders))]
-    let engine = {
-        assert!(!several, "a build whose reads are one at a time");
-        sim.open_ip(config)
-    };
+    assert!(!several, "a build whose reads are one at a time");
     #[cfg(wz_leaders)]
-    let engine = {
+    {
         use wz_session_core::policy::ConcurrentReads;
-        let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_concurrent_reads(if several {
                 ConcurrentReads::On
@@ -79,14 +89,15 @@ fn between_two_peers(
                 ConcurrentReads::Off
             })
             .expect("a build with concurrent reads admits either");
-        sim.open_ip_under(config, policy)
-    };
-    let peers = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
+    }
+    tune(&mut config, &mut policy);
+    let engine = sim.open_ip_under(config, policy);
+    let peers = peers.map(|(last, zid)| {
         let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
         sim.tcp_stand_in_dialling(host, listener, zid, WhatAmI::Client)
     });
     sim.reads_until(&engine, "both peers' links", || {
-        engine.faces_up() == 2 && peers.iter().all(StandIn::established)
+        engine.faces_up() == COUNT && peers.iter().all(StandIn::established)
     });
     (engine, peers)
 }
@@ -167,6 +178,95 @@ fn no_link_ends_for_the_callbacks_of_what_a_read_holds() {
                     "a peer found the session silent past its lease: {shape}"
                 );
                 SessionDrive::close(&*engine);
+            }
+        }
+    });
+}
+
+/// Values that come one to a read, each callback shorter than what the lease leaves past a
+/// KeepAlive, end no link either: what came due in the callback of one read leaves before the next
+/// read hands its value, not behind it. The session sends two KeepAlives in a lease, each paced
+/// after its last send. The first value comes at any place in the keep-alive's interval, and the session has the link the values come on alone, or a silent one beside it.
+/// CONTROL: a callback longer than the lease ends the links. Turned red by a pass that begins with
+/// no look at the KeepAlives where it found input to read (`Session::keep_links_at`).
+#[cfg(feature = "keep-alive-after-send")]
+#[test]
+fn no_link_ends_for_callbacks_of_a_read_each() {
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::session_init_params::KeepAliveConf;
+
+    /// How the test has the session read.
+    #[derive(Clone, Copy, Debug)]
+    enum Read {
+        Step,
+        All,
+        One,
+    }
+
+    fn heard_in_time<const COUNT: usize>(
+        (seed, several): (u64, bool),
+        (first_ms, callback_ms, ahead, by): (u64, u64, usize, Read),
+        peers: [(u8, u8); COUNT],
+    ) -> bool {
+        const VALUES_SENT: usize = 20;
+        const LEASE_MS: u64 = 1_000;
+        let sim = Sim::new(seed);
+        let after_last_send = |config: &mut CoopConfig, policy: &mut SessionPolicy| {
+            config.keep_alive = KeepAliveConf::new(2);
+            policy
+                .select_keep_alive_pace(KeepAlivePace::AfterLastSend)
+                .expect("a build of keep-alive-after-send holds after-last-send");
+        };
+        let (engine, peers) = beside_peers(&sim, several, LEASE_MS, after_last_send, peers);
+        let clock = sim.clock();
+        let heard = heard_by(&engine, move |_| {
+            turn_beside();
+            clock.advance_ms(callback_ms);
+            turn_beside();
+        });
+        sim.rest(&engine);
+        sim.advance_ms(first_ms);
+        sim.rest(&engine);
+        let mut sent = 0;
+        while heard.lock().unwrap().len() < VALUES_SENT && !peers.iter().any(StandIn::ended) {
+            while sent < VALUES_SENT.min(heard.lock().unwrap().len() + ahead) {
+                peers[0].push(KEY, &VALUES[sent..=sent]);
+                peers[0].turn_alone();
+                sent += 1;
+            }
+            match by {
+                Read::Step => drop(SessionDrive::step_once(&*engine, 0)),
+                Read::All => drop(SessionDrive::read(&*engine, false)),
+                Read::One => drop(SessionDrive::read(&*engine, true)),
+            }
+        }
+        let stand = !peers.iter().any(StandIn::ended);
+        SessionDrive::close(&*engine);
+        stand
+    }
+    each_way_to_read(|seed, several| {
+        for (first_ms, callback_ms) in [
+            (0, 400),
+            (100, 400),
+            (200, 400),
+            (300, 400),
+            (400, 400),
+            (0, 1_100),
+        ] {
+            for ahead in 1..=3 {
+                for by in [Read::Step, Read::All, Read::One] {
+                    let run = (seed, several);
+                    let shape = (first_ms, callback_ms, ahead, by);
+                    let alone = heard_in_time(run, shape, [(3, 0xc1)]);
+                    let beside = heard_in_time(run, shape, [(3, 0xc1), (4, 0xc2)]);
+                    assert_eq!(
+                        [alone, beside],
+                        [callback_ms < 500; 2],
+                        "a callback of {callback_ms} ms a value, the first {first_ms} ms after \
+                         the link was heard, {ahead} waiting at a read, by {by:?}, read by \
+                         several: {several} (seed {seed:#x})"
+                    );
+                }
             }
         }
     });
