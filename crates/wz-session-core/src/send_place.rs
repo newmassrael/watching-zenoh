@@ -2679,7 +2679,14 @@ impl PlaceState {
             sns.take(lane.priority, lane.reliable, span.sn);
             // From its first fragment that left until its last does, so no way out of the chain
             // between the two has it to say, and one out before the first owes the peer nothing.
-            self.broken |= sns.channel(lane.priority, lane.reliable);
+            // What leads a chain carries nothing, and tells the peer the end of the one before it:
+            // nothing is owed behind one the link took.
+            let channel = sns.channel(lane.priority, lane.reliable);
+            if span.end != 0 {
+                self.broken |= channel;
+            } else {
+                self.broken &= !channel;
+            }
             // Where a send ends in its call each fragment has the message's whole wait, as each
             // write of zenoh-pico's chain has its socket's whole timeout: no ask spent any of it
             // (`RingLend::lend`) but the wait behind a kept datagram.
@@ -4629,7 +4636,8 @@ mod tests {
 
     /// A place whose last chain ended short in its second fragment, which its link failed, and the
     /// socket it wrote it to with what it wrote taken away: the end its peer is still to be told
-    /// of is at number 3, past the first fragment (0), the lost one (1) and the one left out (2).
+    /// of is at number 2, past the first fragment (0) and the one left out (1): the lost one took
+    /// none.
     #[cfg(feature = "transport-fragmentation")]
     fn a_place_that_owes_an_end() -> (Place, Socket) {
         let socket = Socket::with_room(64);
@@ -4663,9 +4671,9 @@ mod tests {
             assert_eq!(send(), Ok(PushOutcome::Pushed));
             assert_eq!(send(), Ok(PushOutcome::Pushed));
             let seen = socket.seen();
-            assert_eq!(empty_firsts(&seen), [3], "once, droppable: {droppable}");
+            assert_eq!(empty_firsts(&seen), [2], "once, droppable: {droppable}");
             let numbers: Vec<u8> = seen.iter().map(|unit| unit[1]).collect();
-            let in_a_row: Vec<u8> = (3..).take(seen.len()).collect();
+            let in_a_row: Vec<u8> = (2..).take(seen.len()).collect();
             assert_eq!(numbers, in_a_row, "none missing past the one left out");
         }
     }
@@ -4684,7 +4692,7 @@ mod tests {
         socket.room.set(64);
         for _ in 0..2 {
             assert!(!place.tell_cut_end(&socket, Priority::DEFAULT), "told");
-            assert_eq!(empty_firsts(&socket.seen()), [3]);
+            assert_eq!(empty_firsts(&socket.seen()), [2]);
         }
         assert_eq!(socket.seen().len(), 1);
         assert_eq!(
@@ -4692,8 +4700,8 @@ mod tests {
             Ok(PushOutcome::Pushed)
         );
         let seen = socket.seen();
-        assert_eq!(empty_firsts(&seen), [3], "nothing ahead of the next chain");
-        assert_eq!(seen[1][1], 4, "which follows it");
+        assert_eq!(empty_firsts(&seen), [2], "nothing ahead of the next chain");
+        assert_eq!(seen[1][1], 3, "which follows it");
     }
 
     /// A chain that goes to its end, with room for the end of the one cut before it and none for its
@@ -4721,15 +4729,15 @@ mod tests {
             .extend([LinkRoom::Free, LinkRoom::Congested]);
         assert_eq!(send(&mut place), Ok(PushOutcome::Congested));
         assert!(place.room_is_owed(), "kept for its sender");
-        assert_eq!(empty_firsts(&socket.seen()), [3], "CONTROL: the end left");
+        assert_eq!(empty_firsts(&socket.seen()), [2], "CONTROL: the end left");
         assert!(!place.owes_cut_end());
         assert_eq!(send(&mut place), Ok(PushOutcome::Pushed));
         assert!(!place.room_is_owed());
         let seen = socket.seen();
-        assert_eq!(empty_firsts(&seen), [3], "told once");
+        assert_eq!(empty_firsts(&seen), [2], "told once");
         assert!(seen.len() > 3, "CONTROL: a chain");
         let numbers: Vec<u8> = seen.iter().map(|unit| unit[1]).collect();
-        let in_a_row: Vec<u8> = (3..).take(seen.len()).collect();
+        let in_a_row: Vec<u8> = (2..).take(seen.len()).collect();
         assert_eq!(numbers, in_a_row, "none missing past the one left out");
     }
 
