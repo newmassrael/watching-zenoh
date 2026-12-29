@@ -24,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_platform::secret_bytes::SecretBytes;
-use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
+use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionDial, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
@@ -391,16 +391,20 @@ where
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
         let mut place = MaybeUninit::uninit();
-        Self::from_config_in(inner, config, accept_timeout_ms, clock, &mut place)?;
+        let dial = SessionDial::Stated;
+        Self::from_config_in(inner, config, dial, accept_timeout_ms, clock, &mut place)?;
         // SAFETY: written whole by the `Ok` above.
         Ok(unsafe { place.assume_init() })
     }
 
     /// [`Self::from_config`] written at `place`, where its maker keeps it, and answered there:
-    /// nothing is written where it is refused.
+    /// nothing is written where it is refused. Whether a dial `config` cannot make refuses the
+    /// value is `dial`'s; one left out is told in the library's log, since the refusal of the dial
+    /// itself says no more than that the value has none.
     fn from_config_in<'p>(
         inner: D,
         config: &CapiTlsConfig,
+        dial: SessionDial,
         accept_timeout_ms: u64,
         clock: &C,
         place: &'p mut MaybeUninit<Self>,
@@ -408,7 +412,14 @@ where
         if has_material(config) {
             ensure_started::<H>()?;
         }
-        let (dialer, dial_roots) = Self::dial_of(inner.clone(), config)?;
+        let (dialer, dial_roots) = match dial {
+            SessionDial::Stated => Self::dial_of(inner.clone(), config)?,
+            SessionDial::Found => Self::dial_of(inner.clone(), config).unwrap_or_else(|refused| {
+                wz_session_core::diag_warn!("a tls/ dial is refused as it is made: {refused}");
+                (None, None)
+            }),
+            SessionDial::Unread => (None, None),
+        };
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(place.write(Self {
@@ -435,28 +446,20 @@ where
         clock: &C,
         dials: bool,
     ) -> Result<Self, ChannelError<H>> {
-        if has_material(config) {
-            ensure_started::<H>()?;
-        }
-        let (dialer, dial_roots) = if dials {
-            Self::dial_of(inner.clone(), config).unwrap_or_default()
+        let dial = if dials {
+            SessionDial::Found
         } else {
-            (None, None)
+            SessionDial::Unread
         };
-        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
-            .map_or((None, None), |(l, r)| (Some(l), r));
-        Ok(Self {
-            dialer,
-            dial_roots,
-            listener,
-            listen_roots,
-            own_dials: Vec::new(),
-            own_listens: Vec::new(),
-        })
+        let mut place = MaybeUninit::uninit();
+        Self::from_config_in(inner, config, dial, accept_timeout_ms, clock, &mut place)?;
+        // SAFETY: written whole by the `Ok` above.
+        Ok(unsafe { place.assume_init() })
     }
 
     /// The dial and the listen of a session's material: [`Self::from_config`] of the session's
-    /// own, and, for each endpoint whose locator stated material of its own, the half of the
+    /// own, but that a dial only a found node takes refuses that dial alone ([`SessionTls::dial`]),
+    /// and, for each endpoint whose locator stated material of its own, the half of the
     /// channel its role uses, made of that material. An endpoint's material that cannot make its
     /// half refuses the value, as the session's does; a dial the edge read no file of leaves the
     /// endpoint without one ([`EndpointTls::dials`]); a listener is given the handshake time its
@@ -484,8 +487,14 @@ where
         clock: &C,
         place: &mut MaybeUninit<Self>,
     ) -> Result<(), ChannelError<H>> {
-        let made =
-            Self::from_config_in(inner.clone(), &tls.session, accept_timeout_ms, clock, place)?;
+        let made = Self::from_config_in(
+            inner.clone(),
+            &tls.session,
+            tls.dial,
+            accept_timeout_ms,
+            clock,
+            place,
+        )?;
         if let Err(refused) =
             made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, false)
         {

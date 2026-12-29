@@ -183,6 +183,7 @@ impl<'t> OwedAs<'t> for Said<'t> {
         id: EntityId,
         _: Option<(ExprId, &'t str)>,
         _: Option<&'t str>,
+        _: Option<(ExprId, &'t str)>,
     ) -> Self {
         Self::EntityGone(kind, id)
     }
@@ -1999,7 +2000,7 @@ fn a_retraction_owed_names_its_key_as_the_row_that_went_did() {
     let owed = [&named, &whole, &by_id].map(|sub| retract(&mut tables, sub));
     let names = |tables: &Tables, sub: &Declared<kind::Subscriber>| {
         let gone = tables.owed_retraction(sub_row(sub)).expect("owed");
-        gone.names
+        gone.names()
             .map(|(id, rest)| (id, std::string::String::from(rest)))
     };
     assert_eq!(names(&tables, &named), Some((own.id, "/**".into())));
@@ -2012,6 +2013,39 @@ fn a_retraction_owed_names_its_key_as_the_row_that_went_did() {
         [owed[0], key, owed[1], owed[2]],
         "CONTROL"
     );
+}
+
+/// A row that went keeps the form its key was announced in though its retraction names none, for the
+/// peers told every end by its key: the declaration that went with the row, and the rest of the key.
+/// The CONTROL is that its retraction names no key. Turned red by a form kept only where the
+/// retraction names it.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_row_retracted_by_its_id_keeps_the_form_it_was_announced_in() {
+    let mut tables = faces_up();
+    let own = declare_key(&mut tables, "demo/form");
+    let sub = tables
+        .declare_subscriber(
+            "demo/form/tail",
+            Locality::Any,
+            KeyForm {
+                prefix: Some(own.handle),
+                ..KeyForm::default()
+            },
+            0,
+        )
+        .expect("a row");
+    owe(&mut tables, sub_row(&sub));
+    tell_all(&mut tables, 0);
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row's still"
+    );
+    let _ = retract(&mut tables, &sub);
+    let gone = tables.owed_retraction(sub_row(&sub)).expect("owed");
+    assert_eq!(gone.names(), None, "CONTROL");
+    assert_eq!(gone.wire, Some((own.id, "/tail")));
 }
 
 /// An undeclaration waits for no peer: a row its retraction alone holds in its slot is held by nothing

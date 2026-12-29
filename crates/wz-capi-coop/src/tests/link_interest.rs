@@ -1174,10 +1174,12 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
 /// The queriers of a client past the Interests its listener keeps are each answered as the kept ones
 /// are, by one declaration under an id of its own, though two queryables meet them all, and where
 /// none stands yet, one that is not complete: a client reads an aggregated answer by its own key, so
-/// a queryable told on its wider key, then or later, leaves its querier asking nobody. The CONTROL is
-/// the queriers whose Interests are kept, answered with none where none stands. Turned red by an
-/// answer by queryable, by one id for each Interest no row holds, or by one with nothing where none
-/// stands (`SubscriberPeer::read_link_interest_as`).
+/// a queryable told on its wider key, then or later, leaves its querier asking nobody. Nothing tells
+/// one past them of a complete queryable that comes later on a wider key, so the log says once that
+/// queriers miss it. The CONTROL is the queriers whose Interests are kept, answered with none where
+/// none stands, of which the log says nothing. Turned red by an answer by queryable, by one id for
+/// each Interest no row holds, by one with nothing where none stands
+/// (`SubscriberPeer::read_link_interest_as`), or by a log that says nothing of a querier's.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -1187,6 +1189,8 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
 fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
     const QUERIERS: u64 = KEPT + 3;
     let limits = keeping_few();
+    let said = usize::from(wz_session_core::dropped::DroppedLog::WRITES);
+    super::warnings::keep();
     each_seed(|seed| {
         for stand in [true, false] {
             let sim = Sim::new(seed);
@@ -1197,16 +1201,20 @@ fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
                         hold_queryable(listener, "fleet/**");
                     }
                 });
-            for at in 0..QUERIERS {
-                let ask = InterestAsk {
-                    kinds: InterestKinds::QUERYABLES,
-                    ..of_subscribers(true, true, true)
-                };
-                client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+            for (asked, unkept) in [(0..KEPT, 0), (KEPT..QUERIERS, said)] {
+                let asked_to = asked.end;
+                for at in asked {
+                    let ask = InterestAsk {
+                        kinds: InterestKinds::QUERYABLES,
+                        ..of_subscribers(true, true, true)
+                    };
+                    client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+                }
+                sim.turns_until("the DeclareFinal of every querier's Interest", || {
+                    client.seen(|s| (1..=asked_to).all(|id| s.interest_finals.contains(&id)))
+                });
+                assert_eq!(told_of_unkept(), unkept, "of {asked_to}, stand {stand}");
             }
-            sim.turns_until("the DeclareFinal of every querier's Interest", || {
-                client.seen(|s| (1..=QUERIERS).all(|id| s.interest_finals.contains(&id)))
-            });
             let told = client.seen(|s| s.queryables_told.clone());
             let answers: Vec<_> = told
                 .iter()
@@ -1595,8 +1603,11 @@ fn a_thousand_publishers_of_a_client_hear_of_one_subscriber() {
 }
 
 /// The warnings of an Interest no row was found for that this thread wrote since it last asked,
-/// checked to name the limits it was past.
-#[cfg(all(feature = "interest-answer", feature = "query"))]
+/// checked to name the limits it was past and what a publisher and a querier past them go without.
+#[cfg(all(
+    feature = "interest-answer",
+    any(feature = "query", all(feature = "queryable", feature = "liveliness"))
+))]
 fn told_of_unkept() -> usize {
     let told: Vec<String> = super::warnings::take()
         .into_iter()
@@ -1607,7 +1618,7 @@ fn told_of_unkept() -> usize {
             "link to ",
             "(MAX_INBOUND_SUB_INTERESTS, ",
             " SESSION_MAX_INBOUND_SUB_INTERESTS, ",
-            "sends though none hears",
+            "puts may go unheard, queriers miss complete queryables",
         ] {
             assert!(line.contains(named), "{line}");
         }

@@ -27,6 +27,8 @@
 //! * A value that sizes memory or the wire (a batch, a group's member capacity) is at most the
 //!   layer outside it ([`OuterLayer`]), whose buffers and tables the open sized; a value of time
 //!   (a lease, a keep-alive count, a beacon interval) is any but zero, as the session's own is.
+//! * A keep-alive count leaves the link silent for less than its lease under the session's pace,
+//!   judged at the open ([`crate::lease::pace_keeps_lease`]), as the session's own is.
 //! * A member of a group's kind is stated for a group, and one of a link's kind for a link: a group
 //!   has no keep-alive, no handshake and no crossing link, and a link no beacon and no members.
 //! * A node's statement is a link's and names no carrier: the stack a link rides is chosen before
@@ -45,7 +47,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
-use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
+use crate::policy::{CrossingLinks, KeepAlivePace, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
 use crate::transport_refusal::EndpointAt;
 
@@ -351,6 +353,8 @@ pub struct OuterLayer {
     pub group: bool,
     /// The member cap of the group, which bounds the statement's; `None` for none of its own.
     pub max_members: Option<usize>,
+    /// How the session paces its keepalives, which the statement's count of them is judged under.
+    pub pace: KeepAlivePace,
 }
 
 /// Why a statement of a link was refused.
@@ -392,6 +396,12 @@ pub enum LinkSettingsRefused {
         stated: u64,
         /// The outer layer's.
         outer: u64,
+    },
+    /// A count of keepalives in a lease that leaves the link or the group silent for all of it
+    /// under the session's pace ([`crate::lease::pace_keeps_lease`]).
+    LeaseSpentSilent {
+        /// The count stated.
+        per_lease: u32,
     },
 }
 
@@ -712,8 +722,9 @@ impl LinkSettings {
     }
 
     /// Whether the statement may open the link or the group `outer` describes: each member of
-    /// its endpoint's kind, its origin on the ring of the width the link offers, and its batch and
-    /// member cap within the outer layer's.
+    /// its endpoint's kind, its origin on the ring of the width the link offers, its batch and
+    /// member cap within the outer layer's, and its keepalives enough for its lease under the
+    /// session's pace.
     pub fn admit_under(&self, outer: OuterLayer) -> Result<(), LinkSettingsRefused> {
         self.states_none_of(if outer.group {
             LinkMember::OF_A_LINK
@@ -740,7 +751,16 @@ impl LinkSettings {
                 });
             }
         }
-        Ok(())
+        // One of the two at most: the other kind's was refused above.
+        let per_lease = self.keep_alive();
+        #[cfg(feature = "link-times")]
+        let per_lease = per_lease.or(self.group_keep_alive());
+        match per_lease {
+            Some(per_lease) if !crate::lease::pace_keeps_lease(per_lease, outer.pace) => {
+                Err(LinkSettingsRefused::LeaseSpentSilent { per_lease })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The batch the link offers under an outer layer that offers `outer`.
@@ -1518,6 +1538,7 @@ mod tests {
             batch_size: BATCH,
             group: false,
             max_members: None,
+            pace: KeepAlivePace::Tick,
         }
     }
 
@@ -2024,6 +2045,44 @@ mod tests {
             .with_batch_size(Some(512));
         assert_eq!(both.admit_under(link), Ok(()));
         assert_eq!(both.admit_under(group), Ok(()));
+    }
+
+    /// A link's count of keepalives, and a group's, that a tick would leave silent for the whole
+    /// lease is refused at the open under that pace alone: two are, three are not. Turned red by a
+    /// count not judged, by a group's left out, and by the pace not read. A build that holds one
+    /// pace is judged under that one.
+    #[test]
+    fn a_count_of_keepalives_a_tick_spends_the_lease_with_is_refused() {
+        type Counted = fn(u32) -> LinkSettings;
+        let of_a_link: Counted = |count| LinkSettings::default().with_keep_alive(Some(count));
+        #[cfg(feature = "link-times")]
+        let of_a_group: Counted =
+            |count| LinkSettings::default().with_group_keep_alive(Some(count));
+        for (group, counted) in [
+            (false, of_a_link),
+            #[cfg(feature = "link-times")]
+            (true, of_a_group),
+        ] {
+            for pace in [KeepAlivePace::Tick, KeepAlivePace::AfterLastSend] {
+                let outer = OuterLayer {
+                    group,
+                    pace,
+                    ..link_under(SnResolution::Bits32)
+                };
+                for per_lease in 1..=4 {
+                    let want = if crate::lease::pace_keeps_lease(per_lease, pace) {
+                        Ok(())
+                    } else {
+                        Err(LinkSettingsRefused::LeaseSpentSilent { per_lease })
+                    };
+                    assert_eq!(
+                        counted(per_lease).admit_under(outer),
+                        want,
+                        "{per_lease} under {pace:?}, a group's: {group}"
+                    );
+                }
+            }
+        }
     }
 
     /// An unstated batch or lease is the outer layer's, a stated one the link's. Turned red by a

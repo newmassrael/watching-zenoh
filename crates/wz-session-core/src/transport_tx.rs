@@ -4737,6 +4737,7 @@ impl<R: SessionRuntime> TxConduits<R> {
 
     /// How far the counts of every conduit are on in all ([`crate::sn::PlaceSn::numbered`]), each read
     /// under its conduit's lock.
+    #[cfg(feature = "session-unicast")]
     pub(crate) fn numbered(&self) -> crate::sn::Sn {
         self.conduits.iter().fold(0, |sum: crate::sn::Sn, conduit| {
             sum.wrapping_add(hold_conduit::<R, _>(conduit, |batch| {

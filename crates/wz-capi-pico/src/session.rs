@@ -7914,8 +7914,8 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
     // material that cannot make it fails the open, as a `tls/` link's does.
     #[cfg(feature = "transport-link-quic")]
-    let quic =
-        wz_capi_coop::quic::quic_tls(&reading.tls.session).map_err(|_| crate::result::Z_EINVAL)?;
+    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls)
+        .map_err(|_| crate::result::Z_EINVAL)?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -8817,9 +8817,9 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
-        OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
-            crate::result::Z_ERR_CONFIG_INVALID_VALUE
-        }
+        OpenError::Arena(ArenaRefused::Limit { .. })
+        | OpenError::SnResolution(_)
+        | OpenError::LeaseSpentSilent { .. } => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         // The session's clock could not be built over the bound stated for it: the tokio
         // engine's open fails the same way.
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -9412,6 +9412,16 @@ mod coop_open_refusal_tests {
             coop_open_refusal(&OpenError::SnResolution(OutsideDomain {
                 value: SnResolution::Bits64,
             })),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+    }
+
+    /// Too few keepalives in a lease for the session's pace are a value the open refuses, as a width
+    /// outside the domain is.
+    #[test]
+    fn keepalives_too_few_for_the_lease_are_an_invalid_value() {
+        assert_eq!(
+            coop_open_refusal(&OpenError::LeaseSpentSilent { per_lease: 2 }),
             Z_ERR_CONFIG_INVALID_VALUE
         );
     }
