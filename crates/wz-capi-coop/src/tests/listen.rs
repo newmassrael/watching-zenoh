@@ -285,39 +285,53 @@ pub(super) fn put<L: CoopLinks + 'static>(peer: &Session<L, SetClock>, key: &str
 /// turn a millisecond apart would ask waits of one input and a millisecond each. The CONTROL is the
 /// lone link's wait in `tests::sim` (`a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names`),
 /// which names one. The listener is read on the test's thread, the client handed to the world, and
-/// nothing falls due before the idle wait ends: both leases are long. Run under each seed of
-/// `SEEDS`.
+/// nothing falls due before the idle wait ends: both leases are long. Run with one handshake at once
+/// and with as many as the build admits, as a port held through a handshake and let go of after it
+/// owes one look (`Links::hold_ports`): the one read that may make it asks it once, and no read
+/// after it does. Turned red by a look that owes itself again. Run under each seed of `SEEDS`.
 #[test]
 fn an_idle_listener_waits_on_its_port_and_its_links_together() {
     const IDLE_MS: u32 = 100;
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_reader(&sim, |config| {
-            config.idle_wait_ms = IDLE_MS;
-            config.lease_ms = 60_000;
-        });
-        let _client = arrived(&sim, &listener, 1, || {
-            sim.open_handed(
-                host(3),
-                client_config()
-                    .with(|config| CoopConfig {
-                        zid: config_zid(0xc1),
-                        lease_ms: 60_000,
-                        ..config
-                    })
-                    .dial(vec![endpoint.clone()]),
-            )
-        });
-        let _settled = sim.take_asked_waits();
-        let _ = SessionDrive::read(&*listener, false);
-        let waits = sim.take_asked_waits();
-        assert!(
-            !waits.is_empty()
-                && waits
-                    .iter()
-                    .all(|wait| wait.inputs >= 2 && wait.bound_us == u64::from(IDLE_MS) * 1_000),
-            "an idle listener's read waits on its port and its link at once: {waits:?}"
-        );
+        for pending in [1, wz_session_core::caps::MAX_ACCEPT_PENDING] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_reader(&sim, |config| {
+                config.idle_wait_ms = IDLE_MS;
+                config.lease_ms = 60_000;
+                config.accept_pending = pending;
+            });
+            let _client = arrived(&sim, &listener, 1, || {
+                sim.open_handed(
+                    host(3),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc1),
+                            lease_ms: 60_000,
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                )
+            });
+            let _settled = sim.take_asked_waits();
+            let _ = SessionDrive::read(&*listener, false);
+            let looked = sim.take_asked_waits();
+            assert!(
+                looked.iter().filter(|wait| wait.bound_us == 0).count() <= 1,
+                "{pending} at once: the look owed is made once: {looked:?}"
+            );
+            for read in 0..3 {
+                let _ = SessionDrive::read(&*listener, false);
+                let waits = sim.take_asked_waits();
+                assert!(
+                    !waits.is_empty()
+                        && waits
+                            .iter()
+                            .all(|wait| wait.inputs >= 2
+                                && wait.bound_us == u64::from(IDLE_MS) * 1_000),
+                    "{pending} at once: read {read} waits on its port and its link: {waits:?}"
+                );
+            }
+        }
     });
 }
 
@@ -1954,30 +1968,45 @@ fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
 /// A close ends a taken connection whose handshake has not opened with the session, one that never
 /// spoke and one the session has answered alike: each reads the end of its stream once the close
 /// returns, the engine still held, rather than wait out the time a handshake is given. The CONTROL
-/// is both kept while the session is open. Turned red by a close that lets go of the links of the
+/// is each kept while the session is open. Each is run alone, and both at once where the build
+/// takes two handshakes at once. Turned red by a close that lets go of the links of the
 /// faces that are up alone. Run under each seed of `SEEDS`.
 #[test]
 fn a_close_ends_the_connections_whose_handshakes_are_under_way() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.accept_pending = 2;
-            config.timeouts.accepting_inactivity_ms = 60_000;
-        });
-        let silent = raw_dial(&endpoint, 3);
-        let answered = raw_dial(&endpoint, 4);
-        assert!(matches!(answered.write(&init_syn(0xc1)), Ok(9)));
-        sim.turns_until("the InitAck of the second connection", || {
-            waiting(&answered) > 0
-        });
-        sim.turns_to_rest();
-        assert!(
-            !closed_by_peer(&silent) && !closed_by_peer(&answered),
-            "CONTROL: the open session keeps both"
-        );
-        SessionDrive::close(&*listener);
-        assert!(closed_by_peer(&silent), "the connection that never spoke");
-        assert!(closed_by_peer(&answered), "the connection it answered");
+        for (silent, answered) in [(true, false), (false, true), (true, true)] {
+            let pending = usize::from(silent) + usize::from(answered);
+            if pending > wz_session_core::caps::MAX_ACCEPT_PENDING {
+                continue;
+            }
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening(&sim, |config| {
+                config.accept_pending = pending;
+                config.timeouts.accepting_inactivity_ms = 60_000;
+            });
+            let silent = silent.then(|| raw_dial(&endpoint, 3));
+            let answered = answered.then(|| raw_dial(&endpoint, 4));
+            if let Some(answered) = &answered {
+                assert!(matches!(answered.write(&init_syn(0xc1)), Ok(9)));
+                sim.turns_until("the InitAck of the connection that spoke", || {
+                    waiting(answered) > 0
+                });
+            }
+            sim.turns_to_rest();
+            assert!(
+                !silent.iter().chain(&answered).any(closed_by_peer),
+                "CONTROL: the open session keeps its {pending}"
+            );
+            SessionDrive::close(&*listener);
+            assert!(
+                silent.iter().all(closed_by_peer),
+                "{pending} at once: the connection that never spoke"
+            );
+            assert!(
+                answered.iter().all(closed_by_peer),
+                "{pending} at once: the connection it answered"
+            );
+        }
     });
 }
 
@@ -2162,6 +2191,12 @@ fn an_accept_that_goes_nowhere_holds_its_place_for_two_bounds_at_most() {
 /// on the link it took before it looks at its port again. Run under each seed of `SEEDS`.
 #[test]
 fn a_peer_opens_while_another_connections_handshake_goes_nowhere() {
+    // A build that takes one handshake at once, as zenoh-pico does, has no second place: the peer
+    // waits on the port for the first one's bound, which
+    // `a_connection_that_never_speaks_is_let_go_when_the_bound_passes` holds.
+    if wz_session_core::caps::MAX_ACCEPT_PENDING < 2 {
+        return;
+    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 2);
@@ -6566,6 +6601,9 @@ fn the_sessions_own_due_reads_back_to_the_microsecond() {
         let sim = Sim::new(seed);
         sim.advance_us(300);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        // The port held through the client's handshake, where the build takes one at once, was let
+        // go of in the wait that found the face quiet: the next read serves the look that owes.
+        listener.read_as_task().expect("the session is open");
         let id = listener
             .start_ticker(50, wz_capi_port::Tick::shared(|| true))
             .expect("the engine runs periodic jobs");
