@@ -281,6 +281,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/peer_turns.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/driven.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/dropped.rs` | S7 | |
@@ -336,6 +337,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/reach.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/reply_lacks_room.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/placed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/sets.rs` | S7 | |
@@ -599,6 +601,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/udp_loss.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/unasked.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/untold.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/waiting_replies.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/walk_lookup.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/wire_legality.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/work_counts.rs` | excluded: test | Test-only file by its name. |
@@ -1202,6 +1205,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/socket_place.rs` | S5 | |
 | `crates/wz-runtime-coop/src/static_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/stream_link.rs` | S5 | |
+| `crates/wz-runtime-coop/src/stream_link/ahead.rs` | S5 | |
 | `crates/wz-runtime-coop/src/stream_link/datagram.rs` | S5 | |
 | `crates/wz-runtime-coop/src/stream_link/in_call.rs` | S5 | |
 | `crates/wz-runtime-coop/src/stream_link/paced.rs` | S5 | |

@@ -572,7 +572,8 @@ mod tests {
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, SessionPolicy, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
+        original_default, HeldPublishDrop, KeepAlivePace, SessionPolicy, TxHeldWait,
+        ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
@@ -664,8 +665,20 @@ mod tests {
     }
 
     /// The value `original`'s own build gives `policy`: its own where the declaration states one
-    /// apart, else the policy's default, which `standard` states.
+    /// apart, else the policy's default, which `standard` states. The policies of
+    /// `owner_default` in deploy/wz-config.toml are those whose default is not zenoh-pico's own
+    /// value, which a session that states nothing does not open at.
     fn column(policy: &str, original: Original) -> Option<&'static str> {
+        if original == Original::ZenohPico {
+            let own = [
+                (HeldPublishDrop::POLICY, HeldPublishDrop::EveryFace.id()),
+                (KeepAlivePace::POLICY, KeepAlivePace::Tick.id()),
+                (TxHeldWait::POLICY, TxHeldWait::Off.id()),
+            ];
+            if let Some((_, value)) = own.iter().find(|(id, _)| *id == policy) {
+                return Some(*value);
+            }
+        }
         original_default(policy, original).or_else(|| standard().statements.value_of(policy))
     }
 
@@ -716,11 +729,19 @@ mod tests {
                     );
                 }
                 if base == SessionPolicy::defaults() {
-                    assert_eq!(
-                        resolved.policy,
-                        SessionPolicy::of_original(one.original),
-                        "{id}"
-                    );
+                    let mut opened = SessionPolicy::of_original(one.original);
+                    if one.original == Original::ZenohPico {
+                        opened
+                            .select_keep_alive_pace(KeepAlivePace::Tick)
+                            .expect("a build that holds the profile holds its pace");
+                        opened
+                            .select_held_publish_drop(HeldPublishDrop::EveryFace)
+                            .expect("a build that holds the profile holds its drop");
+                        opened
+                            .select_tx_held_wait(TxHeldWait::Off)
+                            .expect("a build that holds the profile holds its drop at once");
+                    }
+                    assert_eq!(resolved.policy, opened, "{id}");
                 }
             }
         }

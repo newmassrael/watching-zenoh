@@ -586,7 +586,7 @@
                 "held-faces",
                 "every-face"
               ],
-              "default": "every-face",
+              "default": "held-faces",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -780,7 +780,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1400,7 +1400,7 @@
                 "tick",
                 "after-last-send"
               ],
-              "default": "tick",
+              "default": "after-last-send",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

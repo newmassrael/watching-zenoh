@@ -24,7 +24,8 @@
 //!   read by the rule `wz-session-core`'s `limit` reads it with: zenoh's own value of a limit a
 //!   zenoh preset takes it of, where the session core states it was built for one
 //!   (`items::ZENOH_LIMITS_STATED_BY`), zenoh-pico's own bound of a limit it bounds itself, where
-//!   the core serves the pico ABI alone (`items::PICO_LIMITS_STATED_BY`), and the declared
+//!   the core serves the pico ABI alone (`items::PICO_LIMITS_STATED_BY`), a limit's own default
+//!   on a target of 32-bit addresses (`items::TARGET_WIDTH_STATED_BY`), and the declared
 //!   default otherwise, a derived limit's raised to the floor of what it is derived from;
 //! - a policy is the `WZ_POLICY_<NAME>` value the environment states, else upstream's, read by
 //!   the rule of `policy_choice` and `policy_bool`.
@@ -247,12 +248,14 @@ pub fn of_build(
     };
     let zenoh = core_word(items::ZENOH_LIMITS_STATED_BY, &stated).unwrap_or(false);
     let pico = core_word(items::PICO_LIMITS_STATED_BY, &stated).unwrap_or(abi == "pico");
+    let narrow = stated(items::TARGET_WIDTH_STATED_BY).is_some_and(|width| width != "64");
     let unstated = |env_name: &str, default: u64| {
         own_default(items::ZENOH_LIMITS, env_name, zenoh)
             .or_else(|| own_default(items::PICO_LIMITS, env_name, pico))
             // A platform other than the host is a target with no operating system, as for a
             // policy's domain.
             .or_else(|| own_default(items::NO_OS_LIMITS, env_name, platform != "host"))
+            .or_else(|| own_default(items::NARROW_LIMITS, env_name, narrow))
             .unwrap_or(default)
     };
     policy_domains(stated(items::POLICY_DOMAINS_ENV).as_deref());
@@ -797,6 +800,51 @@ mod tests {
             |name| (name == env_name).then(|| (bare + 1).to_string()),
         );
         assert_eq!(value(&stated), Some(bare + 1));
+    }
+
+    /// A build for a target of 32-bit addresses takes each limit's default for one, a build for a
+    /// 64-bit target and one told no width the declared default; what the environment states is
+    /// kept on it, and an image with no operating system takes its own default whatever its width.
+    /// Red on a statement that reads no width, or that lets the width's default outrank either.
+    #[test]
+    fn a_32_bit_targets_build_states_each_limits_default_for_its_addresses() {
+        let &(env_name, narrow) = items::NARROW_LIMITS
+            .iter()
+            .find(|&&(name, _)| name == "WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS")
+            .expect("the advanced subscribers have a default for 32-bit addresses");
+        let &(id, _, default) = items::LIMITS
+            .iter()
+            .find(|&&(_, name, _)| name == env_name)
+            .expect("a limit of the declaration");
+        let &(_, bare) = items::NO_OS_LIMITS
+            .iter()
+            .find(|&&(name, _)| name == env_name)
+            .expect("they have a default for no operating system too");
+        assert!(bare < narrow && narrow < default);
+        let value = |platform: &str, width: Option<&str>, says: Option<u64>| {
+            of_build(
+                "pico",
+                |id| id == platform,
+                |name| {
+                    if name == items::TARGET_WIDTH_STATED_BY {
+                        width.map(str::to_owned)
+                    } else if name == env_name {
+                        says.map(|value| value.to_string())
+                    } else {
+                        None
+                    }
+                },
+            )
+            .limits
+            .iter()
+            .find(|(of, _)| *of == id)
+            .map(|&(_, value)| value)
+        };
+        assert_eq!(value("os-host", Some("32"), None), Some(narrow));
+        assert_eq!(value("os-host", Some("64"), None), Some(default));
+        assert_eq!(value("os-host", None, None), Some(default));
+        assert_eq!(value("os-host", Some("32"), Some(default)), Some(default));
+        assert_eq!(value("os-zephyr", Some("32"), None), Some(bare));
     }
 
     /// A core that states it was built for a zenoh preset takes zenoh's own value of each limit

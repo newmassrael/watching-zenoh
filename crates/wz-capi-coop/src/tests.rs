@@ -526,14 +526,14 @@ enum Command {
     /// Declare subscriber `.1` on the key id `.0` of the sender's space names, with no suffix.
     /// Sent only by the tests of a filter's scope (`tests::filter_scope`), and compiled where they
     /// are, as the next.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
     DeclareSubscriberById(
         wz_session_core::wire_id::ExprId,
         wz_session_core::wire_id::EntityId,
     ),
     /// In one batch window: undeclare id `.0` of the sender's space, then declare the key `.1`
     /// under it.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
     RebindKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
@@ -603,7 +603,14 @@ enum Command {
     /// frame is one past the number its peer expects after a frame, a jump of the channel.
     #[cfg(any(
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
     ))]
     SkipReliable,
     /// Close the session and stop, as a router that goes away does.
@@ -816,6 +823,7 @@ enum Command {
     /// queryables), which names its key by the sender's mapping with no suffix.
     #[cfg(all(
         feature = "listen",
+        feature = "declare",
         any(
             feature = "push",
             all(feature = "interest-answer", feature = "queryable")
@@ -2375,6 +2383,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "listen",
+                feature = "declare",
                 any(
                     feature = "push",
                     all(feature = "interest-answer", feature = "queryable")
@@ -2814,7 +2823,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "listen"))]
+            #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
             Command::DeclareSubscriberById(key, id) => {
                 use wz_session_core_test_support as fx;
                 let declare = fx::stamped(fx::declare(fx::decl_subscriber(id.into(), key, None)));
@@ -2824,7 +2833,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "listen"))]
+            #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
             Command::RebindKeyexpr(id, key) => {
                 use wz_session_core_test_support as fx;
                 let _ = self.actions.batch_start();
@@ -2896,7 +2905,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
+                feature = "declarations-synced-event",
+                all(
+                    feature = "push",
+                    feature = "udp-listen",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "connectivity"
+                )
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(
@@ -3594,7 +3610,8 @@ fn longer_than_a_ring() -> Vec<u8> {
 }
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
-/// of itself.
+/// of itself. A droppable message behind another send's wait for room is dropped at once, as
+/// zenoh-pico's is, whatever the build's `tx-held-wait`: a test of that wait states it.
 pub(crate) fn client_config() -> Stated {
     Stated::of(CoopConfig {
         endpoints: crate::open_source::Counted::default(),
@@ -3608,10 +3625,13 @@ pub(crate) fn client_config() -> Stated {
         keep_alive: KeepAliveConf::PICO,
         sn_resolution: wz_session_core::policy::SnResolution::default(),
         link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf::pico_of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::defaults(),
-        ),
+        tx_queue: TxQueueConf {
+            held_drop: wz_session_core::session_init_params::HeldDrop::DropAtOnce,
+            ..TxQueueConf::pico_of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::defaults(),
+            )
+        },
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
@@ -3741,15 +3761,6 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         let _ = SessionDrive::read(engine, false);
     }
-}
-
-/// Step `engine` until `filter`, which nothing matches, holds back what it is given: its router
-/// ended its answer, before which the filter lets every write go.
-#[cfg(feature = "push")]
-fn until_held_back(engine: &Engine, filter: wz_capi_port::FilterId) {
-    until(engine, "the router to end its answer", || {
-        engine.write_filter_holds_back(filter)
-    });
 }
 
 // Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
@@ -5335,8 +5346,9 @@ fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
 #[test]
 #[cfg(feature = "push")]
 fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = sim::Sim::new(0x5eed_0f17);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -5352,7 +5364,8 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         )
         .expect("a session with ids left declares")
         .id;
-    until_held_back(&engine, filter);
+    // The router ended its answer: it holds no subscriber.
+    sim.rest(&engine);
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -5371,14 +5384,14 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
     );
 
     router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
+    sim.reads_until(&engine, "the filter to open", || {
         !engine.write_filter_active(filter)
     });
     assert_eq!(
         engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0)),
     );
-    until(&engine, "the router to receive the put", || {
+    sim.reads_until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
 
@@ -5395,8 +5408,9 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = sim::Sim::new(0x5eed_0f17);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -5412,7 +5426,8 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )
         .expect("a session with ids left declares")
         .id;
-    until_held_back(&engine, filter);
+    // The router ended its answer: it holds no subscriber.
+    sim.rest(&engine);
     let opts = PublishOptions::put();
     assert_eq!(
         engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
@@ -5434,14 +5449,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
     );
 
     router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
+    sim.reads_until(&engine, "the filter to open", || {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
         engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
-    until(&engine, "the router to receive the put", || {
+    sim.reads_until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
@@ -5456,7 +5471,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         ),
         "its door sends it with options, once"
     );
-    until(&engine, "the router to receive the general put", || {
+    sim.reads_until(&engine, "the router to receive the general put", || {
         router.seen(|s| s.pushes) == 2
     });
     let params = opts.plain_put_params().expect("a plain put");
@@ -5471,7 +5486,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         engine.put_bare(filter, b"v"),
         FilteredPut::Sent(Ok(_))
     ));
-    until(&engine, "the router to receive the plain put", || {
+    sim.reads_until(&engine, "the router to receive the plain put", || {
         router.seen(|s| s.pushes) == 3
     });
     SessionDrive::close(&*engine);
@@ -7861,6 +7876,112 @@ fn a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() {
     }
 }
 
+/// Keepalives too few to keep the lease under the session's pace are refused at the open, before
+/// anything is reserved or dialled: two in a lease under `tick`, whose line may be silent for two
+/// intervals. Three go on to the endpoints, and under `after-last-send` so does one, as zenoh's
+/// configuration admits. Turned red by an open that judges no count (`admit_keep_alives`), or
+/// judges it whatever the pace.
+#[test]
+fn keepalives_a_tick_spends_the_lease_with_are_refused_at_the_open() {
+    use crate::OpenError;
+    use wz_session_core::policy::{KeepAlivePace, SessionPolicy};
+
+    let open = |pace, per_lease| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_keep_alive_pace(pace)
+            .expect("a pace this build holds");
+        let mut config = client_config();
+        config.keep_alive = KeepAliveConf::new(per_lease);
+        Engine::open_stated_under(
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
+            config,
+            policy,
+        )
+        .err()
+    };
+    for per_lease in [0, 1, 2] {
+        assert_eq!(
+            open(KeepAlivePace::Tick, per_lease),
+            Some(OpenError::LeaseSpentSilent { per_lease })
+        );
+    }
+    assert_eq!(open(KeepAlivePace::Tick, 3), Some(OpenError::NoEndpoint));
+    if cfg!(feature = "keep-alive-after-send") {
+        assert_eq!(
+            open(KeepAlivePace::AfterLastSend, 1),
+            Some(OpenError::NoEndpoint)
+        );
+    }
+}
+
+/// A group that keeps itself alive by zenoh-pico's rule is judged by the session's
+/// `PICO_KEEPALIVES_PER_LEASE`, which its links are not: two under `tick` are refused at the open,
+/// before the group is looked at, whether or not the build has groups. The CONTROLs are three, and
+/// two of a group of zenoh's rule, which sends no keepalive of its own. Turned red by a group left
+/// unjudged, or judged whatever its rule.
+#[test]
+fn a_group_whose_keepalives_a_tick_spends_the_lease_with_is_refused_at_the_open() {
+    use crate::OpenError;
+    use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+    use wz_session_core::multicast_params::GroupJoinRule;
+    use wz_session_core::policy::{KeepAlivePace, SessionPolicy, SnResolution};
+    use wz_session_core::policy_binding::PolicyValue;
+
+    for (rule, per_lease, refused) in [
+        (GroupJoinRule::Pico, 2, true),
+        (GroupJoinRule::Pico, 3, false),
+        (GroupJoinRule::Zenoh, 2, false),
+    ] {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_keep_alive_pace(KeepAlivePace::Tick)
+            .expect("every build holds the tick");
+        let mut config = client_config().joining(vec![GroupJoin {
+            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 2_500,
+                max_sessions: None,
+                seq_num_res: SnResolution::DEFAULT,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
+        }]);
+        config.keep_alive = KeepAliveConf::new(4);
+        // A build that holds one rule, or its own count alone, has no such session to open.
+        if policy.select_group_join_rule(rule).is_err()
+            || config
+                .limits
+                .select_pico_keepalives_per_lease(per_lease)
+                .is_err()
+        {
+            continue;
+        }
+        let answer = Engine::open_stated_under(
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
+            config,
+            policy,
+        )
+        .err();
+        assert_eq!(
+            matches!(answer, Some(OpenError::LeaseSpentSilent { per_lease: 2 })),
+            refused,
+            "{per_lease} of {rule:?}: {answer:?}"
+        );
+    }
+}
+
 /// A group whose width of sequence numbers the build's `sn-resolution` domain leaves out is
 /// refused at the open with that width, before the group is looked at, whether or not the build
 /// has groups; a width the domain holds is not refused for its width.
@@ -9050,6 +9171,15 @@ mod ends_in_the_call;
     feature = "queryable"
 ))]
 mod unasked;
+// The one wait of a message that may be dropped for a peer that takes nothing or little.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "link-facts",
+    wz_drop_marks,
+    wz_owes_answers
+))]
+mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;

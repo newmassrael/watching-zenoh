@@ -227,6 +227,7 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
             in_call: true,
             raised: false,
             short: false,
+            refused: false,
         }),
         "CONTROL: what a row holds before its answer is written"
     );
@@ -443,12 +444,13 @@ fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
     assert!(!holds.is_kept(1, 10));
 }
 
-/// A row of the queries a session answers is sixteen bytes, whatever the target's word: a
-/// table of `MAX_PENDING_FINALS` of them is the session's one reservation for its queries.
-/// Turned red by a column that widens the row (a word-wide count or place, or a mark of its own).
+/// A row of the queries a session answers is sixteen bytes and two for each refused reply it keeps the
+/// digest of, whatever the target's word: a table of `MAX_PENDING_FINALS` of them is the session's one
+/// reservation for its queries. Turned red by a column that widens the row (a word-wide count or place,
+/// or a mark of its own).
 #[test]
-fn a_row_of_the_queries_answered_is_sixteen_bytes() {
-    assert_eq!(core::mem::size_of::<FinalHold>(), 16);
+fn a_row_of_the_queries_answered_is_as_wide_as_its_columns() {
+    assert_eq!(core::mem::size_of::<FinalHold>(), 16 + 2 * REFUSED_KEPT);
 }
 
 /// Within `keeping_finals` the Final that leaves keeps its row, owed, which the query's own id no
@@ -597,37 +599,39 @@ fn a_final_owed_is_read_with_whether_its_query_fell_short() {
     assert_eq!(holds.row_final_at(3), read(fine, false, false));
 }
 
+/// The digest of the reply a query below is refused, and of one that is another.
+const REPLY: Option<u32> = Some(0x5a5a);
+const OTHER: Option<u32> = Some(0xa5a5);
+
 /// A query one reply of which was refused to its maker takes others, and its Final leaves behind an
-/// Err; one whose maker waits to make the reply again is whole, unless another was refused beside it.
-/// The CONTROLS are the query nothing was refused of, and a query given up after a refusal, which
-/// takes no other. Turned red by a refusal that ends the query's replies, by one read of another
-/// query, by an Err told that is owed again, or by an ask that lets go of two refusals.
+/// Err unless that reply goes after all: made again it may be refused again, and it is one still. The
+/// CONTROLS are the query nothing was refused of, and a query given up after a refusal, which takes no
+/// other. Turned red by a refusal that ends the query's replies, by one read of another query, by an
+/// Err told that is owed again, by another reply that takes the refusal back, or by one that takes back
+/// two.
 #[test]
 fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
     // What the query of request id `rid` is read as while it is held, and as its turn ends.
-    let ends = |refusals: usize, asks: usize| {
+    let ends = |refused: &[Option<u32>], went: &[Option<u32>]| {
         let mut holds = holds(2);
         assert!(holds.arrive(1, 7, 3));
         assert!(holds.arrive(1, 8, 4));
-        for _ in 0..refusals {
-            holds.refuse_reply(1, 7, true);
+        for print in refused {
+            holds.refuse_reply(1, 7, *print);
         }
-        #[cfg(feature = "replay-cache")]
-        for _ in 0..asks {
-            holds.makes_again(1, 7);
+        for print in went.iter().flatten() {
+            holds.reply_went(1, 8, *print);
+            holds.reply_went(1, 7, *print);
         }
-        #[cfg(not(feature = "replay-cache"))]
-        assert_eq!(asks, 0, "no maker waits in this build");
-        assert!(
-            !holds.answer_of(1, 7).expect("the row").short,
-            "it takes others"
-        );
+        let read = holds.answer_of(1, 7).expect("the row");
+        assert!(!read.short, "it takes others");
         for rid in [7, 8] {
             holds.owe(1, rid, QosLevel::DEFAULT);
         }
         let other = holds.end_turn(1, 8, Some(false), true);
         assert_eq!((other.short, other.due.is_some()), (false, true), "CONTROL");
         let cut = holds.is_cut(1, 7);
+        assert!(cut || !read.refused, "one refused is one to come");
         let turn = holds.end_turn(1, 7, Some(false), true);
         let owed = holds.row_final_at(3);
         assert_eq!(turn.short, cut, "read the same before its row may go");
@@ -642,23 +646,78 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
         }
         turn.short
     };
-    assert!(!ends(0, 0), "CONTROL: nothing was refused");
-    assert!(ends(1, 0) && ends(2, 0) && ends(3, 0));
+    assert!(!ends(&[], &[]), "CONTROL: nothing was refused");
+    assert!(ends(&[REPLY], &[]) && ends(&[REPLY, REPLY], &[]));
+    assert!(!ends(&[REPLY], &[REPLY]), "made again");
+    assert!(!ends(&[REPLY, REPLY], &[REPLY]), "refused again meanwhile");
+    assert!(ends(&[REPLY], &[OTHER]), "another went");
+    assert!(ends(&[REPLY, OTHER], &[REPLY]), "the other was not");
+    assert!(!ends(&[REPLY, OTHER], &[REPLY, OTHER]), "both went");
+    let mut holds = holds(1);
     #[cfg(feature = "replay-cache")]
     {
-        assert!(!ends(1, 1), "made again");
-        assert!(ends(2, 1) && ends(2, 2), "the other was not");
+        assert!(holds.arrive(1, 7, 3));
+        holds.refuse_reply(1, 7, REPLY);
+        holds.give_up(1, 7);
+        holds.refuse_reply(1, 7, REPLY);
+        holds.reply_went(1, 7, 0x5a5a);
+        assert!(holds.answer_of(1, 7).expect("the row").short, "CONTROL");
+        holds.clear();
+    }
+    holds.refuse_reply(1, 7, REPLY);
+    holds.reply_went(1, 7, 0x5a5a);
+    assert!(holds.is_empty(), "a query of no row");
+}
+
+/// Each query knows its own refused reply as it is made again, however many others of its link and of
+/// another were refused the same bytes meanwhile. The CONTROL is the one none was made again of. Turned
+/// red by a refusal kept in a place another query's takes, or by one read of another query.
+#[test]
+fn a_refused_reply_is_one_of_its_own_query() {
+    let queries = [(1, 7), (1, 8), (1, 11), (1, 15), (2, 6), (2, 7), (2, 10)];
+    let mut holds = holds(queries.len());
+    for (link, rid) in queries {
+        assert!(holds.arrive(link, rid, 3));
+        holds.refuse_reply(link, rid, REPLY);
+    }
+    for (made, &(link, rid)) in queries.iter().enumerate().skip(1) {
+        holds.reply_went(link, rid, 0x5a5a);
+        let cut = queries.map(|(link, rid)| holds.is_cut(link, rid));
+        let left = |at: usize| at == 0 || at > made;
+        assert_eq!(cut, core::array::from_fn(left));
+    }
+}
+
+/// A query is whole again once each of the replies refused of it went, in whatever order, as many as it
+/// keeps, and any of them refused again meanwhile is one still. One refused past those leaves the query
+/// short though each goes after all, so that nothing missing is taken for sent. Turned red by a
+/// reply that takes back the refusal of another, or by one refused past the row's places that is
+/// forgotten.
+#[test]
+fn a_query_is_whole_once_each_reply_refused_of_it_went() {
+    // The first folds to the zero of an empty place.
+    let print = |at: usize| 0x100 * at as u32;
+    let ends = |refused: usize, went: usize| {
         let mut holds = holds(1);
         assert!(holds.arrive(1, 7, 3));
-        holds.refuse_reply(1, 7, true);
-        holds.give_up(1, 7);
-        holds.refuse_reply(1, 7, true);
-        holds.makes_again(1, 7);
-        assert!(holds.answer_of(1, 7).expect("the row").short, "CONTROL");
+        for at in (0..refused).chain(0..refused.min(REFUSED_KEPT)) {
+            holds.refuse_reply(1, 7, Some(print(at)));
+        }
+        for at in (0..went).rev() {
+            assert!(holds.is_cut(1, 7), "one is missing yet");
+            holds.reply_went(1, 7, print(at));
+        }
+        holds.is_cut(1, 7)
+    };
+    for refused in 1..=REFUSED_KEPT {
+        assert!(!ends(refused, refused), "{refused} went");
+        assert!(
+            ends(refused, refused - 1),
+            "CONTROL: one of {refused} did not"
+        );
     }
-    let mut none = holds(1);
-    none.refuse_reply(1, 7, true);
-    assert!(none.is_empty(), "a query of no row");
+    let past = REFUSED_KEPT + 1;
+    assert!(ends(past, past), "one more than the row keeps");
 }
 
 /// Each reply refused is said to be lost once, whatever became of the query after it: by the next one
@@ -742,27 +801,26 @@ fn a_refused_reply_is_said_to_be_lost_once() {
 }
 
 /// A query one reply of which was refused for its size takes others, and its Final leaves behind an
-/// Err whoever waits for room after it, as no room lets that reply go: whether the one refused for room
-/// came before it, after it or not at all. The CONTROL is that one alone, which its maker's wait takes
-/// back. Turned red by a refusal for size read as one for room, or by one that ends the query's replies.
+/// Err whatever goes after it, as no room lets that reply go: whether the one refused for room came
+/// before it, after it or not at all. The CONTROL is that one alone, which goes as it is made again.
+/// Turned red by a refusal for size read as one for room, or by one that ends the query's replies.
 #[test]
 fn a_reply_refused_for_its_size_leaves_its_query_short() {
-    let ends = |refusals: &[bool]| {
+    let ends = |refusals: &[Option<u32>]| {
         let mut holds = holds(1);
         assert!(holds.arrive(1, 7, 3));
-        for &for_room in refusals {
-            holds.refuse_reply(1, 7, for_room);
+        for &print in refusals {
+            holds.refuse_reply(1, 7, print);
         }
-        #[cfg(feature = "replay-cache")]
-        holds.makes_again(1, 7);
+        holds.reply_went(1, 7, 0x5a5a);
         assert!(
             !holds.answer_of(1, 7).expect("the row").short,
             "it takes others"
         );
         holds.is_cut(1, 7)
     };
-    assert!(ends(&[false]) && ends(&[true, false]) && ends(&[false, true]));
-    assert_eq!(ends(&[true]), !cfg!(feature = "replay-cache"), "CONTROL");
+    assert!(ends(&[None]) && ends(&[REPLY, None]) && ends(&[None, REPLY]));
+    assert!(!ends(&[REPLY]), "CONTROL");
 }
 
 /// A Final no row holds names its query by its link, its place and its request id, and its link by
