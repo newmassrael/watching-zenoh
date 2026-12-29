@@ -6913,7 +6913,11 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>>;
 
     #[cfg(wz_lends_actions)]
-    fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U>;
+    fn lend_actions<U>(
+        &self,
+        key: PlaceKey<'_>,
+        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U,
+    ) -> Option<U>;
 
     #[cfg(feature = "router")]
     fn row(&self) -> usize;
@@ -7044,17 +7048,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
     // with its place waited for, as is what a plan's decision left a face owed.
     #[cfg(wz_lends_actions)]
-    fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
-        let site = &self.site;
-        site.lend(|parts| {
-            #[cfg(wz_runtime_link_owes)]
-            let mark = site.facts().write_mark();
-            let lent = parts.tx.wire().map(|wire| f(&wire.actions));
-            #[cfg(wz_runtime_link_owes)]
-            site.tell_written(mark, parts);
-            lent
-        })
-        .flatten()
+    fn lend_actions<U>(
+        &self,
+        key: PlaceKey<'_>,
+        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U,
+    ) -> Option<U> {
+        self.site
+            .lend_told_under(key, |parts| parts.tx.wire().map(|wire| f(&wire.actions)))
+            .flatten()
     }
 
     /// The face's row in the session's table of faces.
@@ -11110,21 +11111,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// `f` with what the place of each face's link is taken with: the session's lock held across
+    /// `f` where it keeps every place, and nothing of the session elsewhere. `None` once the
+    /// session whose lock that is closed. Called with nothing of the session held.
+    #[cfg(wz_reads_links)]
+    fn under_places<U>(&self, f: impl FnOnce(PlaceKey<'_>) -> U) -> Option<U> {
+        #[cfg(wz_one_lock)]
+        {
+            let core = self.live()?;
+            Some(f(PlaceKey::under(&core.0)))
+        }
+        #[cfg(not(wz_one_lock))]
+        Some(f(PlaceKey::unlocked()))
+    }
+
     /// Lend `read` each link of the session that stands, with the place of its face in the table of
     /// faces. Each face's send place is waited for, as another thread may hold it for a write on
     /// the link: called with nothing of the session held.
     #[cfg(feature = "transport-stats")]
     pub(super) fn each_standing(&self, mut read: impl FnMut(usize, &LinkActions<C, SinkOf<L>>)) {
-        // Where every face shares the session's lock, a face's link is lent under it.
-        #[cfg(wz_one_lock)]
-        let _session = self.live();
-        for face in self.turned() {
-            let _ = face.lend_actions(|actions| {
-                if let Some(actions) = standing(actions) {
-                    read(face.at(), actions);
-                }
-            });
-        }
+        let _ = self.under_places(|key| {
+            for face in self.turned() {
+                let _ = face.lend_actions(key, |actions| {
+                    if let Some(actions) = standing(actions) {
+                        read(face.at(), actions);
+                    }
+                });
+            }
+        });
     }
 
     /// Order closed every link of the session that stands and whose peer is `peer_zid`, once each, and have each
@@ -11136,25 +11150,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         peer_zid: &[u8],
     ) -> wz_session_core::lifecycle_query::CloseOrder {
         use wz_session_core::lifecycle_query::{order_close_over, CloseOrder};
-        // Where every face shares the session's lock, a face's link is lent under it.
-        #[cfg(wz_one_lock)]
-        let _session = self.live();
         let mut order = CloseOrder::default();
-        for face in self.turned() {
-            // Judged and ordered in one lend, so the order reaches no link placed in between.
-            let Some(on_face) =
-                face.lend_actions(|actions| order_close_over(standing(actions), peer_zid))
-            else {
-                continue;
-            };
-            order.newly_ordered = order.newly_ordered.saturating_add(on_face.newly_ordered);
-            order.already_ordered = order
-                .already_ordered
-                .saturating_add(on_face.already_ordered);
-            if on_face.newly_ordered > 0 {
-                self.wake_face(face);
+        let _ = self.under_places(|key| {
+            for face in self.turned() {
+                // Judged and ordered in one lend, so the order reaches no link placed in between.
+                let Some(on_face) =
+                    face.lend_actions(key, |actions| order_close_over(standing(actions), peer_zid))
+                else {
+                    continue;
+                };
+                order.newly_ordered = order.newly_ordered.saturating_add(on_face.newly_ordered);
+                order.already_ordered = order
+                    .already_ordered
+                    .saturating_add(on_face.already_ordered);
+                if on_face.newly_ordered > 0 {
+                    self.wake_face(face);
+                }
             }
-        }
+        });
         order
     }
 
@@ -11167,17 +11180,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         peer_zid: &[u8],
     ) -> wz_session_core::lifecycle_query::SessionLinks {
         use wz_session_core::lifecycle_query::{count_links_over, SessionLinks};
-        #[cfg(wz_one_lock)]
-        let _session = self.live();
         let mut links = SessionLinks::default();
-        for face in self.turned() {
-            if let Some(on_face) =
-                face.lend_actions(|actions| count_links_over(standing(actions), peer_zid))
-            {
-                links.open = links.open.saturating_add(on_face.open);
-                links.closing = links.closing.saturating_add(on_face.closing);
+        let _ = self.under_places(|key| {
+            for face in self.turned() {
+                if let Some(on_face) =
+                    face.lend_actions(key, |actions| count_links_over(standing(actions), peer_zid))
+                {
+                    links.open = links.open.saturating_add(on_face.open);
+                    links.closing = links.closing.saturating_add(on_face.closing);
+                }
             }
-        }
+        });
         links
     }
 
@@ -11198,11 +11211,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<wz_session_core::locator_directory::DirectoryZid> {
-        #[cfg(wz_one_lock)]
-        let _session = self.live();
         self.turned()
             .find(|face| face.at() == at)?
-            .lend_actions(|actions| actions.verified_peer_zid())
+            .lend_actions(PlaceKey::unlocked(), |actions| actions.verified_peer_zid())
             .flatten()
     }
 
@@ -19287,7 +19298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let off_link = if wait {
-            face.lend_actions(step).is_none()
+            face.lend_actions(PlaceKey::unlocked(), step).is_none()
         } else {
             matches!(face.try_lend_actions(step), Lend::Empty)
         };
@@ -25797,7 +25808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Keep `to` in its face's mark (`owed::OwedAnswers::keep_refused`), as the read does beside
     /// the program's calls: what a test of the order of the locks runs on a thread.
     #[cfg(all(test, feature = "std", feature = "queryable", wz_one_lock))]
-    pub(crate) fn keeps_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
+    pub(crate) fn keeps_refused_final(&self, to: wz_session_core::query_plane::UnsentFinal) {
         let face = self.direct.get(to.place()).expect("the Final's row");
         self.answers_owed.keep_refused(&face.words.owes, to, false);
     }
