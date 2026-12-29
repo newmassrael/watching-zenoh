@@ -75,7 +75,7 @@ where
             reply.waits.set(true);
             let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
                 // The room the link makes is that of a send ahead of this one in its line.
-                #[cfg(all(wz_behind_waiters, not(wz_plans)))]
+                #[cfg(wz_replies_in_line)]
                 {
                     let keeps = || {
                         let sender = reply.sender();
@@ -86,7 +86,7 @@ where
                         return;
                     }
                 }
-                #[cfg(not(all(wz_behind_waiters, not(wz_plans))))]
+                #[cfg(not(wz_replies_in_line))]
                 let _ = again;
                 reply.went.set(None);
                 reply.lacks.set(false);

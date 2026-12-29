@@ -42,6 +42,9 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     /// The peer's zid when the key of the face's link proved it, `None` for a zid it only claims.
     fn verified_peer_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]>;
 
+    /// The size of a request id the face's link agreed on.
+    fn request_id_bits(&self) -> wz_session_core::wire_id::RequestIdBits;
+
     /// The bound the peer announced in its Open, if any.
     fn peer_remote_bound(&self) -> Option<Bound>;
 
