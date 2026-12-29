@@ -8945,7 +8945,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
         else {
-            return AnswerPlace::Unneeded;
+            return match self.narrow_get_of(handle) {
+                Some(get) if answers == GetKind::Query => {
+                    self.place_answer(get, answers, at, bytes)
+                }
+                _ => AnswerPlace::Unneeded,
+            };
         };
         if !row.is_of(answers) || row.fate() != GetFate::Standing || !row.owed.owes(at) {
             return AnswerPlace::Unneeded;
@@ -9031,7 +9036,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return match self.narrow_get_of(handle) {
                 Some(get) if answers == GetKind::Query => {
-                    self.admit_reply_of(get, answers, at, member, reply)
+                    self.admit_reply_of(get, answers, at, member, reply, taken)
                 }
                 _ => ReplyAdmitted::Dropped,
             };

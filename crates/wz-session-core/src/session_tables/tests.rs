@@ -5114,8 +5114,9 @@ fn a_narrow_request_id_is_none_an_earlier_gets_row_makes() {
     assert_eq!(tables.pending_query(next), Some(get.handle));
 }
 
-/// A reply is admitted to the query that carries its narrow id. Turned red by an admission that
-/// reads the row the id's word names alone.
+/// A reply is admitted to the query that carries its narrow id, and the call it is handed in is
+/// taken ahead of its read by that id too. Turned red by an admission, or a taking, that reads the
+/// row the id's word names alone.
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
@@ -5132,7 +5133,6 @@ fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
                         accept: ReplyAcceptance::Any,
                         mode: ConsolidationMode::None,
                         deadline: 10,
-                        told: DeadlineTold::Reply,
                     },
                     latched(callback),
                 )
@@ -5144,17 +5144,29 @@ fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
     for (get, callback) in begun {
         let named = get_of_request(get.asked).expect("an id that names a row");
         assert_ne!(named, get.handle, "CONTROL: not the id its row makes");
-        match tables.admit_reply(
-            named,
-            GetKind::Query,
-            ASKED_AT,
-            &ReplyRef::new(get.asked, "a/b", ReplyKind::Put, &[]),
-        ) {
-            ReplyAdmitted::Passed(Some(call)) => {
-                assert_eq!(call.call(), callback);
-                assert!(!ended(call), "the get still stands");
+        let reply = ReplyRef::new(get.asked, "a/b", ReplyKind::Put, &[]);
+        for placed in [false, true] {
+            let mut taken = None;
+            if placed {
+                match tables.place_answer(named, GetKind::Query, ASKED_AT, 1) {
+                    AnswerPlace::Taken(place @ Reserved::Call(_)) => taken = Some(place),
+                    _ => panic!("an answer read ahead is given the query's call"),
+                }
             }
-            _ => panic!("the reply reaches the query of its id"),
+            match tables.admit_reply_placed(
+                named,
+                GetKind::Query,
+                ASKED_AT,
+                None,
+                &reply,
+                &mut taken,
+            ) {
+                ReplyAdmitted::Passed(Some(call)) => {
+                    assert_eq!(call.call(), callback);
+                    assert!(!ended(call), "the get still stands");
+                }
+                _ => panic!("the reply reaches the query of its id"),
+            }
         }
     }
 }
