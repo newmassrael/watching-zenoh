@@ -803,10 +803,14 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	  max_samples samples, and the caches share the bytes evenly: a cache may keep more
 	  than its share, the bytes over as many caches as are declared, while a block is
 	  free, and where none is the cache furthest past its share lets its oldest samples
-	  go. A cache within its share loses no sample to another's put. A put its cache
-	  cannot hold even so is sent all the same and not kept, as zenoh-pico's is. A
-	  sample a cache loses either way below its max_samples is told to the log, at the
-	  first and at each doubling of their count. A cache a program lent bytes of its
+	  go. A cache within its share loses no sample to another's put; one that has let
+	  its own go to keep to its share, and holds more than seven eighths of it, may let
+	  one more of its own go for its own put where the free bytes lie in pieces. A put
+	  its cache cannot hold even so, longer than its share while the others are within
+	  theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
+	  loses below its max_samples, and one never kept, are told to the log, each at the
+	  first and at each doubling of its count. The bytes of a put still under way are
+	  counted in no share until it ends. A cache a program lent bytes of its
 	  own with the choice to refuse what it has no room for refuses the put instead,
 	  before it is sent. An open reserves the arena's addresses and writes none of
 	  it: a page is taken as samples first reach it. On Windows, which charges memory
