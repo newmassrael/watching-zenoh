@@ -2988,6 +2988,7 @@ fn a_link_that_states_no_filter_opens_the_verdict_for_itself_alone() {
     assert_eq!(read(judging), (true, false, true), "a peer still to tell");
     peers.untold.set(false);
     peers.declares.set(true);
+    peers.written.set(1);
     assert_eq!(read(judging), (true, true, true), "a peer declared a match");
     if WRITE_FILTERS_KEEP_PEERS {
         assert!(
