@@ -42,9 +42,14 @@ typedef uint8_t zext_link_event_t;
 #define ZEXT_LINK_EVENT_CLOSED ((zext_link_event_t)1)
 #define ZEXT_LINK_EVENT_WRITABLE ((zext_link_event_t)2)
 
-/* Why a link went (zext_link_cause_t). A later library may tell a kind this
- * header does not name; a program reads such a kind as ZEXT_LINK_CAUSE_OTHER. */
-typedef uint8_t zext_link_cause_kind_t;
+/* Why something failed: one table for a link that ended (zext_link_cause_t),
+ * an endpoint that came to no link and a call that failed. 0 to 63 and 255 are
+ * told of links and endpoints, 64 to 127 of calls. A later library may tell a
+ * kind this header does not name; a program reads such a kind as
+ * ZEXT_LINK_CAUSE_OTHER. */
+typedef uint8_t zext_cause_kind_t;
+/* The name the kind of a link's cause had first. */
+typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_UNSTATED ((zext_link_cause_kind_t)0) /* no cause told */
 #define ZEXT_LINK_CAUSE_REFUSED ((zext_link_cause_kind_t)1)  /* the far end
                                                                 refused it */
@@ -60,6 +65,63 @@ typedef uint8_t zext_link_cause_kind_t;
                     link: a change of them found no room it could wait for */
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     ended it in order: it sent its peer its Close first */
+/* 8 to 17 and 64 to 70, since revision @abi-revision(call-cause). */
+#define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
+                    transport said it wrote more bytes than the place it was
+                    lent holds, or sent more than it was offered: the session
+                    ended the link */
+#define ZEXT_LINK_CAUSE_MID_FRAME ((zext_cause_kind_t)9) /* the stream ended
+                    inside a frame: some of its bytes were read and not all.
+                    A stream that ends between two frames is
+                    ZEXT_LINK_CAUSE_CLOSED_BY_PEER */
+#define ZEXT_LINK_CAUSE_BROKEN_STATE ((zext_cause_kind_t)10) /* the library
+                    found its own record of the link in disagreement and ended
+                    the link: a defect of the library, no act of the peer's */
+/* 11 to 17: why an endpoint came to no link; _REFUSED, _TIMEOUT and
+ * _UNREACHABLE are told of one too, _TIMEOUT where nothing answered the dial or
+ * its handshake in time. */
+#define ZEXT_LINK_CAUSE_NAME_NOT_FOUND ((zext_cause_kind_t)11) /* the host name
+                    stands for no address, or the build has no resolver */
+#define ZEXT_LINK_CAUSE_SECURE ((zext_cause_kind_t)12) /* the secure channel
+                    was not agreed: a certificate, a name or a key one side did
+                    not take. native: the secure channel's own number. A dtls/
+                    peer answers nothing to a key it does not take, so a dial
+                    to it ends as _TIMEOUT */
+#define ZEXT_LINK_CAUSE_PEER_FULL ((zext_cause_kind_t)13) /* the peer closed
+                    the handshake: it holds as many sessions or links as it
+                    may */
+#define ZEXT_LINK_CAUSE_PEER_REFUSED ((zext_cause_kind_t)14) /* the peer closed
+                    the handshake for another reason, a version it does not
+                    speak among them. native: the reason its Close named */
+#define ZEXT_LINK_CAUSE_ANSWER_REFUSED ((zext_cause_kind_t)15) /* this end
+                    refused what the peer answered the handshake with: sizes
+                    past those offered, a newer patch, a message out of its
+                    step */
+#define ZEXT_LINK_CAUSE_ENDPOINT ((zext_cause_kind_t)16) /* the endpoint is
+                    none this build dials, listens on or joins: its protocol,
+                    its address or a key it states. It is not tried again */
+#define ZEXT_LINK_CAUSE_NO_SOCKET ((zext_cause_kind_t)17) /* the host gave no
+                    socket, no port or no memory for it, or another socket
+                    holds the port */
+/* 64 to 70: causes of a call alone; no link ends for one of them. */
+#define ZEXT_CAUSE_NO_MEMORY ((zext_cause_kind_t)64) /* the system or the
+                    memory provided had no room */
+#define ZEXT_CAUSE_SEND_ROOM ((zext_cause_kind_t)65) /* a link or a group that
+                    stands had no room to send within the wait */
+#define ZEXT_CAUSE_PENDING_LIMIT ((zext_cause_kind_t)66) /* as many gets wait
+                    for their end as the session holds */
+#define ZEXT_CAUSE_ENTITY_LIMIT ((zext_cause_kind_t)67) /* as many entities,
+                    keys or listeners of the kind are declared as the session
+                    holds */
+#define ZEXT_CAUSE_WRONG_STATE ((zext_cause_kind_t)68) /* the session or the
+                    object is in a state the call cannot take: closed, closing,
+                    not started */
+#define ZEXT_CAUSE_STALE_HANDLE ((zext_cause_kind_t)69) /* the handle names an
+                    entity undeclared before; whatever took its place is
+                    untouched */
+#define ZEXT_CAUSE_NO_THREAD ((zext_cause_kind_t)70) /* the system gave no
+                    thread for a task of the session's: a z_open that made its
+                    session and not that thread opens nothing */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 
@@ -410,7 +472,7 @@ zext_transport_event(const zext_loaned_transport_t *transport, zext_link_t link,
 /* Why a link went: a kind, and the stack's own number for it (errno, a
  * Winsock code, the program's own), 0 for none. The library reads a socket's
  * failure into a kind through one table; the number is kept as the stack gave
- * it. Sized by the program as every zext struct is: struct_size first,
+ * it, an unsigned one bit for bit. Sized by the program as every zext struct is: struct_size first,
  * sizeof(zext_link_cause_t) when written. */
 typedef struct zext_link_cause_t {
   size_t struct_size;
@@ -425,8 +487,9 @@ typedef struct zext_link_cause_t {
  * cause of the link's end (zext_link_event_get_cause). A link closed with
  * ZEXT_LINK_EVENT_CLOSED alone ends as closed by its peer. Z_OK; ZEXT_ERR_NULL
  * for a NULL transport or cause; Z_EINVAL for a struct_size short of the
- * struct or a kind no ZEXT_LINK_CAUSE_* names; ZEXT_ERR_UNSUPPORTED for a
- * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
+ * struct, a kind no ZEXT_LINK_CAUSE_* names, or one of 8 to 127 but
+ * _NAME_NOT_FOUND, _SECURE and _NO_SOCKET: the others are the library's own
+ * findings, or a call's; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
  * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL

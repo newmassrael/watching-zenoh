@@ -61,6 +61,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
     ("link-event-cause", &["core", "pico"]),
+    ("call-cause", &["core", "pico"]),
     ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("session-counts", &["core", "pico"]),
