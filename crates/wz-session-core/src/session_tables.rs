@@ -11655,15 +11655,15 @@ impl<'k> PinnedFanOut<'k> {
         }
     }
 
-    /// This walk, of the second copy of a peer's message its node sent two ways, the first told
+    /// Make this the walk of the second copy of a peer's message its node sent two ways, the first told
     /// through `first`: a row that hears that face was handed it. `None` for a message told by no
     /// other way.
     #[cfg(feature = "group-link-once")]
-    pub fn told_through(mut self, first: Option<FaceLink>) -> Self {
+    // In its place: the walk lies in the frame every callback it makes runs over.
+    pub fn told_through(&mut self, first: Option<FaceLink>) {
         if let FanReach::Samples { told, .. } = &mut self.reach {
             *told = first;
         }
-        self
     }
 
     /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears

@@ -2134,54 +2134,54 @@ pub trait BoxedLinkDriver {
 /// Nothing in a build that counts no loss (`link-loss-count`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Carried {
+    /// How many messages, and how many of them are data where the build tells them apart.
+    // One array and not a field each: a call takes it in one register, and it is handed down every
+    // send to the link.
     #[cfg(feature = "link-loss-count")]
-    messages: u16,
-    #[cfg(feature = "link-loss-detail")]
-    framed_data: u16,
+    counts: [u16; Self::COUNTS],
 }
 
 impl Carried {
+    #[cfg(feature = "link-loss-count")]
+    const COUNTS: usize = 1 + cfg!(feature = "link-loss-detail") as usize;
+
+    /// The counts of a frame of `messages`, none of them data.
+    #[cfg(feature = "link-loss-count")]
+    const fn counted(messages: u16) -> Self {
+        let mut counts = [0; Self::COUNTS];
+        counts[0] = messages;
+        Self { counts }
+    }
+
     /// No message: a KeepAlive's, a handshake message's, a fragment's behind which its chain's last
     /// is yet to come.
     pub const NONE: Self = Self {
         #[cfg(feature = "link-loss-count")]
-        messages: 0,
-        #[cfg(feature = "link-loss-detail")]
-        framed_data: 0,
+        counts: [0; Self::COUNTS],
     };
 
     /// A frame its sender answers for as lost: neither it nor what it carries is the link's to
     /// count.
     #[cfg(feature = "link-loss-count")]
-    pub const ANSWERED: Self = Self {
-        messages: u16::MAX,
-        #[cfg(feature = "link-loss-detail")]
-        framed_data: 0,
-    };
+    pub const ANSWERED: Self = Self::counted(u16::MAX);
 
     /// `messages` network messages: no batch holds as many as bound the count.
     #[cfg(feature = "link-loss-count")]
     pub const fn messages(messages: u32) -> Self {
         const MOST: u32 = u16::MAX as u32 - 1;
-        Self {
-            messages: if messages < MOST { messages } else { MOST } as u16,
-            #[cfg(feature = "link-loss-detail")]
-            framed_data: 0,
-        }
+        Self::counted(if messages < MOST { messages } else { MOST } as u16)
     }
 
     /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
     #[cfg(feature = "link-loss-detail")]
-    pub const fn of_data(self, framed_data: u32) -> Self {
+    pub const fn of_data(mut self, framed_data: u32) -> Self {
         const MOST: u32 = u16::MAX as u32;
-        Self {
-            framed_data: if framed_data < MOST {
-                framed_data
-            } else {
-                MOST
-            } as u16,
-            ..self
-        }
+        self.counts[1] = if framed_data < MOST {
+            framed_data
+        } else {
+            MOST
+        } as u16;
+        self
     }
 }
 
@@ -2214,12 +2214,12 @@ impl LostFrames {
             return;
         }
         self.frames = self.frames.saturating_add(1);
-        self.messages = self.messages.saturating_add(u32::from(carried.messages));
+        self.messages = self.messages.saturating_add(u32::from(carried.counts[0]));
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
                 .framed_data
-                .saturating_add(u32::from(carried.framed_data));
+                .saturating_add(u32::from(carried.counts[1]));
         }
     }
 }

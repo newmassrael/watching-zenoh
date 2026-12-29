@@ -338,6 +338,13 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// Whether the set of links the get states holds a slot of the groups
+    /// ([`super::link_sets::may_reach_a_group`]).
+    #[cfg(all(feature = "query", feature = "group"))]
+    pub(super) fn may_reach_a_group(&self) -> bool {
+        super::link_sets::may_reach_a_group(self.links)
+    }
+
     /// The faces and groups `links` reaches, narrowed by `matching` where it is `Some`.
     #[cfg(wz_row_reaches)]
     pub(super) const fn new(links: RowLinks, matching: Option<FilterMatch<'k>>) -> Self {
@@ -674,7 +681,7 @@ impl<'k> Reach<'k> {
     /// walks no group to ask.
     #[cfg(feature = "group")]
     pub(super) fn groups<'r>(
-        self,
+        &self,
         groups: impl Iterator<Item = (usize, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
         // A write or a get addressed to one node goes to no group, unless it falls back to those
