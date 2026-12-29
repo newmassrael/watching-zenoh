@@ -97,7 +97,16 @@ impl Network {
     }
 
     /// Have `member`'s stack say its group's link takes datagrams again.
-    #[cfg(any(feature = "threads", all(feature = "query", feature = "queryable")))]
+    #[cfg(any(
+        feature = "threads",
+        all(
+            feature = "liveliness",
+            feature = "multicast-beside-unicast",
+            feature = "query",
+            feature = "queryable",
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn writable(&self, member: u8) {
         let held: Vec<_> = self
             .joined
@@ -722,6 +731,13 @@ impl Turns {
             feature = "multicast-send-hold",
             feature = "push",
             any(feature = "listen", feature = "threads")
+        ),
+        all(
+            feature = "liveliness",
+            feature = "multicast-beside-unicast",
+            feature = "query",
+            feature = "queryable",
+            wz_owes_answers
         )
     ))]
     pub(super) fn now_us(&self) -> u64 {
