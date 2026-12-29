@@ -1925,6 +1925,21 @@ fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     }
 }
 
+/// Why a stack refused the datagram `loss` lost alone, with the number `code` it gave: no room to
+/// send where that is why, whatever number the stack says it by.
+#[cfg(feature = "call-cause")]
+fn refused_for(loss: DatagramLoss, code: Option<i32>) -> wz_session_core::link::LinkCause {
+    use wz_session_core::link::LinkCause;
+    let told = code.map_or(
+        LinkCause::new(LinkCauseKind::Other, 0),
+        LinkCause::of_os_error,
+    );
+    match loss {
+        DatagramLoss::NoRoom => LinkCause::new(LinkCauseKind::SendRoom, told.native),
+        DatagramLoss::Oversize | DatagramLoss::Refused => told,
+    }
+}
+
 /// A datagram socket's failure to send as the link acts on it, which is one of the two: the
 /// datagram alone was lost and the link stands, or the socket sends no more and the link ends,
 /// for the cause the socket names or a failure it gave no number of. No link stands that writes
@@ -1933,6 +1948,12 @@ fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
 #[inline(never)]
 fn datagram_send_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     let lost_datagram = S::lost_datagram(&error);
+    // A datagram lost alone leaves the link standing, so nothing but the write that lost it is ever
+    // told the stack's number.
+    #[cfg(feature = "call-cause")]
+    if let Some(loss) = lost_datagram {
+        wz_session_core::write_failure::send_refused(refused_for(loss, S::error_code(&error)));
+    }
     SocketFault {
         lost: match lost_datagram {
             Some(_) => None,
