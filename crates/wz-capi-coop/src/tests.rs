@@ -9101,6 +9101,13 @@ mod group_said;
     feature = "multicast-beside-unicast"
 ))]
 mod group_start;
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+mod group_word;
 // What a test plays a group's member by on the wire.
 #[cfg(all(
     feature = "group",

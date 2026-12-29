@@ -2814,6 +2814,12 @@ impl<
         unsafe { self.slot.members().read() }
     }
 
+    /// EXPLORATION
+    #[cfg(test)]
+    pub(super) fn dump(&self) -> Option<&MemberTable> {
+        self.table()
+    }
+
     /// How many rows the group's member table has, held or free; none before a session built it.
     pub(super) fn member_rows(&self) -> usize {
         self.table().map_or(0, MemberTable::rows)

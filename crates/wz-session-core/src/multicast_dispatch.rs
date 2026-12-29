@@ -2363,6 +2363,36 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.find_by_src(src)
     }
 
+    /// EXPLORATION
+    #[doc(hidden)]
+    pub fn debt_dump(&self) -> alloc::vec::Vec<(u16, Option<u8>, u8, u8, u8, u32, u64, bool)> {
+        self.peers
+            .iter()
+            .map(|peer| {
+                let gates = peer.rx.gates();
+                let expected = (0..200u64).find(|sn| {
+                    gates.admits(crate::qos::Priority::DEFAULT, true, sn::from_wire(*sn))
+                });
+                (
+                    peer.src.map_or(0, |src| src.port()),
+                    peer.rx.zid().map(|zid| zid.as_slice()[0]),
+                    peer.back.state.load(Ordering::Relaxed),
+                    peer.back.joins.load(Ordering::Relaxed),
+                    peer.back.tokens.load(Ordering::Relaxed),
+                    peer.stated,
+                    expected.filter(|_| peer.stands()).unwrap_or(0),
+                    peer.stands() && (peer.back.waits() || peer.back.at() == Return::LOST),
+                )
+            })
+            .collect()
+    }
+
+    /// EXPLORATION
+    #[doc(hidden)]
+    pub fn asked_dump(&self) -> (u8, u16) {
+        (self.asked.load(Ordering::Relaxed), self.forgotten)
+    }
+
     /// The row of the first other address the node in row `row` stands at: `None` for one that
     /// stands at one address, as nearly every one does.
     pub fn row_beside(&self, row: usize) -> Option<usize> {

@@ -723,6 +723,11 @@ impl Turns {
         wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }
 
+    /// Move the clock on by `ms`, no member stepped meanwhile.
+    pub(super) fn passes(&self, ms: u64) {
+        self.sim.advance_ms(ms);
+    }
+
     /// Step every member once, a closed one not at all, and move the clock on.
     pub(super) fn turn(&self) {
         // A copy of the list: a member's callbacks run inside its step.
