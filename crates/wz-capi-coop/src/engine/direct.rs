@@ -25880,7 +25880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_for_no_room() {
             let last = super::Again::outside_the_lines(no_room, true);
             let mut left = DroppedOn::none(mark);
-            return self.group_pass(legs, RoomAsk::Spent, Some(&last), first, &mut left);
+            return self.groups_again(legs, RoomAsk::Spent, Some(&last), first, &mut left);
         }
         let mut kept = first;
         let mut sent = self.until_room(
@@ -25893,7 +25893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     RoomAsk::Tries
                 };
-                kept = self.group_pass(legs, ask, again, kept, no_room);
+                kept = self.groups_again(legs, ask, again, kept, no_room);
                 kept
             }),
             |sent, _| sent,
@@ -25904,6 +25904,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent
     }
 
+    /// A pass of `legs` after the first, as `Self::group_pass` makes it.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn groups_again(
+        &self,
+        legs: &GroupLegs<'_>,
+        ask: RoomAsk,
+        again: Option<&super::Again>,
+        sent: GroupsSent,
+        no_room: &mut DroppedOn,
+    ) -> GroupsSent {
+        self.group_pass(legs, ask, again, sent, no_room)
+    }
+
     /// One pass of `legs` over the groups' rows, those of `again` after the first, each group's room
     /// asked for as `ask` says: what they came to beside `sent`, what those of the passes before it
     /// did, and in `no_room` the places that had none. Under each hold of a row's send place the put
@@ -25911,8 +25926,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// tried, and while another holder has it, waited for or the row passed over
     /// (`Self::leg_place_of`); any other pass waits for whatever holds the place now, and sends
     /// behind the waits that stand ahead of its own (`Self::passes_over_owing`).
+    // In line: each group's send would lie under a frame of the pass beside the one its wait is kept
+    // on. The passes after the first share one copy (`Self::groups_again`).
     #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(never)]
+    #[inline(always)]
     fn group_pass(
         &self,
         legs: &GroupLegs<'_>,
