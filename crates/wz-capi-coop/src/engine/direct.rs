@@ -25790,7 +25790,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The put is `droppable` or not as one on a link is, and waits as one does: each group is
     /// asked for room once (`RoomAsk::Tries`), and those that had none are asked again with nothing
     /// held (`Self::groups_until_room`). One made on the session's reader, or in a session its
-    /// program steps, waits for none and is asked for as the last pass of a wait asks. Where every send ends in its call it waits there.
+    /// program steps, waits for none and is asked for as the last pass of a wait asks. Where every
+    /// send ends in its call it waits there.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(never)]
     pub(super) fn put_on_group_rows(

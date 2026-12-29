@@ -3265,7 +3265,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// `send`, its messages named by `sender` (`SessionLinkActions::set_chain_sender`).
-    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        wz_send_waits,
+        not(wz_one_link),
+        any(feature = "query", wz_face_places)
+    ))]
     pub(super) fn named<T>(&self, sender: u64, send: impl FnOnce() -> T) -> T {
         let named = self.actions.set_chain_sender(sender);
         let sent = send();

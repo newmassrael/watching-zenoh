@@ -87,6 +87,22 @@ fn opens(stack: &Stack, transport: &TransportHold) {
     let _ = transport.event(link, ProgramEvent::Writable);
 }
 
+/// What a put of `bytes` of `engine` answers.
+fn put_by(
+    engine: &Engine,
+    bytes: &[u8],
+    congestion: CongestionControl,
+) -> Result<usize, FanoutError> {
+    engine.publish_on_wire_all(
+        "demo/group/full",
+        &WireKey::literal(),
+        bytes,
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion),
+    )
+}
+
 impl Member {
     fn of(seed: u64) -> Self {
         let sim = Sim::new(seed);
@@ -120,25 +136,25 @@ impl Member {
         }
     }
 
-    /// What a put of `bytes` answers and how long it took. Where the put waits on the host's clock,
-    /// which nothing of the test moves, the stack opens after seconds of it, so the test fails and
-    /// does not hang.
+    /// What a put of `bytes` answers and how long it took.
     fn put(
         &self,
         bytes: &[u8],
         congestion: CongestionControl,
     ) -> (Result<usize, FanoutError>, u64) {
-        let put = || {
+        self.timed(&format!("a put, {congestion:?}"), || {
+            put_by(&self.engine, bytes, congestion)
+        })
+    }
+
+    /// What `call`, named `what`, answers and how long it took. Where it waits on the host's clock,
+    /// which nothing of the test moves, the stack opens after seconds of it, so the test fails and
+    /// does not hang.
+    fn timed<T: core::fmt::Debug>(&self, what: &str, call: impl FnOnce() -> T) -> (T, u64) {
+        let timed = || {
             let from_us = self.sim.clock().now_us();
-            let sent = self.engine.publish_on_wire_all(
-                "demo/group/full",
-                &WireKey::literal(),
-                bytes,
-                &PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_congestion_control(congestion),
-            );
-            (sent, self.sim.clock().now_us() - from_us)
+            let answered = call();
+            (answered, self.sim.clock().now_us() - from_us)
         };
         let late = AtomicBool::new(false);
         #[cfg(feature = "threads")]
@@ -153,15 +169,15 @@ impl Member {
                     opens(&self.stack, &self.transport);
                 }
             });
-            let answered = put();
+            let answered = timed();
             drop(over);
             answered
         });
         #[cfg(not(feature = "threads"))]
-        let answered = put();
+        let answered = timed();
         assert!(
             !late.load(SeqCst),
-            "{congestion:?}: the put waited past every wait of the session, answered {answered:?}"
+            "{what}: waited past every wait of the session, answered {answered:?}"
         );
         answered
     }
@@ -318,6 +334,168 @@ fn a_put_of_a_stepped_session_waits_for_no_room_on_its_group() {
             );
             #[cfg(feature = "link-facts")]
             assert_eq!(member.lost() - lost, 1, "{congestion:?}: counted once");
+            SessionDrive::close(&*member.engine);
+        });
+    }
+}
+
+/// A session the library drives closes while its group's stack takes nothing, whether nothing of it
+/// waits or a put does: the close waits for no room of the stack, and the put, whose wait it cuts
+/// short, is not told that it left. The CONTROL is that the stack took nothing of either. Turned red
+/// by a close whose last word waits for the stack, or by a put that waits with the group's place held.
+#[test]
+fn a_close_waits_for_no_room_on_the_programs_full_group() {
+    each_seed(|seed| {
+        let member = Member::of(seed);
+        *member.stack.room.lock().unwrap() = 0;
+        let took = member.stack.took.lock().unwrap().len();
+        let ((), took_us) = member.timed("a close", || SessionDrive::close(&*member.engine));
+        assert_eq!(took_us, 0, "a close with nothing sent waited");
+        assert_eq!(member.stack.took.lock().unwrap().len(), took, "CONTROL");
+    });
+    #[cfg(feature = "threads")]
+    for (congestion, wait_us, _) in CLASSES {
+        each_seed(|seed| {
+            let member = Member::of(seed);
+            *member.stack.room.lock().unwrap() = 0;
+            let took = member.stack.took.lock().unwrap().len();
+            let closed = Arc::new(Mutex::new(None));
+            member.engine.takes.found_no_room.set({
+                let (closed, clock) = (Arc::clone(&closed), member.sim.clock());
+                let session = EngineHold::downgrade(&member.engine);
+                Box::new(move || {
+                    let (over, ends) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let session = session.upgrade().expect("the session that puts");
+                        let from_us = clock.now_us();
+                        SessionDrive::close(&*session);
+                        let _ = over.send(clock.now_us() - from_us);
+                    });
+                    let waited = ends.recv_timeout(std::time::Duration::from_secs(4));
+                    *closed.lock().unwrap() = waited.ok();
+                })
+            });
+            let (sent, took_us) = member.put(b"full", congestion);
+            assert_eq!(
+                *closed.lock().unwrap(),
+                Some(0),
+                "{congestion:?}: how long the close beside the put waited"
+            );
+            assert!(sent.is_err(), "{congestion:?}: answered {sent:?}");
+            assert!(took_us <= wait_us, "{congestion:?}: waited {took_us} us");
+            assert_eq!(member.stack.took.lock().unwrap().len(), took, "CONTROL");
+        });
+    }
+}
+
+/// What a callback on the session's reader sends to a group whose stack takes nothing, a put of
+/// either class or a reply, waits for nothing: the reader goes on to the next datagram of the member
+/// that sent it the first, and each put is told and counted. The CONTROL is that the stack took
+/// nothing meanwhile. Turned red by a put on the reader that waits for the room of the stack, which a
+/// program's one thread may make only once the read returned.
+#[cfg(all(
+    feature = "queryable",
+    any(
+        feature = "threads",
+        feature = "multicast-send-hold",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    )
+))]
+#[test]
+fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::beacon;
+    use wz_capi_port::{ListenerAsk, SubscriberSink};
+    use wz_session_core::frame_encode::{encode_frame_with_push, encode_frame_with_request};
+    use wz_session_core::push_build::build_push_literal;
+    use wz_session_core::query_sink::AnswerParts;
+    use wz_session_core::request_build::build_request_query;
+    use wz_session_core::sink::SampleRef;
+
+    /// The member that sends, known to the session by its beacon alone.
+    const SENDS: u8 = 7;
+    const KEY: &str = "demo/group/heard";
+    // `None` for a reply to the member's query.
+    for class in CLASSES.map(Some).into_iter().chain([None]) {
+        each_seed(|seed| {
+            let case = format!("{:?}", class.map(|(congestion, ..)| congestion));
+            let member = Member::of(seed);
+            let waited = Arc::new(Mutex::new(Vec::new()));
+            let ask = match class {
+                Some((congestion, _, told)) => {
+                    let (waited, clock) = (Arc::clone(&waited), member.sim.clock());
+                    let session = EngineHold::downgrade(&member.engine);
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let session = session.upgrade().expect("the session that reads");
+                            let from_us = clock.now_us();
+                            assert_eq!(put_by(&session, b"full", congestion), Err(told));
+                            waited.lock().unwrap().push(clock.now_us() - from_us);
+                        }),
+                    )
+                }
+                None => {
+                    let (waited, clock) = (Arc::clone(&waited), member.sim.clock());
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(&member.engine, move |query, out| {
+                            let from_us = clock.now_us();
+                            let _ = out.send(AnswerParts::keyed(query.keyexpr, b"full"));
+                            waited.lock().unwrap().push(clock.now_us() - from_us);
+                        }),
+                    )
+                }
+            };
+            member
+                .engine
+                .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+                .expect("the member declares it");
+            let link = member.stack.link.lock().unwrap().expect("the group");
+            let hand_in = |datagram: &[u8]| {
+                member
+                    .transport
+                    .received(link, datagram, Some(&source(SENDS)))
+                    .expect("the transport takes the datagram");
+            };
+            hand_in(&beacon(SENDS));
+            SessionDrive::read(&*member.engine, false).expect("the session reads");
+            #[cfg(feature = "link-facts")]
+            let lost = member.lost();
+            *member.stack.room.lock().unwrap() = 0;
+            let took = member.stack.took.lock().unwrap().len();
+            for nth in 0..2_u32 {
+                hand_in(&match class {
+                    Some(_) => {
+                        let push = build_push_literal(KEY, b"heard").expect("a put");
+                        encode_frame_with_push(u64::from(nth), push, true)
+                    }
+                    None => {
+                        let key = wz_session_core::wire_key::WireKey::from_parts(0, Some(KEY));
+                        let request = build_request_query(nth + 5, key.expect("a key"));
+                        encode_frame_with_request(u64::from(nth), request.expect("a query"), true)
+                    }
+                });
+            }
+            member.timed(&case, || {
+                for _ in 0..4 {
+                    SessionDrive::read(&*member.engine, false).expect("the session reads");
+                }
+            });
+            assert_eq!(
+                *waited.lock().unwrap(),
+                [0; 2],
+                "{case}: each callback's wait"
+            );
+            assert_eq!(
+                member.stack.took.lock().unwrap().len(),
+                took,
+                "CONTROL: {case}"
+            );
+            #[cfg(feature = "link-facts")]
+            assert_eq!(member.lost() - lost, 2, "{case}: each counted once");
             SessionDrive::close(&*member.engine);
         });
     }
