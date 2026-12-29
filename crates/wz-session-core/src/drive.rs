@@ -373,6 +373,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         read_for
             .actions
             .admit_peer_key_table(chain.key_table_digest());
+        // What the peer says of the dictionary it was opened with, likewise: before it is taken the
+        // link's form alone says whether the peer holds this node's.
+        #[cfg(feature = "shared-key-ids")]
+        read_for
+            .actions
+            .admit_peer_dictionary(chain.dictionary_digest());
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -2350,10 +2356,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         step_session(engine, event, &mut sink);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    // What the step left the link reading the build's key table by is told after it, once the
+    // What the step left the link reading an undeclared id by is told after it, once the
     // engine took the message (an acceptor lets its agreement go with the InitAck it sent, and an
     // OpenSyn's cookie puts it back), so every reader of the link's records reads it alike.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
         on_event.event(crate::driver_loop::IterationEvent::KeyTable(
             read_for.actions.key_table_reading(),
@@ -3388,7 +3394,7 @@ fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
         DriverLoopOutcome::LinkRefused
     };
     sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
         sink.event(crate::driver_loop::IterationEvent::KeyTable(
             actions.key_table_reading(),
