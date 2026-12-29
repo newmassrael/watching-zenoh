@@ -603,6 +603,35 @@ fn told_of_a_long_reply(
     });
 }
 
+/// A reply on a key named by an id the session holds no key of is told to its get as a reply lost,
+/// before its end and after the reply beside it, which is handed. Turned red by a reply let go of as
+/// it is read with its get told nothing (`Session::hand_reply`), which takes what is left for the
+/// whole answer.
+#[test]
+fn a_reply_on_a_key_the_session_cannot_read_is_told_to_its_get() {
+    use wz_session_core::reply_sink::ReplyKind;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let keys = &["demo/unheld/a", "demo/unheld/b"];
+        let answer = Command::AnswerOnKeys("demo/unheld/**", keys, b"r");
+        settle(&sim, &router, &engine, answer);
+        let answers = || {
+            let (issued, leg) = ask(&engine, "demo/unheld/**", &remote_get(), None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+            let replies = core::mem::take(&mut leg.lock().unwrap().replies);
+            replies
+        };
+        let put = |key: &str| (ReplyKind::Put, key.to_owned(), b"r".to_vec());
+        assert_eq!(answers(), keys.map(put), "CONTROL: both are read");
+        sim.unname_next(keys[0]);
+        let lost = (ReplyKind::Err, String::new(), b"Reply lost".to_vec());
+        assert_eq!(answers(), [put(keys[1]), lost]);
+        answers_on(&sim, &engine);
+    });
+}
+
 /// A reply longer than the longest the session rejoins is told in the log and counted as a put is,
 /// and its get is told that a reply was lost before it ends; one just within it answers its get.
 /// Turned red by a reply dropped in silence (`PeerRejoin::fragment` reading nothing of what it

@@ -2486,6 +2486,7 @@
 # (`model`), on a session whose sends take their face's place alone (`listen` beside the default
 # `threads` and `face-send-places`).
 "wz-capi-coop:tests::close_told:::029c0ae0" = "wz-capi-coop|hook|tests::close_told::|"
+"wz-capi-coop:tests::close_told:::029c0ae0 connectivity" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 listen" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 model" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
@@ -2499,6 +2500,15 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 query" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
+
+# The walks that let the rows of a closed session go, two at once, which only a build whose tests
+# sit as the session's reader (`connectivity`) compiles. Scope `lane`.
+"wz-capi-coop:tests::close_told::walks:::2991febb" = "wz-capi-coop|lane|tests::close_told::walks::|"
+"wz-capi-coop:tests::close_told::walks:::2991febb connectivity" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb listen" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb model" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb query" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb queryable" = ""
 
 # A close beside the drop of a declaration watch another thread undeclares, which only a build that
 # hears its peers' declarations (`remote-declaration-watch`) compiles.
@@ -4023,7 +4033,7 @@
 
 # What the program runs after an answer (`replay-cache`) to the session's own get
 # (`local-queryable`) runs inside that get, once the Final ended it.
-"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c" = "wz-capi-coop|hook|tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get|"
+"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c" = "wz-capi-coop|hook|tests::local_query::|"
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
 
@@ -4832,6 +4842,7 @@
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee" = "wz-capi-coop|hook|tests::router_role::becomes::|"
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee connectivity" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee get-to-peer" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee handshake-offer" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee interest-answer" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee link-history-gate" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness" = ""
@@ -5018,21 +5029,22 @@
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
 
+# The counts of the next leg in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read
+# under the session's lock (`Session::under_places`). One build with the lifecycle queries' leg in
+# that form.
+"wz-capi-coop:tests::session_counts:::1fc3de55" = "wz-capi-coop|hook|tests::session_counts::|"
+"wz-capi-coop:tests::session_counts:::1fc3de55 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::session_counts:::1fc3de55 listen" = ""
+"wz-capi-coop:tests::session_counts:::1fc3de55 query" = ""
+"wz-capi-coop:tests::session_counts:::1fc3de55 session-close-ingress" = ""
+"wz-capi-coop:tests::session_counts:::1fc3de55 session-counts" = ""
+"wz-capi-coop:tests::session_counts:::1fc3de55 tls-rustls" = ""
+
 # What a session counted since its open, kept past the links of clients that came and went
 # (`session-counts`, `tests::session_counts::`, whose listening end needs `listen`).
 "wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
-
-# The same counts in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read under the
-# session's lock (`Session::under_places`). One build with the lifecycle queries' leg below.
-"wz-capi-coop:tests::session_counts:::363bfa4a" = "wz-capi-coop|hook|tests::session_counts::|"
-"wz-capi-coop:tests::session_counts:::363bfa4a @env:WZ_COOP_VALUE_LOCKS=off" = ""
-"wz-capi-coop:tests::session_counts:::363bfa4a listen" = ""
-"wz-capi-coop:tests::session_counts:::363bfa4a query" = ""
-"wz-capi-coop:tests::session_counts:::363bfa4a session-close-ingress" = ""
-"wz-capi-coop:tests::session_counts:::363bfa4a session-counts" = ""
-"wz-capi-coop:tests::session_counts:::363bfa4a tls-rustls" = ""
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
@@ -5046,13 +5058,13 @@
 
 # The same queries in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which a `router` build is not
 # made in: a peer's links are read and closed under the session's lock.
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a" = "wz-capi-coop|hook|tests::session_lifecycle::|"
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a @env:WZ_COOP_VALUE_LOCKS=off" = ""
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a listen" = ""
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a query" = ""
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a session-close-ingress" = ""
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a session-counts" = ""
-"wz-capi-coop:tests::session_lifecycle:::363bfa4a tls-rustls" = ""
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55" = "wz-capi-coop|hook|tests::session_lifecycle::|"
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55 listen" = ""
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55 query" = ""
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55 session-close-ingress" = ""
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55 session-counts" = ""
+"wz-capi-coop:tests::session_lifecycle:::1fc3de55 tls-rustls" = ""
 
 # A shared dictionary's keys where a link is told any other key at its first use
 # (`keyexpr-declare-on-use`): a face that comes up after a put was kept is told the key before the
@@ -8169,6 +8181,23 @@
 "wz-capi-pico:segment_sender::tests:::6056c827 object-pool" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 peer" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 segment-sender" = ""
+
+# A client of the simulated world whose link fails a write, and a put to a peer that reads nothing,
+# which ends at the wait the config's document states.
+"wz-capi-pico:send_failure_world:::71dc79a4" = "wz-capi-pico|hook|send_failure_world::|"
+"wz-capi-pico:send_failure_world:::71dc79a4 app-transport" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-document" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-drive" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-limits" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-policy" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 connectivity" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 link-facts" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 peer" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 replay-cache" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 segment-sender" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 session-step" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 time-base" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 transfer-sender" = ""
 
 # `serialize-quota`: a serializer of the pico ABI held to the quota its process states, a write
 # past it refused whole; the module's tests read the quota form, and the default leg the form

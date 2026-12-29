@@ -414,6 +414,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.ended_a_wait())
     }
 
+    #[cfg(not(feature = "keeps-rest"))]
+    fn leaves_rest(&self) -> bool {
+        on_flow!(self, flow => flow.leaves_rest())
+    }
+
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
         on_flow!(self, flow => flow.tx_held_back())
@@ -650,6 +655,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     #[cfg(feature = "keeps-rest")]
     fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         on_flow!(self, flow => flow.peer_counts())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn silent_for(&self, silent_us: u64) {
+        on_flow!(self, flow => flow.silent_for(silent_us))
     }
 
     #[cfg(feature = "keeps-rest")]
