@@ -215,9 +215,9 @@ fn asks(rid: u32, key: &'static str) -> Command {
     Command::QueryOf(rid, key, block)
 }
 
-/// The messages the session's one link counts lost while it is up.
-#[cfg(all(feature = "app-transport", feature = "link-facts"))]
-fn lost_on_its_link(engine: &EngineHold<IpEngine>) -> u64 {
+/// The messages the links that are up count lost.
+#[cfg(feature = "link-facts")]
+fn lost_on_links(engine: &EngineHold<IpEngine>) -> u64 {
     wz_capi_port::SessionApi::session_link_counts(&**engine).messages_lost_this_life
 }
 
@@ -831,36 +831,46 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
 
 /// A session whose policy says so holds no callback up for a slow peer: the reply its link has no room
 /// for is refused at once, and each after it, no wait for room made and no time spent, and the query ends
-/// with an Err before its Final once the link has room. The CONTROL is that the session's policy is on
+/// with an Err before its Final once the link has room, each refused one counted lost, whether the session
+/// has that link alone or another. The CONTROL is that the session's policy is on
 /// where nothing states it, whose wait the tests beside this one hold. Turned red by a wait made whatever
 /// the policy says (`Session::reply_waits`).
 #[test]
 fn a_session_told_so_refuses_a_callbacks_reply_at_once() {
     use wz_session_core::policy::{CallbackReplyWaits, SessionPolicy};
     assert!(SessionPolicy::defaults().callback_reply_waits(), "CONTROL");
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let dial = [format!("tcp/{STAND_IN_AT}")];
-        let (engine, told) = answering_under(&waits_of(WAIT_US), REPLIES, &sim, &dial, |policy| {
-            policy
-                .select_callback_reply_waits(CallbackReplyWaits::Off)
-                .expect("the build's domain holds it");
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let dial = [STAND_IN_AT, beside].map(|at| format!("tcp/{at}"));
+    let most = if cfg!(feature = "listen") { 2 } else { 1 };
+    for links in 1..=most {
+        each_seed(|seed| {
+            let of = format!("{links} links, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let _other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
+            let waits = waits_of(WAIT_US);
+            let (engine, told) = answering_under(&waits, REPLIES, &sim, &dial[..links], |policy| {
+                policy
+                    .select_callback_reply_waits(CallbackReplyWaits::Off)
+                    .expect("the build's domain holds it");
+            });
+            let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+            let waits = waited.clone();
+            sim.beside_withheld_room(move || waits.set(true));
+            let began = asked(&sim, &engine, &router, &told);
+            assert!(!waited.get(), "no wait was made, {of}");
+            let told = told.lock().unwrap().clone();
+            let refused = told.iter().filter(|(came, _)| came.is_err()).count();
+            assert!(refused > 0, "{of}");
+            assert!(told.iter().all(|(_, at_us)| *at_us == began), "{told:?}");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            let answered = (told.len() - refused, 1, 1);
+            assert_eq!(heard_of(&router, RID), answered, "{of}");
+            #[cfg(feature = "link-facts")]
+            assert_eq!(lost_on_links(&engine), refused as u64, "{of}");
         });
-        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
-        let waits = waited.clone();
-        sim.beside_withheld_room(move || waits.set(true));
-        let began = asked(&sim, &engine, &router, &told);
-        assert!(!waited.get(), "no wait was made, seed {seed:#x}");
-        let told = told.lock().unwrap().clone();
-        let refused = told.iter().filter(|(came, _)| came.is_err()).count();
-        assert!(refused > 0, "seed {seed:#x}");
-        assert!(told.iter().all(|(_, at_us)| *at_us == began), "{told:?}");
-        sim.give_room(STAND_IN_AT);
-        sim.rest(&engine);
-        let answered = (told.len() - refused, 1, 1);
-        assert_eq!(heard_of(&router, RID), answered, "seed {seed:#x}");
-    });
+    }
 }
 
 /// A cache that answers a query with [`Self::VALUES`] values, oldest first, and goes on by itself from the
@@ -1166,10 +1176,11 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
                 refused.iter().all(|(_, at)| *at == refused[0].1),
                 "{told:?}, {of}"
             );
-            #[cfg(feature = "session-counts")]
-            assert_eq!(lost(&engine), refused.len() as u64, "{of}");
+            let refused = refused.len();
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
+            #[cfg(feature = "link-facts")]
+            assert_eq!(lost_on_links(&engine), refused as u64, "{of}");
             assert_eq!(*heard.lock().unwrap(), [0], "{of}");
             let (_, errs, finals) = heard_of(&stops, RID);
             assert_eq!((errs, finals), (1, 1), "{of}");
@@ -1743,7 +1754,7 @@ fn the_replies_a_step_is_refused_are_counted_whoever_drives_the_session() {
             let went = usize::from(REPLIES) - refused;
             assert_eq!(heard_of(&router, RID), (went, 1, 1), "seed {seed:#x}");
             assert_eq!(
-                lost_on_its_link(&engine),
+                lost_on_links(&engine),
                 refused as u64,
                 "{driven}, seed {seed:#x}"
             );
@@ -1775,7 +1786,7 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
             let went = (0..REPLIES).take_while(|number| reply(*number).is_ok());
             let went = went.count();
             assert!(went < usize::from(REPLIES), "CONTROL: none was refused");
-            assert_eq!(lost_on_its_link(&engine), 0, "one may still be made again");
+            assert_eq!(lost_on_links(&engine), 0, "one may still be made again");
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             if again {
@@ -1786,7 +1797,7 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
             let (came, short) = (went + usize::from(again), usize::from(!again));
             assert_eq!(heard_of(&router, RID), (came, short, 1), "seed {seed:#x}");
             assert_eq!(
-                lost_on_its_link(&engine),
+                lost_on_links(&engine),
                 short as u64,
                 "again {again}, seed {seed:#x}"
             );
