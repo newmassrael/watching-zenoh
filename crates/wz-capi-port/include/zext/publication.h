@@ -290,7 +290,8 @@ typedef uint8_t zext_send_outcome_t;
 /* Addressed to a node, or to a set of nodes one of which, no established link
  * reached when the write was made; or a write that hands a link_report, made
  * with no link up and no subscriber of the session's own to take it; nothing
- * sent, Z_OK. */
+ * sent, Z_OK. A session that holds no transport refuses such a write instead
+ * (send-without-link = refuse; zext/session.h, "before the transport"). */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
 /* Dropped for congestion, as the code says. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
@@ -381,11 +382,14 @@ typedef uint8_t zext_send_reason_t;
  * the egress gate's, a cause not kept). A peer's get is taken though its link
  * ended under it, _NO_ROUTE: it answers Z_OK, and its closure is told by one
  * error reply, "Link lost" (zext/routing.h, A CUT ANSWER). A client's
- * answers its entry's result. A session that holds no transport asks no link and
- * reports no entry: its write answers ZEXT_ERR_TRANSPORT_TX_FAILED (Z_OK
- * under send-without-link = accept), its get Z_OK. A closed session reports none either and answers
- * ZEXT_ERR_SESSION_CLOSED: upstream's close leaves its transport standing
- * and still sends, while this library's close ends the session's links.
+ * answers its entry's result. A session with no link up asks none and reports
+ * no entry, and its get answers Z_OK. Its write answers Z_OK where the session
+ * holds its transport all the same, as a peer whose last link ended does, and
+ * ZEXT_ERR_TRANSPORT_TX_FAILED where it holds none, as a client does then (Z_OK
+ * under send-without-link = accept; zext/session.h, "before the transport"). A
+ * closed session reports none either and answers ZEXT_ERR_SESSION_CLOSED:
+ * upstream's close leaves its transport standing and still sends, while this
+ * library's close ends the session's links.
  * Written zero by a library before revision
  * @abi-revision(link-outcome-result), whose byte it was reserved.
  *
