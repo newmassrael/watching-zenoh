@@ -5016,11 +5016,12 @@ fn declared_in_lent(
     subscriber
 }
 
-/// [`sample`] with `v` sixteen times over: two of them take the least span a host may lend, which
-/// is one record's at its longest head.
+/// [`sample`] with `v` over half the least span a host may lend, which is one record's at its
+/// longest head: two of them take that span whatever a head comes to.
 fn ring_sample(sn: u32, v: u8) -> Sample {
+    let least = hold_back_bytes(1, 0).expect("the least span");
     let mut sample = sample(sn, v);
-    sample.payload = RxBytes::from(vec![v; 16]);
+    sample.payload = RxBytes::from(vec![v; least.div_ceil(2)]);
     sample
 }
 
