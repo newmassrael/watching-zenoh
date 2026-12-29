@@ -283,10 +283,12 @@ mod cooperative {
         (up.expect("it was read"), down.expect("it was read"), idle)
     }
 
-    /// What `z_open` answers `cfg`, whose session must not open, and the dials it made of the
-    /// streams' listener.
+    /// What `z_open` answers `cfg`, and the dials it made of the streams' locator, where nobody
+    /// listens. The world's program drives its sessions, whose open returns before its links and
+    /// so opens though its dial was refused: a config the open takes is told by its dial, one it
+    /// refuses by its code.
     #[cfg(feature = "link-tcp")]
-    fn refused(mut cfg: z_owned_config_t) -> (i8, usize) {
+    fn opening_alone(mut cfg: z_owned_config_t) -> (i8, usize) {
         let world = World::new();
         let streams = Streams::new();
         let session = streams.next_session();
@@ -295,10 +297,15 @@ mod cooperative {
             streams.carry(&mut cfg);
             world.open(&mut cfg)
         };
-        let code = answer
-            .err()
-            .expect("no session listens where it would dial");
-        (code, streams.dials(session, Streams::LOCATOR).len())
+        let dials = streams.dials(session, Streams::LOCATOR).len();
+        let code = match answer {
+            Ok(node) => {
+                world.close(node);
+                Z_OK
+            }
+            Err(code) => code,
+        };
+        (code, dials)
     }
 
     /// A dialler that states 16 bits and an origin for its endpoint offers 16 bits in its InitSyn,
@@ -573,8 +580,8 @@ mod cooperative {
     /// `z_open` refuses a batch an endpoint's config part states that it cannot honour, before
     /// anything is dialled, as it refuses any value of an endpoint its reader refuses: one past the
     /// session's batch, 0, and a value that is no `u16`. The CONTROL is the same endpoint with none
-    /// stated, which is dialled where nobody listens and refused with the same code. Turned red by a
-    /// value cut to the bound, or a refusal that lets the open dial.
+    /// stated, which is dialled. Turned red by a value cut to the bound, or a refusal that lets the
+    /// open dial or answer that it opened.
     #[test]
     #[cfg(feature = "link-tcp")]
     fn an_endpoint_batch_the_open_cannot_honour_dials_nothing() {
@@ -582,10 +589,10 @@ mod cooperative {
 
         let _program = crate::programs::admit();
         // SAFETY: a config of one NUL-terminated endpoint.
-        let dialling =
-            |tail: &str| unsafe { refused(config_of(&[(Z_CONFIG_CONNECT_KEY, &tailed(tail))])) };
-        let (code, dials) = dialling("");
-        assert_eq!(code, Z_ERR_TRANSPORT_OPEN_FAILED, "CONTROL");
+        let dialling = |tail: &str| unsafe {
+            opening_alone(config_of(&[(Z_CONFIG_CONNECT_KEY, &tailed(tail))]))
+        };
+        let (_, dials) = dialling("");
         assert!(dials > 0, "CONTROL: an endpoint it takes is dialled");
         let past = format!("#batch_size={}", u32::from(session_batch()) + 1);
         for tail in [
@@ -672,7 +679,7 @@ mod cooperative {
         let stating = |at: &CStr, width, origin| unsafe {
             let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)]);
             assert_eq!(state_for(&mut cfg, at, width, origin), Z_OK);
-            refused(cfg)
+            opening_alone(cfg)
         };
         let (_, dials) = stating(Streams::LOCATOR, ZEXT_SN_RESOLUTION_BITS_16, None);
         assert!(dials > 0, "CONTROL: a statement it honours is dialled");
