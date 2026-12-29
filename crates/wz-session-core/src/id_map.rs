@@ -964,13 +964,29 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
 /// How many ids from the first of a range [`least_bound`] looks up before it reads every row: an
 /// application counts its ids up, its entities of every kind in one count, so the next id of a kind
 /// is a few past the last.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
 const NEAR_IDS: usize = 64;
 
 /// The least id of `ids` that `rows` binds. A walk that takes a table's ids in ascending order asks
 /// it once for each, so the ids next to the range's first are looked up, and every row is read only
 /// where none of them is bound: a walk of ids that count up reads each row once, not once for each id.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
 pub(crate) fn least_bound<'a, V: 'a>(
     rows: impl IdRead<'a, V>,
     ids: core::ops::RangeInclusive<u64>,

@@ -415,7 +415,6 @@ impl Departed {
         &mut self,
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
-        last: Option<usize>,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
         last: Option<usize>,
     ) -> Option<usize> {
