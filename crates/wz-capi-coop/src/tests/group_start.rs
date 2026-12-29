@@ -1371,3 +1371,223 @@ fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
         }
     });
 }
+
+/// How many gets the tests of a full group ask past the one kept: more than any row of a face keeps
+/// Finals of (`owed::REFUSED_FINALS`).
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+const PAST: usize = 24;
+
+/// The `wait_before_close` of the member whose socket is full, in milliseconds.
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+const FULL_MS: u64 = 1_000;
+
+/// Two members of a group, the second with one row for the Finals of its queries, taken by a query it
+/// keeps, so it refuses each asked of it past that one.
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+struct Refusing {
+    turns: Turns,
+    network: Arc<Network>,
+    first: EngineHold<WorldMember>,
+    second: EngineHold<WorldMember>,
+    kept: Arc<Mutex<Vec<wz_capi_port::QueryRow>>>,
+    // Of the query kept, which does not end.
+    _held: Arc<()>,
+}
+
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+impl Refusing {
+    fn of(seed: u64) -> Self {
+        use wz_capi_port::{PeerLists, QblId, QueryRow, QueryableSink};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::query_sink::QueryRef;
+
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        let mut config = member_config(2, GROUP).under(limits);
+        config.tx_queue.wait_before_close_us = FULL_MS * 1_000;
+        let second = turns.open(&network, 2, config).expect("the second joins");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = EngineHold::downgrade(&second);
+        let keeps = QueryableSink::shared(
+            move |_query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+                let engine = reach.upgrade().expect("the session answering its query");
+                let held = engine.keep_query(row).expect("room to keep the query");
+                slot.lock().unwrap().extend(held);
+            },
+        );
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(Locality::Remote, false, false, keeps),
+            )
+            .expect("the engine has queryables in this build");
+        turns.until("the members to meet", || {
+            [&first, &second]
+                .iter()
+                .all(|member| member.group_member_zids().len() == 1)
+        });
+        let held = Self::asks(&first, 0);
+        turns.until("the second to keep a query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        Self {
+            turns,
+            network,
+            first,
+            second,
+            kept,
+            _held: held,
+        }
+    }
+
+    /// A get of `session` on its `at`th key, which ends as what this answers is held once.
+    fn asks(session: &WorldMember, at: usize) -> Arc<()> {
+        use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let heard = Arc::new(());
+        let into = Arc::clone(&heard);
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let issued = session.issue_get(
+            &GetOrder::plain(
+                &format!("demo/group/{at}"),
+                &WireKey::literal(),
+                GetOf::Query(opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
+                let _ = &into;
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        heard
+    }
+
+    /// [`PAST`] gets asked while the second member's socket takes no datagram, one a turn.
+    fn ask_while_full(&self) -> Vec<Arc<()>> {
+        self.network.full.lock().unwrap().push(2);
+        (0..PAST)
+            .map(|at| {
+                let heard = Self::asks(&self.first, 2 + at);
+                self.turns.turn();
+                heard
+            })
+            .collect()
+    }
+
+    /// The second member's socket takes datagrams again.
+    fn has_room(&self) {
+        self.network.full.lock().unwrap().clear();
+        self.network.writable(2);
+        self.turns.for_ms(500);
+    }
+
+    /// How many of `heard` ended.
+    fn ended(heard: &[Arc<()>]) -> usize {
+        heard
+            .iter()
+            .filter(|heard| Arc::strong_count(heard) == 1)
+            .count()
+    }
+
+    fn close(self) {
+        for row in std::mem::take(&mut *self.kept.lock().unwrap()) {
+            self.second.release_query(row);
+        }
+        SessionDrive::close(&*self.first);
+        SessionDrive::close(&*self.second);
+    }
+}
+
+/// Each member that asks a query of a group's member with no row for it left hears that query end,
+/// however many are refused while the member's group socket takes nothing: the Final of each leaves
+/// once the socket takes datagrams again, and no get waits out its own timeout. The CONTROL is the
+/// first, refused with room and ended at once, and that none ends while the socket is full. Turned
+/// red by a Final the group's row has no place for dropped (`DirectSink::leaves_request` reading on).
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+#[test]
+fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let with_room = [Refusing::asks(&group.first, 1)];
+        group.turns.until("CONTROL: the refused get to end", || {
+            Refusing::ended(&with_room) == 1
+        });
+
+        let heard = group.ask_while_full();
+        let ended = Refusing::ended(&heard);
+        assert_eq!(ended, 0, "CONTROL: nothing leaves, seed {seed:#x}");
+        group.has_room();
+        assert_eq!(
+            (Refusing::ended(&heard), group.second.queries_refused()),
+            (PAST, PAST as u64 + 1),
+            "each get refused ended, seed {seed:#x}"
+        );
+        group.close();
+    });
+}
+
+/// A group's member whose socket takes nothing stands at the query it has no place to keep the Final
+/// of for its `wait_before_close` and no longer, its row due later and its input in no wait
+/// meanwhile, so its reader waits. Past that it reads on, holding the member it hears, and the Finals
+/// past its places are dropped as its congestion drops a reply. The CONTROL is what it refused, and
+/// the input it waited for, before it stood there. Turned red by a wait with no end or none at all
+/// (`Session::group_waits_for_finals`), by a row due at once while it stands
+/// (`GroupHost::kept_due_ms` of the row), or by its input waited for (`GroupFace::input`).
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+#[test]
+fn a_group_whose_socket_stays_full_is_read_on_once_its_wait_is_spent() {
+    use wz_capi_port::PeerLists;
+
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let (turns, second) = (&group.turns, &group.second);
+        assert_eq!(second.group_waits().len(), 1, "CONTROL: its input");
+        let heard = group.ask_while_full();
+        let stands_at = second.queries_refused();
+        assert!(
+            (1..PAST as u64).contains(&stands_at),
+            "CONTROL: {stands_at} refused before it stood, seed {seed:#x}"
+        );
+        for turn in 0..FULL_MS / 2 / TURN_MS {
+            let now_us = turns.now_us();
+            turns.turn();
+            let due_us = second.group_row_due_us().expect("the group's row");
+            assert!(
+                due_us > now_us && second.group_waits().is_empty(),
+                "due at {due_us} of {now_us}, waited for {:?}, turn {turn} of seed {seed:#x}",
+                second.group_waits()
+            );
+        }
+        let refused = second.queries_refused();
+        assert_eq!(refused, stands_at, "stands, seed {seed:#x}");
+
+        turns.for_ms(FULL_MS);
+        assert_eq!(
+            (second.queries_refused(), second.group_member_zids().len()),
+            (PAST as u64, 1),
+            "every query read, its asker held, seed {seed:#x}"
+        );
+        assert_eq!(second.group_waits().len(), 1, "waits for its input again");
+        group.has_room();
+        assert_eq!(
+            Refusing::ended(&heard) as u64,
+            stands_at,
+            "those with a place ended, seed {seed:#x}"
+        );
+        group.close();
+    });
+}

@@ -8799,121 +8799,6 @@ mod mapped {
     }
 }
 
-/// Each member that asks a query of a group's member with no row for it left hears that query end,
-/// however many are refused while the member's group socket takes nothing: the Final of each leaves
-/// once the socket takes datagrams again, and no get waits out its own timeout. The CONTROL is the
-/// first, refused with room and ended at once, and that none ends while the socket is full. Turned
-/// red by a Final the group's row has no place for dropped (`owed::OwedAnswers::keep_refused`).
-#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
-#[test]
-fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
-    use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
-    use wz_session_core::limit_binding::Quota;
-    use wz_session_core::query_options::QueryOptions;
-    use wz_session_core::query_sink::QueryRef;
-    use wz_session_core::reply_sink::ReplyRef;
-
-    /// More refused than any row of a face keeps Finals of.
-    const PAST: usize = 24;
-    each_seed(|seed| {
-        let turns = Turns::new(seed);
-        let network = Arc::new(Network::default());
-        let first = turns
-            .open(&network, 1, member_config(1, GROUP))
-            .expect("the first joins");
-        let limits =
-            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
-        let second = turns
-            .open(&network, 2, member_config(2, GROUP).under(limits))
-            .expect("the second joins");
-        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
-        let slot = Arc::clone(&kept);
-        let reach = EngineHold::downgrade(&second);
-        second
-            .declare_entity_on_wire(
-                "demo/group/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Remote,
-                    false,
-                    false,
-                    QueryableSink::shared(
-                        move |_query: &QueryRef<'_>,
-                              row: QueryRow,
-                              _queryable: wz_capi_port::QblId| {
-                            let engine = reach.upgrade().expect("the session answering its query");
-                            let held = engine.keep_query(row).expect("room to keep the query");
-                            slot.lock().unwrap().extend(held);
-                        },
-                    ),
-                ),
-            )
-            .expect("the engine has queryables in this build");
-        turns.until("the members to meet", || {
-            [&first, &second]
-                .iter()
-                .all(|member| member.group_member_zids().len() == 1)
-        });
-        // A get ends as its callback is let go of.
-        let ask = |at: usize| {
-            let heard = Arc::new(());
-            let into = Arc::clone(&heard);
-            let mut opts = QueryOptions::get();
-            opts.allowed_destination = Locality::Remote;
-            opts.timeout_ms = 60_000;
-            let issued = first.issue_get(
-                &wz_capi_port::GetOrder::plain(
-                    &format!("demo/group/{at}"),
-                    &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(opts.ask()),
-                ),
-                None,
-                ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
-                    let _ = &into;
-                }),
-            );
-            assert_eq!(issued, Ok(1), "one leg: the group, seed {seed:#x}");
-            heard
-        };
-        let ended = |heard: &[Arc<()>]| {
-            heard
-                .iter()
-                .filter(|heard| Arc::strong_count(heard) == 1)
-                .count()
-        };
-        let _held = ask(0);
-        turns.until("the second to keep a query", || {
-            kept.lock().unwrap().len() == 1
-        });
-        let with_room = [ask(1)];
-        turns.until("CONTROL: the refused get to end", || ended(&with_room) == 1);
-
-        network.full.lock().unwrap().push(2);
-        let heard: Vec<_> = (0..PAST)
-            .map(|at| {
-                let heard = ask(2 + at);
-                turns.turn();
-                heard
-            })
-            .collect();
-        assert_eq!(ended(&heard), 0, "CONTROL: nothing leaves, seed {seed:#x}");
-        network.full.lock().unwrap().clear();
-        network.writable(2);
-        turns.for_ms(500);
-        assert_eq!(
-            (ended(&heard), second.queries_refused()),
-            (PAST, PAST as u64 + 1),
-            "each get refused ended, seed {seed:#x}"
-        );
-        for row in std::mem::take(&mut *kept.lock().unwrap()) {
-            second.release_query(row);
-        }
-        SessionDrive::close(&*first);
-        SessionDrive::close(&*second);
-    });
-}
-
 /// A put whose fragment chain finds its lane full part of the way: the session pushes a chain onto
 /// the group's stage fragment by fragment, as the tokio engine's group producer pushes it, so a
 /// chain whose lane stays full between two fragments is stopped by the drop marker, and the other
@@ -9198,10 +9083,10 @@ mod cut {
         SessionDrive::close(&*first);
     }
 
-    /// A group's Requests are never kept for room, so where its socket has no room for the Final of
-    /// a Request refused for want of a row, the Final waits in the group's row, and a Request
-    /// refused while the row's places are taken has its Final dropped and counted as a reply the
-    /// group's congestion drops. The CONTROL is the first refused Request,
+    /// Where a group's socket has no room for the Final of a Request refused for want of a row, the
+    /// Final waits in the group's row, and with the wait of its read for a place there spent (none
+    /// here) a Request refused while the row's places are taken has its Final dropped and counted as
+    /// a reply the group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
     /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
     /// or one kept in the place of the first.
@@ -9221,6 +9106,7 @@ mod cut {
             config.limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_finals(Quota::at_most(2))
             });
+            config.tx_queue.wait_before_close_us = 0;
         });
         SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
