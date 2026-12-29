@@ -12,8 +12,9 @@
 //!
 //! The tables keep every key as text, and the router builds what it sends under the literal; only
 //! the last step toward a face names the key by the dictionary, where the face's form is `shared`
-//! and its peer is no router. `declared` and `literal` are one form for the router, which
-//! declares no key expression: what it sends under `declared` is the literal.
+//! and its peer, no router, announced the same dictionary. `declared` and `literal` are one form
+//! for the router, which declares no key expression: what it sends under `declared`, and to a peer
+//! that announced no dictionary and would have to be declared each id first, is the literal.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,14 +37,15 @@ pub(super) struct FaceKeyForm {
     /// (`KeyTableReading::reads_dictionary`).
     ids: Option<KeyIds>,
     /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`
-    /// (`LinkKeys::form`), and the peer did not announce itself a router, which keeps the mappings it
-    /// was declared and is sent the declared form (the rule of `wz_session_core::shared_key_ids`).
+    /// (`LinkKeys::form`), the peer announced that dictionary (`LinkKeys::vouches`), and it did not
+    /// announce itself a router, which keeps the mappings it was declared and is sent the declared
+    /// form (the rule of `wz_session_core::shared_key_ids`).
     names_by_ids: bool,
     /// Whether the peer is taken to hold the dictionary on the deployment's word alone
     /// (`LinkKeys::vouches`), which its declarations may show wrong.
     vouched: bool,
-    /// Whether they did: no id of the peer's is read in the dictionary, and it is sent every key
-    /// whole. Set by the face's declarations, read by every send to the face.
+    /// Whether they did: no id of the peer's is read in the dictionary. Set by the face's
+    /// declarations, read by every key it sends.
     numbers_own: AtomicBool,
 }
 
@@ -57,7 +59,7 @@ impl FaceKeyForm {
         let vouched = keys.as_ref().is_some_and(LinkKeys::vouches);
         let ids = keys.and_then(|keys| keys.ids().cloned());
         Self {
-            names_by_ids: shared && !peer_is_router && ids.is_some(),
+            names_by_ids: shared && !vouched && !peer_is_router && ids.is_some(),
             vouched,
             numbers_own: AtomicBool::new(false),
             ids,
@@ -96,7 +98,7 @@ impl FaceKeyForm {
 
     /// Whether the keys sent to the face are named by the dictionary.
     pub(super) fn names_by_ids(&self) -> bool {
-        self.names_by_ids && !self.numbers_own()
+        self.names_by_ids
     }
 
     /// `msg` with its key named as the face is sent it: a literal key of a Push, a Request, a

@@ -1295,8 +1295,9 @@ struct Seen {
         feature = "queryable"
     ))]
     subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
-    /// How each subscriber, queryable and token declared or retracted named its key on the wire, with
-    /// its kind, in the order they arrived; a retraction that names none is not recorded
+    /// How each message named its key on the wire, with its kind, in the one order they arrived: a
+    /// key expression's declaration, by its id and its text; a subscriber, a queryable and a token
+    /// declared or retracted, but for a retraction that names none; an Interest, a query and a put
     /// (`tests::vouched_peer` reads it).
     #[cfg(all(
         feature = "shared-key-ids",
@@ -1307,7 +1308,7 @@ struct Seen {
         feature = "queryable",
         feature = "liveliness-get"
     ))]
-    entity_wire: Vec<(
+    names: Vec<(
         &'static str,
         (wz_session_core::wire_id::ExprId, Option<String>),
     )>,
@@ -2212,7 +2213,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             feature = "liveliness-get"
                         ))]
                         if let Some(named) = vouched_peer::named_by(&declare.body) {
-                            seen.entity_wire.push(named);
+                            seen.names.push(named);
                         }
                         #[cfg(feature = "keyexpr-declare-on-use")]
                         if let Some(told) = declare_on_use::named_by(&declare.body) {
@@ -2299,6 +2300,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                     &keyexpr.body,
                                 );
                             seen.interest_keys.push((id, rest.map(str::to_owned)));
+                            #[cfg(all(
+                                feature = "push",
+                                feature = "declare",
+                                feature = "liveliness-get"
+                            ))]
+                            seen.names.push(("interest", (id, rest.map(str::to_owned))));
                         }
                     }
                     #[cfg(feature = "push")]
@@ -2313,6 +2320,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.undeclared_pushes.push(id);
                         }
                         seen.push_keys.push((id, rest.map(str::to_owned)));
+                        #[cfg(all(
+                            feature = "shared-key-ids",
+                            feature = "listen",
+                            feature = "declare",
+                            feature = "query",
+                            feature = "queryable",
+                            feature = "liveliness-get"
+                        ))]
+                        seen.names.push(("put", (id, rest.map(str::to_owned))));
                         seen.push_qos.push(
                             wz_session_core::sample::extract_qos_in(
                                 wz_session_core::ext_view::walked(push.extensions.as_option()),
@@ -2417,6 +2433,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.undeclared_requests.push(id);
                         }
                         seen.request_wire.push((id, rest.map(str::to_owned)));
+                        #[cfg(all(
+                            feature = "shared-key-ids",
+                            feature = "push",
+                            feature = "listen",
+                            feature = "declare",
+                            feature = "queryable",
+                            feature = "liveliness-get"
+                        ))]
+                        seen.names.push(("query", (id, rest.map(str::to_owned))));
                         seen.request_qos.push(
                             wz_session_core::sample::extract_qos_in(
                                 wz_session_core::ext_view::walked(request.extensions.as_option()),

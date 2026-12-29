@@ -18919,10 +18919,15 @@ fn a_key_declared_alone_answers_what_it_is_told_as() {
             ..declared
         };
         let says = told::MadeSays::of_keyexpr(&declared, key.len(), RowLinks::ANY);
-        for (holds, told) in [(true, false), (false, true)] {
+        use crate::shared_key_ids::KeysTold;
+        for (keys, told) in [
+            (KeysTold::Every, true),
+            (KeysTold::Outside, false),
+            (KeysTold::None, false),
+        ] {
             let mut said = None::<Words>;
-            assert!(says.say_to(row, key, FACE.naming(holds), &mut said));
-            assert_eq!(said.is_some(), told, "a peer that holds the key: {holds}");
+            assert!(says.say_to(row, key, FACE.told(keys), &mut said));
+            assert_eq!(said.is_some(), told, "a peer told {keys:?}");
         }
     }
 }

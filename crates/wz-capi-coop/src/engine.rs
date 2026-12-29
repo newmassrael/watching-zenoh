@@ -10093,17 +10093,16 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         face.facts.get()?.peer
     }
 
-    /// The face as a declaration's row is asked whether it is told to it: its link, and how that
-    /// link names keys to its peer.
+    /// The face as a declaration's row is asked whether it is told to it: its link, and which keys
+    /// its peer is told.
     #[inline(always)]
     fn told_face(face: &FaceLocked<C, L, Abi>) -> ToldFace {
         let told = ToldFace::of(link_sets::face_link(&face.row));
         #[cfg(feature = "shared-key-ids")]
-        let told = told.naming(
-            face.facts
-                .get()
-                .is_some_and(|facts| facts.names_by_shared_ids),
-        );
+        let told = match face.facts.get() {
+            Some(facts) => told.told(facts.keys_told),
+            None => told,
+        };
         told
     }
 }
@@ -10118,10 +10117,11 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
-    /// Whether the link names keys to its peer by the ids every node holds
-    /// (`SessionLinkActions::names_by_shared_ids`): such a peer is told no key of those.
+    /// Which of the session's keys the link's peer is told (`SessionLinkActions::keys_told`): the same
+    /// from the link's first declaration to its last, whatever the peer declares, so none is taken
+    /// back that was not told.
     #[cfg(feature = "shared-key-ids")]
-    names_by_shared_ids: bool,
+    keys_told: wz_session_core::shared_key_ids::KeysTold,
     /// Whether the link's peer is a client this session holds south of it
     /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks, and which
     /// tells each declaration of its own unasked.
@@ -10259,7 +10259,7 @@ impl UpFacts {
             peer: peer.zid,
             whatami: peer.whatami,
             #[cfg(feature = "shared-key-ids")]
-            names_by_shared_ids: actions.names_by_shared_ids(),
+            keys_told: actions.keys_told(),
             #[cfg(any(
                 feature = "interest-answer",
                 all(feature = "query", any(feature = "listen", feature = "group"))
@@ -34147,7 +34147,7 @@ mod up_facts_tests {
             peer: None,
             whatami: None,
             #[cfg(feature = "shared-key-ids")]
-            names_by_shared_ids: false,
+            keys_told: wz_session_core::shared_key_ids::KeysTold::Every,
             #[cfg(any(
                 feature = "interest-answer",
                 all(feature = "query", any(feature = "listen", feature = "group"))
@@ -34288,7 +34288,10 @@ mod up_facts_tests {
         use super::{FacesStanding, HeldFacts};
         let of = |by_ids: bool| {
             move || UpFacts {
-                names_by_shared_ids: by_ids,
+                keys_told: match by_ids {
+                    true => wz_session_core::shared_key_ids::KeysTold::Outside,
+                    false => wz_session_core::shared_key_ids::KeysTold::Every,
+                },
                 ..facts(1, 1)
             }
         };
