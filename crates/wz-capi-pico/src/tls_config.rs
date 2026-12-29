@@ -248,13 +248,13 @@ impl<'a> LocatorTls<'a> {
     /// none stated, or `1.2`. Any other value, `1.2` in a build with no exchange of a key on it,
     /// and either of a `dtls/` link, whose version is not TLS's, is one pico's config refuses.
     #[cfg(feature = "link-tls-psk")]
-    fn takes_tls12(&self) -> Result<bool, crate::result::ZResult> {
+    fn takes_tls12(&self) -> Result<bool, LinkKey> {
         match self.read.words.get(LinkKey::MinTlsVersion) {
             None => Ok(false),
             Some("1.3") if !self.is_dtls() => Ok(false),
             #[cfg(feature = "link-tls-psk-legacy-suite")]
             Some("1.2") if !self.is_dtls() => Ok(true),
-            Some(_) => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            Some(_) => Err(LinkKey::MinTlsVersion),
         }
     }
 
@@ -267,45 +267,53 @@ impl<'a> LocatorTls<'a> {
     /// ([`Self::takes_tls12`]), a key that is not hex of [`TlsPsk::KEY_MIN`] to
     /// [`TlsPsk::KEY_MAX`] bytes (an even count of digits), an identity of no bytes or more than
     /// [`TlsPsk::IDENTITY_MAX`], or either beside mutual TLS or any certificate or private key the
-    /// locator states itself, is a value pico's config refuses
-    /// ([`crate::result::Z_ERR_CONFIG_INVALID_VALUE`]): a link asked for a key and a certificate
-    /// at once would be made of neither as asked.
+    /// locator states itself, is refused over the key this answers: a link asked for a key and a
+    /// certificate at once would be made of neither as asked.
     ///
     /// [`TlsPsk::KEY_MIN`]: wz_platform::tls_material::TlsPsk::KEY_MIN
     /// [`TlsPsk::KEY_MAX`]: wz_platform::tls_material::TlsPsk::KEY_MAX
     /// [`TlsPsk::IDENTITY_MAX`]: wz_platform::tls_material::TlsPsk::IDENTITY_MAX
     #[cfg(feature = "link-tls-psk")]
-    fn psk(&self) -> Result<Option<wz_platform::tls_material::TlsPsk>, crate::result::ZResult> {
+    fn psk(&self) -> Result<Option<wz_platform::tls_material::TlsPsk>, LinkKey> {
         use wz_platform::tls_material::TlsPsk;
 
-        const INVALID: crate::result::ZResult = crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         if !self.states_psk() {
             return Ok(None);
         }
-        let [Some(key), Some(identity)] = TLS_PSK.map(|key| self.read.words.get(key)) else {
-            return Err(INVALID);
-        };
-        if self
-            .get(Z_CONFIG_TLS_ENABLE_MTLS_KEY)
-            .is_some_and(opt_is_true)
-        {
-            return Err(INVALID);
-        }
-        let states_certificate = CERTIFICATE_KEYS.iter().any(|own| self.get(*own).is_some());
-        if states_certificate {
-            return Err(INVALID);
+        let word = |key| self.read.words.get(key).ok_or(key);
+        let (key, identity) = (word(LinkKey::Psk)?, word(LinkKey::PskIdentity)?);
+        for (id, own) in KEY_IDS.iter().zip(TLS_MATERIAL) {
+            let beside = self.read.words.get(own).is_some_and(|value| {
+                CERTIFICATE_KEYS.contains(id)
+                    || *id == Z_CONFIG_TLS_ENABLE_MTLS_KEY && opt_is_true(value)
+            });
+            if beside {
+                return Err(own);
+            }
         }
         let key = hex_bytes(key)
             .filter(|key| (TlsPsk::KEY_MIN..=TlsPsk::KEY_MAX).contains(&key.len()))
-            .ok_or(INVALID)?;
+            .ok_or(LinkKey::Psk)?;
         if identity.is_empty() || identity.len() > TlsPsk::IDENTITY_MAX {
-            return Err(INVALID);
+            return Err(LinkKey::PskIdentity);
         }
         Ok(Some(TlsPsk {
             key: key.into(),
             identity: identity.as_bytes().to_vec(),
             takes_tls12: self.takes_tls12()?,
         }))
+    }
+
+    /// Which of the session's keys the locator states itself ([`key_bit`]).
+    #[cfg(feature = "log-sink")]
+    fn stated_keys(&self) -> u16 {
+        let mut stated = 0u16;
+        for (key, own) in KEY_IDS.into_iter().zip(TLS_MATERIAL) {
+            if self.read.words.get(own).is_some() {
+                stated |= key_bit(key);
+            }
+        }
+        stated
     }
 
     /// The value the locator states of the session's `key`.
@@ -433,25 +441,62 @@ impl<'a> Keys<'a> {
             .is_some_and(opt_is_true)
     }
 
-    /// Whether a link that stands at `ends` is made of the value of `key`, as [`resolve`] reads
-    /// them: a listener's pair where one listens, a client's where one dials under mutual TLS, and a
-    /// path only where its base64 form is not given.
+    /// The keys whose values a link that stands at `ends` is made of ([`key_bit`]), as [`resolve`]
+    /// reads them: a listener's pair where one listens, a client's where one dials under mutual TLS,
+    /// the roots where one dials or asks a client for a certificate, and a path only where its
+    /// base64 form is not given.
     #[cfg(feature = "log-sink")]
-    fn reads(&self, key: u8, ends: Ends) -> bool {
-        let of_pair = |used: bool, pair: &[Stated; 2]| {
-            used && pair
-                .iter()
-                .any(|&(path, base64)| key == base64 || (key == path && self.get(base64).is_none()))
-        };
-        match key {
-            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY
-            | Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY
-            | Z_CONFIG_TLS_ENABLE_MTLS_KEY => ends.any(),
-            Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY => ends.dial,
-            _ => of_pair(ends.listen, &LISTENER) || of_pair(ends.dial && self.mutual(), &CLIENT),
+    fn read_at(&self, ends: Ends) -> u16 {
+        let mut read = 0;
+        if ends.any() {
+            read |= MUTUAL;
         }
+        if ends.dial || ends.listen && self.mutual() {
+            read |= key_bit(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY)
+                | key_bit(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY);
+        }
+        if ends.dial {
+            read |= key_bit(Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY);
+        }
+        for (used, pair) in [
+            (ends.listen, &LISTENER),
+            (ends.dial && self.mutual(), &CLIENT),
+        ] {
+            for &(path, base64) in pair {
+                if used {
+                    let given = self.get(base64).is_some();
+                    read |= key_bit(base64) | if given { 0 } else { key_bit(path) };
+                }
+            }
+        }
+        read
     }
 }
+
+/// The bit of `key`, one of the twelve of a TLS link's material, in a set of them: in their order,
+/// which is that of [`TLS_MATERIAL`].
+#[cfg(all(
+    feature = "log-sink",
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
+    )
+))]
+const fn key_bit(key: u8) -> u16 {
+    1u16.rotate_left(key.wrapping_sub(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY) as u32)
+}
+
+/// The bit of `enable_mtls` ([`key_bit`]).
+#[cfg(all(
+    feature = "log-sink",
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
+    )
+))]
+const MUTUAL: u16 = key_bit(Z_CONFIG_TLS_ENABLE_MTLS_KEY);
 
 /// Where one certificate value is read from.
 #[cfg(any(
@@ -867,10 +912,14 @@ fn each_own_endpoint<'a, E>(
     Ok(())
 }
 
-/// Whether a link of the session `cfg` opens is made of the value the session states of `key`, one
-/// of the twelve: one that stands at an end the key is read for, of an endpoint that leaves the key
+/// The keys whose values, of those the session states, a link of the session `cfg` opens is made of
+/// ([`key_bit`]): one that stands at an end the key is read for, of an endpoint that leaves the key
 /// out. A key none is made of protects nothing: a certificate where no listener is sealed, a
 /// client's pair with no mutual TLS, `enable_mtls` where every link is of a pre-shared key.
+///
+/// Where it `tells`, the log is told each key an endpoint of `open` states and its link is not made
+/// of, by its name, and the session's `enable_mtls` at each endpoint of a pre-shared key, whose link
+/// asks its peer for that key and for no certificate.
 #[cfg(all(
     feature = "log-sink",
     any(
@@ -879,63 +928,49 @@ fn each_own_endpoint<'a, E>(
         feature = "tls-mbedtls"
     )
 ))]
-pub(crate) fn reads_session_key<'a>(
+// One body for the two walks of an open, which are of a config that states material alone.
+#[inline(never)]
+pub(crate) fn session_keys_read<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
-    key: u8,
-) -> bool {
+    tells: bool,
+) -> u16 {
     let (mut ends, finds) = session_ends(cfg, open, read);
     ends.dial |= finds;
-    let read_so = Keys::of_session(cfg).reads(key, ends);
+    let session = Keys::of_session(cfg).read_at(ends);
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    let read_so = read_so
-        || each_own_endpoint(open, read, |role, _, own| {
-            let left_out = own.merges() && own.get(key).is_none();
-            if left_out && Keys::of_endpoint(cfg, own).reads(key, Ends::of(role)) {
-                Err(())
+    let session = {
+        let mut session = session;
+        let walked = each_own_endpoint(open, read, |role, _, own| {
+            let keys = Keys::of_endpoint(cfg, own);
+            let of_link = keys.read_at(Ends::of(role));
+            let stated = own.stated_keys();
+            let unread = if own.merges() {
+                session |= of_link & !stated;
+                stated & !of_link
             } else {
-                Ok(())
-            }
-        })
-        .is_err();
-    read_so
-}
-
-/// Tell the log each key of the material an endpoint of `open` states and its link is not made of,
-/// by its name ([`Keys::reads`]), and the session's `enable_mtls` at each endpoint of a pre-shared
-/// key, whose link asks its peer for that key and for no certificate.
-#[cfg(all(
-    feature = "log-sink",
-    any(feature = "transport-link-tls", feature = "tls-mbedtls")
-))]
-pub(crate) fn tell_unread_endpoint_keys<'a>(
-    cfg: &crate::config::ConfigState,
-    open: &crate::session::OpenConfig<'a>,
-    read: &crate::session::ReadEndpoints<'a>,
-) {
-    let told = each_own_endpoint(open, read, |role, _, own| {
-        let view = read_endpoint(own.endpoint);
-        let merged = Keys::of_endpoint(cfg, own);
-        for (key, name) in KEY_IDS.into_iter().zip(TLS_MATERIAL) {
-            let stated = own.get(key).is_some();
-            let passed = if own.merges() {
-                stated && !merged.reads(key, Ends::of(role))
-            } else if key == Z_CONFIG_TLS_ENABLE_MTLS_KEY {
                 // One the locator states on is refused beside the pre-shared key.
-                !stated && merged.mutual()
-            } else {
-                stated
+                let mutual = if keys.mutual() { MUTUAL & !stated } else { 0 };
+                (stated & !MUTUAL) | mutual
             };
-            if passed {
-                view.tell_passed_over(name.name());
+            if tells && unread != 0 {
+                let view = read_endpoint(own.endpoint);
+                for (slot, key) in TLS_MATERIAL.iter().enumerate() {
+                    if unread.rotate_right(slot as u32) & 1 != 0 {
+                        view.tell_passed_over(key.name());
+                    }
+                }
             }
+            Ok::<(), core::convert::Infallible>(())
+        });
+        match walked {
+            Ok(()) => session,
         }
-        Ok::<(), core::convert::Infallible>(())
-    });
-    match told {
-        Ok(()) => {}
-    }
+    };
+    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
+    let _ = tells;
+    session
 }
 
 /// Whether `cfg` states a key of a TLS link's material.
@@ -1043,7 +1078,8 @@ fn read_session_tls<'a>(
 
 /// The material of the `tls/` endpoint `own` was read from: its pre-shared key alone when it
 /// states one, which takes nothing of the session's ([`LocatorTls::psk`]), else its keys merged
-/// over the session's as pico merges them.
+/// over the session's as pico merges them. A locator that states half of a pre-shared key's link, or
+/// what stands beside none, is a value pico's config refuses, and the log is told over which key.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn endpoint_material(
     cfg: &crate::config::ConfigState,
@@ -1051,18 +1087,34 @@ fn endpoint_material(
     role: TlsRole,
 ) -> Result<wz_platform::tls_material::CapiTlsConfig, crate::result::ZResult> {
     #[cfg(feature = "link-tls-psk")]
-    if let Some(psk) = own.psk()? {
-        return Ok(wz_platform::tls_material::CapiTlsConfig {
-            psk: wz_platform::tls_material::PskMaterial::of(psk),
-            ..Default::default()
-        });
-    }
-    // A `dtls/` link has no certificate to be made of: one that states no key is refused as
-    // one that states half of one is.
-    if own.is_dtls() {
-        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    match own.psk() {
+        Ok(Some(psk)) => {
+            return Ok(wz_platform::tls_material::CapiTlsConfig {
+                psk: wz_platform::tls_material::PskMaterial::of(psk),
+                ..Default::default()
+            });
+        }
+        // A `dtls/` link has no certificate to be made of: one that states no key is refused as
+        // one that states half of one is.
+        Ok(None) if own.is_dtls() => return Err(refused_over(own, LinkKey::Psk)),
+        Ok(None) => {}
+        Err(key) => return Err(refused_over(own, key)),
     }
     resolve(&Keys::of_endpoint(cfg, own), Ends::of(role))
+}
+
+/// The refusal of the link of a pre-shared key `own` asks for, told of by the key it is refused
+/// over and none of its values, which may be the secret.
+#[cfg(feature = "link-tls-psk")]
+#[cold]
+fn refused_over(own: &LocatorTls<'_>, key: LinkKey) -> crate::result::ZResult {
+    wz_session_core::diag_warn!(
+        "the endpoint {} is refused over its `{}`: a link of a pre-shared key is made of psk and \
+         psk_identity, whole, and of no certificate",
+        read_endpoint(own.endpoint).locator,
+        key.name()
+    );
+    crate::result::Z_ERR_CONFIG_INVALID_VALUE
 }
 
 /// The files [`resolve_session_tls`] reads, each once, in the order it reads them: of the
