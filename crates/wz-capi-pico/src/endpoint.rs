@@ -8,9 +8,8 @@
 //! apart.
 
 use wz_capi_coop::open_source::RowText;
-#[cfg(feature = "link-tls-psk")]
-use wz_session_core::endpoint::EndpointView;
-use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::address_text::may_be_a_host;
+use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::integer_text::read_c_u32;
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_directory::LocatorText;
@@ -75,14 +74,7 @@ pub(crate) struct Checked<'a> {
 /// hold a value in (`vendor/zenoh-pico/src/protocol/config.c` @
 /// `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`).
 ///
-/// An address pico's validators of a `tcp/`, `tls/`, `ws/` or `udp/` link refuse
-/// (`wz_session_core::endpoint::EndpointView::host_port`) names no link of the side either,
-/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
-/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
-/// 0 among them: a listen locator takes one under `listen-port-zero` on
-/// ([`Side::Listen`]). A host that is neither an address nor a name is refused with that code too: the cells
-/// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address` and
-/// `z_open 0 scene-a-host-that-is-neither-address-nor-name`.
+/// The address of a `tcp/`, `tls/`, `ws/` or `udp/` endpoint is judged by [`address_judged`].
 ///
 /// A key its link does not read refuses nothing here: the open judges the keys of every endpoint
 /// in one place (`wz_capi_coop::open_source::OpenEndpoints::judge`), a sealed link's refused.
@@ -145,19 +137,11 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
         transport_named(endpoint, view)?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
-    let port_zero = matches!(
-        side,
-        Side::Listen {
-            port_zero: true,
-            ..
-        }
-    );
-    let named = !(streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp))
-        || view
-            .host_port()
-            .is_some_and(|(_, port)| port != 0 || port_zero);
-    if !(named && (streams || side != Side::Peer)) {
+    if !streams && side == Side::Peer {
         return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+    }
+    if streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp) {
+        address_judged(view, side)?;
     }
     let timeout_ms = stated_timeout(view.scheme, row.written())?;
     // A program that reads the session itself never gets its thread back of a read with no end, and
@@ -173,6 +157,67 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
         #[cfg(not(feature = "multi-thread"))]
         timeout_ms,
     })
+}
+
+/// Whether the address of `view`, a `tcp/`, `tls/`, `ws/` or `udp/` endpoint, may be one a link of
+/// `side` opens on, or the code pico's open refuses it with.
+///
+/// One pico's validators refuse, with no host or no port, names no link:
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`vendor/zenoh-pico/src/link/link.c` @
+/// `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of 0 among them, which a listen locator
+/// takes under `listen-port-zero` on ([`Side::Listen`]).
+///
+/// A host that is neither an address nor a name passes them, and pico answers what its resolver's
+/// refusal comes to on the link of the scheme: `_Z_ERR_GENERIC` where the link is made over the
+/// address (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `ret = _Z_ERR_GENERIC;`),
+/// `_Z_ERR_TRANSPORT_OPEN_FAILED` for a `tls/` link, which looks its host up as it opens
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`), and the scheme's
+/// code for a `ws/` or a unicast `udp/` endpoint to listen on, for which its listen has no arm
+/// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`). No later try would find
+/// such a host, so it is refused here and not dialled, beside an endpoint that opens too: the cells
+/// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address` and
+/// `z_open 0 scene-a-host-that-is-neither-address-nor-name`. A name no resolver knows is the
+/// links' to answer: the cell `z_open 0 scene-unresolved-host`.
+// Out of line: a unicast endpoint and a group's are judged by it.
+#[inline(never)]
+fn address_judged(view: &EndpointView<'_>, side: Side) -> Result<(), crate::result::ZResult> {
+    use crate::result::{
+        Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC, Z_ERR_TRANSPORT_OPEN_FAILED,
+    };
+    let port_zero = matches!(
+        side,
+        Side::Listen {
+            port_zero: true,
+            ..
+        }
+    );
+    let Some((host, ..)) = view
+        .address_parts()
+        .filter(|(_, _, port)| *port != 0 || port_zero)
+    else {
+        return Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+    };
+    if may_be_a_host(host.as_bytes()) {
+        return Ok(());
+    }
+    Err(match (view.scheme, side) {
+        (Scheme::Tls, Side::Dial | Side::Listen { .. }) => Z_ERR_TRANSPORT_OPEN_FAILED,
+        (Scheme::Ws | Scheme::Udp, Side::Listen { .. }) => Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        _ => Z_ERR_GENERIC,
+    })
+}
+
+/// Whether the address of `endpoint`, the group a session joins, may be one a link opens on, or the
+/// code pico's listen refuses it with: its multicast link reads the address as its unicast UDP link
+/// does (`vendor/zenoh-pico/src/link/multicast/udp.c` @
+/// `z_result_t ret = _z_udp_unicast_address_valid(&endpoint->_locator._address);`), so it is judged
+/// as a `udp/` dial's. A `reth/` group has no host.
+pub(crate) fn group_judged(endpoint: &str) -> Result<(), crate::result::ZResult> {
+    let view = &read_endpoint(endpoint);
+    if view.scheme != Scheme::Udp {
+        return Ok(());
+    }
+    address_judged(view, Side::Dial)
 }
 
 /// The `tout` of `row`, the text the engine is handed of an endpoint of `scheme`, in
@@ -308,7 +353,7 @@ mod tests {
     #[cfg(feature = "link-tcp")]
     use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     use crate::result::{
-        ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC,
     };
     use wz_session_core::caps::MAX_LOCATOR_LEN;
     use wz_session_core::locator_grammar::split_once_byte as cut;
@@ -693,37 +738,34 @@ mod tests {
 
     /// The door takes an address where the engine's dial reads its host and port, by the one cut of
     /// them, and a port of 0 only to listen on and only where the session lets the system choose
-    /// it. Turned red by an address the door takes and the dial refuses, or the other way, or by a
-    /// port of 0 taken for a dial.
+    /// it. A text it refuses is refused by the code of what is wrong with it: the host that no
+    /// resolver finds, or the text that states no host or no port. Turned red by an address the
+    /// door takes and the dial refuses, or the other way, or by a port of 0 taken for a dial.
     #[cfg(feature = "link-tcp")]
     #[test]
     fn the_door_takes_the_address_the_dial_reads() {
-        for written in [
-            "tcp/127.0.0.1:9000",
-            "tcp/[::1]:9000",
-            "tcp/h: 9000",
-            "tcp/h:+9000",
-            "tcp/h:-9000",
-            "tcp/h:65536",
-            "tcp/h",
-            "tcp/:9000",
-            "tcp/[]:9000",
-            "tcp/[::zz]:9000",
-            "tcp/[h]:9000",
-            "tcp/[h:1]:9000",
-            "tcp/[::1:9000",
-            "tcp/::1:9000",
-            "tcp/127.0.0.256:9000",
-            "tcp/127.1:9000",
-            "tcp/h:0",
-            "tcp/h: 0",
+        for (written, refused) in [
+            ("tcp/127.0.0.1:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/[::1]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h: 9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h:+9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h:-9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h:65536", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/[]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/[::zz]:9000", Z_ERR_GENERIC),
+            ("tcp/[h]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/[h:1]:9000", Z_ERR_GENERIC),
+            ("tcp/[::1:9000", Z_ERR_GENERIC),
+            ("tcp/::1:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/127.0.0.256:9000", Z_ERR_GENERIC),
+            ("tcp/127.1:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h:0", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/h: 0", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
         ] {
             let dialled = wz_capi_coop::locator_text::read_dial_host(written).is_ok();
-            let expected = if dialled {
-                Ok(())
-            } else {
-                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
-            };
+            let expected = if dialled { Ok(()) } else { Err(refused) };
             assert_eq!(checked_endpoint(written), expected, "{written}");
         }
         assert_eq!(checked_endpoint("tcp/h: 9000").is_ok(), picos_rule());
@@ -882,9 +924,83 @@ mod tests {
         assert_eq!(checked_endpoint(udp), Ok(()), "CONTROL: a dial");
     }
 
+    /// A host that is neither an address nor a name is answered as pico answers its resolver's
+    /// refusal of it, by the scheme and the side: the generic code where the link is made over the
+    /// address, a failed open for a `tls/` link, which looks its host up as it opens, and the
+    /// scheme's code where pico's listen or its socket path has no arm for the scheme. The CONTROL
+    /// of each is the same endpoint with no port, which names no link anywhere. Turned red by one
+    /// code for every address refused, or by a scheme answered as another's.
+    #[test]
+    fn a_host_no_resolver_finds_is_answered_as_picos_link_of_the_scheme_answers_it() {
+        use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
+        const NO_LINK: ZResult = Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
+        let listen = Side::Listen {
+            port_zero: false,
+            udp: true,
+        };
+        for (scheme, [dial, listened, peer]) in [
+            ("tcp", [Z_ERR_GENERIC; 3]),
+            (
+                "tls",
+                [
+                    Z_ERR_TRANSPORT_OPEN_FAILED,
+                    Z_ERR_TRANSPORT_OPEN_FAILED,
+                    Z_ERR_GENERIC,
+                ],
+            ),
+            ("udp", [Z_ERR_GENERIC, NO_LINK, NO_LINK]),
+            ("ws", [Z_ERR_GENERIC, NO_LINK, NO_LINK]),
+        ] {
+            let built = link_built(read_endpoint(&format!("{scheme}/h:1")).scheme);
+            for host in ["[::zz]", "[::1", "127.0.0.256"] {
+                for (side, code) in [(Side::Dial, dial), (listen, listened), (Side::Peer, peer)] {
+                    let code = if built { code } else { NO_LINK };
+                    let text = format!("{scheme}/{host}:7447");
+                    assert_eq!(checked(&text, side), Err(code), "{text} {side:?}");
+                    let text = format!("{scheme}/{host}");
+                    assert_eq!(
+                        checked(&text, side),
+                        Err(NO_LINK),
+                        "CONTROL: {text} {side:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The address of a group to join is judged as pico's multicast link judges it: the generic code
+    /// for a host no resolver finds, and no link for one with no host, no port, or a port of 0. The
+    /// CONTROLS are a group either family names, and one over raw Ethernet, whose address is no
+    /// host's. Turned red by a group left to the join, which answers every one of them as a link
+    /// that did not open.
+    #[test]
+    fn a_groups_address_is_judged_as_picos_multicast_link_judges_it() {
+        for taken in [
+            "udp/224.0.0.224:7447#iface=lo",
+            "udp/[ff02::1]:7447#iface=lo",
+            "reth/02:00:00:00:00:01",
+        ] {
+            assert_eq!(group_judged(taken), Ok(()), "CONTROL: {taken}");
+        }
+        for (refused, code) in [
+            ("udp/[::zz]:7447#iface=lo", Z_ERR_GENERIC),
+            ("udp/224.0.0.256:7447#iface=lo", Z_ERR_GENERIC),
+            (
+                "udp/224.0.0.224:0#iface=lo",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (
+                "udp/224.0.0.224#iface=lo",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            ("udp/:7447#iface=lo", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+        ] {
+            assert_eq!(group_judged(refused), Err(code), "{refused}");
+        }
+    }
+
     /// An address pico's validators refuse names no link, for a dial and for a listener: a port of
-    /// 0, none, one past 65535, or an empty host, after the reading, which refuses first; nor does
-    /// one whose host is neither an address nor a name, which pico's resolver knows no host by. A
+    /// 0, none, one past 65535, or an empty host, after the reading, which refuses first. A
     /// listener on a port of 0 written as digits is taken under `listen-port-zero` on. Turned red
     /// by an address handed to the engine, which answers it as a dial that failed, or by a port of
     /// 0 taken at the policy's default.
@@ -897,9 +1013,6 @@ mod tests {
             "tcp/127.0.0.1:65536",
             "tcp/:7447",
             "tcp/[]:7447",
-            "tcp/[::zz]:7447",
-            "tcp/[::1:7447",
-            "tcp/127.0.0.256:7447",
         ] {
             for side in [Side::Dial, Side::Peer, listening(false), listening(true)] {
                 let any_port = side == listening(true) && refused == "tcp/127.0.0.1:0";
