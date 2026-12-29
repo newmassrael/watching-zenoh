@@ -1198,7 +1198,8 @@ prepared-group-puts = []
 # A put or a delete the session sends both on a link and to a group told once by a node that hears it
 # both ways (`src/engine/two_ways.rs`), for a session whose policy of the same name is on: one number
 # goes on both copies, and of a node the session hears both ways the copy that comes first is handed
-# on. Off, no message carries a number and each copy is handed on, as zenoh-pico hands them.
+# on. Off, no message carries a number and each copy is handed on, as zenoh-pico hands them. A build
+# that joins no group or puts nothing has nothing of it (`build.rs`, `wz_two_ways`).
 group-link-once = [
     "multicast-beside-unicast",
     "wz-session-core/group-link-once",

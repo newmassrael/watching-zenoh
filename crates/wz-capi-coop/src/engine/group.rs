@@ -3139,9 +3139,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return self.publish_shm(put, key.mapping_id, suffix, buffer);
         }
         let mut droppable = false;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut bare = None;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let meta = self.actions.numbered_meta(
             (key.mapping_id, suffix),
             put.kind,
@@ -3150,7 +3150,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.reliable,
             &mut bare,
         );
-        #[cfg(not(feature = "group-link-once"))]
+        #[cfg(not(wz_two_ways))]
         let meta = put.meta;
         let sent = multicast_tx_publication(
             wz_session_core::declare_form::GroupKey {

@@ -683,7 +683,7 @@ struct NetState {
     #[cfg(all(feature = "push", feature = "udp-listen"))]
     loses: Option<usize>,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     late: Option<(SocketAddr, Vec<Datagram>)>,
     /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
     /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
@@ -1269,7 +1269,7 @@ impl NetState {
     /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
     /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if let Some((_, held)) = self.late.as_mut().filter(|(at, _)| *at == to) {
             held.push(Datagram {
                 from,
@@ -6040,13 +6040,13 @@ impl Sim {
     /// From now on hold in flight the datagrams sent to the end bound at `at`, as a network whose path
     /// there is slower than the others: what [`Self::hold_input_at`] does to a stream. They arrive
     /// in the order they were sent once carried ([`Self::carry_datagrams`]).
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     pub(super) fn hold_datagrams_at(&self, at: SocketAddr) {
         self.net.state().late = Some((at, Vec::new()));
     }
 
     /// Carry the datagrams held in flight, and those sent after as they are sent.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     pub(super) fn carry_datagrams(&self) {
         let mut net = self.net.state();
         if let Some((at, held)) = net.late.take() {
@@ -6454,7 +6454,7 @@ impl Sim {
             feature = "threads",
             feature = "push"
         ),
-        feature = "group-link-once"
+        wz_two_ways
     ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -6478,7 +6478,7 @@ impl Sim {
             feature = "threads",
             feature = "push"
         ),
-        feature = "group-link-once"
+        wz_two_ways
     ))]
     pub(super) fn carry_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
