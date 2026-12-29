@@ -282,12 +282,18 @@ impl<W> Gone<'_, W> {
     /// undeclarer waits for it: `join` returns once what it is handed answers `false`, asked
     /// again as the engine is told the call returned. The undeclare returns after its
     /// sink's last call and its drop, as zenoh-pico's undeclaration waits for its closure's
-    /// dropper (`_z_sync_group_wait`).
-    pub(super) fn let_go(self, join: impl FnOnce(&mut dyn FnMut() -> bool)) {
-        drop(self.sink);
+    /// dropper (`_z_sync_group_wait`). The sink is handed to `drops` where one goes here.
+    pub(super) fn let_go(
+        self,
+        join: impl FnOnce(&mut dyn FnMut() -> bool),
+        drops: impl Fn(Option<W>),
+    ) {
+        if self.sink.is_some() {
+            drops(self.sink);
+        }
         if let Some(Joined { watches, row, sink }) = self.joined {
             join(&mut || watches.is_called(row));
-            drop(watches.taken_after_call(sink));
+            drops(watches.taken_after_call(sink));
         }
     }
 }
@@ -1999,7 +2005,7 @@ mod tests {
         let sink = DeclWatchSink::shared(move |_: DeclWatchEvent<'_>| {
             for gone in watches.close(false) {
                 assert!(gone.sink.is_none() && gone.joined.is_none());
-                gone.let_go(|_| unreachable!("no one waits"));
+                gone.let_go(|_| unreachable!("no one waits"), drop);
             }
             let table = watches.table();
             let free = watches.each(&table.held).any(|(watch, sink)| {
@@ -2039,13 +2045,16 @@ mod tests {
             .expect("the watch is found");
         assert!(gone.sink.is_none() && gone.joined.is_some());
         let mut call = Some(call);
-        gone.let_go(|held| {
-            assert!(held(), "CONTROL: the call is out");
-            let call = call.take().expect("asked once");
-            assert!(call.hand(), "its caller is told an undeclarer waits");
-            assert!(!held(), "the call returned");
-            assert_eq!(Arc::strong_count(&log), 2, "the sink is the undeclarer's");
-        });
+        gone.let_go(
+            |held| {
+                assert!(held(), "CONTROL: the call is out");
+                let call = call.take().expect("asked once");
+                assert!(call.hand(), "its caller is told an undeclarer waits");
+                assert!(!held(), "the call returned");
+                assert_eq!(Arc::strong_count(&log), 2, "the sink is the undeclarer's");
+            },
+            drop,
+        );
         assert_eq!(Arc::strong_count(&log), 1, "which let it go");
         assert_eq!(*lock(&log), [retraction(1)]);
         assert!(!watches.owes());
@@ -2060,7 +2069,7 @@ mod tests {
         assert_eq!(hand_all(watches), 1);
         let gone = watches.undeclare(&mut app, id, true).expect("declared");
         assert!(gone.sink.is_some() && gone.joined.is_none(), "none is out");
-        gone.let_go(|_| unreachable!("no call has the sink"));
+        gone.let_go(|_| unreachable!("no call has the sink"), drop);
         assert_eq!(Arc::strong_count(&first), 1);
         let (sink, second) = recording();
         added(watches, &mut app, DeclPlane::Subscribers, sink);
@@ -2143,7 +2152,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "it was handed the loss");
         assert_eq!(drops.load(Ordering::SeqCst), 0, "held while it stands");
         for gone in watches.close(false) {
-            gone.let_go(|_| unreachable!("no call has the callback"));
+            gone.let_go(|_| unreachable!("no call has the callback"), drop);
         }
         assert_eq!(drops.load(Ordering::SeqCst), 1, "once, as the watch goes");
     }

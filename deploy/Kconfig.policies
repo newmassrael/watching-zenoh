@@ -2618,11 +2618,13 @@ config WZ_POLICY_TX_HELD_WAIT
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_TX_HELD_WAIT
 	help
-	  What a droppable message does when its conduit or its session is held by
-	  another send. Off, as zenoh-pico's dropping send, it is dropped at once and its
-	  sender told, under every queue profile. On, it waits for room out of its own
-	  wait_before_drop, as zenoh's queue does. A build without the tx-held-wait
-	  capability has only off.
+	  What a droppable message does when another send waits for room on its conduit.
+	  Off, as zenoh-pico's dropping send behind one that holds its transmit lock, it
+	  is dropped at once and its sender told, under every queue profile. On, it waits
+	  for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
+	  that only writes, it waits for its turn within wait_before_drop either way,
+	  where faces send from places of their own and a send that waits holds none.
+	  A build without the tx-held-wait capability has only off.
 	  Upstream: zenoh-pico's dropping send tries its transmit lock and drops the
 	  message when another send holds it.
 

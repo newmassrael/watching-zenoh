@@ -298,13 +298,13 @@ fn both_ends_prove_their_keys_and_each_names_the_others_zid() {
         to_server.max_write.borrow(),
         to_client.max_write.borrow()
     );
-    // A TLS 1.3 record: 5 bytes of header, the content (at most the send buffer's 1,500), its
+    // A TLS 1.3 record: 5 bytes of header, the content (at most a device's send buffer, 1,500), its
     // 1-byte inner content type, and the 16-byte AEAD tag.
     let record_max = 5 + 1500 + 1 + 16;
     for (direction, ring) in [("to the client", &to_client), ("to the server", &to_server)] {
         assert!(
             *ring.max_write.borrow() <= record_max,
-            "every record {direction} fits the 1,500-byte send buffer"
+            "every record {direction} fits a device's 1,500-byte send buffer"
         );
     }
 }
@@ -1454,7 +1454,7 @@ mod dtls {
     /// No datagram either end sends, handshake or data, is longer than the link's MTU, a record
     /// carries the MTU less its 37 bytes of header, explicit nonce and tag, and a write one byte
     /// longer is refused whole. Turned red by a session that sets no MTU (`mbedtls_ssl_set_mtu`
-    /// in `datagrams_ready`), whose records then reach the send buffer's 1,500.
+    /// in `datagrams_ready`), whose records then reach the send buffer's length.
     #[test]
     fn every_datagram_fits_the_mtu_and_a_longer_write_is_refused_whole() {
         let _library = library();
