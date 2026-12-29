@@ -25,6 +25,8 @@ use crate::{CoopConfig, EngineHold};
 const LISTENER: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 const PEER_ZID: u8 = 0xc1;
+/// The peer's zid once it restarted: a node draws one at each start.
+const NEW_ZID: u8 = 0xc3;
 const KEY: &str = "demo/restarted";
 
 /// What the program was told of a link.
@@ -289,7 +291,7 @@ fn a_dial_that_hears_a_session_of_before_ends_it_and_is_linked() {
             PEER_HOST,
             super::client_config()
                 .with(|config| CoopConfig {
-                    zid: super::config_zid(PEER_ZID),
+                    zid: super::config_zid(NEW_ZID),
                     ..config
                 })
                 .dial(vec![format!("udp/{LISTENER}")]),
