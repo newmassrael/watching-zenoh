@@ -67,6 +67,11 @@ pub const ALLOWED: &[Site] = &[
         "a build-time assertion on the storage the constant sizes: the plan room's slots, each one bit of the room's u64 word of free slots",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/tls/mbedtls.rs",
+        "HOST_ROOM",
+        "the size of the one TLS arena of a process, a storage every session of it shares and which is reserved once, whatever each session's own limits lower",
+    ),
+    Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
         "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",

@@ -1028,9 +1028,9 @@ fn a_stopped_peer_costs_ten_blocking_puts_one_wait() {
 }
 
 /// While a blocking put waits for a peer that reads nothing, longer than the lease of the session,
-/// the session goes on saying to its other peers that it lives, more than once a lease: no lease
-/// bounds the wait. The CONTROL is the put, refused past the lease. Turned red by a wait that sends no
-/// KeepAlive (`Session::keep_in_wait`).
+/// the session goes on saying to its other peers that it lives, once an interval and none later by more
+/// than a look of the wait: no lease bounds the wait. The CONTROL is the put, refused past the lease.
+/// Turned red by a wait that sends no KeepAlive, or sends one late (`Session::keep_in_wait`).
 #[cfg(all(feature = "listen", wz_peer_progress))]
 #[test]
 fn a_blocking_put_that_waits_keeps_the_other_links_alive() {
@@ -1039,23 +1039,15 @@ fn a_blocking_put_that_waits_keeps_the_other_links_alive() {
         let (sim, [_stopped, reading], publisher) = one_stopped_of_two(seed, false, LEASE_MS);
         let clock = sim.clock();
         // The puts that fill the first link wait for nothing.
-        let took_us = loop {
+        let (started, took_us) = loop {
             let started = clock.now_us();
             if Put::Options.put(&publisher, b"stalled").is_err() {
-                break clock.now_us() - started;
+                break (started, clock.now_us() - started);
             }
         };
         assert!(took_us > 2_000 * LEASE_MS, "CONTROL: {took_us} us");
         assert!(reading.established(), "seed {seed:#x}");
-        let streams = sim.recorded_writes();
-        let alive = streams[1]
-            .windows(3)
-            .filter(|at| at[..2] == [1, 0] && at[2] & 0x1f == 0x04)
-            .count() as u64;
-        assert!(
-            alive * LEASE_MS * 1_000 > took_us,
-            "{alive} in {took_us} us, seed {seed:#x}"
-        );
+        sim.keeps_alive(1, started, LEASE_MS);
     });
 }
 

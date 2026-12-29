@@ -1,0 +1,11 @@
+summary = '''
+A put, a publisher's put and a delete addressed to a set of nodes answer -100
+(`_Z_ERR_TRANSPORT_TX_FAILED`) where a link of the set, or the session, was lost as the write waited
+to begin, or every link that began it was lost, and their report says `ZEXT_SEND_REFUSED`; before,
+they answered 0 and reported `ZEXT_SEND_NO_ROUTE`. A write to a set one node of which no link reaches
+as it is made is answered 0 and `ZEXT_SEND_NO_ROUTE` as before, and so is every loss in a session
+whose send-without-link accepts. A write to a set some of whose links took it is answered as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a write to a set that waited answers the loss of its link as any other write does is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

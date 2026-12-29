@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{GetOf, GetOrder, GetsOwner, Refusal, ReplyCallback, WireKey};
+use wz_capi_port::{FanoutError, GetOf, GetOrder, GetsOwner, Refusal, ReplyCallback, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
@@ -110,6 +110,20 @@ struct World {
 
 impl World {
     fn new(seed: u64, tells: bool) -> Self {
+        Self::under(seed, |config| {
+            if tells {
+                crate::engine::resolve_policy(config)
+            } else {
+                telling_no_cut(config)
+            }
+        })
+    }
+
+    /// [`Self::new`], the session under the policies `policy` makes of its config.
+    fn under(
+        seed: u64,
+        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
+    ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
@@ -127,11 +141,7 @@ impl World {
                 ..config
             })
             .listen(vec![format!("tcp/{to}")]);
-        let policy = if tells {
-            crate::engine::resolve_policy(&config)
-        } else {
-            telling_no_cut(&config)
-        };
+        let policy = policy(&config);
         let engine = sim
             .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
             .expect("the session opens");
@@ -152,27 +162,97 @@ impl World {
         Self { sim, engine, peers }
     }
 
-    /// Take the room of the links of `stalled`, and fill what each holds of its own.
-    fn stall(&self, stalled: &[usize]) {
+    /// Take the room of the links of `stalled`, and fill what each holds of its own: how many puts
+    /// they held before the one that found them full.
+    fn stall(&self, stalled: &[usize]) -> usize {
         for &n in stalled {
             self.sim.withhold_room(self.peers[n].1);
         }
         let waited = Rc::new(Cell::new(false));
         let full = Rc::clone(&waited);
         self.sim.beside_withheld_room(move || full.set(true));
-        let filled = (0..FILLS).any(|_| {
-            let put = self.engine.publish_on_wire_all(
-                "demo/fill",
-                &WireKey::literal(),
-                &[b'f'; 512],
-                &PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_congestion_control(CongestionControl::Block),
-            );
-            waited.get() && (put.is_err() || stalled.len() < self.peers.len())
-        });
-        assert!(filled, "CONTROL: a put finds each of them full");
+        let held = (0..FILLS)
+            .find(|_| {
+                let put = self.fill();
+                waited.get() && (put.is_err() || stalled.len() < self.peers.len())
+            })
+            .expect("CONTROL: a put finds each of them full");
         assert_eq!(self.engine.faces_up(), 2, "CONTROL: their links stand");
+        held
+    }
+
+    /// One of the puts [`Self::stall`] fills the links with.
+    fn fill(&self) -> Result<usize, FanoutError> {
+        self.engine.publish_on_wire_all(
+            "demo/fill",
+            &WireKey::literal(),
+            &[b'f'; 512],
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        )
+    }
+
+    /// Fill what the link of the peer `n`, whose room is taken, holds of its own, with no send's wait
+    /// spent on it: a peer found at rest by one is waited for by no send after it until it takes more
+    /// (`Session::progress_left_us`). Its peer reads what found it full, and the puts its link then
+    /// held are made again.
+    #[cfg(not(wz_in_place))]
+    fn fill_unwaited(&self, n: usize) {
+        let held = self.stall(&[n]);
+        let peer = self.peers[n].1;
+        room_again(peer);
+        self.sim.rest(&self.engine);
+        self.sim.withhold_room(peer);
+        let waited = Rc::new(Cell::new(false));
+        let full = Rc::clone(&waited);
+        self.sim.beside_withheld_room(move || full.set(true));
+        for put in 0..held {
+            assert_eq!(self.fill(), Ok(0), "CONTROL: put {put} of {held}");
+        }
+        assert!(!waited.get(), "CONTROL: none of them waits");
+    }
+
+    /// What `make` comes to in the callback of a get asked now, before the links fill: on the
+    /// session's reader, which waits for no link's room. Read once [`Self::called`] answers it.
+    fn in_a_callback<T: Send + 'static>(
+        &self,
+        case: &str,
+        make: impl Fn(&IpEngine) -> T + Send + Sync + 'static,
+    ) -> Arc<Mutex<Option<T>>> {
+        let made: Arc<Mutex<Option<T>>> = Arc::default();
+        let (into, engine) = (
+            Arc::clone(&made),
+            core::ptr::from_ref::<IpEngine>(&self.engine) as usize,
+        );
+        let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+            let mut into = into.lock().unwrap();
+            if into.is_none() {
+                // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
+                let engine = unsafe { &*(engine as *const IpEngine) };
+                *into = Some(make(engine));
+            }
+        });
+        let asked = self.engine.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(remote_get().ask())),
+            None,
+            callback,
+        );
+        assert_eq!(
+            asked,
+            Ok(2),
+            "CONTROL: {case}: asked before the links filled"
+        );
+        made
+    }
+
+    /// What the callback of [`Self::in_a_callback`] made, the session stepped until it did.
+    fn called<T>(&self, made: &Mutex<Option<T>>) -> T {
+        self.sim
+            .steps_until(&self.engine, 0, "the callback to make it", || {
+                made.lock().unwrap().is_some()
+            });
+        made.lock().unwrap().take().expect("made in the callback")
     }
 
     /// What the get that answered `told` came to: how many replies, and each error after them.
@@ -209,11 +289,10 @@ fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
             let slow = world.peers[0].1;
             // A send that ends in its call waits for a link no send spent a wait on, and one that
             // does not once what the link holds of its own is full.
-            if cfg!(wz_in_place) {
-                world.sim.withhold_room(slow);
-            } else {
-                world.stall(&[0]);
-            }
+            #[cfg(wz_in_place)]
+            world.sim.withhold_room(slow);
+            #[cfg(not(wz_in_place))]
+            world.fill_unwaited(0);
             let waited = Rc::new(Cell::new(false));
             let gives = Rc::clone(&waited);
             world.sim.beside_withheld_room(move || {
@@ -314,33 +393,12 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
             let case = format!("seed {seed:#x}, full {stalled:?}");
             let full = (stalled.len() as u64, stalled.len());
             let world = World::new(seed, true);
-            type Made = (Result<usize, wz_capi_port::FanoutError>, (u64, usize));
-            let inner: Arc<Mutex<Option<Made>>> = Arc::default();
-            let (into, at) = (
-                Arc::clone(&inner),
-                core::ptr::from_ref::<IpEngine>(&world.engine) as usize,
-            );
-            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                let mut into = into.lock().unwrap();
-                if into.is_none() {
-                    // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
-                    let engine = unsafe { &*(at as *const IpEngine) };
-                    let before = counts(engine);
-                    let answer = put(engine);
-                    let after = counts(engine);
-                    *into = Some((answer, (after.0 - before.0, after.1 - before.1)));
-                }
+            let inner = world.in_a_callback(&case, move |engine| {
+                let before = counts(engine);
+                let answer = put(engine);
+                let after = counts(engine);
+                (answer, (after.0 - before.0, after.1 - before.1))
             });
-            let asked = world.engine.issue_get(
-                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(remote_get().ask())),
-                None,
-                callback,
-            );
-            assert_eq!(
-                asked,
-                Ok(2),
-                "CONTROL: {case}: asked before the links filled"
-            );
             world.stall(stalled);
 
             let before = counts(&world.engine);
@@ -349,12 +407,7 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
             let by_wait = (after.0 - before.0, after.1 - before.1);
             assert_eq!(by_wait, full, "{case}: waited, answered {waited:?}");
 
-            world
-                .sim
-                .steps_until(&world.engine, 0, "the callback's put", || {
-                    inner.lock().unwrap().is_some()
-                });
-            let (answer, by_callback) = inner.lock().unwrap().take().expect("put in the callback");
+            let (answer, by_callback) = world.called(&inner);
             assert_eq!(by_callback, full, "{case}: in a callback");
             assert_eq!(answer, waited, "{case}: answered as the one that waited");
 
@@ -367,53 +420,98 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
     });
 }
 
+/// A put that may not be dropped and a request of a get, each refused in a callback by the links
+/// that have no room for it, are lost once on each full link and on no other; the put to a set of
+/// nodes goes to none of them, and is lost on the full one, in a callback or once its wait is
+/// spent. The CONTROL is the put of a session its program drives, which is refused it until the
+/// link has room and keeps it. Turned red by a refusal that counts nothing
+/// (`Session::count_refused`).
+#[cfg(all(feature = "app-transport", feature = "link-facts"))]
+#[test]
+fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
+    type Lost = fn(&IpEngine) -> bool;
+    fn put_with(engine: &IpEngine, options: PublishOptions<'_>) -> bool {
+        engine
+            .publish_on_wire_all(
+                "demo/fill",
+                &WireKey::literal(),
+                b"refused",
+                &options
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+            .is_err()
+    }
+    fn put(engine: &IpEngine) -> bool {
+        put_with(engine, PublishOptions::put())
+    }
+    fn get(engine: &IpEngine) -> bool {
+        // Refused where no peer was asked, and else told by its callback.
+        let _ = Asks::Get.ask(engine);
+        true
+    }
+    #[cfg(all(feature = "publish-targets", feature = "threads", wz_promises))]
+    fn set(engine: &IpEngine) -> bool {
+        use wz_session_core::peer_target::TargetNodes;
+
+        let id = |byte| super::put_targets::padded(config_zid(byte).expect("the config's id"));
+        let nodes = [id(0xc1), id(0xc2)];
+        let nodes = TargetNodes::new(&nodes).expect("a set of nodes");
+        put_with(engine, PublishOptions::put().with_target_nodes(nodes))
+    }
+    let lost = |engine: &IpEngine| {
+        wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
+    };
+    let sends: &[(&str, Lost, &[&[usize]])] = &[
+        ("put", put, &[&[0], &[0, 1]]),
+        ("get", get, &[&[0], &[0, 1]]),
+        #[cfg(all(feature = "publish-targets", feature = "threads", wz_promises))]
+        ("set", set, &[&[0], &[0, 1]]),
+    ];
+    each_seed(|seed| {
+        for &(what, send, fulls) in sends {
+            for &stalled in fulls {
+                let case = format!("seed {seed:#x}, {what}, full {stalled:?}");
+                let world = World::new(seed, true);
+                let inner = world.in_a_callback(&case, move |engine| {
+                    let before = lost(engine);
+                    (send(engine), lost(engine) - before)
+                });
+                world.stall(stalled);
+                let full = stalled.len() as u64;
+                assert_eq!(world.called(&inner), (true, full), "{case}: in a callback");
+                let before = lost(&world.engine);
+                assert!(send(&world.engine), "CONTROL: {case}: its wait was spent");
+                assert_eq!(lost(&world.engine) - before, full, "{case}: waited");
+
+                world.engine.driven_by_program();
+                let before = lost(&world.engine);
+                assert!(put(&world.engine), "CONTROL: {case}: refused to its caller");
+                assert_eq!(lost(&world.engine), before, "CONTROL: {case}: driven");
+            }
+        }
+    });
+}
+
 /// A get made inside a reply callback, on the session's reader, which waits for no link's room
 /// either, is told of the peer whose link is full as any other. Turned red as
 /// [`a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full`] is.
 #[test]
 fn a_get_made_in_a_callback_is_told_of_a_peer_whose_link_is_full() {
-    type Made = (Result<usize, Refusal>, Arc<Mutex<Told>>);
     each_seed(|seed| {
         for &asks in EACH {
             let case = format!("seed {seed:#x}, {asks:?}");
             let world = World::new(seed, true);
-            let inner: Arc<Mutex<Option<Made>>> = Arc::default();
-            let (into, engine) = (
-                Arc::clone(&inner),
-                core::ptr::from_ref::<IpEngine>(&world.engine) as usize,
-            );
-            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                let mut into = into.lock().unwrap();
-                if into.is_none() {
-                    // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
-                    let engine = unsafe { &*(engine as *const IpEngine) };
-                    *into = Some(asks.ask(engine));
-                }
-            });
-            let outer = world.engine.issue_get(
-                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(remote_get().ask())),
-                None,
-                callback,
-            );
-            assert_eq!(
-                outer,
-                Ok(2),
-                "CONTROL: {case}: asked before the link filled"
-            );
+            let inner = world.in_a_callback(&case, move |engine| asks.ask(engine));
             // Filled by the one wait a link is spared for: a build that counts them
             // (`tx-expiry-run`) closes a link at a run of spent waits.
             world.stall(&[0]);
-            world
-                .sim
-                .steps_until(&world.engine, 0, "the callback's get", || {
-                    inner.lock().unwrap().is_some()
-                });
+            let (issued, told) = world.called(&inner);
             assert_eq!(
                 world.engine.faces_up(),
                 2,
                 "CONTROL: {case}: the full link stands"
             );
-            let (issued, told) = inner.lock().unwrap().take().expect("made in the callback");
             assert_eq!(issued, Ok(1), "{case}: the peer with room alone");
             let expected = (1, vec![b"Link full".to_vec()]);
             assert_eq!(world.end(&told), expected, "{case}");
@@ -435,6 +533,130 @@ fn a_get_no_peer_was_asked_is_told_by_its_call_alone() {
             let told = told.lock().unwrap();
             assert!(told.ended, "{case}");
             assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+        }
+    });
+}
+
+/// The report of a get whose request waited names the full link by what ended the wait, and the
+/// other peer's as one that took it: cut off by its link's end where the link was reset or the
+/// session closed, and dropped where it stood without room to the end, whether or not the session
+/// ends the link for that. Turned red by an entry left as the decision noted it where the session
+/// closed (`ReportedLegs::left_waiting`), or by one read off a link its own spent wait ended
+/// (`GetSend::send_to`).
+#[cfg(all(feature = "link-report", not(wz_in_place)))]
+#[test]
+fn a_waiting_gets_report_names_the_full_link_by_what_ended_the_wait() {
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::policy::TxExpiryKeepsSession;
+    /// What ends the request's wait for the full link.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wait {
+        Reset,
+        #[cfg(feature = "threads")]
+        Closed,
+        Spent(TxExpiryKeepsSession),
+    }
+    let ends = [
+        (Wait::Reset, LinkOutcome::Aborted),
+        #[cfg(feature = "threads")]
+        (Wait::Closed, LinkOutcome::Aborted),
+        (Wait::Spent(TxExpiryKeepsSession::On), LinkOutcome::Dropped),
+        (Wait::Spent(TxExpiryKeepsSession::Off), LinkOutcome::Dropped),
+    ];
+    for (ends, full) in ends {
+        each_seed(|seed| {
+            let world = World::under(seed, |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                if let Wait::Spent(keeps) = ends {
+                    policy
+                        .select_tx_expiry_keeps_session(keeps)
+                        .expect("the test build's domain holds every value");
+                }
+                policy
+            });
+            let slow = world.peers[0].1;
+            world.sim.withhold_room(slow);
+            let waited = Rc::new(Cell::new(false));
+            let waits = Rc::clone(&waited);
+            #[cfg(feature = "threads")]
+            let session = EngineHold::downgrade(&world.engine);
+            world.sim.beside_withheld_room(move || {
+                waits.set(true);
+                if ends == Wait::Reset {
+                    leave_stream_beside(slow, Leaves::Reset);
+                }
+                #[cfg(feature = "threads")]
+                {
+                    let engine = session.upgrade().expect("the test holds the session");
+                    match ends {
+                        Wait::Reset => {
+                            while engine.faces_up() > 1 {
+                                let _ = wz_capi_port::SessionDrive::read(&*engine, false);
+                            }
+                        }
+                        Wait::Closed => wz_capi_port::SessionDrive::close(&*engine),
+                        Wait::Spent(_) => {}
+                    }
+                }
+            });
+            let noted = (0..FILLS).find_map(|_| {
+                let report = crate::tests::Reported::with_room(3);
+                let options = remote_get().with_link_report(&report);
+                let _ = super::get::ask(&world.engine, KEY, &options, None);
+                waited.get().then(|| report.entries())
+            });
+            let noted = noted.expect("CONTROL: a request waits for the full link");
+            let of = |byte| {
+                let of_it = noted.iter().find(|entry| entry.1 == config_zid(byte));
+                of_it.map(|entry| entry.2)
+            };
+            assert_eq!(
+                (of(0xc1), of(0xc2), noted.len()),
+                (Some(full), Some(LinkOutcome::Sent), 2),
+                "seed {seed:#x}, {ends:?}"
+            );
+        });
+    }
+}
+
+/// A get whose program closes the session from another thread while the request waits for a peer's
+/// link is refused as closed, whether the other peer was asked before or both links are full: the
+/// close tells the callback nothing, so a call answered `Ok` would leave the get's end untold. The
+/// CONTROL is the same wait with the session left open, whose link has room again. Turned red by an
+/// answer that counts the peers asked before the close.
+#[cfg(all(feature = "threads", not(wz_in_place)))]
+#[test]
+fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
+    each_seed(|seed| {
+        for &asks in EACH {
+            for (stalled, closes) in [(&[0][..], false), (&[0], true), (&[0, 1], true)] {
+                let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}, closes {closes}");
+                let world = World::new(seed, true);
+                world.stall(stalled);
+                let slow = world.peers[0].1;
+                let session = EngineHold::downgrade(&world.engine);
+                let waited = Rc::new(Cell::new(false));
+                let waits = Rc::clone(&waited);
+                world.sim.beside_withheld_room(move || {
+                    waits.set(true);
+                    if closes {
+                        let engine = session.upgrade().expect("the test holds the session");
+                        wz_capi_port::SessionDrive::close(&*engine);
+                    } else {
+                        room_again(slow);
+                    }
+                });
+                let (issued, told) = asks.ask(&world.engine);
+                assert!(waited.get(), "CONTROL: {case}: it waits for the full link");
+                if !closes {
+                    assert_eq!(issued, Ok(2), "CONTROL: {case}");
+                    continue;
+                }
+                assert_eq!(issued, Err(Refusal::Closed), "{case}");
+                let told = told.lock().unwrap();
+                assert!(told.ended, "{case}: its callback let go of");
+                assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+            }
         }
     });
 }

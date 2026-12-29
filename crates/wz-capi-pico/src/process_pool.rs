@@ -2321,6 +2321,24 @@ unsafe impl Send for Reserved {}
 /// block of here: the splits keep one another out themselves (`crate::segment_sender`).
 static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
+/// Give the context and its pools back as the library's image is unloaded (`crate::unload`). What a
+/// program still holds of them it left, and none of it is dropped: a drop may call the program. The
+/// block stays where a program's functions gave it, which are not called under the loader's lock.
+///
+/// # Safety
+/// The image is being unloaded and no session is open: nothing reaches the context after.
+#[cfg(all(windows, feature = "os-host"))]
+pub(crate) unsafe fn let_go_at_unload() {
+    #[cfg(feature = "memory-provider")]
+    if crate::memory_provider::OBJECT_POOLS.is_provided() {
+        return;
+    }
+    if let Some(context) = RESERVED.with(|reserved| reserved.context.take()) {
+        // SAFETY: held, so laid, and held by nothing after the take.
+        unsafe { Context::let_go(context) }
+    }
+}
+
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
 /// reserved, every object is refused and the next asks again.
@@ -5679,9 +5697,24 @@ mod tests {
             COMMITS.take().iter().sum()
         }
 
-        /// The pool the tests take from: the samples', of as many slots as each test of the runner's
-        /// holds.
-        const POOL: Kind = Kind::Sample;
+        /// The pool the tests take from: the one of the most bytes, of whose slots some wait for
+        /// their pages. A pool of a few thousand bytes may lie whole on the pages its neighbours'
+        /// guaranteed slots commit, and then has none to wait for; the features of a build decide
+        /// both its size and what lies beside it.
+        fn widest(pools: &Pools) -> Kind {
+            [
+                Kind::Sample,
+                #[cfg(feature = "query")]
+                Kind::Reply,
+                #[cfg(feature = "queryable")]
+                Kind::Query,
+                Kind::Config,
+                Kind::Encoding,
+            ]
+            .into_iter()
+            .max_by_key(|&kind| pools.pool_report(kind as usize).bytes)
+            .expect("a build keeps a pool of samples")
+        }
 
         /// The slots past the guaranteed one of each pool are reserved and reported, and not
         /// committed: the report tells the two apart, a pool hands out every slot of its count, its
@@ -5693,7 +5726,8 @@ mod tests {
             let mut reserved = one_kept();
             let pools = reserved.region().expect("the host has the memory");
             let laid = committed();
-            let (kind, pool) = (POOL, POOL as usize);
+            let kind = widest(pools);
+            let pool = kind as usize;
             let report = pools.pool_report(pool);
             assert!(
                 report.committed < report.bytes,
@@ -5727,7 +5761,8 @@ mod tests {
         fn a_slot_whose_pages_are_refused_is_refused_alone() {
             let mut reserved = one_kept();
             let pools = reserved.region().expect("the host has the memory");
-            let (kind, pool) = (POOL, POOL as usize);
+            let kind = widest(pools);
+            let pool = kind as usize;
             let size = pools.table.size(pool);
             let before = pools.pool_report(pool);
             ANSWERS.set(Some(0));

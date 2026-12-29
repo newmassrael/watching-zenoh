@@ -218,12 +218,12 @@ pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
 
 /// The InitSyn of a client whose zid is four bytes `zid`, behind the stream's two bytes of length:
 /// the header, the protocol's version, the length of its zid and its role in one byte, and its zid.
-fn init_syn(zid: u8) -> [u8; 9] {
+pub(super) fn init_syn(zid: u8) -> [u8; 9] {
     [7, 0, 0x01, 0x09, 0x32, zid, zid, zid, zid]
 }
 
 /// How many bytes wait on `stream` now, taken off it.
-fn waiting(stream: &SimStream) -> usize {
+pub(super) fn waiting(stream: &SimStream) -> usize {
     let mut buf = [0u8; 256];
     let mut read = 0;
     while let Ok(Some(n @ 1..)) = stream.read_now(&mut buf) {
@@ -524,7 +524,7 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
 }
 
 /// The session's policies, with `link-refusal` at `value`.
-fn refusing(
+pub(super) fn refusing(
     config: &CoopConfig,
     value: wz_session_core::policy::LinkRefusal,
 ) -> wz_session_core::policy::SessionPolicy {
@@ -1079,7 +1079,8 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// A key is alive while one link says a token on it: the end of a link tells a liveliness subscriber
 /// nothing of a key another link says, whichever of the two came up first, whether one node or two
 /// are at their far ends, and however each named the key; the key is told gone once, as the last
-/// link that said it ends, in one turn with the others or after them. Where the other link says
+/// link that said it ends, in one turn with the others or after them. A token one node says over
+/// both links is told alive once, and two nodes' tokens each. Where the other link says
 /// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
 /// are the faces the listener holds and what was heard before the first end. Turned red by a
 /// retraction that asks no other face (`still_said`), one that asks whether the far end is
@@ -1121,7 +1122,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the new link ends and the old one stays",
@@ -1129,7 +1130,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[4]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the old link ends before the new one comes up",
@@ -1145,7 +1146,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3], &[4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "both links end in one turn",
@@ -1153,7 +1154,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3, 4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "the node opened again says no token",
@@ -2709,6 +2710,81 @@ fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() 
     });
 }
 
+/// A read that waits on a `udp/` link while a put meets the end of its socket is woken by that put
+/// and ends the link with no time passed: nothing comes in by a socket that has ended, so no wait
+/// on it would say so. The dialling peer is read as its read task reads it
+/// (`Sim::read_task_at_each_rest`), the put made inside its first wait at rest. The CONTROL is that
+/// the put met the end. Turned red by a datagram link that keeps its socket's end and tells its
+/// sender nothing of it (`StreamFlow::owes_its_end`), whose reader sleeps to its next KeepAlive. Run
+/// under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "std",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "reader-never-waits"
+))]
+#[test]
+fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_it() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// ENODEV, as Linux numbers it: the interface the socket is held to is gone.
+    const ENDED: i32 = 19;
+    /// What the refused datagram is longer than, which no KeepAlive is.
+    const PAST: usize = 100;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let mut config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xc1),
+            ..config
+        });
+        config.redial_ms = core::num::NonZeroU64::new(100);
+        let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        let lost = |peer: &IpEngine| wz_capi_port::SessionApi::session_link_counts(peer).links_lost;
+        assert_eq!(lost(&peer), 0, "CONTROL: the link stands");
+
+        sim.refuse_next_datagram_of(host(3), PAST, ENDED);
+        let found = Rc::new(Cell::new(None));
+        let (putting, clock, out) = (peer.clone(), sim.clock(), found.clone());
+        let mut put_us = 0;
+        sim.read_task_at_each_rest(&peer, move |rest| {
+            if rest == 0 {
+                put_us = clock.now_us();
+                // Answered as the session's policy answers a put to a link gone.
+                let _ = putting.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    &[0x5a; 2 * PAST],
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                return true;
+            }
+            // The next rest: of the same wait where the put did not end it.
+            out.set(Some((lost(&putting), clock.now_us() - put_us)));
+            false
+        });
+        assert!(
+            !sim.owes_a_refusal(host(3)),
+            "CONTROL: the put met the end of its socket"
+        );
+        assert_eq!(
+            found.get(),
+            Some((1, 0)),
+            "links lost by the read's next rest, and how long after the put it came (seed {seed:#x})"
+        );
+    });
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one
@@ -3163,8 +3239,8 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`Session::put_on_faces`): a droppable put that finds one face's place held by another
-/// sender is dropped on that face alone, the listener opened under
+/// (`Session::put_on_faces`): a droppable put whose wait for its turn on one face's place is
+/// spent while another sender holds it is dropped on that face alone, the listener opened under
 /// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
 /// sent, so a caller that sends again on a failure hands that face no second copy.
 /// With the place free, a blocking put takes the session once too and reaches each face once. The
@@ -3190,7 +3266,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     );
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::HeldFaces);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::HeldFaces, no_wait_for_a_turn);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3250,8 +3327,17 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
-/// A listener opened under `held-publish-drop = drop`, with room for two faces, handed to the
-/// world.
+/// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places)
+))]
+fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
+    config.tx_queue.wait_before_drop_us = 0;
+}
+
+/// A listener opened under `held-publish-drop = drop`, with room for two faces and what `tune`
+/// states, handed to the world.
 #[cfg(all(
     feature = "push",
     all(debug_assertions, feature = "std", wz_face_places)
@@ -3259,11 +3345,15 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 fn two_face_listener_dropping(
     sim: &Sim,
     drop: wz_session_core::policy::HeldPublishDrop,
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (HandedSession, String) {
     let (engine, endpoint) = world_listener_under(
         sim,
         SESSION_HOST,
-        |config| config.max_faces = 2,
+        |config| {
+            config.max_faces = 2;
+            tune(config);
+        },
         |config| {
             let mut policy = crate::engine::resolve_policy(config);
             policy
@@ -3275,26 +3365,26 @@ fn two_face_listener_dropping(
     (sim.hand(engine), endpoint)
 }
 
-/// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that
-/// finds one face's send place held by another sender is dropped on every face, as zenoh-pico's
-/// put that finds its one transmit lock held reaches none of its peers, and its caller is told,
-/// whichever face it is: the first it reaches, judged by the try its leg is sent under, or the one
-/// after it, judged before (`Session::held_past_first`). With the place free a blocking put
-/// reaches each face once. The place is held by the test's own thread, as a send
-/// holds it, the put made inside that hold barred from a wait on a face (`NoFaceWait`). Turned
-/// red by the other face sent the put before the held one dropped it, or a drop answered as sent.
+/// Under `held-publish-drop = every-face` a droppable put of a listener with two clients whose
+/// wait for its turn on the first face it reaches is spent while another sender holds that face's
+/// place is dropped on every face, and its caller is told: the first leg of the walk ends it
+/// (`Session::send_on_place`). With the place free a blocking put reaches each face once. The
+/// place is held by the test's own thread, as a send holds it, the put made inside that hold
+/// barred from a wait on a face (`NoFaceWait`). Turned red by the other face sent the put past
+/// the drop on the first, or a drop answered as sent.
 /// Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
     all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
 ))]
 #[test]
-fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
+fn under_every_face_a_listeners_put_spent_on_its_first_face_reaches_no_face() {
     use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace, no_wait_for_a_turn);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3315,22 +3405,16 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
                     .with_congestion_control(congestion),
             )
         };
-        for held in [0, 1] {
-            let dropped = listener
-                .holding_the_send_place_of(held, || publish(CongestionControl::Drop))
-                .expect("a client's face holds its link at each place");
-            assert_eq!(
-                dropped,
-                Err(wz_capi_port::FanoutError::HeldConduit),
-                "dropped on every face, and told, the place {held} held"
-            );
-            sim.turns_to_rest();
-            assert_eq!(
-                heard_each(),
-                [0, 0],
-                "no face was sent it, the place {held} held"
-            );
-        }
+        let dropped = listener
+            .holding_the_send_place_of(0, || publish(CongestionControl::Drop))
+            .expect("a client's face holds its link at the first place");
+        assert_eq!(
+            dropped,
+            Err(wz_capi_port::FanoutError::HeldConduit),
+            "dropped on every face, and told"
+        );
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [0, 0], "no face was sent it");
         assert!(
             publish(CongestionControl::Block).is_ok(),
             "a blocking put is sent"
@@ -3339,25 +3423,24 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
     });
 }
 
-/// Under `held-publish-drop = every-face` a droppable put takes the send place of the face it is
-/// sent on first once, as the put of a build whose peers share one transmit lock takes that lock
-/// once: the try its leg is sent under is that face's judgement, so a put to one face costs no
-/// judgement apart, and one to two faces takes one place more than a blocking put, the second
-/// face's judged before any is sent. A put whose links had room reads nothing of what they kept of
-/// its chain (`Session::kept_before`). Turned red by a face judged under a hold its leg is not
-/// sent under, or by a first pass that reads a chain no link can have kept. Run under each seed of
-/// `SEEDS`, every session handed to the world.
+/// Under `held-publish-drop = every-face` a droppable put takes the send place of each face it is
+/// sent on once, as a blocking put does: the judgement of its faces together reads whether a send
+/// waits for room (`Session::dropped_before_any`) and takes no place. A put whose links had room
+/// reads nothing of what they kept of its chain (`Session::kept_before`). Turned red by a
+/// judgement that takes a face's place its leg is not sent under, or by a first pass that reads a
+/// chain no link can have kept. Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
     all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
 ))]
 #[test]
-fn under_every_face_a_put_takes_the_first_faces_place_once() {
+fn under_every_face_a_put_takes_each_faces_place_once() {
     use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace, |_| {});
         let mut heard = Vec::new();
         // What a put takes of the faces' places, and the chains it reads.
         let cost = |congestion| {
@@ -3395,8 +3478,8 @@ fn under_every_face_a_put_takes_the_first_faces_place_once() {
             );
             assert_eq!(
                 cost(CongestionControl::Drop),
-                (2 * faces - 1, 0),
-                "a droppable put judges each face past the first apart, with {faces} up"
+                (faces, 0),
+                "a droppable put takes each place once too, with {faces} up"
             );
             sim.turns_to_rest();
         }
@@ -3426,7 +3509,8 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace, |_| {});
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3786,7 +3870,10 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
         let (listener, endpoint) = world_listener_under(
             &sim,
             SESSION_HOST,
-            |config| config.max_faces = 2,
+            |config| {
+                config.max_faces = 2;
+                no_wait_for_a_turn(config);
+            },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
                 policy
@@ -3980,6 +4067,7 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
                 config.tx_queue.batching = false;
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.expiry_keeps_session = true;
+                no_wait_for_a_turn(config);
             },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
@@ -4097,7 +4185,10 @@ fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 2;
+            no_wait_for_a_turn(config);
+        });
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -4708,6 +4799,96 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
     }
 }
 
+/// In the one-lock form, a put the session keeps for one face, dropped on the other as a send holds
+/// it, is sent there by the close that follows with no read between, ahead of the link's Close: its
+/// caller was answered as sent. One made once the close began is kept for none, and its caller told.
+/// The CONTROL is what the clients heard before the close. Turned red by a close that lets go of what
+/// was handed to the session with it (`Session::close`), and by one kept past the close
+/// (`Session::hand_off`). Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(feature = "push", all(feature = "std", wz_one_lock)))]
+#[test]
+fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
+    use wz_session_core::policy::HeldPublishDrop;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the build's domain holds the value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/kept/**"),
+            counting(&second, "demo/kept/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let session: &IpEngine = &listener;
+        let mut answered = None;
+        std::thread::scope(|scope| {
+            session.holding_as_a_send_on(0, || {
+                let put = scope.spawn(move || {
+                    session.publish_on_wire_all(
+                        "demo/kept/x",
+                        &WireKey::literal(),
+                        b"v",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Drop),
+                    )
+                });
+                answered = Some(put.join().expect("the put returns"));
+            });
+        });
+        assert_eq!(answered, Some(Ok(0)), "kept for the other face");
+        assert_eq!(
+            (listener.handed_owed(), heard_each()),
+            (true, vec![0, 0]),
+            "CONTROL: sent to none yet"
+        );
+        // What a put does that found the session held before the close marked it, and hands off after.
+        const KEPT: usize = 1;
+        const REFUSED: usize = 2;
+        let late = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::clone(&late);
+        session.takes.close_marked.set(Box::new(move |session| {
+            let session = session
+                .downcast_ref::<IpEngine>()
+                .expect("the session that closes");
+            let kept = session.hands_off_past_the_first("demo/kept/late", b"v");
+            answer.store(if kept { KEPT } else { REFUSED }, Ordering::SeqCst);
+        }));
+        wz_capi_port::SessionDrive::close(session);
+        assert_eq!(
+            late.load(Ordering::SeqCst),
+            REFUSED,
+            "one handed off past the close's mark is kept for no face"
+        );
+        assert!(!listener.handed_owed(), "nothing is left with the session");
+        sim.turns_to_rest();
+        assert_eq!(
+            heard_each(),
+            vec![0, 1],
+            "the other client heard the put kept, and nothing of the late one"
+        );
+    });
+}
+
 /// The take that decides a publisher's first bare put with no plan plans its way only when
 /// every link up names the key as the session does, and asks each link by a try of its face's
 /// place, as it holds the session's lock and no face's place (`Session::keep_plan`). A face
@@ -4737,7 +4918,10 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
         let (listener, endpoint) = world_listener_under(
             &sim,
             SESSION_HOST,
-            |config| config.max_faces = 2,
+            |config| {
+                config.max_faces = 2;
+                no_wait_for_a_turn(config);
+            },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
                 policy
@@ -5105,11 +5289,13 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
 /// keys in is refused where it lies and counted, and the session reads the count off its faces
 /// (`Session::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
 /// it is composed there, heard, and counted nowhere. The key past the row is still heard, handed
-/// through its owned projection and not where it lies, but where the build's receive hands on only
-/// what it can lend (`RX_LENT_ONLY`): there it is heard by nobody. Turned red by a face whose counts
-/// the session does not read (`registry::in_place_fallbacks` folding no face), by a projected Push
-/// not handed or counted as lent (`Session::hand_projected_push_held`), or by a receive that only
-/// lends and hands it on. Run under each seed of `SEEDS`, every session handed to the world.
+/// through its owned projection and not where it lies, or, where the build's receive hands on only
+/// what it can lend (`RX_LENT_ONLY`), lent again with the longer row it composes such a key in; a
+/// build that has neither hands it to nobody. Turned red by a face whose counts the session does not
+/// read (`registry::in_place_fallbacks` folding no face), by a projected Push not handed or counted
+/// as lent (`Session::hand_projected_push_held`), or by a second lend that is not made or counts the
+/// key again (`Session::hand_long_push_held`). Run under each seed of `SEEDS`, every session handed
+/// to the world.
 #[test]
 #[cfg(feature = "push")]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
@@ -5171,12 +5357,12 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         );
         assert_eq!(listener.in_place_fallbacks().keyexpr_past_bound, 1);
         // The Push the lent form does not represent is handed through its owned projection, the
-        // one sample of the three not handed where it lies, or to nobody in a build that links none.
+        // one sample of the three not handed where it lies, or lent again in a build that links none.
         let projects = !wz_session_core::driver_loop::RX_LENT_ONLY;
         assert_eq!(
             heard.lock().unwrap().contains(&long_key),
-            projects,
-            "the key past the row is heard through its owned projection, where the build has one"
+            projects || wz_session_core::wireexpr_resolve::COMPOSES_LONG_KEYS,
+            "the key past the row is heard where the build projects it or has a longer row"
         );
         assert_eq!(
             listener.samples_handed() - listener.samples_lent(),

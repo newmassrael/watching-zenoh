@@ -541,6 +541,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         self.read(|actions| actions.verified_peer_zid()).flatten()
     }
 
+    // A face with no link up is sent no query.
+    fn request_id_bits(&self) -> wz_session_core::wire_id::RequestIdBits {
+        self.read(|actions| actions.request_id_bits())
+            .unwrap_or(wz_session_core::wire_id::RequestIdBits::Wide)
+    }
+
     fn peer_remote_bound(&self) -> Option<Bound> {
         self.read(|actions| actions.peer_remote_bound()).flatten()
     }
