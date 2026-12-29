@@ -1908,11 +1908,23 @@ fn has_ended(state: AppLinkState) -> bool {
     matches!(state, AppLinkState::Closed | AppLinkState::Refused)
 }
 
+/// Why a link ended whose stack said it wrote more bytes than the place it was lent holds, or sent
+/// more than it was offered: told as a failure with no number in a build that names no such kind.
+#[cfg(any(test, feature = "call-cause", feature = "app-link-lend"))]
+const OVERSTATED: crate::link::LinkCause = {
+    use crate::link::{LinkCause, LinkCauseKind};
+    #[cfg(feature = "call-cause")]
+    let kind = LinkCauseKind::Overread;
+    #[cfg(not(feature = "call-cause"))]
+    let kind = LinkCauseKind::Other;
+    LinkCause::new(kind, 0)
+};
+
 /// Why `event`, which ended a link, ended it. Each is the program's stack saying the link went,
 /// which takes no more bytes over it, so it is told as a statement of that stack and the session
 /// owes its peer no Close there, as upstream writes none over a link that died: the program's
-/// close, and a send it answered closed, of the peer's close's kind; a send it failed, or answered
-/// with more than it was offered, as a failure with no number. The session's own close names
+/// close, and a send it answered closed, of the peer's close's kind; a send it failed as a failure
+/// with no number, which `OVERSTATED` stands over where it answered with more than it was offered. The session's own close names
 /// none: the session knows why it closed.
 fn end_of(event: AppLinkEvent) -> Option<crate::link::LostCause> {
     use crate::link::{LinkCause, LinkCauseKind, LostCause};
@@ -3284,8 +3296,7 @@ impl HeldTable<'_> {
             return (Some(Err(refusal)), self.free_if_done(handle));
         }
         if !link.rx.end_loan(taken) {
-            let cause = crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0);
-            let effects = self.fail(handle, cause).unwrap_or_default();
+            let effects = self.fail(handle, OVERSTATED).unwrap_or_default();
             return (Some(Err(InboundRefusal::TooLarge)), effects);
         }
         let effects = link.brought(&mut dues, taken);
@@ -3573,6 +3584,10 @@ impl HeldTable<'_> {
             match answer {
                 // More than it was offered: what it took of it was answered above.
                 ProgramSend::Wrote(1..) => {
+                    #[cfg(feature = "call-cause")]
+                    {
+                        link.cause = Some(OVERSTATED);
+                    }
                     effects.absorb(link.drive(&mut dues, AppLinkEvent::SendFailed));
                     SendStep::Failed
                 }
@@ -4077,8 +4092,8 @@ mod tests {
 
     /// A link's end is told as the event that ended it, to every reach that asks, and each is a
     /// statement of the program's stack that owes the peer no Close: the program's close and a
-    /// send it answered closed of the peer's close's kind, a send it failed or answered with more
-    /// than it was offered as a failure with no number, and a cause the program stated over each,
+    /// send it answered closed of the peer's close's kind, a send it failed as a failure with no
+    /// number, one it answered with more than it was offered as that (`OVERSTATED`), and a cause the program stated over each,
     /// one of no kind among them. A send the program answers after it closed the link from its
     /// own thread leaves the end as the close. A link that carries, one the session closed itself
     /// and a handle the table does not hold tell none. Turned red by an end left undecided
@@ -4100,7 +4115,7 @@ mod tests {
         for (answer, end) in [
             (ProgramSend::Closed, peers),
             (ProgramSend::Failed, unnumbered),
-            (ProgramSend::Wrote(5), unnumbered),
+            (ProgramSend::Wrote(5), LostCause::Stated(OVERSTATED)),
         ] {
             let link = open_stream(&mut table);
             assert_eq!(table.end_cause(link), None, "CONTROL: a link that carries");
@@ -5325,11 +5340,10 @@ mod tests {
         assert_eq!(table.state(link), Some(AppLinkState::Closed));
         assert_eq!(
             table.end_cause(link),
-            Some(crate::link::LostCause::Stated(crate::link::LinkCause::new(
-                crate::link::LinkCauseKind::Other,
-                0
-            )))
+            Some(crate::link::LostCause::Stated(OVERSTATED))
         );
+        #[cfg(feature = "call-cause")]
+        assert_eq!(OVERSTATED.kind, crate::link::LinkCauseKind::Overread);
     }
 
     /// A loan outlives its link's close and its session's storage's withdrawal: the row and the

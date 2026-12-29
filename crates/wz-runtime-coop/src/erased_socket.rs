@@ -47,7 +47,7 @@ use core::net::SocketAddr;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-use wz_session_core::link::LostCause;
+use wz_session_core::link::{LinkCauseKind, LostCause};
 #[cfg(feature = "quic")]
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{TcpConnection, TcpLinkMtu};
@@ -434,16 +434,23 @@ pub struct SocketFault {
 }
 
 impl SocketFault {
-    /// A call of the other flow's, which no socket of this one answers: the link ends.
+    /// A call of the other flow's, which no socket of this one answers: the link ends, this side's
+    /// record of what it is broken.
     pub const WRONG_FLOW: Self = Self {
-        lost: Some(LostCause::OsError(0)),
+        lost: Some(LostCause::found(
+            LinkCauseKind::BrokenState,
+            LostCause::OsError(0),
+        )),
         lost_datagram: None,
     };
 
     /// A record of the link's ring that no write can leave (`TxRing::take_record_part`): the
-    /// link ends as one whose stream failed a write, for the host's unnamed failure.
+    /// link ends as one whose stream failed a write, for a broken record of this side's own.
     pub const RING_BROKEN: Self = Self {
-        lost: Some(LostCause::OsError(0)),
+        lost: Some(LostCause::found(
+            LinkCauseKind::BrokenState,
+            LostCause::OsError(0),
+        )),
         lost_datagram: None,
     };
 

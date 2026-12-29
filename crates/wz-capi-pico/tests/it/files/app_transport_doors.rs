@@ -1972,6 +1972,10 @@ mod link_cause {
         z_link_event_kind, z_link_events_listener_move, z_owned_link_events_listener_t,
         z_undeclare_link_events_listener, zext_declare_link_events_listener,
     };
+    #[cfg(all(feature = "app-transport-lend", not(feature = "call-cause")))]
+    use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_OTHER;
+    #[cfg(all(feature = "app-transport-lend", feature = "call-cause"))]
+    use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_OVERREAD;
     use wz_capi_pico::link_cause::{
         zext_link_cause_t, zext_link_event_get_cause, zext_link_event_get_event,
         ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET, ZEXT_LINK_CAUSE_UNSTATED,
@@ -2038,6 +2042,68 @@ mod link_cause {
             .map(|&(_, cause, native)| (cause, native))
     }
 
+    /// How the program ends the link's listening end.
+    #[derive(Clone, Copy, PartialEq)]
+    enum FarEnd {
+        /// Closed, with nothing of a frame before it.
+        Closed,
+        /// Closed behind the first bytes of a frame.
+        InsideAFrame,
+        /// More bytes said received than the place it was lent holds.
+        #[cfg(feature = "app-transport-lend")]
+        PastThePlace,
+    }
+
+    impl FarEnd {
+        /// The kind of the cause its session's listener is told.
+        fn told(self) -> u8 {
+            match self {
+                Self::Closed => ZEXT_LINK_CAUSE_CLOSED_BY_PEER,
+                #[cfg(feature = "call-cause")]
+                Self::InsideAFrame => wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_MID_FRAME,
+                #[cfg(not(feature = "call-cause"))]
+                Self::InsideAFrame => ZEXT_LINK_CAUSE_CLOSED_BY_PEER,
+                #[cfg(all(feature = "app-transport-lend", feature = "call-cause"))]
+                Self::PastThePlace => ZEXT_LINK_CAUSE_OVERREAD,
+                #[cfg(all(feature = "app-transport-lend", not(feature = "call-cause")))]
+                Self::PastThePlace => ZEXT_LINK_CAUSE_OTHER,
+            }
+        }
+    }
+
+    /// End `peer`, the listening end the pipe carries no more, as `far` says.
+    unsafe fn end_the_far_end(pipe: &Pipe, peer: zext_link_t, far: FarEnd) {
+        #[cfg(feature = "app-transport-lend")]
+        if far == FarEnd::PastThePlace {
+            let mut place = lent::NONE;
+            let lent = pipe.through(Side::Listening, |transport| {
+                zext_transport_receive_lend(transport, peer, &mut place)
+            });
+            assert_eq!(lent, Z_OK);
+            let past = place.len + 1;
+            assert_eq!(zext_transport_receive_commit(&mut place, past), Z_EINVAL);
+            return;
+        }
+        if far == FarEnd::InsideAFrame {
+            // The length of a batch of five bytes, and one of them.
+            let part = [5u8, 0, 1];
+            let received = pipe.through(Side::Listening, |transport| {
+                zext_transport_received(
+                    transport,
+                    peer,
+                    part.as_ptr(),
+                    part.len(),
+                    std::ptr::null(),
+                )
+            });
+            assert_eq!(received, Z_OK);
+        }
+        let closed = pipe.through(Side::Listening, |transport| {
+            zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+        });
+        assert_eq!(closed, Z_OK);
+    }
+
     /// A stream pair: the end the program failed is told the cause it said, number and all; the
     /// far end, which the program closed with no cause, is told the peer closed it; a link that
     /// came is told no cause. Turned red by a cause the session does not keep to its link's end,
@@ -2046,7 +2112,30 @@ mod link_cause {
     fn each_end_of_a_failed_stream_is_told_why_it_went() {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {
-            each_end_is_told_why_it_went(LISTEN);
+            each_end_is_told_why_it_went(LISTEN, FarEnd::Closed);
+        });
+    }
+
+    /// A stream the program closed behind part of a frame is told as ended inside it, in a build
+    /// with `call-cause`, and as the peer's close else. Turned red by the statement of the program's
+    /// stack told as it was made where the link held part of a unit (`LostCause::inside`).
+    #[test]
+    fn a_stream_closed_inside_a_frame_is_told_apart_from_one_closed_between_two() {
+        let _program = crate::programs::admit();
+        model::check_with(SESSIONS, || {
+            each_end_is_told_why_it_went(LISTEN, FarEnd::InsideAFrame);
+        });
+    }
+
+    /// A stack that says it received more than the place it was lent holds ends the link for that,
+    /// in a build with `call-cause`, and as another failure else. Turned red by a commit past its
+    /// place that ends the link with no kind of its own.
+    #[cfg(feature = "app-transport-lend")]
+    #[test]
+    fn a_receive_past_its_place_is_told_as_the_stacks_own_fault() {
+        let _program = crate::programs::admit();
+        model::check_with(SESSIONS, || {
+            each_end_is_told_why_it_went(LISTEN, FarEnd::PastThePlace);
         });
     }
 
@@ -2056,12 +2145,12 @@ mod link_cause {
     fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {
-            each_end_is_told_why_it_went(DATAGRAM_LISTEN);
+            each_end_is_told_why_it_went(DATAGRAM_LISTEN, FarEnd::Closed);
         });
     }
 
     /// The caller holds its program's permit.
-    fn each_end_is_told_why_it_went(locator: &str) {
+    fn each_end_is_told_why_it_went(locator: &str, far: FarEnd) {
         let pipe = Arc::new(Pipe::default());
         let listening = make_transport(&pipe, Side::Listening);
         let dialling = make_transport(&pipe, Side::Dialling);
@@ -2094,12 +2183,7 @@ mod link_cause {
                 }),
                 Z_OK
             );
-            assert_eq!(
-                pipe.through(Side::Listening, |transport| {
-                    zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
-                }),
-                Z_OK
-            );
+            end_the_far_end(&pipe, peer, far);
             pipe.holding.store(false, Ordering::SeqCst);
             wait_until_told(
                 "both ends to be told their link went",
@@ -2114,8 +2198,8 @@ mod link_cause {
             );
             assert_eq!(
                 first_delete(&listener_told),
-                Some((ZEXT_LINK_CAUSE_CLOSED_BY_PEER, 0)),
-                "the far end: its peer closed it"
+                Some((far.told(), 0)),
+                "the far end: as the program ended it"
             );
             for told in [&dialler_told, &listener_told] {
                 assert!(
@@ -2280,7 +2364,7 @@ mod lent {
     // SAFETY: a place is the program's to receive into and to commit from any thread.
     unsafe impl Send for Place {}
 
-    const NONE: zext_receive_place_t = zext_receive_place_t {
+    pub(super) const NONE: zext_receive_place_t = zext_receive_place_t {
         struct_size: core::mem::size_of::<zext_receive_place_t>(),
         data: std::ptr::null_mut(),
         len: 0,

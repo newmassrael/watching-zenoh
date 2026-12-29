@@ -64,6 +64,11 @@ mod thread_set;
 #[cfg(target_has_atomic = "ptr")]
 pub use thread_set::ThreadSet;
 
+// Words of the calling thread's own: a host's thread-local places, or the words themselves in a
+// build of one thread. A kernel gives a Rust image none, so an image with threads has no such type.
+#[cfg(all(target_has_atomic = "ptr", any(unix, windows, feature = "one-thread")))]
+pub use wz_host_sync::ThreadWords;
+
 // The host's lock and condition variable, with `std` and without (`os-sys`): the one that takes no
 // memory on any host.
 #[cfg(any(feature = "std", feature = "os-sys"))]
