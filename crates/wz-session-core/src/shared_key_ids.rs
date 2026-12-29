@@ -22,7 +22,10 @@
 //!   holds cannot name anything else.
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
 //!   dictionary, and in the dictionary only when that space does not hold it
-//!   (`MappingSpaces::with_shared` in `wireexpr_resolve`). A peer's own declaration of an id is
+//!   (`MappingSpaces::with_shared` in `wireexpr_resolve`) and the link is of the `shared` form,
+//!   which says that its peer holds the dictionary too (`LinkKeys::reads_by_ids`). On any other
+//!   link an id the peer did not declare names no key: the peer numbers keys of its own, and one
+//!   whose declaration was lost would be read as another key. A peer's own declaration of an id is
 //!   read before the dictionary, so a peer that declares as upstream does is read as it always
 //!   was, and the two declared spaces are still never read for each other.
 //! * How a sender names a key is the `key-wire-form` policy (`key_wire`): `declared` is
@@ -1899,6 +1902,15 @@ impl LinkKeys {
     pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
         let names = self.form() == KeyWireForm::Shared && !peer_is_router;
         self.ids.as_ref().filter(|_| names)
+    }
+
+    /// Whether an id the peer declared no key by is read in the dictionary: only on a link of the
+    /// `shared` form, which is what says that the peer holds the same one. A peer of another link
+    /// numbers its own keys, from 1 as every dictionary may, so an id whose declaration was lost
+    /// would be read as a key the peer did not name.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn reads_by_ids(&self) -> bool {
+        self.form() == KeyWireForm::Shared && self.ids.is_some()
     }
 
     /// The dictionary, when the link holds one.

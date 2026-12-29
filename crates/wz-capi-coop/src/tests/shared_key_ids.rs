@@ -251,6 +251,48 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
     });
 }
 
+/// An id its peer never declared names the dictionary's key on a link of the `shared` form, which
+/// says that the peer holds the dictionary, and no key on a link of another: a peer that numbers
+/// keys of its own gives another key that id, and one whose declaration was lost is not heard on a
+/// key it did not name. The CONTROL is the put on a literal key after it, which every link hears.
+/// Turned red by a dictionary read whatever the link's form (`LinkKeys::reads_by_ids`), or by a
+/// face whose tables do not take the link's report (`FaceRow::follow_link`).
+#[test]
+#[cfg(feature = "push")]
+fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form() {
+    each_seed(|seed| {
+        for (form, expected) in [
+            (KeyWireForm::Shared, &["lab/rig/alpha", "lab/mark"][..]),
+            (KeyWireForm::Declared, &["lab/mark"]),
+            (KeyWireForm::OnUse, &["lab/mark"]),
+            (KeyWireForm::Literal, &["lab/mark"]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, Some(dictionary()), form);
+            let heard = hear(&listener, "lab/**", WireKey::literal());
+            let at = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("a TCP endpoint the world bound");
+            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+            sim.turns_until("the listener to hold the peer's face", || {
+                listener.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            peer.send(Command::PushById(41, None, b"undeclared"));
+            peer.push("lab/mark", b"mark");
+            sim.turns_until("the listener to hear the literal put", || {
+                heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+            });
+            assert_eq!(
+                *heard.lock().unwrap(),
+                expected,
+                "a link under {form:?} (seed {seed:#x})"
+            );
+        }
+    });
+}
+
 /// What the listener hears of a peer that declares `declared` under `id`, where there is one, then
 /// puts by `id`, takes back what it declared under it and puts by it again in one frame, puts by it
 /// alone and with a rest after it, and declares `lab/peer/again` under it and puts by it once more:

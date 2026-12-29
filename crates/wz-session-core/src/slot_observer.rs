@@ -1476,9 +1476,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        // What the link reads the build's key table by goes into the tables before anything of
+        // What the link reads an undeclared id by goes into the tables before anything of
         // its records is read through them.
-        #[cfg(feature = "static-key-ids")]
+        #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
         peers.follow_link(event);
         // A record is taken by its kind, by the planes it names alone; an event that carries no
         // record is no plane's, and a build that lends no record holds nothing in one.
@@ -1654,8 +1654,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         answers: &dyn DeclareReplySink,
         replies: &dyn ResponseSink,
     ) {
-        // The link's reading of the build's key table, as in `Self::dispatch_event_among`.
-        #[cfg(feature = "static-key-ids")]
+        // The link's reading of an undeclared id, as in `Self::dispatch_event_among`.
+        #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
         peers.follow_link(event);
         // A record is taken by its kind, as in `Self::dispatch_event_among`; an event that carries
         // no record is no plane's.

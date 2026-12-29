@@ -17999,17 +17999,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .load(core::sync::atomic::Ordering::Acquire)
     }
 
-    /// What the readers of the link's records read an id of the build's key table by, as the
-    /// session holds it now ([`Self::key_table_agreed`]): what its receive tells them after each
+    /// What the readers of the link's records read an undeclared id by, as the session holds it
+    /// now (`Self::key_table_agreed`, `LinkKeys::reads_by_ids`): what its receive tells them after each
     /// message its machine took (`IterationEvent::KeyTable`), and what a reader that holds the
-    /// link only once its handshake is done reads off it. Never read in a build without the table.
-    #[cfg(feature = "static-key-ids")]
+    /// link only once its handshake is done reads off it. Never read in a build with no list.
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
-        crate::driver_loop::KeyTableReading::of_agreement(self.key_table_agreed())
+        #[cfg(feature = "static-key-ids")]
+        let reading = crate::driver_loop::KeyTableReading::of_agreement(self.key_table_agreed());
+        #[cfg(not(feature = "static-key-ids"))]
+        let reading = crate::driver_loop::KeyTableReading::UNAGREED;
+        #[cfg(feature = "shared-key-ids")]
+        let reading =
+            reading.with_dictionary(self.with_facts(|facts| facts.link_keys.reads_by_ids()));
+        reading
     }
 
-    /// No table in this build: its readers read none.
-    #[cfg(not(feature = "static-key-ids"))]
+    /// No list of key ids in this build: its readers read none.
+    #[cfg(not(any(feature = "static-key-ids", feature = "shared-key-ids")))]
     pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
         crate::driver_loop::KeyTableReading::UNAGREED
     }

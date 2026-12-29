@@ -28,7 +28,8 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 /// up.
 pub(super) struct FaceKeyForm {
     /// The dictionary the link holds: an id the peer sends that its own declarations on the link
-    /// do not hold is read in it, whatever the link's key-wire form.
+    /// do not hold is read in it where the link says its peer holds it too
+    /// (`KeyTableReading::reads_dictionary`).
     ids: Option<KeyIds>,
     /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`
     /// and the peer did not announce itself a router, which keeps the mappings it was declared
