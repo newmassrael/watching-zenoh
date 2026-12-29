@@ -670,7 +670,6 @@ impl Deliveries {
 
     /// Whether no thread delivers for the session and no let-go of it is owed, read by a thread
     /// that delivers none.
-    #[cfg(feature = "held-close")]
     pub(super) fn at_rest(&self) -> bool {
         self.none_in_flight() && !self.owes()
     }
