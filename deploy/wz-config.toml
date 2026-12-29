@@ -6893,12 +6893,12 @@ max_samples samples, and the caches share the bytes there are evenly: a cache ma
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,
 the cache furthest past its share lets its oldest samples go. A cache within its
-share loses no sample to another's put or to a declaration; one that has let
-its own go to keep to its share, and holds more than seven eighths of it, may let
-one more of its own go for its own put where the free bytes lie in pieces, and
-the cache that keeps the most, where it holds as much of its share, for a
-declaration. A put
-its cache cannot hold even so, longer than its share while the others are within
+share loses no sample to another's put or to a declaration. Where the free bytes
+lie in pieces a put moves no more samples to join them than its own length asks,
+so it takes no longer as more are kept: past that its cache lets its own oldest
+go, or the put is sent and not kept. For a declaration the cache that keeps the
+most may let its oldest go, where it holds more than seven eighths of its share.
+A put its cache cannot hold even so, longer than its share while the others are within
 theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
 loses below its max_samples, and one never kept, are told to the log, each at the
 first and at each doubling of its count. The bytes of a put still under way are
