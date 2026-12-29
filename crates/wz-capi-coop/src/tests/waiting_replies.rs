@@ -721,27 +721,6 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
     each_seed(answers(PAST));
 }
 
-/// The peer of the link the session made last was told KeepAlives enough to keep it through the
-/// `took_ms` the session's writes were recorded (`Sim::record_writes_from`).
-#[cfg(all(
-    feature = "listen",
-    any(wz_reads_on, all(wz_runtime_link_owes, not(feature = "threads")))
-))]
-fn the_last_link_was_kept(sim: &Sim, took_ms: u64, seed: u64) {
-    /// A `KeepAlive` as a stream carries it, behind its length.
-    const KEEP_ALIVE: [u8; 3] = [1, 0, 0x04];
-    let streams = sim.recorded_writes();
-    let alive = |stream: &Vec<u8>| {
-        let batches = stream.windows(KEEP_ALIVE.len());
-        batches.filter(|batch| *batch == KEEP_ALIVE).count() as u64
-    };
-    let told = streams.last().map_or(0, alive);
-    assert!(
-        told * super::ROUTER_LEASE_MS > took_ms,
-        "the other link heard {told} in {took_ms} ms, seed {seed:#x}"
-    );
-}
-
 /// Replies whose peer reads slowly wait in their callback for as long as it reads, past the lease and
 /// past every wait for room: each is told sent, the link stays, and the peer has them whole. The
 /// session's other link stays too, its peer told KeepAlives meanwhile and heard by those it sent. The
@@ -787,7 +766,11 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
             let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
             assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
             #[cfg(all(feature = "listen", wz_reads_on))]
-            the_last_link_was_kept(&sim, took_ms, seed);
+            {
+                let streams = sim.recorded_writes().len();
+                assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
+                sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
+            }
             sim.read_full_stack_at(Some(1));
             sim.steps_with_time(&engine, 1, "the answer to be read", || {
                 assert_eq!(engine.faces_up(), dial.len(), "each stays, seed {seed:#x}");
