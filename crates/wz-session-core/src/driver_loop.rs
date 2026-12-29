@@ -229,7 +229,8 @@ pub enum DriverLoopOutcome {
     /// message that repeats no answered step, or an Init other than the one answered), or an
     /// InitAck wider than the offer, which `fail` answers by its own name: dropped before it is
     /// admitted or merged, and the step goes on waiting for its own message under the deadline it
-    /// had. An open session under either value drops a late handshake message by this name too.
+    /// had. An open session under either value drops a late handshake message by this name too, and a
+    /// dial a Close of one try alone (`SessionLinkActions::hears_past_close`).
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was

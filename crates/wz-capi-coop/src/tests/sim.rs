@@ -804,6 +804,8 @@ pub(super) enum Carried {
     Twice,
     /// Never, and the end that sent it hears this from the one it was for.
     Answered([u8; 2]),
+    /// Once, and the end that sent it hears this from the one it is for, ahead of what that one says.
+    Behind([u8; 2]),
 }
 
 /// What a network does with each datagram, by the end that sent it and its bytes.
@@ -1891,6 +1893,7 @@ impl Net {
         match carried {
             Carried::Lost => return,
             Carried::Answered(answer) => return state.arrive(to, from, &answer, 0),
+            Carried::Behind(answer) => state.arrive(to, from, &answer, 0),
             Carried::Once | Carried::Twice => {}
         }
         #[cfg(all(feature = "push", feature = "udp-listen"))]

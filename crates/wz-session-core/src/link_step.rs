@@ -9,7 +9,7 @@
 //! | the link's step | the message | verdict |
 //! |---|---|---|
 //! | awaits one handshake message | that message | pass |
-//! | awaits one handshake message | a Close | pass |
+//! | awaits one handshake message | a Close | pass, but for one of a try alone |
 //! | awaits one handshake message | any other, data among them | `handshake-stray-message` |
 //! | awaits the message after an Init | that Init, brought twice by the link | drop |
 //! | open | data, a KeepAlive, a Close | pass |
@@ -32,6 +32,10 @@
 //!   it. A Close ends the attempt with nothing written back, in both
 //!   (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 //!   `"Received a close message (reason {}) in response to an InitSyn on: {}",`).
+//!   But one that says a message or a place of one try was at fault, INVALID or EXPIRED, over a link
+//!   that may bring a message twice or late, ends nothing of a dial: zenoh closes so the try it holds
+//!   of an address as the next one's InitSyn comes from there, and answers that InitSyn behind the
+//!   Close. The dial hears its peer until its turn is over (`SessionLinkActions::hears_past_close`).
 //!   An Init the step before took and the network then repeated, the same bytes over a link that may
 //!   bring a message twice, is no message of its peer's to judge under any value: an initiator drops
 //!   it (`drive::step_verdict`), and an acceptor answers it by the InitAck it sent, as a peer whose
