@@ -15,12 +15,15 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-use wz_capi_port::{AbiPlaces, KindRows, PlaceRow, PlacesAt, PlacesPer};
+use wz_capi_port::{AbiPlaces, KindRows, PlaceRow, PlacesAt, PlacesLate, PlacesPer};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
 use wz_session_core::bounded::{At, Laid};
 use wz_session_core::byte_cells::LentByteCells;
+#[cfg(feature = "advanced")]
 use wz_session_core::cache_arena::CacheLate;
+#[cfg(feature = "advanced")]
+use wz_session_core::held_place::TableLate;
 use wz_session_core::session_tables::EntityKind;
 
 /// The layout of the place of the session's value: of no bytes in a build whose sessions keep
@@ -99,6 +102,12 @@ pub(crate) struct OwnPlaces {
 /// ([`OBJECTS`]), and what was made in the session's own places.
 pub(crate) struct PicoPlaces {
     tables: [Table; OBJECTS.len()],
+    /// How far the advanced publishers' table is committed.
+    #[cfg(feature = "advanced")]
+    publishers_late: TableLate,
+    /// How far the advanced subscribers' is.
+    #[cfg(feature = "advanced")]
+    subscribers_late: TableLate,
     /// The session's value, made in its place with these places.
     #[cfg(wz_session_value)]
     value: NonNull<crate::session_value::SessionValue>,
@@ -158,10 +167,42 @@ impl PicoPlaces {
     }
 
     /// A place for the object of one of the session's entities of `kind`: `None` when as many as
-    /// the session's limit of the kind admits are lent, or the kind keeps none.
+    /// the session's limit of the kind admits are lent, the kind keeps none, or the system has no
+    /// page to give for a place lent for the first time.
     #[cfg(any(feature = "advanced", test))]
     pub(crate) fn claim_object(&mut self, kind: EntityKind) -> Option<NonNull<u8>> {
-        self.claim(Self::row_of(kind)?)
+        let row = Self::row_of(kind)?;
+        let at = self.claim(row)?;
+        #[cfg(feature = "advanced")]
+        if TableLate::WAITS && !self.commit_lent(row, kind, at) {
+            self.give_back(row, at);
+            return None;
+        }
+        Some(at)
+    }
+
+    /// Commit what an object of `kind` writes of `at`, the place of `row` just lent; `false` when
+    /// the system has no page to give.
+    #[cfg(feature = "advanced")]
+    fn commit_lent(&mut self, row: usize, kind: EntityKind, at: NonNull<u8>) -> bool {
+        use crate::object_slot::{object_place, SUBSCRIBER_PLACE};
+        let Some(first) = self.tables.get(row).and_then(Table::first) else {
+            return false;
+        };
+        // SAFETY: each table is the one the open said its count of, its places reached under the
+        // session's lock alone, which the call holds; it lends them in order, `at` just now.
+        unsafe {
+            match kind {
+                EntityKind::AdvancedPublisher => {
+                    self.publishers_late
+                        .reach(first, at, object_place(kind).size())
+                }
+                EntityKind::AdvancedSubscriber => {
+                    self.subscribers_late.open(first, at, &SUBSCRIBER_PLACE)
+                }
+                _ => true,
+            }
+        }
     }
 
     /// Give back `at`, the place of an object of `kind` its claimant gives up with this call, what
@@ -218,8 +259,8 @@ impl PicoPlaces {
         self.value
     }
 
-    /// The memory the session's advanced caches keep their samples in and its advanced subscribers
-    /// hold samples back in, made in its place at the first call; `None` for a session that gives
+    /// The memory the session's advanced caches keep their samples in, made in its place at the
+    /// first call; `None` for a session that gives
     /// its caches no byte. It stands while the places do, so while the session's engine is held.
     /// Only its address is taken under the session's lock: what is done with the memory is done
     /// under its own.
@@ -279,7 +320,7 @@ impl AbiPlaces for PicoPlaces {
         laid: &Laid,
         mut at: PlacesAt,
         rows: &KindRows,
-        late: CacheLate,
+        late: PlacesLate,
     ) -> Self {
         #[cfg(not(wz_session_value))]
         let _ = own;
@@ -295,12 +336,16 @@ impl AbiPlaces for PicoPlaces {
         }
         Self {
             tables: OBJECTS.map(|row| row.lend(laid, &mut at, rows)),
+            #[cfg(feature = "advanced")]
+            publishers_late: late.publishers,
+            #[cfg(feature = "advanced")]
+            subscribers_late: late.subscribers,
             #[cfg(wz_session_value)]
             value: own.value,
             #[cfg(feature = "advanced")]
             cache_place: CACHE.place(laid, &mut at.kept, rows),
             #[cfg(feature = "advanced")]
-            cache_late: late,
+            cache_late: late.cache,
             #[cfg(feature = "advanced")]
             cache: None,
             #[cfg(feature = "advanced")]
@@ -419,7 +464,7 @@ mod tests {
         let own = PicoPlaces::own(&laid, At::BODY);
         (
             own,
-            PicoPlaces::laid(own, &laid, at, rows, CacheLate::WHOLE),
+            PicoPlaces::laid(own, &laid, at, rows, PlacesLate::WHOLE),
         )
     }
 

@@ -625,6 +625,71 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     });
 }
 
+/// The read waits for no room to send the KeepAlive a link owes: with one peer's stream full from the
+/// start, each step of two keep-alive intervals spends no time, the other peer is spoken to within
+/// them, and the full link's own KeepAlive stays owed and goes once its stream has room. CONTROL:
+/// nothing went on the full stream before. Turned red by a KeepAlive that waits for its link's room
+/// (`SessionLinkActions::send_owed_keep_alive`).
+#[cfg(all(feature = "listen", not(wz_runtime_link_owes)))]
+#[test]
+fn a_keep_alive_a_full_link_owes_holds_the_read_of_no_other() {
+    use super::sim::SESSION_HOST;
+    /// The peer beside the one at [`STAND_IN_AT`], whose stream has room.
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    /// How far the clock moves between two steps.
+    const STEP_MS: u64 = 100;
+    let config = super::client_config();
+    let interval_ms = config.keep_alive.interval_ms(config.lease_ms);
+    assert!(3 * interval_ms <= config.lease_ms, "CONTROL");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let _full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let _beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    dial_set: crate::DialSet::Every,
+                    ..config
+                })
+                .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&engine, 0, "both links to be up", || engine.faces_up() == 2);
+        sim.rest(&engine);
+        let written = || -> Vec<usize> { sim.recorded_writes().iter().map(Vec::len).collect() };
+        let before = written();
+        sim.withhold_room(STAND_IN_AT);
+        // One step more than two intervals, so each link's tick ends within them.
+        for _ in 0..=2 * interval_ms / STEP_MS {
+            sim.advance_ms(STEP_MS);
+            let from_us = sim.clock().now_us();
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            assert_eq!(
+                sim.clock().now_us(),
+                from_us,
+                "the read waited (seed {seed:#x})"
+            );
+            sim.turn();
+        }
+        let now = written();
+        assert_eq!(now[0], before[0], "CONTROL: the full stream took nothing");
+        assert!(
+            now[1] > before[1],
+            "the other peer was spoken to (seed {seed:#x})"
+        );
+        room_again(STAND_IN_AT);
+        sim.steps_with_time(&engine, 100, "the KeepAlive the full link owed", || {
+            written()[0] > before[0]
+        });
+        assert_eq!(engine.faces_up(), 2, "each link stands (seed {seed:#x})");
+    });
+}
+
 /// Two sessions, each handed to the world, whose gets fill the stream between them
 /// ([`fill_each_other`]).
 #[cfg(all(feature = "listen", feature = "query"))]

@@ -2136,14 +2136,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         }
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
-        if MulticastConfig::of_group(params, true)
-            .cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
-            .is_err()
+        if let Err(beyond) =
+            MulticastConfig::of_group(params, true).cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
         {
             *place = None;
             return Err(TransportRefusal::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
-                Refusal::GroupCapBeyondTable,
+                Refusal::GroupCapBeyondTable {
+                    rows: beyond.rows as u32,
+                },
             )));
         }
         Ok(())
@@ -2412,8 +2413,7 @@ impl<
     /// Ask the group for the tokens its members hold now on `keyexpr`, named to the peers as `wire`,
     /// by the Interest `id`, as zenoh-pico asks a liveliness get over whatever transport it holds, a
     /// group included (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `ret = _z_send_declare(zn, &n_msg);`). `false` when nothing was queued: the egress rules
-    /// refuse the Interest, or it cannot be written.
+    /// `ret = _z_send_declare(zn, &n_msg);`).
     #[cfg(feature = "liveliness-get")]
     pub(super) fn ask_tokens(
         &self,
@@ -2421,7 +2421,7 @@ impl<
         id: wz_session_core::wire_id::InterestId,
         keyexpr: &str,
         wire: &WireKey,
-    ) -> bool {
+    ) -> GroupAsked {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -2432,10 +2432,11 @@ impl<
             },
             Some(keyexpr),
         ) {
-            return false;
+            return GroupAsked::Denied;
         }
         let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
-        ask(push, u64::from(id), InterestKinds::TOKENS, true, false, key)
+        let written = ask(push, u64::from(id), InterestKinds::TOKENS, true, false, key);
+        GroupAsked::written_if(written)
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -2444,8 +2445,7 @@ impl<
     /// (`GroupDeclarations::names`). Written straight into the group's stage by the writer a link's
     /// query is written by, and sent reliably on the group, as zenoh-pico sends one on its
     /// multicast transport, its timestamp stack included. One asked from inside another push's wait is kept by the
-    /// stage and framed after it. `false` when nothing was queued: the key names none, or the
-    /// query cannot be written. A query whose value lies in the buffer of shared memory `shm` is
+    /// stage and framed after it. A query whose value lies in the buffer of shared memory `shm` is
     /// sent, on a group of shared memory, with the buffer's descriptor for its value
     /// (`Self::ask_shm`).
     #[cfg(feature = "query")]
@@ -2457,7 +2457,7 @@ impl<
         wire: &WireKey,
         query: &QueryParts<'_>,
         #[cfg(feature = "transport-shm")] shm: super::InShm<'_>,
-    ) -> bool {
+    ) -> GroupAsked {
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let overwritten;
         // A query the egress rules of a governed group refuse is not written, and is refused as a
@@ -2477,7 +2477,7 @@ impl<
                 ),
             );
             match verdict {
-                EgressVerdict::Refuse => return false,
+                EgressVerdict::Refuse => return GroupAsked::Denied,
                 #[cfg(feature = "access-qos-overwrite")]
                 EgressVerdict::AdmitWith(qos) => {
                     overwritten = QueryParts { qos, ..*query };
@@ -2489,16 +2489,16 @@ impl<
         let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
-            return false;
+            return GroupAsked::Unwritten;
         };
         let parts = GetParts { rid, key, query };
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm.filter(|_| push.is_shm()) {
-            return Self::ask_shm(push, parts, self.query_form(), buffer);
+            return GroupAsked::written_if(Self::ask_shm(push, parts, self.query_form(), buffer));
         }
         let writer = RequestWriter::new(parts, self.query_form());
         let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message));
-        !unwritable(sent)
+        GroupAsked::written_if(!unwritable(sent))
     }
 
     /// The form the group's session writes the Request of a query in: its parameters'
@@ -3088,9 +3088,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             droppable = message.outbound.droppable(&self.actions.params.tx_queue);
             self.push(&message)
         }) {
-            Some(PushOutcome::Pushed | PushOutcome::Lost) => {
+            // The frame the link lost may be one the message was not in: the reference stays the
+            // members', as of one sent.
+            Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
                 reservation.commit();
-                Ok(0)
+                self.dropped_put(sent, droppable)
             }
             Some(
                 sent @ (PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held),
@@ -3102,8 +3104,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// What a put the group's link was offered answers, `sent` being what its send came to: one
     /// the link dropped for want of room is told to its caller where the group's queue profile
     /// tells a drop (`HeldDrop::tells`), a `droppable` one as a drop and any other as its wait
-    /// spent, no session closed by it; and is the put's success where it does not.
+    /// spent, no session closed by it; and is the put's success where it does not. One the link
+    /// lost (a datagram longer than the socket sends) is told as a drop whatever the queue profile
+    /// says, as a put on a link that lost its frame alone is (`leg_failure_on`): a send answers a
+    /// loss only in a session that tells of one (`SessionLinkActions::fails_unsent`), and a group
+    /// whose link went with it is answered so by the caller.
     fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
+        if matches!(sent, PushOutcome::Lost) {
+            return Err(FanoutError::HeldConduit);
+        }
         let dropped = matches!(
             sent,
             PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held
@@ -3114,6 +3123,39 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             Err(FanoutError::HeldConduit)
         } else {
             Err(FanoutError::Expired)
+        }
+    }
+
+    /// How long `message` waits where the room it needs is an all-or-none put's
+    /// (`SessionLinkActions::room_is_anothers`), some of the link's room being `promised`: the wait
+    /// of its class, as its send waits for the link's room. `None` where it need not wait.
+    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
+    pub(super) fn behind_whole_put_us(&self, message: GroupMessage, promised: bool) -> Option<u64> {
+        let queue = &self.actions.params.tx_queue;
+        let wait_us = if message.droppable {
+            queue.wait_before_drop_us
+        } else {
+            queue.wait_before_close_us
+        };
+        (self.is_live()
+            && self
+                .actions
+                .room_is_anothers(message.reliable, message.priority, promised))
+        .then_some(wait_us)
+    }
+
+    /// What a get's message to the group rides and waits as: its query of `qos`, or the Interest of
+    /// a get of tokens, which states none.
+    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "query"))]
+    pub(super) fn asked_as(&self, qos: Option<wz_session_core::sample::QosLevel>) -> GroupMessage {
+        let reliable = true;
+        let congestion = qos
+            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
+            .congestion();
+        GroupMessage {
+            reliable,
+            priority: qos.map_or(Priority::Control, |qos| qos.priority()),
+            droppable: self.actions.params.tx_queue.drops(reliable, congestion),
         }
     }
 
@@ -3283,7 +3325,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
-    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech.
+    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech. What the link takes
+    /// neither of is owed the session's next step.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
@@ -3291,12 +3334,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let _ = self.join_or_owe();
         }
         if let Some(end) = end_tick {
-            *end.next_ms = wz_session_core::drive::end_group_tick(
+            let tick = wz_session_core::drive::end_group_tick(
                 &self.actions,
                 end.now_ms,
                 end.interval_ms,
                 *end.next_ms,
             );
+            *end.next_ms = tick.next_ms;
+            // A program's transport refuses one behind another thread's call on the link too, whose
+            // end has the session step again: a JOIN is asked of that step, speech as a KeepAlive.
+            #[cfg(feature = "app-transport")]
+            if tick.refused {
+                self.cells().ask_join();
+            }
         }
     }
 
@@ -5224,6 +5274,33 @@ wz_session_core::thin_fn_mut! {
     where [K: ?Sized + DynSink, C: ClockSource];
 }
 
+/// What came of a get asked of a group ([`GroupFace::ask`], [`GroupFace::ask_tokens`]). One it was
+/// not asked owes the get nothing; why it was not is told apart, since a rule's denial is no fault
+/// of the group's.
+#[cfg(feature = "query")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GroupAsked {
+    /// Handed to the group.
+    Written,
+    /// The egress rules of a governed group deny it.
+    #[cfg(feature = "access-acl-multicast")]
+    Denied,
+    /// Nothing was queued: its key names none, or it cannot be written.
+    Unwritten,
+}
+
+#[cfg(feature = "query")]
+impl GroupAsked {
+    /// [`Self::Written`] where `written`, [`Self::Unwritten`] otherwise.
+    fn written_if(written: bool) -> Self {
+        if written {
+            Self::Written
+        } else {
+            Self::Unwritten
+        }
+    }
+}
+
 /// How the send place of a group's row is taken ([`GroupRowPlace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlaceTake {
@@ -5536,6 +5613,28 @@ pub(super) fn gone_of<K: KeyBacking>(facts: &Retracting<K>) -> Gone<'_> {
         key: facts.key(),
         wire: facts.wire_form().into(),
     }
+}
+
+/// What a message to a group rides and waits as, for a sender that asks whether the room it needs
+/// is an all-or-none put's (`GroupTx::behind_whole_put_us`).
+#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
+#[derive(Clone, Copy)]
+pub(super) struct GroupMessage {
+    pub(super) reliable: bool,
+    pub(super) priority: Priority,
+    /// Whether it may be dropped for want of room (`TxQueueConf::drops`).
+    pub(super) droppable: bool,
+}
+
+#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, wz_plans))]
+impl GroupMessage {
+    /// What a plan's leg tells a group: declarations, retractions and Interests, on the Control
+    /// band. None of them is told again once lost, so the leg waits as one that may not be dropped.
+    pub(super) const TOLD: Self = Self {
+        reliable: true,
+        priority: Priority::Control,
+        droppable: false,
+    };
 }
 
 /// One publication the session puts on its groups.
