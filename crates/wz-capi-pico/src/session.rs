@@ -12359,6 +12359,8 @@ pub(crate) fn listening_on_loopback_with(
 mod endpoint_refusal_order_tests {
     use super::*;
     use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
+    #[cfg(all(unix, feature = "link-udp", feature = "config-policy"))]
+    use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
     use crate::result::{
         Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -12406,6 +12408,55 @@ mod endpoint_refusal_order_tests {
             z_session_drop(z_session_move(&mut session));
             code
         }
+    }
+
+    /// A name no interface may have is refused by the open whoever comes to use it: an open that
+    /// leaves its links to the session's first step answers what one that opens them itself does, a
+    /// client's as a peer's, for a dialled endpoint and for a group. No socket is opened out of such
+    /// a name. Turned red by a name left to the dial or the join, which an open that returns before
+    /// it does not hear.
+    #[cfg(all(unix, feature = "link-udp", feature = "config-policy"))]
+    #[test]
+    fn an_interface_no_host_may_have_is_answered_alike_whoever_dials() {
+        let long = "a".repeat(24);
+        let mut apart = Vec::new();
+        for name in [".", "..", "", "a/b", long.as_str()] {
+            let dial = (
+                Z_CONFIG_CONNECT_KEY,
+                format!("udp/127.0.0.1:7447#iface={name}"),
+            );
+            #[cfg(feature = "multicast-transport")]
+            let join = (
+                Z_CONFIG_LISTEN_KEY,
+                format!("udp/224.0.0.224:7447#iface={name}"),
+            );
+            for (role, (key, endpoint)) in [
+                ("client", &dial),
+                ("peer", &dial),
+                #[cfg(feature = "multicast-transport")]
+                ("peer", &join),
+            ] {
+                let entries = [(Z_CONFIG_MODE_KEY, role), (*key, endpoint.as_str())];
+                let under = |value: &core::ffi::CStr| {
+                    answered_by(&entries, |config| {
+                        // SAFETY: the config the open is about to consume, loaned, and C strings.
+                        let told = unsafe {
+                            crate::config_policy::zext_config_set_policy(
+                                config,
+                                c"link-activation".as_ptr(),
+                                value.as_ptr(),
+                            )
+                        };
+                        assert_eq!(told, Z_OK, "a test build's domain holds {value:?}");
+                    })
+                };
+                let answers = [c"at-open", c"dials-at-first-run", c"at-first-run"].map(under);
+                if answers != [Z_ERR_TRANSPORT_OPEN_FAILED; 3] {
+                    apart.push(format!("{role} {endpoint}: {answers:?}"));
+                }
+            }
+        }
+        assert!(apart.is_empty(), "{}", apart.join("\n"));
     }
 
     /// What `z_open` answers a client that connects to `dials`, in the order it walks them, which
