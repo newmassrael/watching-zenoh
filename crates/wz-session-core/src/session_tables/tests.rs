@@ -10579,14 +10579,12 @@ fn an_interest_whose_key_finds_no_room_is_still_owed_its_end() {
     );
     let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
     for (id, key) in [(1, Some("a/b")), (2, Some("a/long")), (3, None)] {
-        let wire = crate::interest_build::build_interest_kinds_with_aggregate(
+        let wire = crate::interest_build::build_interest_exact(
             id,
             InterestKinds::SUBSCRIBERS,
             true,
             false,
-            false,
-            0,
-            key,
+            key.map(|key| (0, Some(key))),
         )
         .expect("a literal key builds")
         .try_as_borrowed()
