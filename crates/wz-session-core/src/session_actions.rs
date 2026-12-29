@@ -18000,9 +18000,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What the readers of the link's records read an undeclared id by, as the session holds it
-    /// now (`Self::key_table_agreed`, `LinkKeys::reads_by_ids`): what its receive tells them after each
-    /// message its machine took (`IterationEvent::KeyTable`), and what a reader that holds the
-    /// link only once its handshake is done reads off it. Never read in a build with no list.
+    /// now (`Self::key_table_agreed`, `LinkKeys::reads_by_ids`): what its receive tells them after
+    /// each message its machine took (`IterationEvent::KeyTable`), and what a reader that holds
+    /// the link only once its handshake is done reads off it. Never read in a build with no list.
     #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
         #[cfg(feature = "static-key-ids")]

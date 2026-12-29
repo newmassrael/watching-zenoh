@@ -3196,10 +3196,12 @@ mod reply_frame_tests {
 }
 
 /// A subscriber of a session that holds the dictionary hears a put sent by a dictionary id with
-/// no declaration; the same put to a session without it is dropped.
+/// no declaration while its link says the peer holds it too; the same put on another link, or to
+/// a session without the dictionary, is dropped.
 #[cfg(all(test, feature = "shared-key-ids", feature = "pubsub-put"))]
 mod registry_tests {
     use super::*;
+    use crate::driver_loop::{IterationEvent, KeyTableReading};
     use crate::network_message::NetworkMessage;
     use crate::pubsub::SubscriberRegistry;
     use crate::push_build::build_push_aliased;
@@ -3242,8 +3244,18 @@ mod registry_tests {
     fn a_put_by_a_dictionary_id_reaches_the_subscriber_with_no_declaration() {
         let (mut registry, heard) = listening();
         registry.set_shared_key_ids(dictionary());
+        let tell = |registry: &mut SubscriberRegistry<crate::sink::BoxedSink>, read| {
+            registry.follow_link(IterationEvent::KeyTable(
+                KeyTableReading::UNAGREED.with_dictionary(read),
+            ));
+        };
+        push_by_id(&mut registry, 41, None);
+        assert!(heard.lock().unwrap().is_empty(), "a link that told nothing");
+        tell(&mut registry, true);
         push_by_id(&mut registry, 41, None);
         push_by_id(&mut registry, 40, Some("/gamma"));
+        tell(&mut registry, false);
+        push_by_id(&mut registry, 41, None);
         assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/rig/gamma"]);
     }
 

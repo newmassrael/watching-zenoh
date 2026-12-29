@@ -2401,15 +2401,13 @@ impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
         let spaces = match &self.facts.named_before {
             Some(ours) => MappingSpaces::with_own(theirs, &**ours),
             None => MappingSpaces::peer_only(theirs),
-        }
-        .reading_key_table(self.runtime.key_table);
+        };
         #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = self.runtime.key_form.ids() {
-            if self.runtime.key_table.reads_dictionary() {
-                return spaces.with_shared(ids);
-            }
-        }
-        spaces
+        let spaces = match self.runtime.key_form.ids() {
+            Some(ids) => spaces.with_shared(ids),
+            None => spaces,
+        };
+        spaces.reading_key_table(self.runtime.key_table)
     }
 }
 
