@@ -306,8 +306,9 @@ fn a_reply_waiting_in_a_callback_reads_the_group_on() {
                     room_again(peer_at);
                 });
             });
+            sim.reads_for_itself(true);
             scene.peer.send(super::Command::Query(RID, ASKED));
-            sim.reads_until(&scene.own, "the callback to return", || {
+            sim.steps_until(&scene.own, 0, "the callback to return", || {
                 told.lock().unwrap().len() == REPLIES
             });
             assert!(told.lock().unwrap().iter().all(|went| *went), "{shape}");
@@ -315,7 +316,7 @@ fn a_reply_waiting_in_a_callback_reads_the_group_on() {
             assert!(came >= PUTS, "CONTROL: {came} came, {shape}");
             assert_eq!((left, inside), (0, 0), "read, handed to nobody, {shape}");
             sim.give_room(peer_at);
-            sim.reads_until(&scene.own, "every put and the get's end", || {
+            sim.steps_until(&scene.own, 0, "every put and the get's end", || {
                 heard.lock().unwrap().len() > PUTS && heard_of(&scene.peer, RID).2 == 1
             });
             let sent: Vec<Vec<u8>> = (0..=PUTS).map(|number| vec![number as u8]).collect();
