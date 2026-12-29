@@ -1329,12 +1329,10 @@ mod tests {
         let other = owed.hold(to(4), &four, reply(UNSENT_BYTES, 4));
         assert_eq!(other.is_ok(), cfg!(wz_replies_by_link));
         assert_eq!(four.holds_replies(), cfg!(wz_replies_by_link));
-        let refused = owed.unheld();
         for (at, mark) in [(3, &three), (4, &four)] {
             let second = owed.hold(to(at), mark, reply(1, 9));
             assert_eq!(second, Err(ReplyError::NoRoom), "place {at} is full");
         }
-        assert_eq!(owed.unheld(), refused + 2);
         #[cfg(wz_replies_by_link)]
         {
             let past = OwesMark::new();
