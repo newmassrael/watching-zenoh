@@ -3541,6 +3541,8 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
 mod ended;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
+#[cfg(feature = "liveliness")]
+mod stock;
 
 /// The asking and the answering end over the group: a get asked of the group is answered by a
 /// member's queryable, its reply and its Final going back on the group, and a get asked while the

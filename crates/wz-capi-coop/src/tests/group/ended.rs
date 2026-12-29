@@ -87,7 +87,7 @@ fn times_named(network: &Network, since: usize, key: &str) -> usize {
 
 /// An entity a test declares; a queryable with its completeness.
 #[derive(Debug, Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Subscriber,
     #[cfg(feature = "queryable")]
     Queryable(bool),
@@ -96,7 +96,10 @@ enum Kind {
 }
 
 /// Declare an entity of `kind` on `key` of `member`.
-fn declare<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+pub(super) fn declare<
+    L: crate::CoopLinks + 'static,
+    C: wz_runtime_coop::ClockSource + Clone + 'static,
+>(
     member: &crate::Session<L, C>,
     key: &str,
     kind: Kind,
