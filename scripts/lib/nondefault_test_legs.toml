@@ -3366,6 +3366,17 @@
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
 
+# A droppable put behind one that waits for a full group's room with the group's place held, on two
+# threads, searched (`model`): 8 s.
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a app-transport" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a group" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a listen" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a model" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a query" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a queryable" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
+
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
 # (`tests::group_held::`, 1).

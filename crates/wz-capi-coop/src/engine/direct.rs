@@ -22755,9 +22755,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The turn of a droppable leg on `row`, the row at place `at` of a face or a group, whose
     /// send place it found held: waited for in the place's own line, which its holder's let go
     /// rings, within the put's wait before a drop (`wait_before_drop`, and no more than the link
-    /// states). A turn is no want of room: whatever holds the place (another put, a chain, a
+    /// states). A turn is no want of room: whatever holds a link's place (another put, a chain, a
     /// declaration, an answer, a read's look) lets go once its write is done, since a send that
-    /// waits for its link's room waits with no place held (`Session::until_room`).
+    /// waits for its link's room waits with no place held (`Session::until_room`). A group's send
+    /// alone waits for its socket with the place held, and a leg behind it that got no turn within
+    /// its wait is dropped, as one the group had no room for within that wait is.
     ///
     /// What such a send leaves is its stand in the face's line for the room (`LinkRooms::behind`),
     /// read again once the turn comes: a holder that found the link full while this leg waited
