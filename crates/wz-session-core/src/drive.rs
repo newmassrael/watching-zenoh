@@ -971,10 +971,22 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
             }
             return None;
         }
-        Verdict::Reject => (
-            DriverLoopOutcome::HandshakeStrayRejected,
-            Some(E::FramingError),
-        ),
+        Verdict::Reject => {
+            // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
+            // of its step: the first told is kept.
+            if step == LinkStep::Awaits(Message::OpenAck)
+                && matches!(got, Message::Data | Message::KeepAlive)
+            {
+                actions.note_end(
+                    crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0),
+                    crate::transport_refusal::HandshakeLoss::OpenAckLost,
+                );
+            }
+            (
+                DriverLoopOutcome::HandshakeStrayRejected,
+                Some(E::FramingError),
+            )
+        }
         Verdict::Drop if step == LinkStep::Shut => (DriverLoopOutcome::SideEffectOnly, None),
         Verdict::Drop => (DriverLoopOutcome::HandshakeStrayIgnored, None),
         Verdict::Replay => (replay_held_answer(unit, actions), None),

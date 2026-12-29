@@ -7086,6 +7086,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && loss == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
         told.refused_answer = loss.is_some_and(|loss| loss.is_refusal());
+        told.lost_open_ack =
+            loss == Some(wz_session_core::transport_refusal::HandshakeLoss::OpenAckLost);
         if left.waits_room {
             told.waits_for_room = true;
         }

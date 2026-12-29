@@ -8827,7 +8827,7 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// by the open's deadline is pico's read that runs out of its time
 /// (`vendor/zenoh-pico/src/transport/common/rx.c` @
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
-/// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
+/// pico's unexpected one too, one of a standing session where the OpenAck was due among them, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
 /// generic one (there, `ret = _Z_ERR_GENERIC;`).
@@ -8835,9 +8835,9 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
         HandshakeLoss::LinkLost => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
-        HandshakeLoss::ClosedByPeer | HandshakeLoss::MessageRefused => {
-            crate::result::Z_ERR_MESSAGE_UNEXPECTED
-        }
+        HandshakeLoss::ClosedByPeer
+        | HandshakeLoss::MessageRefused
+        | HandshakeLoss::OpenAckLost => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
         HandshakeLoss::PatchRefused => Z_ERR_GENERIC,

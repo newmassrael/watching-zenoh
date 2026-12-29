@@ -196,6 +196,9 @@ struct State {
     /// How many batches the world carries before the one it loses (`World::lose_batch`).
     #[cfg(feature = "config-policy")]
     loses: Option<usize>,
+    /// How many of the `OpenAck`s sent from now on the world loses (`World::lose_open_acks`).
+    #[cfg(feature = "config-policy")]
+    loses_acks: usize,
     /// The ends whose stream went with nothing told to them: what they send is taken and goes
     /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
     /// the connection stands.
@@ -268,6 +271,20 @@ struct State {
     feature = "unstable-api"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
+
+/// Whether `sent` is a batch that starts with an `OpenAck`: one length-prefixed batch of a stream,
+/// or a datagram's.
+#[cfg(feature = "config-policy")]
+fn is_open_ack(sent: &[u8]) -> bool {
+    use wz_codecs::wire_const::{FLAG_T_OPEN_A, T_MID_OPEN};
+    let batch = match sent.split_first_chunk::<2>() {
+        Some((prefix, body)) if usize::from(u16::from_le_bytes(*prefix)) == body.len() => body,
+        _ => sent,
+    };
+    batch
+        .first()
+        .is_some_and(|header| header & 0x1f == T_MID_OPEN && header & FLAG_T_OPEN_A != 0)
+}
 
 /// `batch`, one length-prefixed batch of a stream, again with the `initial_sn` it announces `by`
 /// numbers lower, where it is an `OpenAck`; `None` for any other batch.
@@ -923,6 +940,12 @@ impl World {
         self.state().loses = Some(before);
     }
 
+    /// Lose the next `count` `OpenAck`s sent, as [`Self::lose_batch`] loses a batch.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_open_acks(&self, count: usize) {
+        self.state().loses_acks = count;
+    }
+
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
     /// end of the one stream of its transport, a dial's or the stream its listener accepted.
     pub(crate) fn fault(&self, node: &Node, fault: Fault) {
@@ -1294,6 +1317,10 @@ impl World {
                     }
                     Some(before) => state.loses = Some(before - 1),
                     None => {}
+                }
+                if state.loses_acks > 0 && is_open_ack(bytes) {
+                    state.loses_acks -= 1;
+                    return Some((ZEXT_LINK_OK, bytes.len()));
                 }
             }
             if let Some(at) = state

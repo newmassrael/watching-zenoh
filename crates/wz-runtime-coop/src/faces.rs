@@ -168,6 +168,14 @@ pub trait FaceSession {
         false
     }
 
+    /// Whether the answer the link's session refused is a message only a standing session sends,
+    /// read where the OpenAck was due (`HandshakeLoss::OpenAckLost`): the node opened, so a second
+    /// dial of it would answer otherwise. The provided form says not, as [`Self::closed_by_peer`]
+    /// does.
+    fn lost_open_ack(&self) -> bool {
+        false
+    }
+
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
     /// provided form tells nothing: a handle that reads its link's facts apart from its session
     /// leaves the cause to the read that steps the session.
@@ -1567,6 +1575,8 @@ pub struct ReadFacts {
     pub peer_closed: bool,
     /// Whether the link's session refused its peer's answer ([`FaceSession::refused_answer`]).
     pub refused_answer: bool,
+    /// Whether what it refused tells of an OpenAck that was lost ([`FaceSession::lost_open_ack`]).
+    pub lost_open_ack: bool,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1596,6 +1606,8 @@ const READ_CLOSE_MASK: u64 = 0xff;
 /// The bit of a read's word that is the answer its session refused ([`ReadFacts::refused_answer`]),
 /// past the byte of its Close, which it says more than.
 const READ_REFUSED_ANSWER: u32 = 1 << 16;
+/// The bit of a read's word that is the OpenAck its session lost ([`ReadFacts::lost_open_ack`]).
+const READ_LOST_OPEN_ACK: u32 = 1 << 17;
 /// The bits of a read's word that owe its link a step, or a wait on more than its input.
 #[cfg(any(feature = "listen", feature = "group"))]
 const READ_UNREST: u32 = READ_HOLDS_INPUT
@@ -1619,6 +1631,7 @@ impl ReadFacts {
         close_word: 0,
         peer_closed: false,
         refused_answer: false,
+        lost_open_ack: false,
     };
 
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
@@ -1641,6 +1654,7 @@ impl ReadFacts {
             close_word,
             peer_closed: false,
             refused_answer: false,
+            lost_open_ack: false,
         }
     }
 
@@ -1660,6 +1674,7 @@ impl ReadFacts {
             | u32::from(self.reads_stopped).wrapping_mul(READ_STOPPED)
             | u32::from(self.peer_closed).wrapping_mul(READ_PEER_CLOSED)
             | u32::from(self.refused_answer).wrapping_mul(READ_REFUSED_ANSWER)
+            | u32::from(self.lost_open_ack).wrapping_mul(READ_LOST_OPEN_ACK)
             // The byte of the mask, so nothing is cut off: the session's words of its reasons fit it.
             | ((self.close_word & READ_CLOSE_MASK) as u32) << READ_CLOSE_SHIFT
     }
@@ -1678,6 +1693,7 @@ impl ReadFacts {
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
             peer_closed: word & READ_PEER_CLOSED != 0,
             refused_answer: word & READ_REFUSED_ANSWER != 0,
+            lost_open_ack: word & READ_LOST_OPEN_ACK != 0,
         }
     }
 }
@@ -2958,6 +2974,10 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     fn refused_answer(&self) -> bool {
         self.facts().refused_answer
+    }
+
+    fn lost_open_ack(&self) -> bool {
+        self.facts().lost_open_ack
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -5375,7 +5395,9 @@ impl<
         // for an answer it refused, of a link the open waits on, ends the open's retry: a session
         // that goes on without the link dials its endpoint on, as zenoh's peer does whatever a
         // connection ended with, and so does one whose open waited for no link
-        // (`UnicastLink::dial_behind`).
+        // (`UnicastLink::dial_behind`). One whose OpenAck was lost is dialled once more ahead of
+        // that (`UnicastLink::dial_once_more`).
+        let lost_open_ack = read.over && wire.lost_open_ack();
         let refused = read.over
             && (wire.refused_answer()
                 || wire
@@ -5389,6 +5411,7 @@ impl<
         #[cfg(feature = "listen")]
         let (id, phase) = (place.id, life.phase());
         if refused
+            && !(lost_open_ack && place.life.dial_once_more(now_us))
             && (place.life.rests_when_unreached() || !place.life.end_retry())
             && matches!(role, LinkRole::Dial | LinkRole::Added { .. })
             && matches!(place.life.phase(), LinkPhase::Handshaking { .. })
@@ -7109,6 +7132,10 @@ mod tests {
 
         fn refused_answer(&self) -> bool {
             (**self).refused_answer()
+        }
+
+        fn lost_open_ack(&self) -> bool {
+            (**self).lost_open_ack()
         }
 
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
@@ -10667,6 +10694,7 @@ mod tests {
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
             peer_closed: true,
             refused_answer: true,
+            lost_open_ack: true,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
@@ -10674,6 +10702,7 @@ mod tests {
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
         assert!(at.closed_by_peer(), "the peer's Close the read told");
         assert!(at.refused_answer(), "the refused answer the read told");
+        assert!(at.lost_open_ack(), "the lost OpenAck the read told");
         assert!(at.node() == Some(node), "the node the read told");
         assert!(site.lend(|_| ()).is_some());
         assert_eq!(
@@ -11128,9 +11157,10 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..256u32 {
+            for bits in 0..512u32 {
                 let told = ReadFacts {
                     refused_answer: bits & 128 != 0,
+                    lost_open_ack: bits & 256 != 0,
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
@@ -12091,7 +12121,7 @@ mod tests {
     fn a_row_that_stands_at_rest_is_one_a_look_finds_so() {
         let facts = SiteFacts::new();
         let mut stood = 0;
-        for bits in 0..=u8::MAX {
+        for bits in 0..512u32 {
             for close_word in [0, 1, READ_CLOSE_MASK] {
                 let set = |at: u8| bits & (1 << at) != 0;
                 let told = ReadFacts {
@@ -12104,6 +12134,7 @@ mod tests {
                     peer_closed: set(5),
                     waits_for_place: set(6),
                     refused_answer: set(7),
+                    lost_open_ack: set(8),
                 };
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
@@ -14803,6 +14834,7 @@ mod tests {
             HandshakeLoss::SizesRefused,
             HandshakeLoss::MessageRefused,
             HandshakeLoss::PatchRefused,
+            HandshakeLoss::OpenAckLost,
             HandshakeLoss::Unanswered,
         ] {
             let closed = Session {
