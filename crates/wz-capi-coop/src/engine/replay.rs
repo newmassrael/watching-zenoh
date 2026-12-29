@@ -3874,7 +3874,7 @@ const TOLD_TOKENS: u8 = 4;
 /// Where the key of an owed answer's Interest lies ([`OwedAnswer::key`]).
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyAt {
+enum OwedKeyAt {
     /// In `OwedAnswer::key_text`.
     Here,
     /// In a row of the peer's side (`TableViewMut::under_way_key`): a linked peer's, longer than the
@@ -3901,9 +3901,9 @@ pub(super) struct OwedAnswer {
     #[cfg(feature = "interest-answer")]
     aggregate: bool,
     /// The key its Interest restricts it to, a member's `Option` among them, its text in
-    /// `key_text` or in a row ([`KeyAt`]). A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`) and
+    /// `key_text` or in a row ([`OwedKeyAt`]). A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`) and
     /// is kept as every key.
-    key: LinkKey<KeyAt>,
+    key: LinkKey<OwedKeyAt>,
     /// The key's text when `key` says it lies here, empty otherwise, in a buffer of the build's
     /// longest key of its own (`MAX_KEYEXPR_BYTES`).
     key_text: KeyexprBuf,
@@ -4013,7 +4013,7 @@ impl OwedAnswer {
                 *owed = None;
                 return false;
             }
-            kept.key = LinkKey::Key(KeyAt::Here);
+            kept.key = LinkKey::Key(OwedKeyAt::Here);
         }
         true
     }
@@ -4139,10 +4139,10 @@ impl OwedAnswer {
             LinkKey::Every => {}
             LinkKey::Key(key) => {
                 if kept.key_text.push_str(key).is_err() {
-                    kept.key = LinkKey::Key(KeyAt::Row);
+                    kept.key = LinkKey::Key(OwedKeyAt::Row);
                     return true;
                 }
-                kept.key = LinkKey::Key(KeyAt::Here);
+                kept.key = LinkKey::Key(OwedKeyAt::Here);
             }
             LinkKey::PastBound => kept.key = LinkKey::PastBound,
         }
@@ -4151,7 +4151,7 @@ impl OwedAnswer {
 
     /// Whether a row of the peer's side keeps its Interest's key ([`Self::keep_link`]).
     pub(super) fn key_in_row(&self) -> bool {
-        self.key == LinkKey::Key(KeyAt::Row)
+        self.key == LinkKey::Key(OwedKeyAt::Row)
     }
 
     /// The Interest it keeps, as it was asked, `in_row` the key a row of the peer's side keeps for it
@@ -4166,8 +4166,8 @@ impl OwedAnswer {
             aggregate: self.aggregate,
             key: match self.key {
                 LinkKey::Every => LinkKey::Every,
-                LinkKey::Key(KeyAt::Here) => LinkKey::Key(self.key_text.as_str()),
-                LinkKey::Key(KeyAt::Row) => in_row.map_or(LinkKey::PastBound, LinkKey::Key),
+                LinkKey::Key(OwedKeyAt::Here) => LinkKey::Key(self.key_text.as_str()),
+                LinkKey::Key(OwedKeyAt::Row) => in_row.map_or(LinkKey::PastBound, LinkKey::Key),
                 LinkKey::PastBound => LinkKey::PastBound,
             },
             by: self.by,

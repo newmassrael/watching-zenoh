@@ -765,8 +765,8 @@ fn main() {
     }
     // A reply waits with nothing held for as long as its link's peer acknowledges what it was sent
     // (`Session::reply_left_us`): one its link has no room for and the session no place to hold, made
-    // in its query's callback (`Session::reply_lacks_room`), and, where its write is made after the
-    // take that decided it, one of the program's own thread.
+    // in its query's callback or, where its write is made in the take that decided it, by the program's
+    // own thread (`Session::reply_lacks_room`), and each of that thread where the write comes after it.
     if owes_answers && send_waits && !one_link {
         println!("cargo:rustc-cfg=wz_replies_wait");
     }

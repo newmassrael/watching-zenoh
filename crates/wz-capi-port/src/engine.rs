@@ -1118,9 +1118,11 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether the session came to reach no node since [`Self::nodes_came`] answered `since`, and
     /// tells the machines it holds as columns once it does, as [`Self::awaits_node`] does of a
     /// session that reaches none: what a machine may wait for that asked a node which went before it
-    /// answered. The provided answer is that none came, for an engine without columns or that tells
-    /// nothing.
-    fn awaits_node_after(&self, since: u32) -> bool {
+    /// answered. With `by_ms`, an instant of [`Self::now_ms`], they are told by then that none came,
+    /// as of a get refused for want of a row ([`Self::tells_get_room`]). The provided answer is that
+    /// none came, for an engine without columns or that tells nothing.
+    fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        let _ = by_ms;
         self.nodes_came() == since
     }
 

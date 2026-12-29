@@ -86,7 +86,8 @@ walk reads on, and the face is waited on for its input or its room.
   past the store waits for its link's room in the callback where the wait leaves no other link
   unread (section 6, "A reply longer than the store"), and is refused to it with an explicit error
   and counted where it may not wait or its wait was spent (ruling D2); a program that answers more
-  there takes the query and answers it outside the callback. A query a reply of which was refused for want of room, on the reader or
+  there takes the query and answers it outside the callback, where a reply past the store waits as the
+  program's puts do. A query a reply of which was refused for want of room, on the reader or
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
   an Err that says the answer was cut, so its requester does not take what came for the whole. The
   row cannot tell a reply its program made again from another, so the Err leaves then too; a node
@@ -445,14 +446,14 @@ the answer owed from its start, and the holder tells the reader as it lets go
 Every place an answer is kept is fixed when the session opens. Past each, what does not fit is
 refused to whoever made it, and counted; no overflow closes a session, since no wait for room was
 made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`,
-`a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written`,
+`a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held`,
 `queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_are_answered` and
 `with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_link_frees`
 (`tests::queryable`).
 
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
-| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `UNSENT_ROWS` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with in its callback where the wait leaves no other link unread, and else, or that wait spent, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `UNSENT_ROWS` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with outside a callback, and in one where the wait leaves no other link unread, and else, or that wait spent, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
@@ -495,7 +496,7 @@ with the same two guarantees. The store follows the build's limits and needs no 
 ### A reply longer than the store
 
 The store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
-callback may make a longer reply, or more of them than it holds, while its link has no room. Such a
+program may make a longer reply, or more of them than it holds, while its link has no room. Such a
 reply waits for that room in the call that makes it, as the originals' does (section 2):
 `Session::reply_lacks_room` in `crates/wz-capi-coop/src/engine/reply_lacks_room.rs`. Nothing is
 allocated for it, a reply the store holds is held as before and waits for nothing, and a build with
@@ -518,6 +519,10 @@ one link and one thread, or one whose sends end in their call, has none of this 
   read them (the last owner of a pool, a session of one thread with two links) the reply is refused at
   once. So it is on a link a node of the program stands for, whose runs come back for the room, and in
   a session its program drives, whose own steps make the room.
+- A reply made outside every callback waits whatever other links the session has, as each blocking put
+  of that thread does. On the one thread of a build the wait sends every link its KeepAlives as they
+  fall due (`Session::keep_links`): a peer that reads slowly may hold the reply for longer than the
+  other links' leases. What those links' peers send stays in their streams until the program reads.
 
 Two sessions whose callbacks answer each other at once, each more than the link and the store hold,
 read nothing of each other while they wait: neither makes progress, and both waits end at their bound,
