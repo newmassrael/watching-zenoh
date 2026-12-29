@@ -490,7 +490,7 @@ fn a_call_on_what_is_gone_or_full_tells_which() {
         z_publisher_drop(z_publisher_move(&mut publisher));
         assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
         let before = fail_for_a_key();
-        let code = z_undeclare_publisher(z_publisher_move(&mut kept));
+        let code = z_undeclare_publisher(z_publisher_move(&mut *kept));
         assert_eq!(code, Z_ERR_ENTITY_UNKNOWN, "CONTROL: the old handle");
         told(before, code, LinkCauseKind::StaleHandle, "an old handle");
         let mut bytes = payload();
