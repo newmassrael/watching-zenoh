@@ -1425,7 +1425,8 @@ fn the_holes_a_history_of_all_leaves_are_asked_for_at_its_end() {
 fn a_subscriber_with_no_recovery_gives_up_the_hole_at_its_historys_end() {
     let (mut state, delivered, misses) = past_its_first();
     state.retransmission = false;
-    seq_mut(&mut state, &src(&[0x02], 7)).delivers = false;
+    let row = seq_mut(&mut state, &src(&[0x02], 7));
+    row.went.set(SourceState::DELIVERS, false);
     let tag = state
         .handle_late_publisher(&[0x02], 7, NOW)
         .expect("the token asks the history");
@@ -2409,6 +2410,10 @@ fn a_history_is_handed_on_whole_though_live_samples_fill_the_hold_back() {
                 }
                 state.finish_history();
                 end_each(state, asked);
+                // Asked for again, and the cache has no more than it answered.
+                while let Some(request) = state.next_hole(&mut 0) {
+                    end_each(state, Some(request));
+                }
                 assert_eq!(*delivered.lock().unwrap(), handed, "{answered:?}");
                 let told: Vec<u32> = misses.lock().unwrap().iter().map(Miss::nb).collect();
                 assert_eq!(told, missed, "{answered:?}, recovers {recovers}");
@@ -2502,6 +2507,10 @@ fn a_publisher_of_long_samples_takes_no_others_history() {
             }
         }
         state.finish_history();
+        // Each is asked for what went, of a cache that has no more than it answered.
+        while let Some(request) = state.next_hole(&mut 0) {
+            end_each(state, Some(request));
+        }
         for eid in 7..=10 {
             let handed = heard_from(&heard, eid);
             assert!(handed.is_sorted_by(|one, next| one < next), "{eid}");
@@ -2553,6 +2562,125 @@ fn what_no_room_can_be_made_for_goes_on_and_its_history_is_told() {
                 let missed: u32 = of_it.map(Miss::nb).sum();
                 assert_eq!(handed.len() as u32 + missed, 6, "{eid} of {publishers}");
             }
+        });
+    }
+}
+
+/// The gets that ask the one publisher of a test for what followed are answered by a cache that keeps its
+/// samples from `kept` on, each with those put by the time it was asked, `put` of them at first: `live`,
+/// handed how many were asked before, brings more before the answer begins and says how many are put.
+/// How many are asked until none is, `first` among them where one is out already.
+#[cfg(feature = "engine-host")]
+fn asked_for_what_followed(
+    state: &mut State,
+    first: Option<RecoveryRequest>,
+    kept: u32,
+    mut put: u32,
+    mut live: impl FnMut(&mut State, u32) -> u32,
+) -> u32 {
+    let mut asked = 0;
+    let mut next = first.or_else(|| state.next_hole(&mut 0));
+    while let Some(request) = next {
+        assert_eq!(request.to_sn, None, "all that followed");
+        let had = put;
+        put = live(state, asked);
+        for sn in request.from_sn.unwrap_or(0).max(kept)..had {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        asked += 1;
+        assert!(asked < 100, "asked without end");
+        next = state.finish_recovery(request.tag);
+    }
+    asked
+}
+
+/// The numbered samples a full hold-back let go of or refused while the history was out are asked for as
+/// it ends, by a subscriber that recovers no hole as by one that does, again for those let go of while a
+/// get is out, until none was: each put is handed on once and in order, and what the cache keeps no more
+/// is told missed, alone. The CONTROL is that a history with room asks for nothing. Turned red by a hole
+/// the history's end tells, by one asked for where nothing was let go of, by one told while its answer is
+/// on its way, or by samples refused with nothing held behind them.
+#[cfg(feature = "engine-host")]
+#[test]
+fn numbered_samples_let_go_of_are_asked_for_until_none_is() {
+    const HISTORY: u32 = 5;
+    const LIVE: u32 = 30;
+    for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
+        for (kept, room, rounds) in [(0, 4, 3), (0, 2, 3), (20, 4, 0), (0, 64, 0)] {
+            for recovers in [false, true] {
+                let of = format!("{overflow:?}, {kept}, {room}, {rounds}, {recovers}");
+                full_of(room, &sequenced(0, 0), |state, _, misses| {
+                    state.global_pending_queries = 1;
+                    (state.overflow, state.retransmission) = (overflow, recovers);
+                    let heard = heard_of(state);
+                    let mut early = None;
+                    for sn in HISTORY..LIVE {
+                        let asks = state.ingest(sequenced(sn, 0), true, NOW);
+                        early = early.or(asks);
+                    }
+                    // Of what the cache held as it was asked.
+                    for sn in 0..HISTORY {
+                        let _ = state.ingest(sequenced(sn, 0), false, NOW);
+                    }
+                    state.finish_history();
+                    let mut put = LIVE;
+                    // What a recovering subscriber asked as the live ones came is answered as the rest.
+                    let out = u32::from(early.is_some());
+                    let asked = asked_for_what_followed(state, early, kept, put, |state, asked| {
+                        if asked < rounds {
+                            // A run of live ones the room has no place for, before the answer begins.
+                            for sn in put..put + 10 {
+                                let _ = state.ingest(sequenced(sn, 0), true, NOW);
+                            }
+                            put += 10;
+                        }
+                        put
+                    });
+                    let heard = heard_from(&heard, 7);
+                    let missed: u32 = misses.lock().unwrap().iter().map(Miss::nb).sum();
+                    if room == 64 {
+                        assert_eq!(asked, out, "CONTROL: {of}");
+                    } else {
+                        assert!(asked > rounds, "{of}: {asked}");
+                    }
+                    assert!(heard.is_sorted_by(|one, next| one < next), "{of}");
+                    assert_eq!(heard.last(), Some(&u64::from(put - 1)), "{of}");
+                    assert_eq!(heard.len() as u32 + missed, put, "{of}: {missed} missed");
+                    let gone = if room == 64 {
+                        0
+                    } else {
+                        kept.saturating_sub(HISTORY)
+                    };
+                    assert!(missed <= gone, "{of}: {missed} missed, {gone} gone");
+                });
+            }
+        }
+    }
+}
+
+/// A source whose cache is gone is asked once more for each run of samples let go of and no more: what
+/// went is told missed by the number of the next sample, held or still to come. Turned red by a get asked
+/// for ever, or by a source that waits on after one answered with nothing.
+#[cfg(feature = "engine-host")]
+#[test]
+fn samples_let_go_of_and_gone_are_told_missed() {
+    for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
+        full_of(1, &sequenced(0, 0), |state, _, misses| {
+            state.global_pending_queries = 1;
+            (state.overflow, state.retransmission) = (overflow, false);
+            let heard = heard_of(state);
+            let _ = state.ingest(sequenced(0, 0), false, NOW);
+            for sn in 1..6 {
+                let _ = state.ingest(sequenced(sn, 0), true, NOW);
+            }
+            state.finish_history();
+            let asked = asked_for_what_followed(state, None, u32::MAX, 0, |_, _| 0);
+            assert!(asked <= 1, "{overflow:?}: {asked}");
+            let _ = state.ingest(sequenced(9, 0), true, NOW);
+            let heard = heard_from(&heard, 7);
+            assert_eq!(heard.last(), Some(&9), "{overflow:?}: it goes on");
+            let missed: u32 = misses.lock().unwrap().iter().map(Miss::nb).sum();
+            assert_eq!(heard.len() as u32 + missed, 10, "{overflow:?}");
         });
     }
 }
