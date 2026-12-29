@@ -99,7 +99,7 @@ impl<'a> PutBy<'a> {
     }
 
     /// Whether the put states the all-or-none form, which this build carries out.
-    #[cfg(any(all(wz_face_places, feature = "group"), feature = "group-link-once"))]
+    #[cfg(any(all(wz_face_places, feature = "group"), wz_two_ways))]
     fn reaches_all_or_none(&self) -> bool {
         #[cfg(wz_atomic_tx)]
         {
@@ -113,7 +113,7 @@ impl<'a> PutBy<'a> {
 
     /// Whether the put goes to every face and group it reaches or to none: in the all-or-none form,
     /// or to every node of a set.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     fn goes_to_all_or_none(&self) -> bool {
         #[cfg(feature = "publish-targets")]
         if matches!(self, Self::Options(opts) if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()))
@@ -1558,7 +1558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so a node that hears it both ways hands it to its program once (`two_ways`). A put that goes
     /// one way alone, one of every face or of none, and one of a session that keeps no numbers are
     /// written as they were decided. Read under the take that decided the put.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     #[inline(never)]
     fn number_both_ways(
         &self,
@@ -2854,9 +2854,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut goes = goes;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if first {
             self.number_both_ways(&core.0, put, &mut goes);
         }
@@ -3601,9 +3601,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut goes = goes;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if joins_groups && faces_awake {
             self.number_both_ways(&core.0, put, &mut goes);
         }
@@ -3895,9 +3895,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut goes = goes;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if remote {
             self.number_both_ways(&core.0, put, &mut goes);
         }

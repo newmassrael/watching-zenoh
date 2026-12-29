@@ -270,6 +270,20 @@ impl<S: DatagramSocket, C, const HELD: usize> Below<S, C, HELD> {
         matches!(held, [22, _, _, 0, 0, _, _, _, _, _, _, _, _, 1, ..])
     }
 
+    /// The stamp of the cookie the inbound client hello carries, milliseconds of the port's clock,
+    /// or `None` for one that carries no cookie of the port's form (`cookie_write` in
+    /// `csrc/wz_tls.c`), whether or not its MAC holds: past the record's header (13 bytes), the
+    /// message's (12), the version (2) and the random (32), the session id and the cookie, each
+    /// behind its length (RFC 6347 sections 4.1, 4.2.1 and 4.2.2).
+    fn hello_stamp(&self) -> Option<u32> {
+        let inbound = self.inbound.borrow();
+        let id = inbound.bytes.get(..inbound.len)?.get(59..)?;
+        let (&id_len, id) = id.split_first()?;
+        let (&len, cookie) = id.get(usize::from(id_len)..)?.split_first()?;
+        let stamp = cookie.get(..usize::from(len))?.first_chunk()?;
+        Some(u32::from_be_bytes(*stamp))
+    }
+
     /// Whether the inbound datagram is a protected record (of an epoch past 0) of an alert (21)
     /// or of application data (23), RFC 6347 section 4.1.
     fn holds_protected_data(&self) -> bool {
@@ -629,6 +643,9 @@ struct Peer<S: DatagramSocket, C> {
     at: SocketAddr,
     session: Session<'static, PortBelow<S, C>>,
     open: bool,
+    /// When the port made the cookie its hello carried (`DtlsPort::hello_asked_ms`), which tells a
+    /// session of its address from another: a client carries one cookie in every copy of a hello.
+    asked_ms: u64,
     heard_ms: u64,
 }
 
@@ -672,6 +689,13 @@ impl<S: DatagramSocket, C, const PEERS: usize> Peers<S, C, PEERS> {
                 .as_ref()
                 .is_some_and(|peer| peer.at == at && peer.open == open)
         })
+    }
+
+    /// Whether a session of `at`, open or under way, began by a cookie made at `asked_ms` or since.
+    fn asked_since(&self, at: SocketAddr, asked_ms: u64) -> bool {
+        self.iter()
+            .flatten()
+            .any(|peer| peer.at == at && peer.asked_ms >= asked_ms)
     }
 
     /// Where a handshake begins: an empty place, or that of the handshake heard from longest ago.
@@ -721,8 +745,12 @@ impl<S: DatagramSocket, C, const PEERS: usize> Peers<S, C, PEERS> {
 /// once, so a hello from a forged address holds nothing. A hello with a good cookie from a peer
 /// whose session is open begins a handshake beside it, and the new session takes the old one's
 /// place once that handshake is done: a peer that restarted on its address is not shut out, and
-/// a hello that comes late or is sent again by another ends nothing. A session the peer ended, or
-/// one an alert ended, is let go of. With every place held a handshake begins in the place of the
+/// a hello that comes late or is sent again by another ends nothing. Of the hellos of one address
+/// the port takes only one whose cookie is newer than those its sessions began by: a peer that
+/// restarts beside the handshake it left is served at once, and a copy of a hello its open session
+/// or its handshake began by is dropped, the lost answer of the latter being sent again on its
+/// session's timer. A session the peer ended, or one an alert ended, is
+/// let go of. With every place held a handshake begins in the place of the
 /// one heard from longest ago, never in an open session's, and once done takes that of the open
 /// session heard from longest ago.
 ///
@@ -882,6 +910,15 @@ where
         }
     }
 
+    /// When the port made the cookie the inbound client hello carries, on its clock, which reads
+    /// `now`; `None` for a hello without one. The stamp is the low half of that time
+    /// (`Below::hello_stamp`), so it is read as the last time it was this one.
+    fn hello_asked_ms(&self, now: u64) -> Option<u64> {
+        let stamp = self.memory.below.hello_stamp()?;
+        let age = (now as u32).wrapping_sub(stamp);
+        Some(now.saturating_sub(u64::from(age)))
+    }
+
     /// Hand the inbound datagram, from `from`, to the session it is for: a record of application
     /// data opened into `buf`, or `None` for a record of a handshake, one dropped, or one that
     /// ended a session.
@@ -906,7 +943,7 @@ where
                 }
             };
         }
-        if let Some(index) = under_way {
+        if let Some(index) = under_way.filter(|_| !hello) {
             let place = peers.place(index)?;
             let peer = place.as_mut()?;
             peer.heard_ms = now;
@@ -920,6 +957,13 @@ where
         if !hello {
             return None;
         }
+        // Read before the session takes the datagram.
+        let asked_ms = self.hello_asked_ms(now);
+        // A hello of no newer cookie than a session of its address began by is a copy of that one's
+        // or of one before it.
+        if asked_ms.is_some_and(|asked_ms| peers.asked_since(from, asked_ms)) {
+            return None;
+        }
         let (bytes, len) = transport_id(from);
         let mut session =
             Session::accept_dtls_psk(&self.memory.psk, &self.cookies, bytes.get(..len)?).ok()?;
@@ -930,11 +974,12 @@ where
             return None;
         }
         // A server's session waits for its client's flight after the hello, so it is open at none.
-        let index = peers.room()?;
+        let index = under_way.or_else(|| peers.room())?;
         *peers.place(index)? = Some(Peer {
             at: from,
             session,
             open: false,
+            asked_ms: asked_ms?,
             heard_ms: now,
         });
         None
@@ -1411,6 +1456,8 @@ mod tests {
     #[derive(Default)]
     pub(super) struct Queue {
         datagrams: Mutex<VecDeque<(SocketAddr, Vec<u8>)>>,
+        /// Every datagram sent to the address, in order, as one who listens on the network keeps it.
+        kept: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
         longest: AtomicU64,
     }
 
@@ -1442,11 +1489,9 @@ mod tests {
             self.to
                 .longest
                 .fetch_max(bytes.len() as u64, Ordering::Relaxed);
-            self.to
-                .datagrams
-                .lock()
-                .unwrap()
-                .push_back((self.at, bytes.to_vec()));
+            let sent = (self.at, bytes.to_vec());
+            self.to.kept.lock().unwrap().push(sent.clone());
+            self.to.datagrams.lock().unwrap().push_back(sent);
             Ok(())
         }
         // A wait passes the whole bound on the pair's clock when nothing came, as a host's
@@ -1659,7 +1704,7 @@ mod tests {
     )]
     fn a_cookie_older_than_its_life_on_the_ports_clock_begins_no_session() {
         let _library = library();
-        // The life is the library's default, 60 s (`COOKIE_LIFE_S`).
+        // The life is the library's default, 60 s (`COOKIE_LIFE_MS`).
         for (waited_s, held) in [(59u64, 1), (61, 0)] {
             let (client, server, _to_client, _to_server) = pair();
             let wall = client.time.clone();
@@ -2192,6 +2237,20 @@ mod tests {
     /// A port of at most one peer's session, and one more place where a handshake waits.
     type Single = DtlsPort<Mem, Ticks, 1, Box<PortMemory<Mem, Ticks, 1>>>;
 
+    /// A dial from `at` begun on a socket of its own, which holds nothing of what came to `at`
+    /// before it, as a host's new socket holds none.
+    fn begun(at: SocketAddr, (own, to): (&Arc<Queue>, &Arc<Queue>), time: &Ticks) -> Sealed {
+        own.datagrams.lock().unwrap().clear();
+        let socket = Mem {
+            at,
+            own: own.clone(),
+            to: to.clone(),
+            time: time.clone(),
+        };
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        DtlsSocket::begin_dial(socket, SERVER, &psk, time.clone()).unwrap()
+    }
+
     /// A dial from `at` over `pair`'s queues, stepped until `port` holds its handshake and has
     /// sent its flight: the dial, and the hello with its cookie as the network carried it.
     fn under_way<P: DatagramSocket<Error = DtlsError<()>>>(
@@ -2200,14 +2259,7 @@ mod tests {
         (to_client, to_server): (&Arc<Queue>, &Arc<Queue>),
         time: &Ticks,
     ) -> (Sealed, Vec<u8>) {
-        let socket = Mem {
-            at,
-            own: to_client.clone(),
-            to: to_server.clone(),
-            time: time.clone(),
-        };
-        let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(socket, SERVER, &psk, time.clone()).unwrap();
+        let dial = begun(at, (to_client, to_server), time);
         let mut buf = [0u8; 2048];
         assert_eq!(port.try_recv(&mut buf), Ok(None), "the cookie request");
         assert_eq!(dial.sealed(), Ok(false), "the hello again, with its cookie");
@@ -2236,16 +2288,16 @@ mod tests {
     }
 
     /// A copy of a peer's hello that comes once its session is open, as a network that is late or
-    /// anyone who kept the datagram sends one, ends nothing: the session carries datagrams both
-    /// ways while the handshake it began waits for its peer, at each time that one sends its
-    /// flight again and after it is given up, and a second copy begins no further one. Turned red
-    /// by a port that gives a peer's place to a handshake not done (`DtlsPort::take`).
+    /// anyone who kept the datagram sends one, ends nothing: the port holds that session alone,
+    /// answers nothing, and the session carries datagrams both ways, long after the cookie's stamp
+    /// went round too. Turned red by a port that begins a session for a hello of the cookie its open
+    /// one began by (`Peers::asked_since`).
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
     )]
-    fn a_late_copy_of_a_peers_hello_leaves_its_open_session_carrying() {
+    fn a_late_copy_of_a_peers_hello_does_nothing() {
         let _library = library();
         let (client, server, to_client, to_server) = pair();
         let time = client.time.clone();
@@ -2254,30 +2306,168 @@ mod tests {
         let mut client = stepped(&mut port, dial);
         carries(&mut client, &mut port);
         let mut buf = [0u8; 2048];
-        for _ in 0..2 {
+        for waited_ms in [0, 1, 59_000, 1 << 31, 1 << 32] {
+            time.0.fetch_add(waited_ms * 1_000, Ordering::Relaxed);
+            let sent = to_client.kept.lock().unwrap().len();
             let copy = (CLIENT, hello.clone());
             to_server.datagrams.lock().unwrap().push_back(copy);
             assert_eq!(port.try_recv(&mut buf), Ok(None));
-            assert_eq!(port.sessions(), 2, "the open session beside one handshake");
+            assert_eq!(port.sessions(), 1, "the open session alone");
+            if waited_ms < 1 << 31 {
+                assert_eq!(to_client.kept.lock().unwrap().len(), sent, "no answer");
+            }
             carries(&mut client, &mut port);
         }
+    }
+
+    /// A handshake begun beside a peer's open session and left by whoever began it costs the
+    /// session nothing: it carries datagrams both ways at each time the port sends that handshake's
+    /// flight again, and once it is given up the port holds the open session alone. Turned red by a
+    /// port that gives a peer's place to a handshake not done (`DtlsPort::take`).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn an_open_session_carries_beside_a_handshake_never_done() {
+        let _library = library();
+        let (mut open, mut port, to_client, to_server) = meet();
+        let time = open.below.clock.clone();
+        time.0.fetch_add(1_000, Ordering::Relaxed);
+        drop(under_way(
+            &mut port,
+            CLIENT,
+            (&to_client, &to_server),
+            &time,
+        ));
+        assert_eq!(port.sessions(), 2, "the open session beside one handshake");
+        to_client.datagrams.lock().unwrap().clear();
+        carries(&mut open, &mut port);
         let mut steps = 0;
         while let Some(due) = port.step_due_ms() {
             steps += 1;
             assert!(steps <= 16, "the library's delays end");
             time.0.fetch_add(due * 1_000, Ordering::Relaxed);
-            carries(&mut client, &mut port);
+            carries(&mut open, &mut port);
         }
         assert!(steps > 0, "CONTROL: a handshake was under way");
-        assert_eq!(
-            port.sessions(),
-            1,
-            "the handshake no peer ended is let go of"
-        );
-        carries(&mut client, &mut port);
+        assert_eq!(port.sessions(), 1, "the handshake is let go of");
+        carries(&mut open, &mut port);
     }
 
-    /// A peer that closes beside a handshake its late hello began ends its open session, and the
+    /// Whatever the network carried until a session opened, sent again once it is open, ends
+    /// nothing: each datagram alone, each way, and all of them in their order, after each of which
+    /// the session carries datagrams both ways and the port holds it alone. Turned red by a port
+    /// that gives an open session's place to a hello sent again (`DtlsPort::take`).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn no_datagram_of_a_handshake_sent_again_ends_its_open_session() {
+        let _library = library();
+        let (mut client, mut port, to_client, to_server) = meet();
+        let sent = [&to_client, &to_server].map(|queue| queue.kept.lock().unwrap().clone());
+        assert!(sent.iter().all(|sent| sent.len() >= 2), "CONTROL: {sent:?}");
+        let mut buf = [0u8; 2048];
+        let mut again = |copies: [&[(SocketAddr, Vec<u8>)]; 2]| {
+            to_client
+                .datagrams
+                .lock()
+                .unwrap()
+                .extend(copies[0].iter().cloned());
+            to_server
+                .datagrams
+                .lock()
+                .unwrap()
+                .extend(copies[1].iter().cloned());
+            assert_eq!(port.try_recv(&mut buf), Ok(None), "nothing for the reader");
+            assert_eq!(
+                client.try_recv(&mut buf),
+                Ok(None),
+                "nothing for the reader"
+            );
+            // What either answers a copy is read by the other before the next.
+            assert_eq!(port.try_recv(&mut buf), Ok(None));
+            assert_eq!(client.try_recv(&mut buf), Ok(None));
+            assert_eq!(port.sessions(), 1);
+            carries(&mut client, &mut port);
+        };
+        for one in &sent[0] {
+            again([core::slice::from_ref(one), &[]]);
+        }
+        for one in &sent[1] {
+            again([&[], core::slice::from_ref(one)]);
+        }
+        again([&sent[0], &sent[1]]);
+    }
+
+    /// A network that carries every datagram twice, the copy behind as many others as each run
+    /// says, opens a session as one that carries each once does, with no timer waited for, and each
+    /// datagram the link then sends is read once. Turned red by a port that begins a session for a
+    /// hello's copy, which ends the one its peer proved (`DtlsPort::take`).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn a_session_opens_and_carries_over_a_network_that_repeats_every_datagram() {
+        let _library = library();
+        for behind in 0..8 {
+            let (client, server, to_client, to_server) = pair();
+            let time = client.time.clone();
+            let began = time.now_us();
+            let mut port = port(server, time.clone());
+            let mut client = begun(CLIENT, (&to_client, &to_server), &time);
+            let mut repeated = [0; 2];
+            // The copies of a datagram's own copy are none: only what an end sent is kept.
+            let mut repeat = |all: bool| {
+                for (queue, done) in [&to_client, &to_server].into_iter().zip(&mut repeated) {
+                    let kept = queue.kept.lock().unwrap();
+                    let until = if all {
+                        kept.len()
+                    } else {
+                        kept.len().saturating_sub(behind)
+                    };
+                    let copies = kept.get(*done..until).unwrap_or_default();
+                    queue
+                        .datagrams
+                        .lock()
+                        .unwrap()
+                        .extend(copies.iter().cloned());
+                    *done = until.max(*done);
+                }
+            };
+            let mut buf = [0u8; 2048];
+            let mut turns = 0;
+            while !client.sealed().expect("the one dial stands") {
+                turns += 1;
+                assert!(turns <= 32, "done within a few turns, {behind} behind");
+                repeat(false);
+                assert_eq!(port.try_recv(&mut buf), Ok(None));
+                repeat(false);
+            }
+            assert_eq!(time.now_us(), began, "no timer waited for");
+            let mut heard = [Vec::new(), Vec::new()];
+            for value in 0..16u8 {
+                client.send_to(SERVER, &[value]).unwrap();
+                repeat(value == 15);
+                while let Some(got) = port.try_recv(&mut buf).expect("the port reads on") {
+                    heard[0].extend_from_slice(&buf[..got.len]);
+                }
+                port.send_to(CLIENT, &[value]).expect("the session stands");
+                repeat(value == 15);
+                while let Some(got) = client.try_recv(&mut buf).expect("the dial reads on") {
+                    heard[1].extend_from_slice(&buf[..got.len]);
+                }
+            }
+            let each: Vec<u8> = (0..16).collect();
+            assert_eq!(heard, [each.clone(), each], "each once, {behind} behind");
+            assert_eq!(port.sessions(), 1);
+        }
+    }
+
+    /// A peer that closes beside a handshake begun on its address ends its open session, and the
     /// handshake stays until its own time ends it. Turned red by a port that hands the close to
     /// the handshake (`DtlsPort::take`).
     #[test]
@@ -2287,20 +2477,18 @@ mod tests {
     )]
     fn a_peers_close_beside_a_handshake_ends_its_open_session() {
         let _library = library();
-        let (client, server, to_client, to_server) = pair();
-        let time = client.time.clone();
-        let mut port = port(server, time.clone());
-        let (dial, hello) = under_way(&mut port, CLIENT, (&to_client, &to_server), &time);
-        let client = stepped(&mut port, dial);
-        to_server
-            .datagrams
-            .lock()
-            .unwrap()
-            .push_back((CLIENT, hello));
-        let mut buf = [0u8; 2048];
-        assert_eq!(port.try_recv(&mut buf), Ok(None));
+        let (open, mut port, to_client, to_server) = meet();
+        let time = open.below.clock.clone();
+        time.0.fetch_add(1_000, Ordering::Relaxed);
+        drop(under_way(
+            &mut port,
+            CLIENT,
+            (&to_client, &to_server),
+            &time,
+        ));
         assert_eq!(port.sessions(), 2, "CONTROL: both held");
-        drop(client);
+        drop(open);
+        let mut buf = [0u8; 2048];
         assert_eq!(port.try_recv(&mut buf), Ok(None));
         assert_eq!(port.sessions(), 1, "the handshake alone");
         assert_eq!(port.send_to(CLIENT, b"x"), Err(DtlsError::Unbound));
@@ -2318,6 +2506,7 @@ mod tests {
         let _library = library();
         let (old, mut port, to_client, to_server) = meet();
         let time = old.below.clock.clone();
+        time.0.fetch_add(1_000, Ordering::Relaxed);
         let (dial, _) = under_way(&mut port, CLIENT, (&to_client, &to_server), &time);
         assert_eq!(port.sessions(), 2, "the old session beside the handshake");
         let mut buf = [0u8; 2048];
@@ -2359,7 +2548,6 @@ mod tests {
         let mut waiting = Vec::new();
         for at in [from(40_011), from(40_012)] {
             time.0.fetch_add(1_000, Ordering::Relaxed);
-            to_client.datagrams.lock().unwrap().clear();
             waiting.push(under_way(&mut port, at, queues, &time).0);
             assert_eq!(port.sessions(), 2, "the open session and one handshake");
         }
@@ -2368,6 +2556,128 @@ mod tests {
         assert_eq!(port.sessions(), 1, "the one place");
         carries(&mut last, &mut port);
         assert_eq!(port.send_to(CLIENT, b"x"), Err(DtlsError::Unbound));
+    }
+
+    /// A peer that restarts on its address while a handshake it left stands there is served at
+    /// once: its hello, whose cookie is the newer, takes that handshake's place, with no timer of
+    /// either waited for. Turned red by a port that hands every hello of an address to the
+    /// handshake under way there (`DtlsPort::take`).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn a_peer_restarted_beside_the_handshake_it_left_is_served_at_once() {
+        let _library = library();
+        let (client, server, to_client, to_server) = pair();
+        let time = client.time.clone();
+        let mut port = port(server, time.clone());
+        let queues = (&to_client, &to_server);
+        let (left, _) = under_way(&mut port, CLIENT, queues, &time);
+        drop(left);
+        assert_eq!(port.sessions(), 1, "CONTROL: the handshake left");
+        time.0.fetch_add(1_000, Ordering::Relaxed);
+        let began = time.now_us();
+        let (dial, _) = under_way(&mut port, CLIENT, queues, &time);
+        assert_eq!(
+            port.sessions(),
+            1,
+            "the new handshake in the left one's place"
+        );
+        let mut restarted = stepped(&mut port, dial);
+        assert_eq!(time.now_us(), began, "no timer waited for");
+        carries(&mut restarted, &mut port);
+        assert_eq!(port.sessions(), 1);
+    }
+
+    /// Copies of a peer's old hello that keep coming, before and after each datagram of the peer
+    /// that restarted on its address, hold neither its old session nor its new one up: the old one
+    /// carries datagrams until the new handshake is done, the new one is done with no timer waited
+    /// for. Turned red by a port whose handshake under
+    /// way gives way to a hello of an older cookie (`Peers::asked_since`).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn copies_of_an_old_hello_hold_up_no_peer_that_restarts() {
+        let _library = library();
+        let (client, server, to_client, to_server) = pair();
+        let time = client.time.clone();
+        let mut port = port(server, time.clone());
+        let (dial, hello) = under_way(&mut port, CLIENT, (&to_client, &to_server), &time);
+        let mut old = stepped(&mut port, dial);
+        carries(&mut old, &mut port);
+        let copy = || {
+            let copy = (CLIENT, hello.clone());
+            to_server.datagrams.lock().unwrap().push_back(copy);
+        };
+        let mut buf = [0u8; 2048];
+        time.0.fetch_add(1_000, Ordering::Relaxed);
+        let began = time.now_us();
+        copy();
+        let dial = begun(CLIENT, (&to_client, &to_server), &time);
+        let mut turns = 0;
+        while !dial.sealed().expect("the new handshake stands") {
+            turns += 1;
+            assert!(turns <= 8, "done within a few turns");
+            copy();
+            assert_eq!(port.try_recv(&mut buf), Ok(None));
+            if port.sessions() == 2 {
+                old.send_to(SERVER, b"old").unwrap();
+                let got = Ok(Some(Received::whole(3, CLIENT)));
+                assert_eq!(port.try_recv(&mut buf), got, "the old session carries");
+            }
+        }
+        assert_eq!(time.now_us(), began, "no timer waited for");
+        let mut new = dial;
+        carries(&mut new, &mut port);
+        copy();
+        assert_eq!(port.try_recv(&mut buf), Ok(None));
+        carries(&mut new, &mut port);
+    }
+
+    /// The first copy of the hello a peer's open session began by comes at each point of the
+    /// handshake of that peer, restarted on its address: its old session carries until the new one is
+    /// done, and its first dial is done with no timer waited for. Turned red by a port that answers
+    /// the copy between its cookie request and the hello that carries it (`Peers::asked_since`),
+    /// whose flight the peer reads as the answer to its own, as nothing in a ServerHello tells it.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn a_copy_at_any_point_of_a_restarted_peers_handshake_holds_nothing_up() {
+        let _library = library();
+        for at in 0..4 {
+            let (client, server, to_client, to_server) = pair();
+            let time = client.time.clone();
+            let mut port = port(server, time.clone());
+            let (dial, hello) = under_way(&mut port, CLIENT, (&to_client, &to_server), &time);
+            let mut old = stepped(&mut port, dial);
+            carries(&mut old, &mut port);
+            time.0.fetch_add(1_000, Ordering::Relaxed);
+            let began = time.now_us();
+            let mut new = begun(CLIENT, (&to_client, &to_server), &time);
+            let mut buf = [0u8; 2048];
+            let mut turn = 0;
+            while !new.sealed().expect("the one dial stands") {
+                if turn == at {
+                    let copy = (CLIENT, hello.clone());
+                    to_server.datagrams.lock().unwrap().push_back(copy);
+                }
+                turn += 1;
+                assert!(turn <= 32, "done within a few turns");
+                assert_eq!(port.try_recv(&mut buf), Ok(None));
+                if port.sessions() == 2 {
+                    old.send_to(SERVER, b"old").unwrap();
+                    let got = Ok(Some(Received::whole(3, CLIENT)));
+                    assert_eq!(port.try_recv(&mut buf), got, "the old session carries");
+                }
+            }
+            assert_eq!(time.now_us(), began, "no timer waited for");
+            carries(&mut new, &mut port);
+        }
     }
 }
 
