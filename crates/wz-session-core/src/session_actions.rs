@@ -12486,6 +12486,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// Whether the node dialled would answer a second dial otherwise than it did the handshake that
+    /// ended (`HandshakeLoss::answers_anew`): so too where it let the link go with no word, over one
+    /// that may lose what either end sends. A node that refuses a dial says so there
+    /// (`Self::refuse_link`), and one that heard nothing more within its own time says nothing:
+    /// its answer was lost.
+    #[cfg(feature = "codec-frame")]
+    pub fn answers_anew(&self) -> bool {
+        use crate::link::LinkCauseKind;
+        use crate::transport_refusal::HandshakeLoss;
+        self.handshake_loss().is_some_and(|loss| {
+            loss.answers_anew()
+                || loss == HandshakeLoss::LinkLost
+                    && self.end_cause().kind == LinkCauseKind::ClosedByPeer
+                    && !self.link.brings_each_once()
+        })
+    }
+
+    /// This end gives up on the OpenAck of the node it dialled, over a link that tells its peer no
+    /// end: the node may have opened on the OpenSyn, and would hold that session until its lease
+    /// beside the one the next dial makes. Told by a Close, as the machine tells the end of a
+    /// handshake whose time ran out, and by none under `establishment-failure = fin`. Asked by the
+    /// owner of the link that ends it at a time of its own, before it lets the link go.
+    #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "codec-close"))]
+    pub fn tell_answer_given_up(&self) {
+        let asked = !self.link_accepted()
+            && self.with_facts(|f| matches!(f.handshake.peer_said, PeerSaid::Init { .. }));
+        if !asked
+            || self.link.brings_each_once()
+            || self.handshake_loss().is_some()
+            || self.ends_establishment_silently()
+        {
+            return;
+        }
+        self.close_here(ClosedBy::Machine, CloseReason::Expired as u8);
+        self.link
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
+        self.carry_link_intents();
+    }
+
     /// The link is numbered by `slot`, or by none: told by the session's owner, which numbers its
     /// links, as the link comes up.
     #[cfg(feature = "call-cause")]
