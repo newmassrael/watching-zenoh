@@ -206,21 +206,25 @@ fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
     });
 }
 
-/// The first put lost on a peer that takes nothing is the one that waited for it, for a put's whole
-/// wait, be the puts of one frame or of several and whatever a put behind another send's wait is
-/// answered. Turned red by a put refused before it waited, or by a wait answered as sent.
+/// The puts to a peer that takes nothing are held for one put's whole wait by the first that is lost,
+/// be they of one frame or of several and whatever a put behind another send's wait is answered.
+/// Turned red by a put refused before any waited, or by a wait of each of two.
 #[test]
-fn the_first_put_lost_on_a_peer_that_stopped_waited_its_whole_wait() {
+fn a_put_is_lost_on_a_peer_that_stopped_only_once_one_waited_its_whole_wait() {
     each_seed(|seed| {
         for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
             for size in [PUT, LONG] {
                 let case = format!("seed {seed:#x}, {size} bytes, {held_drop:?}");
                 let world = World::under(seed, WAIT_US, held_drop);
                 world.sim.fill_stack_of(world.slow_at, None);
-                let held_us = (1..=MOST)
-                    .map(|_| world.held_us_of(size))
-                    .find(|_| world.lost() != 0)
+                let from_us = world.now_us();
+                (1..=MOST)
+                    .find(|_| {
+                        world.put_of(size);
+                        world.lost() != 0
+                    })
                     .expect("CONTROL: the full link loses one");
+                let held_us = world.now_us() - from_us;
                 assert!(
                     (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
                     "{case}: held {held_us} us"

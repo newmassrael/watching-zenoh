@@ -237,9 +237,26 @@ mod tests {
         );
     }
 
-    /// Every capability of the catalog the pico ABI exports has one id in the header, and no id
-    /// names anything else: the ids are unique and none is 0. Turned red by a capability added to
-    /// `deploy/wz-config.toml` without its `ZEXT_CAP_*`, or an id given twice.
+    /// The capabilities the tree's pending records add (`docs/abi/pending`), which the landing that
+    /// files a record numbers: none of a source with no record pending, or without the directory.
+    fn awaiting_a_number() -> Vec<String> {
+        let pending = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/abi/pending");
+        let records = std::fs::read_dir(pending).into_iter().flatten().flatten();
+        let mut added = Vec::new();
+        for record in records {
+            let text = std::fs::read_to_string(record.path()).expect("a record is read");
+            let adds = text.split_once("\nadds = [");
+            let names = adds.and_then(|(_, rest)| rest.split_once(']'));
+            let names = names.map_or("", |(names, _)| names).split('"');
+            added.extend(names.skip(1).step_by(2).map(macro_name));
+        }
+        added
+    }
+
+    /// Every capability of the catalog the pico ABI exports has one id in the header, but one a
+    /// pending record adds, and no id names anything else: the ids are unique and none is 0. Turned
+    /// red by a capability added to `deploy/wz-config.toml` with neither its `ZEXT_CAP_*` nor a
+    /// record that adds it, or an id given twice.
     #[test]
     fn every_pico_capability_of_the_catalog_has_one_id() {
         const ITEMS: &str = include_str!("../../wz-conformance-build/src/items_generated.rs");
@@ -260,6 +277,8 @@ mod tests {
         let mut names: Vec<String> = declared.iter().map(|(name, _)| name.clone()).collect();
         let mut ids: Vec<zext_capability_t> = declared.iter().map(|(_, id)| *id).collect();
         assert!(catalog.len() > 90, "the table was read: {}", catalog.len());
+        let awaiting = awaiting_a_number();
+        catalog.retain(|name| names.contains(name) || !awaiting.contains(name));
         catalog.sort();
         names.sort();
         assert_eq!(names, catalog);
