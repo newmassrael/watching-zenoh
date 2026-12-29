@@ -824,7 +824,9 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                     world.engine.driven_by_program();
                 }
                 let since = world.engine.nodes_came();
-                assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(2), "{case}");
+                // The peers asked, and one leg for those that were not.
+                let legs = 2 - stalled.len() + usize::from(!stalled.is_empty());
+                assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(legs), "{case}");
                 world.stands_for(1_000);
                 if stalled.is_empty() {
                     assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
