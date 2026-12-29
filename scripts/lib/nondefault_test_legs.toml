@@ -2501,6 +2501,46 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
+# What the close of a session does with what its links owe, in a build whose every send ends in the
+# call that makes it (without `reader-never-waits`): beside a read task, and where one thread steps
+# the faces a listener takes.
+"wz-capi-coop:tests::close_drain:::34d2097d" = "wz-capi-coop|hook|tests::close_drain::|"
+"wz-capi-coop:tests::close_drain:::34d2097d -default" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d connectivity" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d listen" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d push" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d query" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d query-replies-with-final" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d queryable" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d std" = ""
+"wz-capi-coop:tests::close_drain:::34d2097d threads" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028" = "wz-capi-coop|hook|tests::close_drain::|"
+"wz-capi-coop:tests::close_drain:::d6b26028 -default" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028 connectivity" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028 listen" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028 push" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028 query" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028 queryable" = ""
+"wz-capi-coop:tests::close_drain:::d6b26028 std" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d" = "wz-capi-coop|hook|tests::close_rest::|"
+"wz-capi-coop:tests::close_rest:::34d2097d -default" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d connectivity" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d listen" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d push" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d query" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d query-replies-with-final" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d queryable" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d std" = ""
+"wz-capi-coop:tests::close_rest:::34d2097d threads" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028" = "wz-capi-coop|hook|tests::close_rest::|"
+"wz-capi-coop:tests::close_rest:::d6b26028 -default" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028 connectivity" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028 listen" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028 push" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028 query" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028 queryable" = ""
+"wz-capi-coop:tests::close_rest:::d6b26028 std" = ""
+
 # The Close of a session closed beside another call of it, under every schedule of the two
 # (`model`), on a session whose sends take their face's place alone (`listen` beside the default
 # `threads` and `face-send-places`).
@@ -4784,6 +4824,15 @@
 "wz-capi-coop:tests::put_targets:::ca9cb1ab query" = ""
 "wz-capi-coop:tests::put_targets:::ca9cb1ab queryable" = ""
 
+# The answers of a build of queries alone whose reader waits for no room, beside a read task.
+"wz-capi-coop:tests::queryable:::06184225" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::06184225 -default" = ""
+"wz-capi-coop:tests::queryable:::06184225 listen" = ""
+"wz-capi-coop:tests::queryable:::06184225 queryable" = ""
+"wz-capi-coop:tests::queryable:::06184225 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::06184225 std" = ""
+"wz-capi-coop:tests::queryable:::06184225 threads" = ""
+
 # The answers a link has no room for, in the send-lock form whose read waits for no link's room
 # (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
 # place lent nothing to is refused to its caller. `replay-cache` adds the program that goes on with
@@ -6328,6 +6377,11 @@
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 tls-mbedtls" = ""
+
+# The same file with the links of a key (`link-dtls`): no record at any level holds the key.
+"wz-capi-pico:--test=log_sink:cbb2622e" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:cbb2622e link-dtls" = ""
+"wz-capi-pico:--test=log_sink:cbb2622e log-sink" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
@@ -7818,6 +7872,14 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d peer" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
+
+# The `tls/` link of a key through the C symbols, its peer of TLS 1.2 alone among them
+# (`tests/system/files/tls_psk_roundtrip.rs`).
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e" = "wz-capi-pico|hook|files::tls_psk_roundtrip::|"
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-dtls" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-tls-psk-legacy-suite" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e object-pool" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e time-base" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a

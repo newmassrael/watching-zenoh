@@ -212,16 +212,20 @@ fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
     }
 }
 
-/// A record sealed by another key says nothing to its reader, so the dial ends when its budget
-/// does. Turned red by a listener that takes a dial whatever key it proves.
+/// A dial of another key, and one of the listener's key by another name, end when their budget
+/// does: a record sealed by a key the listener does not hold says nothing to it. Turned red by a
+/// listener that takes a dial whatever key it proves, or a key whatever it is named.
 #[test]
-fn a_dial_of_another_key_does_not_open() {
+fn a_dial_of_another_key_or_another_name_does_not_open() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
     let (_listener, at) = listening(&time);
     let dial = |key| open(&time, &[(Z_CONFIG_CONNECT_KEY, &keyed(&at, key))]);
     let refused = while_time_passes(&time, || dial(OTHER_KEY));
     assert!(refused.is_err(), "a dial of another key opened");
+    let named = format!("dtls/{at}#psk={KEY};psk_identity=wz-other");
+    let refused = while_time_passes(&time, || open(&time, &[(Z_CONFIG_CONNECT_KEY, &named)]));
+    assert!(refused.is_err(), "a dial of another name opened");
     opened(dial(KEY), "CONTROL: the dial of the listener's key");
 }
 

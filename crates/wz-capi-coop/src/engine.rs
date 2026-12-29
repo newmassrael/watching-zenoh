@@ -28486,6 +28486,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Have the calling thread stand for one of the program's that runs the session's read task, until
+    /// what this returns is let go of: the task is told as running and steps nothing, and no thread of
+    /// the library's is made for it, whose looks would come beside the test's own.
+    #[cfg(all(test, feature = "threads", feature = "replay-cache"))]
+    pub(crate) fn stands_for_the_reader(&self) -> impl Drop + '_ {
+        struct Stands<F: Fn()>(F);
+        impl<F: Fn()> Drop for Stands<F> {
+            fn drop(&mut self) {
+                (self.0)();
+            }
+        }
+        assert_eq!(self.arm_program_reader(), Ok(()));
+        let mut reader = lock(&self.reader);
+        let run = reader.as_ref().and_then(ReadTask::program_run);
+        let run = run.expect("the task armed above");
+        *reader = Some(ReadTask::Running {
+            run,
+            id: os::current(),
+        });
+        drop(reader);
+        Stands(move || {
+            let mut reader = lock(&self.reader);
+            *reader = None;
+            self.run_ended(run);
+        })
+    }
+
     /// Hand the liveliness subscriber `handle` names ([`Self::declare_row`]) the tokens the
     /// session knew as it was declared on `key`, and then ask the peers for the rest, told the
     /// declarations of its key `held_back` names with that ask, each as `says` says.

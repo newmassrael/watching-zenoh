@@ -234,6 +234,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         _tx: &TxHold<'_, C>,
         frame: &[u8],
         mark: u8,
+        _last: bool,
     ) -> Result<usize, SocketFault> {
         if self.framing().control_begun() || !self.may_write() {
             return Ok(0);
