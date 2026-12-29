@@ -39,7 +39,7 @@ use super::{client_config, config_zid, open_with, Engine};
 #[cfg(wz_owners)]
 use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
-#[cfg(all(wz_leaders, feature = "read-team"))]
+#[cfg(all(wz_leaders, feature = "read-team", wz_owners))]
 use wz_host_test_support::stall::lasted_at_least;
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
@@ -2451,6 +2451,218 @@ fn no_reply_of_two_peers_is_lost_to_a_callback_slower_than_their_links() {
     }
 }
 
+/// What three, six and eight peers declare at once is told a declaration watch whole while its calls
+/// run, each of them slower than the links: of the links read beside a call, the one whose Declare the
+/// watches' room has no place for is left at it, and read on at a call's end, so each peer's
+/// queryables come once and in the order declared, none counted lost. Each call returns once a
+/// link is left, or once every link but the one whose reader makes the call was read, which a read
+/// that leaves none comes to. CONTROL: a link was left. Turned red by a read that asks for no place
+/// (`DirectSink::leaves_declare`), and by an end that reads no link on
+/// (`Session::read_left_declares`), whose last declarations never come.
+#[cfg(all(wz_leaders, feature = "read-team", wz_leaves_declares))]
+#[test]
+fn no_declaration_of_many_peers_is_lost_to_a_watch_slower_than_their_links() {
+    for peers in [3, 6, 8] {
+        a_slow_watch_is_told_each_of(peers);
+    }
+}
+
+/// The body of the test above for `count` peers.
+#[cfg(all(wz_leaders, feature = "read-team", wz_leaves_declares))]
+fn a_slow_watch_is_told_each_of(count: usize) {
+    use wz_capi_port::DeclWatchSink;
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    const EACH: usize = 4;
+    let ids: Vec<u8> = (0xc1..).take(count).collect();
+
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = count;
+        config.lease_ms = 60_000;
+    });
+    let peers: Vec<Stepped> = ids.iter().map(|&id| client(&endpoint, id)).collect();
+    until("every peer's face", || listener.faces_up() == count);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (into, session) = (told.clone(), EngineHold::downgrade(&listener.0));
+    listener
+        .declare_decl_watch(
+            DeclPlane::Queryables,
+            DeclWatchKey::default(),
+            DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
+                into.lock().unwrap().push(match event {
+                    DeclWatchEvent::Declared { keyexpr, .. } => keyexpr.to_owned(),
+                    DeclWatchEvent::Lost { count } => format!("lost {count}"),
+                    _ => return,
+                });
+                if let Some(engine) = session.upgrade() {
+                    let last = format!("demo/late/*/{}", EACH - 1);
+                    until("a link to be left, or every other one read", || {
+                        engine.links_behind() > 0 || engine.peers_answering(&last) + 1 >= count
+                    });
+                }
+            }),
+        )
+        .expect("a watch of a kind this build hears");
+    std::thread::scope(|threads| {
+        for (id, peer) in ids.iter().zip(&peers) {
+            threads.spawn(move || {
+                for number in 0..EACH {
+                    peer.declare_entity_on_wire(
+                        &format!("demo/late/{id}/{number}"),
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                        ),
+                    )
+                    .expect("the peer declares the queryable");
+                }
+            });
+        }
+    });
+    until("every declaration told, or counted lost", || {
+        let told = told.lock().unwrap();
+        told.len() == count * EACH || told.iter().any(|one| one.starts_with("lost"))
+    });
+    let told = told.lock().unwrap();
+    for id in ids {
+        let of_peer = format!("demo/late/{id}/");
+        assert!(
+            told.iter()
+                .filter(|key| key.starts_with(&of_peer))
+                .cloned()
+                .eq((0..EACH).map(|number| format!("{of_peer}{number}"))),
+            "peer {id}'s of {count}, each once and in order: {told:?}"
+        );
+    }
+    assert!(
+        listener.takes.declares_left.load(Ordering::SeqCst) > 0,
+        "CONTROL: a link of {count} was left"
+    );
+    drop(peers);
+}
+
+/// While a declaration watch is told what two peers held, during the call of the newer link's first
+/// queryable, the peer of the older link declares one, or takes back the one the watch was told
+/// already: the catch-up went past that link, so the watch is told either as it is heard, between
+/// the held ones, each once and none lost. CONTROL: the listener read the change before the call
+/// returned. Turned red by a watch that hears nothing till it is caught up (`Watch::hears`).
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+#[test]
+fn what_an_older_link_changes_behind_a_catch_up_is_told_the_watch() {
+    let (roof, held) = ("demo/walk/roof", ["demo/walk/a", "demo/walk/b"]);
+    for taken_back in [false, true] {
+        let told = told_beside_a_catch_up(roof, held, taken_back);
+        let [a, b] = held.map(|key| format!("declared {key}"));
+        let declared = format!("declared {roof}");
+        let sent = if taken_back {
+            vec![declared, a, format!("undeclared {roof}"), b]
+        } else {
+            vec![a, declared, b]
+        };
+        assert_eq!(told, sent, "taken back: {taken_back}");
+    }
+}
+
+/// What a watch of queryables is told of the test above, up to the last held one and what one more
+/// declaration after it finds told.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+fn told_beside_a_catch_up(
+    roof: &'static str,
+    held: [&'static str; 2],
+    taken_back: bool,
+) -> Vec<String> {
+    use wz_capi_port::DeclWatchSink;
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    const LAST: &str = "demo/walk/last";
+
+    let declares = |peer: &Stepped, key: &str| {
+        peer.declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            ),
+        )
+        .expect("the peer declares the queryable")
+    };
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let older = client(&endpoint, 0xc1);
+    until("the older link", || listener.faces_up() == 1);
+    let newer = client(&endpoint, 0xc2);
+    until("the newer link", || listener.faces_up() == 2);
+    let row = taken_back.then(|| declares(&older, roof));
+    for key in held {
+        declares(&newer, key);
+    }
+    until("what the peers hold", || {
+        held.iter().all(|key| listener.peers_answering(key) == 1)
+            && listener.peers_answering(roof) == usize::from(taken_back)
+    });
+
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (into, session) = (told.clone(), EngineHold::downgrade(&listener.0));
+    let (in_call, called) = std::sync::mpsc::channel();
+    let first = held[0];
+    let sink = DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
+        let (what, held_first) = match event {
+            DeclWatchEvent::Declared { keyexpr, .. } => {
+                (format!("declared {keyexpr}"), keyexpr == first)
+            }
+            DeclWatchEvent::Undeclared { keyexpr, .. } => (format!("undeclared {keyexpr}"), false),
+            DeclWatchEvent::Lost { count } => (format!("lost {count}"), false),
+            DeclWatchEvent::Synced { .. } => return,
+        };
+        into.lock().unwrap().push(what);
+        if let Some(engine) = session.upgrade().filter(|_| held_first) {
+            let _ = in_call.send(());
+            until("CONTROL: the older link's change to be read", || {
+                engine.peers_answering(roof) == usize::from(!taken_back)
+            });
+        }
+    });
+    let has = |what: &str| told.lock().unwrap().iter().any(|one: &String| one == what);
+    std::thread::scope(|threads| {
+        // The declaration tells what the peers hold on the thread that makes it.
+        threads.spawn(|| {
+            listener
+                .declare_decl_watch(DeclPlane::Queryables, DeclWatchKey::default(), sink)
+                .expect("a watch of a kind this build hears");
+        });
+        called.recv().expect("the call of the first held one");
+        match row {
+            Some(row) => assert!(matches!(
+                older.undeclare_entity(row.id),
+                wz_capi_port::Retraction::Retracted
+            )),
+            None => drop(declares(&older, roof)),
+        }
+        let last_held = format!("declared {}", held[1]);
+        until("the last held one", || has(&last_held));
+    });
+    declares(&newer, LAST);
+    let after = format!("declared {LAST}");
+    until("one declared after them", || has(&after));
+    let mut told = told.lock().unwrap().clone();
+    assert_eq!(told.pop(), Some(after), "told last");
+    told
+}
+
 /// A link left behind a get's running call keeps neither the session nor its own sends: a put made
 /// meanwhile, which takes both, reaches both peers before the call returns, as the KeepAlives of every
 /// link do. CONTROL: the link is left as the put is made. Turned red by a read that keeps either while
@@ -2867,112 +3079,103 @@ fn what_waited_for_a_call_is_handed_before_a_value_behind_it() {
     drop(peers);
 }
 
-/// Where one thread reads every link and makes the calls as well (`concurrent-reads` off), a third
-/// node's value put inside a call of a get two peers flood reaches the program within the calls each
-/// link's step may make before it stops: one for each of the two peers', and the one it was put in.
-/// Turned red by a step that hands every answer of a batch however long their calls take, or by a
-/// link read on ahead of the others once its answer was left (`left::CALLS_US`).
-#[cfg(all(wz_leaders, feature = "read-team"))]
+/// What waited for a get's calls is handed in turns with the reads of the links, where the other owner
+/// of the pool stands in a call of its own: a third node's value, put as the first of many replies that
+/// waited is handed, is heard before half of them are. The other owner stands till then, so one thread
+/// makes the calls and reads the links, and what is held to is their order: how many calls come first is
+/// a few turns of its links, by which owner held the third node's. Turned red by an owner that hands
+/// all that waits before it reads its links (`Session::hand_what_waited`), or that makes each call it
+/// owes again before it reads them (`OwnerPool::owner_turn`).
+#[cfg(all(wz_leaders, feature = "read-team", wz_owners))]
 #[test]
-fn a_third_nodes_value_comes_within_a_call_of_each_peers_where_one_thread_reads() {
-    let three = listening(|config| {
-        config.max_faces = 3;
-        config.lease_ms = 60_000;
-    });
-    third_heard_within_a_round(three);
-}
-
-/// As above of a session several threads read, whose room for the replies that wait is full from the
-/// first calls on: each link that answers is read on for a reply or two between two calls. Turned red
-/// by a thread that reads those links alone while they are left and woken in turn.
-#[cfg(all(wz_leaders, feature = "read-team"))]
-#[test]
-fn a_third_nodes_value_comes_within_a_call_of_each_peers_while_the_room_for_replies_is_full() {
-    let three = listening_to_own(|config| {
-        config.max_faces = 3;
+fn what_waited_is_handed_in_turns_with_the_links_reads() {
+    const STANDS: &str = "demo/stands";
+    const THIRD: &str = "demo/third";
+    const WAITING: usize = 64;
+    // Past what a walk's calls may take (`left::CALLS_US`), and a turn seen twice is stuck by.
+    const LASTS: Duration = Duration::from_millis(12);
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 4;
         config.lease_ms = 60_000;
         config.limits = super::entity_tables::lowered(|l| {
-            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(WAITING))
         });
     });
-    #[cfg(wz_owners)]
-    two_owners(&three.0);
-    third_heard_within_a_round(three);
-}
-
-/// Two peers of `listener` at `endpoint` flood a get whose calls each take longer than a step's may,
-/// and a value of a third node's put inside one is heard within a round of them.
-#[cfg(all(wz_leaders, feature = "read-team"))]
-fn third_heard_within_a_round((listener, endpoint): (Stepped, String)) {
-    const THIRD: &str = "demo/third";
-    // The calls a value is put in, and how many later it must be heard at the latest.
-    const PUTS: [usize; 4] = [3, 40, 120, 300];
-    const WITHIN: usize = 3;
-    let third = Arc::new(Stepped::new(open_with(
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xc3),
-                ..config
-            })
-            .dial(vec![endpoint.to_owned()]),
-    )));
-    let values = Arc::new(AtomicUsize::new(0));
-    let into = values.clone();
-    listener
-        .declare_entity_on_wire(
-            THIRD,
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    into.fetch_add(1, Ordering::SeqCst);
-                }),
-            ),
-        )
-        .expect("the listener declares the subscriber");
-    let count = 1_200;
+    two_owners(&listener);
+    let (stood, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    for key in [STANDS, THIRD] {
+        let (standing, came) = (stood.clone(), heard.clone());
+        listener
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        if key == THIRD {
+                            came.store(1, Ordering::SeqCst);
+                        } else {
+                            standing.store(1, Ordering::SeqCst);
+                            until("the third node's value", || {
+                                came.load(Ordering::SeqCst) == 1
+                            });
+                        }
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+    }
+    let count = 100;
     let peers = flooding(&listener, &endpoint, (count, 100));
-    let late = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (puts, came, told) = (third.clone(), values.clone(), late.clone());
+    let others = [client(&endpoint, 0xc3), client(&endpoint, 0xc4)].map(Arc::new);
+    until("every link up", || listener.faces_up() == 4);
+    let calls_till_heard = Arc::new(AtomicUsize::new(0));
+    let (puts, standing, came, told) = (
+        others.clone(),
+        stood.clone(),
+        heard.clone(),
+        calls_till_heard.clone(),
+    );
     let handed = ask_flooding(
         &listener,
         100,
         wz_session_core::query_mode::ConsolidationMode::None,
         600_000,
         None,
-        move |_, call| {
-            let Some(at) = PUTS
-                .iter()
-                .position(|put| (*put..=put + WITHIN).contains(&call))
-            else {
-                return;
+        move |engine, call| {
+            let put = |by: &Stepped, key| {
+                by.publish_on_wire_all(key, &WireKey::literal(), b"v", &remote())
+                    .expect("the node's link carries its put");
             };
-            if call == PUTS[at] {
-                puts.publish_on_wire_all(THIRD, &WireKey::literal(), b"t", &remote())
-                    .expect("the third node's link carries its put");
-            } else if call == PUTS[at] + WITHIN && came.load(Ordering::SeqCst) != at + 1 {
-                told.lock().unwrap().push(call);
+            if call == 0 {
+                until_one_is_left(engine);
+                put(&puts[0], STANDS);
+                until("the other owner to stand", || {
+                    standing.load(Ordering::SeqCst) == 1
+                });
+                put(&puts[1], THIRD);
+            } else if came.load(Ordering::SeqCst) == 0 {
+                told.store(call, Ordering::SeqCst);
+                lasted_at_least("a call longer than a walk's may be", LASTS, || {
+                    wz_host_sync::sleep_ms(LASTS.as_millis() as u64)
+                });
             }
-            lasted_at_least(
-                "a call longer than those of one step may be, so each step makes one",
-                Duration::from_millis(20),
-                || wz_host_sync::sleep_ms(20),
-            );
         },
     );
     until("the get to end", || handed.lock().unwrap().ended);
     let handed = handed.lock().unwrap();
     assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    assert!(!handed.overlapped, "one call at a time");
     for numbers in &handed.numbers {
         assert!(
             numbers.iter().copied().eq(0..count),
             "each once and in order: {numbers:?}"
         );
     }
-    assert_eq!(*late.lock().unwrap(), Vec::<usize>::new(), "none is late");
-    assert_eq!(values.load(Ordering::SeqCst), PUTS.len());
-    drop((peers, third));
+    let calls = calls_till_heard.load(Ordering::SeqCst);
+    assert!(calls < WAITING / 2, "heard after {calls} calls");
+    drop((peers, others));
 }
 
 /// What a listener's floods from two peers cost it: from the first put to the last heard, the

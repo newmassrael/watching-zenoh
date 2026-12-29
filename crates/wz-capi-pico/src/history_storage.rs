@@ -491,9 +491,9 @@ pub unsafe extern "C" fn zext_history_storage_size(
 /// staged to be handed on lie in them alike. A null `ext`, or one that lends nothing, is
 /// `ze_declare_advanced_subscriber`.
 ///
-/// A sample the bytes have no room for, under `ZEXT_HISTORY_EVICT_OLDEST`, gives up the wait: what
-/// its source holds is delivered first, in order, each hole given up told to the miss listeners,
-/// and then it. Under `ZEXT_HISTORY_REFUSE_NEW` it is not held and not delivered, and what is held
+/// A sample the bytes have no room for, under `ZEXT_HISTORY_EVICT_OLDEST`, gives up the oldest wait:
+/// the hole that the source holding the most waits on is told to the miss listeners and what follows
+/// it is delivered, in order, until there is room. Under `ZEXT_HISTORY_REFUSE_NEW` it is not held and not delivered, and what is held
 /// stays: a sequenced source's sample is then a hole its recovery asks for again or tells the miss
 /// listeners of once given up; a timestamped source's is lost.
 ///

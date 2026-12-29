@@ -5309,6 +5309,181 @@
       "carry_forward_bullets": [
         "The builds of land-compiles hold neither form: those before a landing are the shipped library, the engine's defaults and its tests by default, and the wide ones after it turn lease-beside-read on. Each form is held by a leg of Layer C1bnl and by the forms after a landing that touches its lines"
       ]
+    },
+    "Round 8532": {
+      "decision_summary": "A program that loads and unloads the Windows library kept what each load had made. Of a load's leftovers the largest was the region of the pools: 78.5 MB of addresses on x86, so the 23rd load of a 32-bit process was refused at its first config, and about 430 KB with 18 to 22 handles and one TLS slot on x64. A library unloaded with a session open took the code away from under its threads. The library now gives back what it kept as the loader tells it that a program unloads it (FreeLibrary, and not the end of the process), and each thread it starts holds the library loaded until that thread ends. Nothing of it waits, as the loader's lock is held.",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/windows/image.rs: the reference of the image a thread starts with and gives back in the call that ends it (FreeLibraryAndExitThread); the pages kept for the process are linked by a note at their end and given back whole; the timers of the timed waits closed and their TLS slot freed",
+        "crates/wz-host-sync/src/pages.rs: `reserve_kept`, a block kept until the image goes; on every other host it is `reserve`, with no byte more",
+        "crates/wz-capi-pico/src/os/windows.rs: a thread of `z_task_init` holds the library too",
+        "crates/wz-msvc-runtime/src/symbols.rs: the entry hands each notice of the loader to `DllMain`, which crates/wz-cdylib-runtime/src/lib.rs `c_library_runtime!` defines: it does nothing but at an unload with the process going on",
+        "crates/wz-capi-pico/src/unload.rs: what goes and in which order: the pools' region, the owners' places and sets, the TLS library's block and roots, the owners' ports, the timers, then the pages, which stay where the system owes one a write",
+        "crates/wz-runtime-posix/src/windows/posted.rs, crates/wz-capi-coop/src/engine/reach.rs: the slots' runs and the engine table's rows lie on kept pages",
+        "scripts/lib/pico_windows_package.py: `DllMain` is a name of the C runtime the library may not export"
+      ],
+      "verification_bullets": [
+        "cargo test, by name: wz-capi-coop engine::owners, engine::reach and tls::mbedtls 79 passed; wz-host-sync pages 9 passed; wz-cdylib-runtime loader_tests 1 passed; wz-capi-pico unload 3 passed. Seven of them are new. No mutation was run",
+        "at the process's end (something reserved) nothing is done: `a_library_gives_back_as_it_is_unloaded_and_not_as_its_process_ends` holds the decision",
+        "a library loaded again while a thread of it still runs was never unloaded: the loader gives the same module with its state, its count the program's references and the threads'. Read from the source and the system's documentation, not run",
+        "a program that made one config and unloads: no session is open, so the region goes with the rest; the order is held by `a_library_with_no_session_gives_back_everything_and_the_pages_last`, the call on Windows is read and not run",
+        "cargo check of the library with the capabilities of the release profile, at the default limits: Windows x64, Windows x86, Linux, and the single-threaded profile on Linux: exit 0",
+        "cargo clippy -D warnings: wz-capi-coop, wz-capi-pico, wz-host-sync, wz-runtime-posix and wz-cdylib-runtime by default; for x86_64-pc-windows-msvc wz-runtime-posix, wz-host-sync and wz-msvc-runtime with their tests: exit 0",
+        "cargo clippy of wz-capi-pico for x86_64-pc-windows-msvc in the release profile's capabilities: exit 0 with clippy::extra_unused_type_parameters allowed; without it one error, main's own, at `rows_wait` of crates/wz-capi-coop/src/engine/open/region.rs",
+        "the static gates, pico_windows_package.py --selftest and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: a load and an unload of the DLL on Windows, the tests of the entry and of the Windows files, a link for x86"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WSAStartup is still not paired with WSACleanup: Winsock's own count stays taken by each load. The pairs are written and are the next step.",
+        "A single-threaded library unloaded with a session open gives back the timers and the TLS slot alone: the system may still write to the session's memory.",
+        "A thread the program ends by TerminateThread never gives its reference back, so the library stays loaded.",
+        "Memory a program provides functions for is not given back at an unload: they are the program's code, which is not called under the loader's lock.",
+        "On Linux a dlclose leaves the same pages behind. Read, not measured."
+      ]
+    },
+    "Round 8533": {
+      "decision_summary": "A session's close returns when the program's callback drops ask something of the session. In a build with threads a drop function that the close ran and that undeclared another entity of the same session waited for the close it stood in, and z_close never returned. Each such drop now runs as a delivery of its thread, as a callback does, so what it asks waits for nothing. A second close made beside a first returns once the first has ended and the drops it ran are over; it returned before them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the close marks its end as a stage of its own (Standing::ENDED), and a close beside it waits for that stage",
+        "crates/wz-capi-coop/src/engine.rs: the drops the close runs, and the drop at the last call of a row, run in a delivery (drop_by, let_go_over)",
+        "crates/wz-capi-coop/src/engine.rs: an undeclaration's own drop is not counted among those an undeclaration after the close waits for",
+        "crates/wz-capi-coop/src/engine/deliveries.rs: a let-go deferred behind a delivery runs in a delivery",
+        "crates/wz-capi-coop/src/engine/decl_watch.rs: a watch the close ended hands its sink to its caller to drop",
+        "crates/wz-capi-coop/src/tests/closure_drops.rs: six tests under the search of schedules"
+      ],
+      "verification_bullets": [
+        "red on main's engine (99fd04a2423): the two closes, the close beside one made in a callback, the undeclaration in a drop of the close: 0 passed, 3 failed",
+        "red on the engine of 47b1e568df8, with push-runs: the deferred let-go, the drop of an undeclaration, the drop at the end of a run of Pushes: 3 failed, each a deadlock",
+        "wz-capi-coop with push-runs and model at 235848f23c3: those six and one neighbour, 7 passed, 0 failed",
+        "wz-capi-coop neighbours (closure_drops, ticker, get, push_runs, column, deliver) at 235848f23c3: 179 passed, 0 failed, 1 ignored",
+        "wz-capi-coop held-close and declaration watch tests at 4ea0b0c61f0, before the last commit: 42 passed, 0 failed",
+        "wz-capi-pico model_sessions, two tests by name in the multi-thread form at 235848f23c3: 2 passed, 0 failed",
+        "cargo check of wz-capi-pico in the shipped multi-thread and single-thread forms at 235848f23c3: rc 0 and rc 0",
+        "cargo clippy of wz-capi-coop, all targets, warnings denied, default and with the features of the tests: rc 0 and rc 0",
+        "land_preflight rc 0 at 235848f23c3, onto 4ddaea43148",
+        "not run: images, stack, mutations beyond the red, the C calls on real sockets (measured apart)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read in the source and not tested: a close does not wait for a callback drop that another thread's undeclaration is running at that moment, where zenoh-pico's close waits for it by its sync group. It was so before this change."
+      ]
+    },
+    "Round 8534": {
+      "decision_summary": "A transfer endpoint kept eight answers until its next puts were asked for, and dropped the ninth without a word. Nine offers heard between two polls by an endpoint of one place filled the eight with busy answers, and the word that took the message was the one lost: the receiver held its place for a sender that had given up, and nothing arrived. A receiver that gave ten transfers up at once told eight senders, and an answer its link had no room for was dropped too, whether a slot was free or not. A place now keeps the words it owes the sender of the transfer it names, in the order they came to be owed, and writes each when it is put, so they are as many as the places are and no busy answer can take their room. The answers of transfers no place names share a queue of bytes no larger than the eight slots were. An answer the session had no room for is put again after the next poll. An endpoint bound to a session puts one of the queue from the callback that left no room for the next. Every sample is taken whatever waits, so a flood of offers breaks no transfer a place names; an answer that finds no room is counted, and the log tells of the first and of each doubling.",
+      "changes_bullets": [
+        "wz-app-schema transfer_endpoint/receiving.rs: a place owes Words (at most four, 3 bits each) in place of queued replies; Answers holds the rest as varints in 1,624 bytes; the eight Reply slots, REPLIES, say_of and replied's shift are deleted",
+        "a place that owes a word is the last given to another transfer, and its words are moved to the queue first; where they have no room the new offer is answered busy",
+        "settle: an answer or word of the outcome Later is kept and put again after the next poll, and next_due_ms says when, 10 ms later",
+        "wz-capi-pico transfer_endpoint/binding.rs, both C ABIs: a callback that leaves the queue without room for one more answer puts the last of it, with no lock of the endpoint held; a put on the reading thread waits for no room",
+        "zext_transfer_endpoint_receive answers what it did; the headers and wz_capi_c.h say that an answer past the room kept is not put, as if the network had lost it",
+        "an endpoint is 2,544 bytes where it was 2,560, a place 640 as before (x86_64)",
+        "no exported function and no result code is new"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-app-schema --features transfer-endpoint --lib transfer_endpoint:: : 97 passed at a02e7c597a8",
+        "the new tests on the slots of ddda210c8a3: nine offers and one place were answered eight times, ten and more transfers given up in one turn told eight, and of nine messages sent at once one ended unanswered",
+        "cargo test -p wz-capi-pico --lib transfer_endpoint:: in the binding's features: 36 passed at ebc9e04ded5; the tip's one later commit moves the zeroing of the queue",
+        "cargo test -p wz-capi-c --lib transfer_endpoint:: : 18 passed at ebc9e04ded5",
+        "cargo check --release of wz-capi-pico in the forms host-peer-ext-admin and host-peer-ext-admin-st at the tip",
+        "cargo clippy -D warnings, all targets: wz-app-schema at the tip, wz-capi-pico in the binding's features and wz-capi-c at ebc9e04ded5",
+        "the 18 static gates 0 at the tip, and the landing preflight 0 against 4ddaea431487",
+        "not run: the sizes of the images, mutants, the shipped forms' own tests, and anything for Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a bound endpoint whose queue and link are both full loses the answer its callback puts; it is counted and logged. A program that carries the samples and asks for no put loses answers past the queue, counted and logged the same",
+        "the queue holds about 60 answers of small numbers, and 7 of the longest there are",
+        "a sender not answered asks again at its answer_ms, up to its offers (1,000 ms and 3 by default); one told to offer once ends unanswered. An end not answered is asked for again up to ends. An abort_answer lost is asked for by no one and changes nothing; an abort of a transfer no place names, lost, leaves the other side to its lease"
+      ]
+    },
+    "Round 8535": {
+      "decision_summary": "A declaration listener is told what a peer declares while its callback runs\n\nA program that listens for the peers' declarations is called with one event at a time,\nand the session holds two events beside a call. A third was counted as lost. So a\nsession whose links came up together lost declarations whenever the callback was slow:\na replay subscriber then asked no history of a publisher it was never told of.\n\nThe read of a link now asks for a place before each Declare. With none it leaves the\nDeclare where the link received it, and the caller of the call that frees a place reads\nthat link on. The link stands meanwhile, nothing is copied, and unread input counts as\nheard, so its lease goes on. A session with no such listener pays one load for each\nDeclare.\n\nA listener that comes later is told first what the peers hold, by a walk of their\ntables. What a peer changed behind that walk was told to nobody and not counted: a\ndeclaration on a link the walk went past, and the retraction of one the listener had\nbeen told. Now a change behind the walk is told as it is heard, and one ahead by the\nwalk. A listener of tokens, which has no such walk, hears from its declaration on.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct/left.rs and engine/decl_watch.rs: a Declare the listeners' room has no place for is left in its link, and the end of a call reads the links left.",
+        "crates/wz-capi-coop/src/engine/decl_watch.rs: Watch::hears says whether a change is behind the catch-up; a listener that goes takes its row off the events held.",
+        "crates/wz-session-core/src/network_message.rs, drive.rs and decl_watch/heard.rs: a sink is asked of every Declare, and the room says whether it has a place.",
+        "crates/wz-capi-port/include/zext/routing.h: the retraction of a declaration told already may come among those the peer held.",
+        "scripts/lib/nondefault_test_legs.toml: a leg for the listeners' tests under the model checker.",
+        "docs/design/reader-stops-for-room.md, section 9: how a link waits behind the call."
+      ],
+      "verification_bullets": [
+        "On e71a7092b0c, cargo test -p wz-capi-coop --lib, filter decl_watch with the two tests of tests::listen_host: 44 passed with a team of readers, 43 with the values' locks off; decl_watch alone: 42 under the model checker, 41 in the leg 6863d900; 0 failed.",
+        "Among them: 3, 6 and 8 peers declaring beside slow calls; an older link's peer declaring, and retracting, during the walk; both kinds of change in every schedule searched, over one link and over two.",
+        "With both rules taken out (54333be41d5, the tests as they stood before their last edits): the two tests of a slow call and the two searched ones fail, and so does the one of the rule.",
+        "On 7291e006cee, whose product code is the tip's: cargo check --release of wz-capi-pico in the features of the shipped builds, of many threads and of one: exit 0, with the default limits, not the profiles' own.",
+        "On 89c9be9c8e3: cargo check of wz-capi-pico-ext in the split form with warnings denied, of many threads and of one: exit 0.",
+        "On 7291e006cee, cargo test -p wz-session-core --lib with tx-lend-only: 5 passed of the room and of the walk that leaves a record; on 76f015bd2e1 the left fragments' 1 passed.",
+        "cargo clippy --all-targets -- -D warnings: exit 0 for wz-session-core in its default form on 7291e006cee, and for wz-capi-coop in its default form and with the model checker on e71a7092b0c.",
+        "The landing's preflight of 1e0e660e487 onto 4ddaea43148: exit 0. It differs from e71a7092b0c by a leg's name.",
+        "Not run: the images' sizes, the room a session takes, three links under the model checker, and the listener's tests of wz-capi-pico over loopback."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "While a callback runs, all that lies behind a Declare left in its link waits with it, samples too.",
+        "A build without queries, and one of a single thread whose callback steps the session, count a third event as lost, as before.",
+        "With declarations-synced-event, a listener declared as a peer ends its first declarations may not be told so where its walk has not come past that link; it was so before, and the shipped builds have no such event.",
+        "The members of a multicast group are not listened to, as before.",
+        "A session may take some 16 bytes more for the face an event came from; it was not measured."
+      ]
+    },
+    "Round 8536": {
+      "decision_summary": "A udp port has the slot of the datagram it reads before it reads it.",
+      "changes_bullets": [
+        "a port looked whether a slot was free, read a datagram off its socket and claimed the slot as it sorted it: another udp port of the session could take the last one between, and the datagram, off the socket already, was dropped and counted",
+        "the port claims the slot first and gives it back where the read finds nothing, so the port that finds none leaves its datagram on the socket, late and not lost",
+        "the lease of a peer was judged by whether a slot was free after the read that looked for its datagrams: a read that stopped for no slot, with the slot back by that look, answered that nothing waited, and the link of a peer whose datagram lay on the socket ended; the read says itself why it stopped"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop, two threads under the model checker over two ports and one spare slot, red before: a datagram of each port is read whatever the order; a link whose datagram is on the socket is told one may wait",
+        "udp_link with `model` and `udp-listen` 160 tests, the dtls and stack tests of a port 58, wz-capi-coop heard_to_end 6 and 8 in two forms; clippy of the crate in its default form and in that one; the shipped forms of both thread models compile"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image sizes are not measured"
+      ]
+    },
+    "Round 8537": {
+      "decision_summary": "In a build with threads a session's close now waits for a callback drop that runs on another thread. While one thread undeclared an entity and ran its drop, z_close and z_session_drop on another thread returned at once, so a program that then freed what the callback held freed it under the running drop. zenoh-pico waits there. The close now waits for the drop of an undeclaration, a cancelled get, a declaration watch, a periodic job and a face listener. A close called from inside such a drop still returns and waits for no other drop, so two drops that each close the session do not wait for each other.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: an undeclaration, a cancellation, a stopped job and a stopped face listener are counted from the hold that takes the row out until the drop ended (under_way, over)",
+        "crates/wz-capi-coop/src/engine.rs: every close ends in one last wait (join_rest), which reads that count, and skips it inside a drop of its own thread (drops_here)",
+        "crates/wz-capi-coop/src/engine/deliveries.rs: a thread is marked while it runs an undeclaration's drop (dropping, drops_here)",
+        "crates/wz-capi-pico/src/connectivity.rs: a listener's release goes through the engine's counted stop",
+        "crates/wz-capi-pico/include/wz_capi_pico.h, crates/wz-capi-port/include/zext/session.h: what z_close and z_session_drop wait for, and that the caller holds no lock a drop waits for",
+        "crates/wz-capi-coop/src/tests/closure_drops.rs: seven tests under the search of schedules",
+        "crates/wz-capi-coop/src/tests/close_mark.rs: the timed wait for a reader is made before the close's end, as a close makes it; the test was red on main in the app-transport form",
+        "scripts/lib/nondefault_test_legs.toml: a leg that builds the search with the declaration watch"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, model search, at de2bdf18e63, whose engine is the tip's: 18 passed, 0 failed, the seven new tests among them",
+        "red with the close's wait taken out: 5 failed; with the drops of a watch, a job and a listener uncounted and an undeclaration counted only where it does not wait: 5 failed; with a waiting canceller's get uncounted: 1 failed",
+        "red with the mark of a thread that drops taken out: the two tests of a close made inside a drop, 2 failed",
+        "wz-capi-coop neighbours (closure_drops, ticker, get, push_runs, column, deliver, held_close, decl_watch, joins_host) at 510d4be0810: 178 passed, 0 failed",
+        "wz-capi-coop close_mark with app-transport at 18203805d85: 3 passed; red, 10007 against 7, where a close tells no reader its time is spent",
+        "wz-capi-coop, the new leg's own form at 8e0754dd84b: 1 passed",
+        "wz-capi-pico model_sessions, four tests by name in the multi-thread form at 18203805d85: 4 passed, 0 failed",
+        "cargo check of wz-capi-pico in the shipped multi-thread and single-thread forms at 510d4be0810: rc 0 and rc 0; only tests and the leg table follow it",
+        "cargo clippy, all targets, warnings denied: wz-capi-coop default and wz-capi-pico default at 510d4be0810, wz-capi-coop with the features of the tests at 18203805d85: rc 0 each",
+        "land_preflight rc 0 at 8e0754dd84b, onto 49238b22fcd",
+        "not run: images, stack; the C calls on real sockets were measured apart, on c2130e6314a"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read in the source and not tested: FacePlane::unwatch of wz-session-core drops a watcher with the watchers' lock held. The pico library does not use it."
+      ]
     }
   },
   "inventory_entries": {

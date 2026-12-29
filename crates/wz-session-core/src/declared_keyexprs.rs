@@ -411,10 +411,13 @@ mod tests {
     use super::*;
     use crate::wireexpr_resolve::KeyexprBuf;
 
+    /// The table of fixed rows.
+    type Fixed = DeclaredKeyexprs<crate::bounded::Static>;
+    crate::zero_empty!(Fixed { ids, keys });
+
     /// A declaration is read back by its id, a second one under the same id takes its place, and
     /// a forgotten one reads nothing, on the growable policy and on the fixed one alike.
-    fn records_reads_and_forgets<P: Storage>() {
-        let mut table = DeclaredKeyexprs::<P>::default();
+    fn records_reads_and_forgets<P: Storage>(table: &mut DeclaredKeyexprs<P>) {
         assert!(table.is_empty());
         assert_eq!(table.record(7, "home/a"), Ok(()));
         assert_eq!(table.record(8, "home/b"), Ok(()));
@@ -436,19 +439,19 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn the_growable_table_records_reads_and_forgets() {
-        records_reads_and_forgets::<crate::bounded::Heap>();
+        records_reads_and_forgets(&mut DeclaredKeyexprs::<crate::bounded::Heap>::default());
     }
 
     #[test]
     fn the_fixed_table_records_reads_and_forgets() {
-        records_reads_and_forgets::<crate::bounded::Static>();
+        records_reads_and_forgets(&mut *crate::bounded::boxed_empty::<Fixed>());
     }
 
     /// The fixed table refuses a new id past `MAX_DECLARED_KEYEXPRS`, and a key longer than a row
     /// holds, keeping what it held; an id it holds is rebound without room.
     #[test]
     fn the_fixed_table_refuses_past_its_rows_and_its_key() {
-        let mut table = DeclaredKeyexprs::<crate::bounded::Static>::default();
+        let mut table = crate::bounded::boxed_empty::<Fixed>();
         let ids =
             ExprId::try_from(caps::MAX_DECLARED_KEYEXPRS).expect("the build's rows fit an id");
         for id in 1..=ids {
@@ -476,7 +479,7 @@ mod tests {
     /// resolver's buffer, one it does not is no answer.
     #[test]
     fn the_table_is_the_own_space() {
-        let mut table = DeclaredKeyexprs::<crate::bounded::Static>::default();
+        let mut table = crate::bounded::boxed_empty::<Fixed>();
         assert_eq!(table.record(3, "demo/x"), Ok(()));
         let mut out = KeyexprBuf::default();
         assert!(matches!(
