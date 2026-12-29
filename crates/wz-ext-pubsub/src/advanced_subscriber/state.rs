@@ -889,7 +889,7 @@ pub(super) enum Owed {
     /// more: asked once one came ([`State::take_owed`]).
     Node(SourceTag, u16, u32),
     /// No node came in its time, or the source waits for none of it any more
-    /// ([`State::unanswered`]).
+    /// ([`State::get_over`]).
     Unanswered(SourceTag),
     /// Its answer fell silent so many milliseconds before its time: it is asked once more
     /// ([`State::asks_silent`]).
@@ -1637,12 +1637,14 @@ impl Outlet<'_> {
     /// ([`Self::job`]). A start the host refuses leaves the source with no periodic gets and is not
     /// asked again until the history's end, as zenoh-pico ignores a refused spawn and its history
     /// end spawns the job of each source whose spawn left it none.
+    // Out of line: a source first met by a sample, by its token or by a late get, and each source of
+    // a history that ended, starts its job by this one body.
+    #[inline(never)]
     fn start_job(&mut self, state: &mut SourceState, tag: SourceTag) {
-        if !self.source_jobs || state.marks.has(SourceState::JOB) {
-            return;
+        if self.source_jobs && !state.marks.has(SourceState::JOB) {
+            let started = self.job(JobOut::Start(tag.word()));
+            state.marks.set(SourceState::JOB, started);
         }
-        let started = self.job(JobOut::Start(tag.word()));
-        state.marks.set(SourceState::JOB, started);
     }
 
     /// Ask for the periodic job of the sequenced source `state` whose row `tag` names again,
@@ -1653,10 +1655,10 @@ impl Outlet<'_> {
     /// could not take leaves the job the source had running.
     #[cfg(feature = "advanced-history")]
     fn restart_job(&mut self, state: &mut SourceState, tag: SourceTag) {
-        if !self.source_jobs {
-            return;
-        }
-        if self.job(JobOut::Start(tag.word())) {
+        let had = state.marks.has(SourceState::JOB);
+        state.marks.set(SourceState::JOB, false);
+        self.start_job(state, tag);
+        if had {
             state.marks.set(SourceState::JOB, true);
         }
     }
@@ -1812,14 +1814,6 @@ impl Run {
         then: None,
         ask_after: None,
     };
-
-    /// A step that hands on the sample it was handed, after the hole `miss` before it.
-    const fn lent(miss: Option<Miss>) -> Self {
-        Self {
-            lent: Handed::Now(miss),
-            ..Self::NONE
-        }
-    }
 
     /// A step that hands on what `drain` takes out.
     const fn draining(drain: Drain) -> Self {
@@ -2880,8 +2874,11 @@ impl State {
         }
         let ordered = ordered_by(&sample);
         let (sources, mut out) = self.parts();
+        // The one word of what the step hands on, whichever way it ends.
+        let mut run = Run::NONE;
         let Some((source, key)) = ordered else {
-            return Run::lent(None);
+            run.lent = Handed::Now(None);
+            return run;
         };
         let Some(Met {
             tag,
@@ -2891,7 +2888,8 @@ impl State {
         else {
             // A source with no row left for it goes on as it came, ordered by nothing.
             tell_unordered(sources);
-            return Run::lent(None);
+            run.lent = Handed::Now(None);
+            return run;
         };
         // R2621 — delivery is activity.
         #[cfg(feature = "advanced-retention")]
@@ -2908,15 +2906,13 @@ impl State {
         if matches!(source, SourceKey::Sequenced(_)) {
             match state.life_of(key, live) {
                 Life::Same => {}
-                Life::Before => return Run::NONE,
+                Life::Before => return run,
                 // What the source holds back is of the life that is over, and goes on before the
                 // one that begins.
                 Life::Over if state.held.len() != 0 => {
-                    return Run {
-                        first: Some(Drain::one(tag, How::All)),
-                        lent: Handed::Again,
-                        ..Run::NONE
-                    };
+                    run.first = Some(Drain::one(tag, How::All));
+                    run.lent = Handed::Again;
+                    return run;
                 }
                 Life::Over => state.begin_again(key),
             }
@@ -2940,10 +2936,8 @@ impl State {
             if made {
                 out.start_job(state, tag);
             }
-            return Run {
-                lent: Handed::First,
-                ..Run::NONE
-            };
+            run.lent = Handed::First;
+            return run;
         }
 
         // How many held samples spill, where the sample is held back.
@@ -2985,7 +2979,7 @@ impl State {
             },
             SourceKey::Timestamped(_) => {
                 if state.last_delivered().is_some_and(|last| key <= last) {
-                    return Run::NONE;
+                    return run;
                 }
                 ((held_for_history || state.pending_queries != 0) && max_history_depth != 1)
                     .then_some(max_history_depth)
@@ -2996,7 +2990,6 @@ impl State {
             && state
                 .last_sn()
                 .is_none_or(|last| sn_of(key) == last.wrapping_add(1));
-        let mut run = Run::NONE;
         if let Some(depth) = hold_depth {
             match out.hold_back(&source, state, key, sample) {
                 // R2503 — upstream inserts FIRST and then checks, so the buffer transiently holds
@@ -3025,17 +3018,12 @@ impl State {
                     let outgrown = (out.held)
                         .is_some_and(|held| held.is_outgrown_by(sample.0, sources.blocks()));
                     let oldest = if outgrown { own } else { gives_up(sources) };
-                    return match oldest {
-                        Some(oldest) => Run {
-                            first: Some(Drain::one(oldest, How::First)),
-                            lent: Handed::Again,
-                            ..Run::NONE
-                        },
-                        None => Run {
-                            lent: Handed::IfGoes(tag, key),
-                            ..Run::NONE
-                        },
+                    run.first = oldest.map(|oldest| Drain::one(oldest, How::First));
+                    run.lent = match run.first {
+                        Some(_) => Handed::Again,
+                        None => Handed::IfGoes(tag, key),
                     };
+                    return run;
                 }
                 Hold::First => {
                     run.lent = Handed::IfGoes(tag, key);
@@ -3092,6 +3080,17 @@ impl State {
 
     /// [`Self::finish_recovery`]'s step, what it hands on handed by its host.
     pub(crate) fn recovery_ended(&mut self, tag: SourceTag) -> Run {
+        self.get_over(tag, true)
+    }
+
+    /// A get of the source `tag` names is over: what it holds back goes on once no other is out for
+    /// it. Where it was `answered`, as far as holes were asked for, the next one its caller's to ask
+    /// for ([`Self::recovery_ended`]). Where no node came for what was owed, every hole told, as the
+    /// get that was cut asked for each and there is nobody to ask again.
+    // Out of line: a get's end, one refused at once and one owed whose time is come end it by this one
+    // body.
+    #[inline(never)]
+    pub(super) fn get_over(&mut self, tag: SourceTag, answered: bool) -> Run {
         // R311y87 (review C2) — do NOT flush while the startup history GET is
         // still in flight: a per-source GET can complete mid-history; flushing then advances
         // `last_delivered`, so a later (older) history reply for this source hits the dup-drop
@@ -3113,9 +3112,11 @@ impl State {
             {
                 state.marks.set(SourceState::SECOND_GET, false);
             }
+            let asks = answered && self.retransmission;
+            let how = if answered { self.at_an_end() } else { How::All };
             Run {
-                ask_after: self.retransmission.then_some(tag),
-                ..Run::draining(Drain::one(tag, self.at_an_end()))
+                ask_after: asks.then_some(tag),
+                ..Run::draining(Drain::one(tag, how))
             }
         } else {
             Run::NONE
@@ -3185,9 +3186,10 @@ impl State {
                 // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
                 // `if (_z_fut_handle_is_null(sequenced_state->_periodic_query_handle)) {`);
                 // zenoh's spawns every source's anew.
-                match contract {
-                    AdvancedContract::Zenoh => out.restart_job(state, tag),
-                    AdvancedContract::ZenohPico => out.start_job(state, tag),
+                if contract == AdvancedContract::Zenoh {
+                    out.restart_job(state, tag);
+                } else {
+                    out.start_job(state, tag);
                 }
             }
         }
@@ -4113,21 +4115,6 @@ impl State {
             from_sn: state.asks(true),
             to_sn: None,
         })
-    }
-
-    /// No node came for what the source `tag` names was owed: what it holds back goes on, every hole
-    /// of it told, as the get that was cut asked for each and there is nobody to ask again.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn unanswered(&mut self, tag: SourceTag) -> Run {
-        let history = self.global_pending_queries != 0;
-        let Some((_, state)) = self.sources.tagged_mut(tag) else {
-            return Run::NONE;
-        };
-        if !state.one_less() || (history && !state.marks.has(SourceState::GOES_ON)) {
-            return Run::NONE;
-        }
-        state.marks.set(SourceState::SECOND_GET, false);
-        Run::draining(Drain::one(tag, How::All))
     }
 
     /// The recovery get of the source `tag` names found no row in the engine's table of gets: it is

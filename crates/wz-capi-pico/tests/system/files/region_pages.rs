@@ -722,21 +722,6 @@ fn state_bytes(session: &z_owned_session_t) -> usize {
     row.total_bytes
 }
 
-/// The same in a build that does not answer it: none, so the body ends at the first two pages in a
-/// row that are not held.
-#[cfg(all(
-    target_os = "linux",
-    feature = "link-tcp",
-    feature = "app-transport",
-    feature = "query",
-    feature = "queryable",
-    not(feature = "session-memory"),
-    not(feature = "gossip")
-))]
-fn state_bytes(_session: &z_owned_session_t) -> usize {
-    0
-}
-
 /// Print each part of what `session` reserves, as the library states it.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 fn print_rows(session: &z_owned_session_t) {
@@ -1300,7 +1285,7 @@ impl Joined {
 
     /// The pages the process holds of the listener's block and of the dialler's apart from the
     /// session's body, and those of the body before a part of it nothing wrote.
-    #[cfg(not(feature = "gossip"))]
+    #[cfg(all(feature = "session-memory", not(feature = "gossip")))]
     fn held(&self) -> [[usize; 2]; 2] {
         let read = [&self.listener, &self.dialler].map(|opened| {
             let (start, end) = opened.reservation.expect("the session's block");
@@ -1330,13 +1315,16 @@ impl Joined {
 /// more here. A step that brings two of them onto one page lowers its number. The body's pages are
 /// not judged: their number is the size the build's features give it. The process's pools
 /// are not counted: this harness states their share by the host's threads. Not judged in a build with
-/// gossip, whose tables of nodes and faces an open writes whole.
+/// gossip, whose tables of nodes and faces an open writes whole, nor in one that does not answer
+/// what a session holds (`session-memory`): where its state ends is read of nothing else, and a
+/// state with a part of two pages nothing wrote would have its own pages counted as apart from it.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
@@ -1350,6 +1338,7 @@ const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 const MOST_PAGES_AHEAD: usize = 1;
@@ -1367,6 +1356,7 @@ const MOST_PAGES_AHEAD: usize = 1;
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 #[test]
@@ -1545,6 +1535,72 @@ fn an_advanced_subscribers_declaration_writes_few_pages() {
     assert!(
         grown.all(|pages| pages <= MOST),
         "{held:?}: a declaration writes at most {MOST}"
+    );
+}
+
+/// Undeclaring publishers none of which put anything writes no page of their session's block the
+/// session did not hold, more of them declared than have their filters' words where the open writes.
+/// Turned red by an undeclaration that writes a word of every publisher that stands
+/// (`FilterVerdicts::writes`), a page of 4 KiB a session.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn undeclaring_publishers_that_never_put_writes_no_page() {
+    use wz_capi_pico::{z_declare_publisher, z_publisher_drop, z_publisher_move};
+    const MANY: usize = 96;
+    if wz_session_core::caps::MAX_PUBLISHERS < MANY {
+        return;
+    }
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(undeclaring_publishers_that_never_put_writes_no_page),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    // SAFETY (both unsafe blocks): the handles are this test's, made and used on this thread, each
+    // publisher dropped once.
+    let publishers: Vec<_> = (0..MANY)
+        .map(|_| unsafe {
+            let mut publisher = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    wz_capi_pico::z_session_loan(&joined.listener.session),
+                    &mut publisher,
+                    wz_capi_pico::z_view_keyexpr_loan(&view(c"probe/quiet")),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            publisher
+        })
+        .collect();
+    at_rest();
+    let declared = present_pages(start, end);
+    for mut publisher in publishers {
+        unsafe { z_publisher_drop(z_publisher_move(&mut publisher)) };
+    }
+    at_rest();
+    let undeclared = present_pages(start, end);
+    joined.close();
+    let (before, after) = (held_runs(&declared), held_runs(&undeclared));
+    assert!(
+        undeclared
+            .iter()
+            .zip(&declared)
+            .all(|(now, was)| *was || !*now),
+        "the pages held once declared, {before}, and once undeclared, {after}"
     );
 }
 
