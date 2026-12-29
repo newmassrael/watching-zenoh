@@ -15,10 +15,18 @@
 //! way once the session reaches one more (`Session::awaits_node`, `Session::awaits_node_after`),
 //! however long that takes.
 
+//!
+//! A machine whose get may fall silent is walked the same way by the instant it names
+//! (`Session::tells_by`), kept apart from the deadline above: that one's coming gives up what waits
+//! for a row.
+
 /// When the session's columns are next told of room for a get.
 pub(super) struct GetRoom {
     /// The instant they are told by, or one of the two words that are none.
     due_us: u64,
+    /// The first instant a column asked to be told by whatever comes ([`Self::tells_by`]).
+    #[cfg(feature = "group")]
+    tells_by_us: u64,
     /// The nodes the session came to reach so far ([`Self::nodes_came`]).
     nodes: u32,
     /// Whether a column waits for a node to ask.
@@ -39,6 +47,8 @@ impl GetRoom {
     pub(super) const fn new() -> Self {
         Self {
             due_us: Self::NONE,
+            #[cfg(feature = "group")]
+            tells_by_us: Self::NONE,
             nodes: 0,
             awaits_node: false,
             #[cfg(feature = "listen")]
@@ -110,6 +120,25 @@ impl GetRoom {
         };
     }
 
+    /// A column is to be told by `due_us` as of a get that left, whether or not one does: the first
+    /// instant asked for stands.
+    #[cfg(feature = "group")]
+    pub(super) fn tells_by(&mut self, due_us: u64) {
+        self.tells_by_us = self.tells_by_us.min(due_us);
+    }
+
+    /// The instant [`Self::tells_by`] keeps, or none's word.
+    fn told_by(&self) -> u64 {
+        #[cfg(feature = "group")]
+        {
+            self.tells_by_us
+        }
+        #[cfg(not(feature = "group"))]
+        {
+            Self::NONE
+        }
+    }
+
     /// A get left the table: whether a column waits for that.
     pub(super) fn left(&mut self) -> bool {
         let waits = self.due_us != Self::NONE;
@@ -122,14 +151,20 @@ impl GetRoom {
     /// The instant the columns are told by, in microseconds of the session's clock; `None` when
     /// none waits.
     pub(super) fn due_us(&self) -> Option<u64> {
-        (self.due_us != Self::NONE).then_some(self.due_us)
+        let due_us = self.due_us.min(self.told_by());
+        (due_us != Self::NONE).then_some(due_us)
     }
 
     /// What the columns are to be told at `now_us`, none waiting after: `false` when a get left
     /// the table, `true` when none did and the wait is over; `None` when there is nothing to tell.
     pub(super) fn take(&mut self, now_us: u64) -> Option<bool> {
+        let told = self.told_by() != Self::NONE && self.told_by() <= now_us;
+        #[cfg(feature = "group")]
+        if told {
+            self.tells_by_us = Self::NONE;
+        }
         if self.due_us == Self::NONE || self.due_us > now_us {
-            return None;
+            return told.then_some(false);
         }
         Some(core::mem::replace(&mut self.due_us, Self::NONE) != Self::CAME)
     }
@@ -197,6 +232,26 @@ mod tests {
         assert!(room.node_came());
         assert_eq!(room.take(0), Some(false));
         assert!(!room.node_came(), "told once");
+        assert_eq!(room.due_us(), None);
+    }
+
+    /// A column that is to be told by an instant is told at the first asked for, once, as of a get
+    /// that left, and one refused for want of a row goes on waiting for its own deadline. Turned red
+    /// by an instant that puts off that deadline, or that ends it.
+    #[cfg(feature = "group")]
+    #[test]
+    fn an_instant_to_be_told_by_ends_no_wait_for_a_row() {
+        let mut room = GetRoom::new();
+        room.tells_by(7_000);
+        room.tells_by(3_000);
+        room.tells_by(5_000);
+        room.refused(Some(9_000));
+        assert_eq!(room.due_us(), Some(3_000));
+        assert_eq!(room.take(2_999), None);
+        assert_eq!(room.take(3_000), Some(false));
+        assert_eq!(room.due_us(), Some(9_000));
+        assert_eq!(room.take(8_999), None, "told once");
+        assert_eq!(room.take(9_000), Some(true));
         assert_eq!(room.due_us(), None);
     }
 
