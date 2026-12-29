@@ -6307,6 +6307,36 @@ mod alive {
         });
     }
 
+    /// An ask that waits behind a JOIN is made once that left, though the member ended its answer to
+    /// the one before meanwhile, which asked for less: here a member that opened its transport anew
+    /// at the JOIN it is asked again at. The CONTROL is the one ask made as the session joined. Turned
+    /// red by an end of that answer read as one of the ask to come (`GroupNotes::note_answered`), or
+    /// by an ask put off and not made (`answer_awaited`). Run under each seed of `SEEDS`.
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn an_ask_that_waits_for_a_join_is_made_though_the_last_is_answered_meanwhile() {
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let asked = || asks_of(&network, 1, true);
+            turns.until("the ask as the session joins", || asked().len() == 1);
+            hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            let other = fx::stamped(fx::declare(fx::decl_subscriber(6, 0, Some("demo/b"))));
+            let other = encode_frame_with_declare(0, other, true);
+            hand_in(&network, 1, MEMBER, &other);
+            turns.for_ms(BEAT_MS);
+            assert_eq!(asked().len(), 1, "CONTROL: nothing is asked yet");
+            hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            answer(&network, MEMBER, asked()[0], 0, &[]);
+            turns.until("the ask behind the JOIN", || asked().len() == 2);
+            SessionDrive::close(&*session);
+        });
+    }
+
     /// An answer that names a key by a number its member was not heard to say the key of is no whole
     /// one: the member is asked again at its next JOIN, and its token is told once it is named by its
     /// key. The CONTROL is an answer that names the key, after which nothing is asked. Turned red by
@@ -12392,6 +12422,9 @@ mod member_interest {
             .select_repeated_current_interest(value)
             .expect("a test build admits either value");
         let session = open_member_under(&network, 1, config, policy).expect("the member joins");
+        // The session says its JOIN to the member ahead of what it subscribes, so no ask waits for one.
+        hand_in(&network, 1, ASKING, &beacon(ASKING));
+        SessionDrive::read(&*session, false).expect("the session reads");
         let _subscribed: Vec<_> = keys.iter().map(|key| subscribe(&session, key)).collect();
         let since = network.datagrams.lock().unwrap().len();
         ask_in_frame(&network, interests);
