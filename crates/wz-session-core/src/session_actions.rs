@@ -20377,6 +20377,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::runtime_cell::FlagCell::load(&self.link.tx.keep_alive_owed, Ordering::Relaxed)
     }
 
+    /// Whether the KeepAlive owed is one another send's hold of the link kept out of the last turn
+    /// that tried it: due at once, where one its link has no room for waits for that room.
+    #[cfg(feature = "transport-keepalive")]
+    pub(crate) fn keep_alive_kept_out(&self) -> bool {
+        self.owes_keep_alive()
+            && crate::runtime_cell::FlagCell::load(
+                &self.link.tx.keep_alive_kept_out,
+                Ordering::Relaxed,
+            )
+    }
+
     /// The KeepAlive a tick that ended silent owes, in the turn that ended it and, since its link
     /// had no room for it, at the link's next turns: none where the line spoke since, the frames that filled the link answering it as the batch
     /// upstream's tx task writes resets its keep-alive tracker
@@ -20404,10 +20415,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The KeepAlive's own hand-over is no speech in the next tick (zenoh-pico clears its flag
         // after its keep-alive).
         line.clear();
-        if matches!(
-            sent,
-            Err(SendWireError::NoRoom | SendWireError::HeldConduit)
-        ) {
+        let kept_out = matches!(sent, Err(SendWireError::HeldConduit));
+        if kept_out || matches!(sent, Err(SendWireError::NoRoom)) {
+            // Before the debt is stated again, so a reader that finds it finds why.
+            crate::runtime_cell::FlagCell::store(
+                &self.link.tx.keep_alive_kept_out,
+                kept_out,
+                Ordering::Relaxed,
+            );
             crate::runtime_cell::FlagCell::store(owed, true, Ordering::Relaxed);
         }
         Some(sent)

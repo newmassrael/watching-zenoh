@@ -11337,6 +11337,7 @@ mod link_stamps {
             "CONTROL: the link was asked for, once a turn"
         );
         assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
+        assert!(actions.keep_alive_kept_out(), "for the send that held it");
         let asked = sink.asked;
         assert_eq!(
             timers.due_ms(&mut engine, &*actions, interval),
@@ -12692,6 +12693,10 @@ mod link_stamps {
             "the KeepAlive found no room"
         );
         assert!(actions.owes_keep_alive(), "and is owed");
+        assert!(
+            !actions.keep_alive_kept_out(),
+            "for room, so no step at once is asked for it"
+        );
         assert_eq!(check(interval + 1), K::WithinInterval, "still no room");
         assert!(actions.owes_keep_alive(), "still owed");
         assert_eq!(written(), before, "nothing left");
