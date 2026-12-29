@@ -969,18 +969,13 @@ pub struct TxPipeline {
     /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `keep_alive_tracker.timeout(),`).
     pub close_wait_us: u64,
-    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds: how
-    /// long a link that writes each frame whole in the call that sends it waits with its stack
-    /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
-    /// found no room for that long is let go of.
+    /// How long a link that writes each frame whole in the call that sends it waits there with its
+    /// stack taking nothing, in microseconds: as long as a blocking send waits for room, which is
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close` within what the lease
+    /// leaves (`crate::lease::lease_left_us`). What its end costs is the message: a frame no byte of
+    /// which went is let go, and the rest of one its stack began is written on by the link's next
+    /// send. The link ends for its time by its lease alone.
     pub write_wait_us: u64,
-    /// How long such a link waits before its stream took a byte of the frame, in microseconds, and
-    /// never longer than `write_wait_us`: within what the lease leaves
-    /// (`crate::lease::lease_left_us`), as a blocking send's wait for room. The frame is let go then
-    /// and its link stands. Once a byte of it went the end of the wait is the end of the link, and
-    /// the lease is no reason to end it sooner: a peer that reads again finds that byte, which
-    /// counts its lease anew.
-    pub begin_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -990,7 +985,6 @@ impl TxPipeline {
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
         write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
-        begin_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 
@@ -1967,6 +1961,14 @@ pub trait BoxedLinkDriver {
     /// is one its link failed, where one made as the link had ended is one more made after its
     /// end. The default is a link no send waits in.
     fn ended_a_wait(&self) -> bool {
+        false
+    }
+
+    /// Whether the rest of a frame its stream took in part waits in the link for the session's next
+    /// send: the peer can use no byte of that frame yet, so it is no speech in its keep-alive tick,
+    /// and the KeepAlive the tick owes writes the rest on. The default is a link that leaves none to
+    /// the session.
+    fn leaves_rest(&self) -> bool {
         false
     }
 
