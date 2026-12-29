@@ -811,8 +811,9 @@ pub struct SubInterestRefusals {
     /// CURRENT interests read while the answer to another of the same peer was under way, of
     /// which no row could keep what is owed with its key: answered by their `Final` alone. The read of
     /// a face that owes an answer stops before an Interest whose row or key may find no room, so it
-    /// counts only one whose room another holder of the session's keys took in between. A
-    /// build that keeps no Interest owed (`carries-interest-answer` off) counts none here.
+    /// counts only one whose room another holder of the session's keys took in between, and one
+    /// whose key is longer than a peer's is kept. One whose answer stopped on the way and found no
+    /// row for such a key, which ends there, is counted too. A build that keeps no Interest owed (`carries-interest-answer` off) counts none here.
     pub owed_answers: u32,
 }
 
@@ -1152,6 +1153,9 @@ pub struct KeptTold {
     pub queryables: Option<bool>,
     /// The answer was written to its end, so the peer was told every declaration it asked for.
     pub whole: bool,
+    /// The answer stopped on the way, and who goes on with it has no place for its Interest's key:
+    /// a row keeps it until the answer ends (`TableViewMut::under_way_key`).
+    pub keeps_key: bool,
 }
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -1333,6 +1337,10 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
             LinkAnswer::Now(mut answer) => {
                 let told = answer.call(subs, read);
                 interests.mark_told(keys, read.id, told);
+                #[cfg(wz_owes_interest)]
+                if told.keeps_key {
+                    interests.keep_under_way(keys, read);
+                }
             }
             #[cfg(wz_owes_interest)]
             LinkAnswer::Owed(made_from) => {
@@ -1373,20 +1381,21 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for OnceAnswer<'_> {
         asked: &LinkInterest<'_>,
         current: bool,
     ) {
-        self.settled = if current
-            && self.under_way.is_some_and(|under_way| {
-                LinkInterest {
-                    by: AggregateBy::Current,
-                    ..under_way
-                } == *asked
-            }) {
-            Some(OnceRead::AsUnderWay)
-        } else if current && interests.owes_as(keys, asked) {
-            Some(OnceRead::Taken)
-        } else {
-            interests.forget_owed(keys, asked.id);
+        self.settled = if !current {
             None
+        } else if self.under_way.is_some_and(|under_way| {
+            LinkInterest {
+                by: AggregateBy::Current,
+                ..under_way
+            } == *asked
+        }) {
+            Some(OnceRead::AsUnderWay)
+        } else {
+            interests.kept_as(keys, asked)
         };
+        if self.settled.is_none() {
+            interests.forget_owed(keys, asked.id);
+        }
     }
 
     fn answer(
@@ -1464,6 +1473,8 @@ impl OwedCurrent {
     const TOKENS: u8 = 8;
     const AGGREGATE: u8 = 16;
     const PAST_BOUND: u8 = 32;
+    /// In place of [`Self::OWES`]: its answer is under way, and the row keeps the key for it.
+    const UNDER_WAY: u8 = 64;
 
     /// `read`'s CURRENT half, owed from `made_from` on.
     fn of(read: &LinkInterest<'_>, made_from: Option<crate::wire_id::EntityId>) -> Self {
@@ -1483,6 +1494,14 @@ impl OwedCurrent {
     /// Whether it asks `bit`, [`Self::OWES`] for whether anything is owed.
     fn asks(self, bit: u8) -> bool {
         self.asks & bit != 0
+    }
+
+    /// The same once its answer is under way.
+    fn under_way(self) -> Self {
+        Self {
+            asks: (self.asks & !Self::OWES) | Self::UNDER_WAY,
+            ..self
+        }
     }
 }
 
@@ -4000,8 +4019,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// its CURRENT half is kept owed from `made_from` on, for
     /// [`Self::answer_owed_link_interest`] to hand. One that asks what one of its id kept owed
     /// asks, under its key, leaves that one standing; one that asks otherwise takes its place.
-    /// `under_way` is the Interest the answer under way answers: one whose CURRENT half asks what
-    /// it asks is kept owed nowhere. One no row could keep owed is left to the caller
+    /// `under_way` is the Interest the answer under way answers, `None` where a row keeps its key
+    /// ([`Self::under_way_key`]): one whose CURRENT half asks what it asks is kept owed nowhere. One no row could keep owed is left to the caller
     /// ([`OnceRead::NoRoom`]).
     #[cfg(wz_owes_interest)]
     #[allow(clippy::too_many_arguments)]
@@ -4031,6 +4050,27 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     pub fn answer_owed_link_interest(&mut self, answer: OnOwedInterest<'_>) -> bool {
         let (table, keys) = self.parts();
         table.interests.answer_owed(keys, answer)
+    }
+
+    /// The key of the peer's Interest `id`, whose answer is under way, where a row keeps it for that
+    /// answer ([`KeptTold::keeps_key`]): `None` where none does.
+    #[cfg(wz_owes_interest)]
+    pub fn under_way_key(&mut self, id: u64) -> Option<&str> {
+        let (table, keys) = self.parts();
+        table
+            .interests
+            .rows_ref(keys)
+            .into_rows()
+            .find(|row| row.interest_id == id && row.owed.asks(OwedCurrent::UNDER_WAY))
+            .map(|row| &*row.keyexpr)
+    }
+
+    /// Let go of the key a row keeps for the answer under way to the peer's Interest `id`
+    /// ([`Self::under_way_key`]), which ended.
+    #[cfg(wz_owes_interest)]
+    pub fn end_under_way(&mut self, id: u64) {
+        let (table, keys) = self.parts();
+        table.interests.forget_owed(keys, id);
     }
 
     /// Whether the peer's side holds as many Interests as its quota admits, or the key of one more may
@@ -4861,6 +4901,24 @@ impl<P: Storage> SubscriberPeer<P> {
             .map(|(id, _)| id)
     }
 
+    /// The least of `ids` that is the key of an alias the peer declared.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_alias(
+        &self,
+        keys: &P::Keys,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        crate::id_map::least_bound(self.naming.aliases_ref(keys), ids)
+    }
+
     /// Every alias the peer declared, by its key in the alias table
     /// ([`crate::wire_id::sender_peer_key`]), with the whole key it names, in no stated order.
     #[cfg(all(feature = "declare-relay", feature = "storage-profile"))]
@@ -5305,6 +5363,7 @@ impl<P: Storage> InterestSide<P> {
                 subscribers: true,
                 queryables: None,
                 whole: true,
+                keeps_key: false,
             },
         );
         let _ = answers.send_declare_final_reply(interest_id);
@@ -5508,8 +5567,9 @@ impl<P: Storage> InterestSide<P> {
 #[cfg(wz_owes_interest)]
 impl<P: Storage> InterestSide<P> {
     /// Keep the CURRENT half of `read` owed from `made_from` on: on the row that keeps its
-    /// FUTURE half under its key, or on a row of its own that keeps nothing else, its key kept as a
-    /// FUTURE row's is. Whether a row keeps it: none does where its key finds no room or the side
+    /// FUTURE half under its key, or on a row of its own that keeps nothing else, its key kept under
+    /// the bound of one the peer declared under an id ([`KeyMaker::peer_key`]), as it may name one.
+    /// Whether a row keeps it: none does where its key is past that bound or finds no room, or the side
     /// holds its quota, which the read of a face that owes an answer stops before (`Self::full`).
     fn owe(
         &mut self,
@@ -5517,7 +5577,20 @@ impl<P: Storage> InterestSide<P> {
         read: &LinkInterest<'_>,
         made_from: Option<crate::wire_id::EntityId>,
     ) -> bool {
-        let owed = OwedCurrent::of(read, made_from);
+        self.keep_owed(keys, read, OwedCurrent::of(read, made_from))
+    }
+
+    /// Keep the key of `read`, whose answer is under way, until that ends, and count one no row
+    /// could keep, which ends without the rest of its declarations.
+    #[cold]
+    fn keep_under_way(&mut self, keys: &P::Keys, read: &LinkInterest<'_>) {
+        if !self.keep_owed(keys, read, OwedCurrent::of(read, None).under_way()) {
+            self.refusals.owed_answers = self.refusals.owed_answers.saturating_add(1);
+        }
+    }
+
+    /// Keep `owed` of `read` in a row ([`Self::owe`]).
+    fn keep_owed(&mut self, keys: &P::Keys, read: &LinkInterest<'_>, owed: OwedCurrent) -> bool {
         if let Some(row) = Self::rows_mut(&mut self.rows, keys)
             .iter_mut()
             .find(|row| row.keeps_future() && row.interest_id == read.id && row.keyed_as(read.key))
@@ -5532,9 +5605,9 @@ impl<P: Storage> InterestSide<P> {
             LinkKey::Every | LinkKey::PastBound => ("", false),
         };
         let keyexpr = if self.quota.admits_in::<P>(held.saturating_add(1))
-            && self.key_quota.admits_in::<P>(text.len())
+            && self.key_quota.admits_peer_key_in::<P>(text.len())
         {
-            keys.key(text).ok()
+            keys.peer_key(text).ok()
         } else {
             None
         };
@@ -5585,13 +5658,22 @@ impl<P: Storage> InterestSide<P> {
         };
     }
 
-    /// Whether a row keeps owed the CURRENT half of an Interest of `read`'s id that asks what
-    /// `read` asks, under its key.
-    fn owes_as(&self, keys: &P::Keys, read: &LinkInterest<'_>) -> bool {
-        let asks = OwedCurrent::of(read, None).asks;
-        self.rows_ref(keys).into_rows().any(|row| {
-            row.interest_id == read.id && row.owed.asks == asks && row.keyed_as(read.key)
-        })
+    /// What `read` comes to where a row keeps the CURRENT half of an Interest of its id that asks
+    /// what it asks, under its key: owed, or for the answer under way. `None` where none does.
+    fn kept_as(&self, keys: &P::Keys, read: &LinkInterest<'_>) -> Option<OnceRead> {
+        let owed = OwedCurrent::of(read, None);
+        self.rows_ref(keys)
+            .into_rows()
+            .filter(|row| row.interest_id == read.id && row.keyed_as(read.key))
+            .find_map(|row| {
+                if row.owed.asks == owed.asks {
+                    Some(OnceRead::Taken)
+                } else if row.owed.asks == owed.under_way().asks {
+                    Some(OnceRead::AsUnderWay)
+                } else {
+                    None
+                }
+            })
     }
 
     /// Whether the side holds as many rows as its quota admits, or finds none more where its peers'
@@ -5607,8 +5689,9 @@ impl<P: Storage> InterestSide<P> {
     /// Hand `answer` the first Interest a row keeps owed (`Self::owe`), with the entity id from
     /// which a declaration was made after it was read and whether the row holds the aggregated
     /// subscribers as told already, and let go of what the row kept of it: the row itself where it
-    /// kept nothing else. `answer` says what it told the peer by the row's id, which the row then
-    /// holds as told. Whether one was owed.
+    /// kept nothing else, unless the answer stopped and leaves the key to it
+    /// ([`KeptTold::keeps_key`]). `answer` says what it told the peer by the row's id, which the row
+    /// then holds as told. Whether one was owed.
     fn answer_owed(&mut self, keys: &P::Keys, mut answer: OnOwedInterest<'_>) -> bool {
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let Some(row) = rows.iter_mut().find(|row| row.owed.asks(OwedCurrent::OWES)) else {
@@ -5640,7 +5723,9 @@ impl<P: Storage> InterestSide<P> {
         let made_from = owed.made_from.map(core::num::NonZeroU32::get);
         let told = answer.call(&read, made_from, row.aggregate && row.announced);
         row.hold(told);
-        if !future {
+        if told.keeps_key {
+            row.owed = owed.under_way();
+        } else if !future {
             rows.retain(|row| row.keeps_future() || row.interest_id != id);
         }
         true

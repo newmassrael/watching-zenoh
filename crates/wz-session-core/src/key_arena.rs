@@ -602,17 +602,23 @@ impl KeySpace {
         self.store().longest.admits_peer_key(len)
     }
 
-    /// Whether the arena holds one more key of the longest [`Self::holds_key`] admits, in the bytes no
-    /// block of it has reached: the room its keys left between them is not looked through. An arena with
-    /// no bound on a key holds not every one. A peer's key of an id may be longer
-    /// ([`Self::holds_peer_key`]) and is not asked after: no row but the id's own keeps one.
+    /// Whether the arena holds one more key of the longest it keeps, a peer's among them
+    /// ([`Self::holds_peer_key`]), in the bytes no block of it has reached: the room its keys left
+    /// between them is not looked through. An arena with no bound on a key holds not every one.
     #[cfg(wz_owes_interest)]
     #[inline(never)]
     pub(crate) fn holds_any(&self) -> bool {
         let store = self.store();
         store.assert_owner_lock();
-        let Some(longest) = store.longest.get().most() else {
+        let Some(own) = store.longest.get().most() else {
             return false;
+        };
+        let longest = if crate::caps::PEER_KEYS_RUN_LONGER
+            && self.holds_peer_key(crate::caps::PEER_KEYEXPR_BYTES)
+        {
+            crate::caps::PEER_KEYEXPR_BYTES
+        } else {
+            own
         };
         let Some(need) = block_bytes(longest) else {
             return false;
@@ -1863,27 +1869,35 @@ mod tests {
         assert!(!keys_of(0).holds_any(), "an arena of no bytes");
     }
 
-    /// An arena with room for the longest key of the session's own and none for the longest of a peer's
-    /// says it holds any, and keeps the first: what reads the word keeps a key under the session's own
-    /// bound (`InterestSide::owe`). Turned red by an arena that asks room for a peer's longest key,
-    /// whose reader then stops before an Interest it has the room to keep.
+    /// An arena says it holds any key only where the longest of a peer's has room, which what reads
+    /// the word keeps (`InterestSide::owe`), and one held to a shorter key of its session's where that
+    /// has, as it keeps no longer one. Turned red by an arena that asks room for the longest of the
+    /// session's own alone, whose reader then goes on past an Interest it cannot keep the key of.
     #[cfg(wz_owes_interest)]
     #[test]
-    fn an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own() {
+    fn an_arena_that_holds_any_key_has_room_for_a_peers_longest() {
         use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
-        let keys = keys_of(block_bytes(MAX_KEYEXPR_BYTES).expect("the longest of its own"));
-        let lent = LentKeys::from(keys);
+        let own = block_bytes(MAX_KEYEXPR_BYTES).expect("the longest of its own");
+        let peers = block_bytes(PEER_KEYEXPR_BYTES).expect("the longest of a peer's");
+        let short = LentKeys::from(keys_of(own));
+        assert_eq!(
+            KeyMaker::holds_any(&short),
+            PEER_KEYEXPR_BYTES == MAX_KEYEXPR_BYTES
+        );
+        assert!(
+            short.key(&"k".repeat(MAX_KEYEXPR_BYTES)).is_ok(),
+            "CONTROL: the longest of its own finds room there"
+        );
+        let lent = LentKeys::from(keys_of(peers));
         assert!(KeyMaker::holds_any(&lent));
-        if PEER_KEYEXPR_BYTES > MAX_KEYEXPR_BYTES {
-            assert_eq!(
-                lent.peer_key(&"p".repeat(PEER_KEYEXPR_BYTES)).err(),
-                Some(KeyUnkept::NoRoom),
-                "CONTROL: no room for a peer's longest"
-            );
-        }
-        let held = lent.key(&"k".repeat(MAX_KEYEXPR_BYTES));
+        let held = lent.peer_key(&"p".repeat(PEER_KEYEXPR_BYTES));
         assert!(held.is_ok(), "it said it holds any");
         assert!(!KeyMaker::holds_any(&lent), "full");
+        let bound = crate::limits::MaxKeyexprBytesHeld::select(Quota::at_most(8))
+            .expect("the build admits a shorter key");
+        let block = block_bytes(8).expect("short");
+        let held_to = LentKeys::from(keys_held_to(block, bound));
+        assert!(KeyMaker::holds_any(&held_to), "a session's shorter bound");
     }
 
     /// A key made of what a find of its text found is the block found, with the one holder the

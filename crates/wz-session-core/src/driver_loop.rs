@@ -424,6 +424,13 @@ pub enum IterationEvent<'a, 'f> {
     /// reassembly-internal abort/refuse reasons) so this variant — and every
     /// consumer's match — stays feature-independent.
     ReassemblyDropped(ReassemblyDropReason),
+    /// Numbers of the peer's reliable channel were jumped over on a link that stays, and a
+    /// declaration of the peer's may have been among them ([`crate::sn::GapEnd`]): fired before the
+    /// frame that showed the jump is read, at every such jump. Whoever keeps what the peer declared
+    /// reads it from here on as missing one, which reaches every entity
+    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the link is gone.
+    /// Ungated, as the others. `Copy`.
+    DeclarationsMissed,
     /// R311y784 — a multicast group peer left, by its own Close or by lease
     /// expiry. Fired ONCE per departing peer, BEFORE its pool slot recycles,
     /// which is the only window in which its zid still exists to report.
@@ -1822,6 +1829,14 @@ pub trait EventSink {
         step.call();
         true
     }
+
+    /// The step made next answers the peer's OpenSyn with the OpenAck its open returns by: a host
+    /// that lists the nodes it is linked to lists this one from here on, so no program at the peer
+    /// that asks it after that open finds itself missing. Called with nothing held that the step's
+    /// sends are made under ([`Self::sends`]), and again by no other step of the link. A sink around
+    /// another tells that one. Defaults to nothing, for a host that lists none.
+    #[cfg(feature = "session-unicast-accept")]
+    fn opens(&mut self) {}
 
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host

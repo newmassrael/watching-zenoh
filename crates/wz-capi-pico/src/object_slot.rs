@@ -252,8 +252,15 @@ impl Lender {
         if needed.size() > laid.size() || needed.align() > laid.align() {
             return None;
         }
-        let base = crate::session::EngineHold::as_ref(engine)
-            .claim_place(entity, crate::session_places::PicoPlaces::claim_object)?;
+        let Some(base) = crate::session::EngineHold::as_ref(engine)
+            .claim_place(entity, crate::session_places::PicoPlaces::claim_object)
+        else {
+            #[cfg(feature = "advanced")]
+            if wz_session_core::diag::Doublings::TELLS {
+                tell_unplaced(engine, entity);
+            }
+            return None;
+        };
         let lender = Self {
             // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
             // release gives back, or the engine's last holder retires before the engine goes.
@@ -280,6 +287,35 @@ impl Lender {
         #[cfg(not(feature = "advanced"))]
         let _ = at;
         Some(base)
+    }
+}
+
+/// Say in the log why `engine`'s session gave an entity of `entity` no place, by the limit that
+/// bounds them where every one is held: the call answers the one code of a system out of memory for
+/// either cause. A call made inside one of the session's own calls into the program is not told of,
+/// as its refusal is of the call and of no place.
+#[cfg(feature = "advanced")]
+#[cold]
+#[inline(never)]
+fn tell_unplaced(
+    engine: &crate::session::EngineHold,
+    entity: wz_session_core::session_tables::EntityKind,
+) {
+    use wz_session_core::session_tables::EntityKind;
+    let (limit, what) = match entity {
+        EntityKind::AdvancedPublisher => ("MAX_ADVANCED_PUBLISHERS", "publisher"),
+        _ => ("MAX_ADVANCED_SUBSCRIBERS", "subscriber"),
+    };
+    let held = crate::session::EngineHold::as_ref(engine)
+        .with_places(entity, crate::session_places::PicoPlaces::all_held);
+    match held {
+        Some(Some(admitted)) => wz_session_core::diag_warn!(
+            "an advanced {what} is refused: the session holds {admitted}, as many as {limit} admits"
+        ),
+        Some(None) => wz_session_core::diag_warn!(
+            "an advanced {what} is refused: the system gave its place no memory"
+        ),
+        None => {}
     }
 }
 
