@@ -2977,6 +2977,14 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         )
     }
 
+    /// Whether it says a token is alive, and is no retraction of one.
+    #[cfg(feature = "liveliness-get")]
+    #[inline(always)]
+    pub fn of_alive_token(self) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        matches!(self.declare.body, V::CodecZenohDeclToken(_))
+    }
+
     /// The record it is, for a reader of every kind.
     #[inline(always)]
     pub fn record(self) -> &'r InPlaceRecord<'a, 'f> {

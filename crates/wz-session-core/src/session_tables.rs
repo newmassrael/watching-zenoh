@@ -8743,7 +8743,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .ok_or(RegisterError::TableFull)?;
         let vacant = match narrow {
             None => vacant,
-            Some(_) => vacant.from_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
+            Some(_) => vacant.at_least_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
         };
         let narrow = narrow.unwrap_or(0);
         let gate = match ask.accept {
@@ -9091,7 +9091,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         member: Option<&[u8]>,
     ) {
         use crate::get_legs::LegColumn;
-        if let Some(row) = self.kept_pending_get(handle) {
+        // Found as an answer read whole finds it (`Self::admit_reply_of`).
+        let row = self
+            .kept_pending_get(handle)
+            .or_else(|| self.kept_pending_get(self.narrow_get_of(handle)?));
+        if let Some(row) = row {
             if row.is_of(answers) && row.owed.owes(at) && row.answered_by(member) {
                 row.cut(GetFate::Short);
             }

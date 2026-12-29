@@ -4735,6 +4735,16 @@ impl<R: SessionRuntime> TxConduits<R> {
         .unwrap_or(false)
     }
 
+    /// How far the counts of every conduit are on in all ([`crate::sn::PlaceSn::numbered`]), each read
+    /// under its conduit's lock.
+    pub(crate) fn numbered(&self) -> crate::sn::Sn {
+        self.conduits.iter().fold(0, |sum: crate::sn::Sn, conduit| {
+            sum.wrapping_add(hold_conduit::<R, _>(conduit, |batch| {
+                batch.numbers().numbered()
+            }))
+        })
+    }
+
     /// Whether the conduit `priority` rides keeps a chain that goes to its end
     /// (`SendPlace::keeps_chain_to_end`), a conduit another holds now answering no.
     #[cfg(all(wz_chain_to_end, wz_group_promises))]

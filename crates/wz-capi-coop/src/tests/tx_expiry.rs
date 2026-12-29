@@ -366,6 +366,78 @@ fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() 
     });
 }
 
+/// A peer that goes on speaking and reads nothing for three of its leases keeps its link: a frame
+/// its stream took in part, and each put that waited out a wait shorter than the lease behind it,
+/// ends no link, and once the peer reads again it hears every put answered as sent, whole and in
+/// order, on the link it had. CONTROLS: the cut took part of a frame, and a put behind it was
+/// refused. Turned red by a link that ends for the time its stream took nothing, which its lease
+/// alone says of it (`wz_session_core::drive::judge_lease`), or by a rest let go
+/// (`StreamFlow::write_owed`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_peer_that_speaks_and_reads_nothing_for_three_leases_keeps_its_link_and_hears_every_put() {
+    use super::sim::speak_beside;
+    const LEASE_MS: u64 = 2_000;
+    const WAIT_US: u64 = 500_000;
+    const STEP_MS: u32 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, LEASE_MS, CatchAll::Held);
+        let publisher = publisher(
+            &sim,
+            TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                ..keeping(None)
+            },
+        );
+        sim.rest(&publisher);
+        sim.cut_the_next_write(STAND_IN_AT, 5);
+        let put = |payload: &[u8]| {
+            publisher.publish_on_wire_all(KEY, &WireKey::literal(), payload, &blocking())
+        };
+        // One step of the session, its peer heard in it: the link it had stands.
+        let step = || {
+            speak_beside(STAND_IN_AT);
+            assert!(SessionDrive::step_once(&*publisher, STEP_MS).is_ok());
+            assert_eq!(publisher.faces_up(), 1, "the link stands (seed {seed:#x})");
+            sim.advance_ms(u64::from(STEP_MS));
+        };
+        let mut sent = Vec::new();
+        let mut refused = 0;
+        let clock = sim.clock();
+        let from = clock.now_us();
+        while clock.now_us() - from < 3 * LEASE_MS * 1_000 {
+            let payload = format!("stalled {}", sent.len() + refused).into_bytes();
+            match put(&payload) {
+                Ok(_) => sent.push(payload),
+                Err(_) => refused += 1,
+            }
+            step();
+        }
+        assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
+        assert!(
+            !sent.is_empty() && refused > 0,
+            "CONTROL: {refused} refused"
+        );
+        sim.give_room(STAND_IN_AT);
+        let from = clock.now_us();
+        while clock.now_us() - from < LEASE_MS * 1_000 {
+            step();
+        }
+        put(b"after").expect("a blocking put on a link with room is sent");
+        sent.push(b"after".to_vec());
+        sim.rest(&publisher);
+        let heard = peer.seen(|seen| {
+            seen.samples
+                .iter()
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(heard, sent, "every put answered as sent (seed {seed:#x})");
+        assert!(!peer.ended() && !SessionDrive::is_closed(&*publisher));
+    });
+}
+
 /// A blocking put lost as its wait for room ends is told once on the link target, with what becomes
 /// of its session: closed, with no Close written to the peer, which reads again before the session
 /// takes the close, as upstream deletes the transport and queues no frame
@@ -498,10 +570,12 @@ fn a_droppable_put_with_no_room_is_told_by_picos_queue_and_counted_by_every_one(
     });
 }
 
-/// A put its link has no room for keeps its caller as long as the lease leaves the link's KeepAlive,
-/// one that may be dropped as one that may not, where the session's queue gives both the same wait:
+/// A put that may be dropped and that its link has no room for keeps its caller as long as the lease
+/// leaves the link's KeepAlive, where the session's queue gives it the wait of one that may not be:
 /// under a lease shorter than that wait, at the session's default times, and under a wait shorter
-/// than what the lease leaves. The session is kept. Turned red by a droppable put's wait that reads
+/// than what the lease leaves. One that may not be dropped is given up at the same time, or, where it
+/// waits for as long as its peer reads (`Session::progress_left_us`), at its wait whole, which no
+/// lease bounds: the links are kept meanwhile (`Session::keep_in_wait`). The session is kept. Turned red by a droppable put's wait that reads
 /// its queue's wait and not the lease, which keeps the link of a one-thread session silent past a
 /// lease of a second.
 #[test]
@@ -523,7 +597,7 @@ fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
         each_seed(|seed| {
             for (options, drops) in [(blocking(), false), (droppable(), true)] {
                 let sim = Sim::new(seed);
-                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let config = sim
                     .config()
                     .with(|config| CoopConfig {
@@ -538,6 +612,8 @@ fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
                 let publisher = sim.open_ip(config);
                 sim.rest(&publisher);
                 sim.withhold_room(STAND_IN_AT);
+                // Nor does it end the link over a session it hears nothing of.
+                peer.freeze();
                 let (refusal, waited_us, _) = refused_put_of(&sim, &publisher, &options);
                 let told = match refusal {
                     FanoutError::HeldConduit => drops,
@@ -545,7 +621,11 @@ fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
                     _ => false,
                 };
                 assert!(told, "a lease of {lease_ms} ms: {refusal:?}");
-                let waits_us = left_us.min(wait_us);
+                let waits_us = if cfg!(wz_peer_progress) && !drops {
+                    wait_us
+                } else {
+                    left_us.min(wait_us)
+                };
                 assert!(
                     (waits_us..=waits_us + LOOKS_US).contains(&waited_us),
                     "{refusal:?} under a lease of {lease_ms} ms: kept its caller {waited_us} us and \
@@ -902,6 +982,147 @@ fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
     });
 }
 
+/// A blocking put of many fragments waits for as long as its peer reads what its stack holds, however
+/// far apart the stack has room and however long the put waits in all: its stack has room again at
+/// 1.3 s, and each piece leaves. The CONTROL is the put, longer than twice the longest rest of a peer
+/// that a put waits for. Turned red by a wait bounded in all by `wait_before_close` or by the lease,
+/// and not by the rest of the peer (`Session::progress_left_us`).
+#[cfg(all(feature = "listen", wz_owes_answers, wz_peer_progress))]
+#[test]
+fn a_blocking_put_waits_for_as_long_as_its_peer_reads() {
+    const LONG: usize = 300_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let publisher = publisher(&sim, keeping(None));
+        sim.rest(&publisher);
+        sim.fill_stack_in_lumps_of(STAND_IN_AT, Some(15));
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let answer = Put::Options.put(&publisher, &vec![b'c'; LONG]);
+        let took_us = clock.now_us() - started;
+        assert_eq!(answer, Ok(()), "after {took_us} us, seed {seed:#x}");
+        assert!(took_us > 2 * CLOSE_WAIT_US, "CONTROL: {took_us} us");
+        assert_eq!(publisher.faces_up(), 1, "the link stands");
+    });
+}
+
+/// A session of [`keeping`]'s queue with a link to a peer at each of [`STAND_IN_AT`] and
+/// [`SECOND_AT`], of which the first reads nothing from now on: the world, the two peers and the
+/// session. No stack of the world tells what its peer acknowledged where `uncounted`.
+#[cfg(all(feature = "listen", wz_peer_progress))]
+fn one_stopped_of_two(
+    seed: u64,
+    uncounted: bool,
+    lease_ms: u64,
+) -> (Sim, [StandIn; 2], EngineHold<IpEngine>) {
+    let sim = Sim::new(seed);
+    if uncounted {
+        sim.count_nothing_of_peers();
+    }
+    sim.record_writes_from(super::sim::SESSION_HOST);
+    let peers = [(STAND_IN_AT, ROUTER_ZID), (SECOND_AT, 0xc8)]
+        .map(|(at, zid)| sim.tcp_stand_in(at, zid, CatchAll::Held));
+    let publisher = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(None),
+                lease_ms,
+                dial_set: crate::DialSet::Every,
+                whatami: wz_session_core::WhatAmI::Peer,
+                ..config
+            })
+            .dial([STAND_IN_AT, SECOND_AT].map(|at| format!("tcp/{at}"))),
+    );
+    sim.steps_until(&publisher, 0, "both faces to be up", || {
+        publisher.faces_up() == 2
+    });
+    sim.rest(&publisher);
+    sim.withhold_room(STAND_IN_AT);
+    peers[0].freeze();
+    (sim, peers, publisher)
+}
+
+/// A peer that reads nothing costs the program one wait however many blocking puts it makes: ten of
+/// them to it and to a peer that reads take `wait_before_close` in all, each past it told as taken in
+/// part at once, and the other peer is sent every one. Once the stopped peer read, a put waits for it
+/// as the first did. Both hold where the stack counts nothing of its peer. The CONTROL is the wait
+/// made, whole. Turned red by a rest that each put counts anew, or that outlives what the peer reads
+/// (`Session::progress_left_us`), or by a stack that counts nothing read as a peer that takes nothing
+/// (`SessionLinkActions::frames_numbered`).
+#[cfg(all(feature = "listen", wz_peer_progress))]
+#[test]
+fn a_stopped_peer_costs_ten_blocking_puts_one_wait() {
+    const PIECES: usize = 10;
+    each_seed(|seed| {
+        for uncounted in [false, true] {
+            let (sim, [stopped, reading], publisher) = one_stopped_of_two(seed, uncounted, 60_000);
+            let clock = sim.clock();
+            let mut sent = Vec::new();
+            for round in 0..2 {
+                let started = clock.now_us();
+                let mut in_part = 0;
+                for piece in 0..PIECES {
+                    let payload = format!("piece {round} {piece}").into_bytes();
+                    match Put::Options.put(&publisher, &payload) {
+                        Ok(()) => assert_eq!(in_part, 0, "{piece}, {uncounted}, {seed:#x}"),
+                        Err(refusal) => {
+                            assert_eq!(refusal, FanoutError::TookInPart, "{uncounted}");
+                            in_part += 1;
+                        }
+                    }
+                    sent.push(payload);
+                }
+                let took_us = clock.now_us() - started;
+                assert!(
+                    (CLOSE_WAIT_US..CLOSE_WAIT_US + 10_000).contains(&took_us),
+                    "round {round}: {took_us} us, {uncounted}, {seed:#x}"
+                );
+                assert!(
+                    in_part > 1,
+                    "CONTROL: {in_part} puts of the round came past it"
+                );
+                sim.give_room(STAND_IN_AT);
+                stopped.thaw();
+                sim.rest(&publisher);
+                assert_eq!(publisher.faces_up(), 2, "both links stand");
+                let last = format!("read {round}").into_bytes();
+                assert_eq!(Put::Options.put(&publisher, &last), Ok(()));
+                sent.push(last);
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                stopped.freeze();
+            }
+            assert_eq!(received_by(&reading), sent, "{uncounted}, {seed:#x}");
+        }
+    });
+}
+
+/// While a blocking put waits for a peer that reads nothing, longer than the lease of the session,
+/// the session goes on saying to its other peers that it lives, once an interval and none later by more
+/// than a look of the wait: no lease bounds the wait. The CONTROL is the put, refused past the lease.
+/// Turned red by a wait that sends no KeepAlive, or sends one late (`Session::keep_in_wait`).
+#[cfg(all(feature = "listen", wz_peer_progress))]
+#[test]
+fn a_blocking_put_that_waits_keeps_the_other_links_alive() {
+    const LEASE_MS: u64 = 500;
+    each_seed(|seed| {
+        let (sim, [_stopped, reading], publisher) = one_stopped_of_two(seed, false, LEASE_MS);
+        let clock = sim.clock();
+        // The puts that fill the first link wait for nothing.
+        let (started, took_us) = loop {
+            let started = clock.now_us();
+            if Put::Options.put(&publisher, b"stalled").is_err() {
+                break (started, clock.now_us() - started);
+            }
+        };
+        assert!(took_us > 2_000 * LEASE_MS, "CONTROL: {took_us} us");
+        assert!(reading.established(), "seed {seed:#x}");
+        sim.keeps_alive(1, started, LEASE_MS);
+    });
+}
+
 /// How long the first link's statement has a blocking put wait for its room, in milliseconds:
 /// shorter than the session's whole wait.
 #[cfg(feature = "link-times")]
@@ -1078,7 +1299,9 @@ const SHORT_LEASE_MS: u64 = 300;
 /// (`SessionLinkActions::lease_left_us`), and not what the session's would: a link of the shorter
 /// lease has its put refused or dropped before the queue's wait is spent, and one of the longer
 /// lease is waited on for the whole of it. CONTROL: a link that states none is waited on for the
-/// queue's. Turned red by a wait that reads the session's lease.
+/// queue's, and so is one of the shorter lease by a put that may not be dropped and waits for as long
+/// as its peer reads (`Session::progress_left_us`). Turned red by a wait that reads the session's
+/// lease.
 #[cfg(feature = "link-settings")]
 #[test]
 fn a_links_own_lease_bounds_a_puts_wait_for_its_room() {
@@ -1087,17 +1310,20 @@ fn a_links_own_lease_bounds_a_puts_wait_for_its_room() {
             (blocking(), FanoutError::Expired, CLOSE_WAIT_US),
             (droppable(), FanoutError::HeldConduit, DROP_WAIT_US),
         ] {
+            let rests = cfg!(wz_peer_progress) && refused == FanoutError::Expired;
             for (session_ms, link_ms, whole) in [
-                (60_000, Some(SHORT_LEASE_MS), false),
+                (60_000, Some(SHORT_LEASE_MS), rests),
                 (SHORT_LEASE_MS, Some(60_000), true),
                 (60_000, None, true),
             ] {
                 let sim = Sim::new(seed);
-                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher =
                     publisher_of(&sim, session_ms, &[(STAND_IN_AT, link_ms.map(leased))]);
                 sim.rest(&publisher);
                 sim.withhold_room(STAND_IN_AT);
+                // Nor does it end the link over a session it hears nothing of.
+                peer.freeze();
                 let (refusal, took_us, _) = refused_put_of(&sim, &publisher, &options);
                 assert_eq!(refusal, refused, "{session_ms} {link_ms:?}");
                 assert_eq!(
@@ -1151,7 +1377,8 @@ fn waited_put(
 /// its statement, the put ends once the second took it, before the session's whole wait; with the
 /// second's the longer by its statement, the second takes it after the session's whole wait was
 /// spent on the first. A link whose wait is the shorter by the lease it states ends as one whose
-/// wait is stated does. The caller is told that a link was owed the put and missed it
+/// wait is stated does, where the lease bounds it: where the put waits for as long as a peer reads
+/// (`Session::progress_left_us`) it is waited on for the session's. The caller is told that a link was owed the put and missed it
 /// (`SendWait::answer`). Turned red by one wait for every link, by a wait that ends every link
 /// at the first one's, or by a last pass that asks a link whose wait is not spent as one whose
 /// wait is.
@@ -1159,16 +1386,27 @@ fn waited_put(
 #[test]
 fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
     each_seed(|seed| {
-        for (first, second, reads_at_us, most_us) in [
-            (Some(leased(SHORT_LEASE_MS)), None, 1_000_000, CLOSE_WAIT_US),
+        // How long the put waits on the first link alone, where nothing but its lease is stated.
+        let by_lease = if cfg!(wz_peer_progress) {
+            CLOSE_WAIT_US..CLOSE_WAIT_US + 10_000
+        } else {
+            1_000_000..CLOSE_WAIT_US
+        };
+        for (first, second, reads_at_us, ends_us) in [
+            (Some(leased(SHORT_LEASE_MS)), None, 1_000_000, by_lease),
             #[cfg(feature = "link-times")]
-            (Some(waiting(SHORT_WAIT_MS)), None, 1_000_000, CLOSE_WAIT_US),
+            (
+                Some(waiting(SHORT_WAIT_MS)),
+                None,
+                1_000_000,
+                1_000_000..CLOSE_WAIT_US,
+            ),
             #[cfg(feature = "link-times")]
             (
                 None,
                 Some(waiting(LONG_WAIT_MS)),
                 2_500_000,
-                LONG_WAIT_MS * 1_000,
+                2_500_000..LONG_WAIT_MS * 1_000,
             ),
         ] {
             let sim = Sim::new(seed);
@@ -1183,14 +1421,17 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
             sim.withhold_room(STAND_IN_AT);
             sim.withhold_room(SECOND_AT);
             sim.room_again_at(SECOND_AT, sim.clock().now_us() + reads_at_us);
+            // Nor does it end the link over a session it hears nothing of.
+            gone.freeze();
             let (answer, took_us, payload) = waited_put(&sim, &publisher);
+            gone.thaw();
             assert_eq!(
                 answer,
                 Err(FanoutError::TookInPart),
                 "the second link took it, and the first is owed it"
             );
             assert!(
-                (reads_at_us..most_us).contains(&took_us),
+                ends_us.contains(&took_us),
                 "links stated {links:?}: the put ended after {took_us} us"
             );
             assert!(
