@@ -379,34 +379,20 @@ pub fn link_text<'a>(endpoint: &'a str, view: &EndpointView<'a>) -> Option<&'a s
     (!read.malformed && !metadata_malformed(view)).then_some(endpoint)
 }
 
-/// Whether an open takes `endpoint` for the keys of its config ([`keys_admitted`]). A build that
-/// honours no key of the metadata (no `endpoint-metadata`) and passes the span over, as zenoh-pico's
-/// rule has it, tells of each key of it (`EndpointView::tell_unread_metadata`). The open asks it
-/// once of each endpoint to dial and to listen on, in one place for both.
+/// Whether an open takes `endpoint` for the keys of its config: a key no reader of the build reads
+/// of its scheme refuses a sealed link's and is told of any other's
+/// (`wz_session_core::endpoint::EndpointView::admits_keys`). The keys are those its link reads
+/// ([`config_keys_of`]) and, of a `tls/` or a `dtls/` endpoint, those of the material the host
+/// makes the link of. A build that honours no key of the metadata (no `endpoint-metadata`) and
+/// passes the span over, as zenoh-pico's rule has it, tells of each key of it
+/// (`EndpointView::tell_unread_metadata`). The open asks it once of each endpoint to dial and to
+/// listen on, in one place for both.
 pub fn admits_keys(endpoint: &str) -> bool {
     let view = read_endpoint(endpoint);
     #[cfg(not(feature = "endpoint-metadata"))]
     if PairRule::OF_THE_BUILD.is_pico() {
         view.tell_unread_metadata();
     }
-    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
-    if dtls_leaves_buffers(&view) {
-        wz_session_core::diag_warn!(
-            "the endpoint {}: `so_sndbuf` and `so_rcvbuf` size no socket of the dtls transport",
-            view.locator
-        );
-    }
-    keys_admitted(&view)
-}
-
-/// Whether the endpoint read as `view` states no key that refuses it: a key no reader of the build
-/// reads of its scheme refuses a sealed link's and is told of any other's
-/// (`wz_session_core::endpoint::EndpointView::admits_keys`). The keys are those its link reads
-/// ([`config_keys_of`]) and, of a `tls/` or a `dtls/` endpoint, those of the material the host
-/// makes the link of. Whoever makes that material of a sealed link's endpoint asks this before it,
-/// so a key misspelled is told as one and not as the material it left out; it says nothing of such
-/// an endpoint it takes, which the open asks [`admits_keys`] of after.
-pub fn keys_admitted(view: &EndpointView<'_>) -> bool {
     let read = match view.scheme {
         Scheme::Tls => tls_text_keys(),
         #[cfg(feature = "dtls")]
@@ -427,6 +413,29 @@ pub fn keys_admitted(view: &EndpointView<'_>) -> bool {
             // Its link reads no config and refuses a text that states one.
             None => return true,
         },
+    };
+    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
+    if dtls_leaves_buffers(&view) {
+        wz_session_core::diag_warn!(
+            "the endpoint {}: `so_sndbuf` and `so_rcvbuf` size no socket of the dtls transport",
+            view.locator
+        );
+    }
+    view.admits_keys(&|pair: &str| read.reads(pair))
+}
+
+/// Whether every key the config of a sealed link's endpoint, read as `view`, states is one a link of
+/// its protocol has: asked by whoever makes the link's material, before it, so that a key misspelled
+/// is refused as one and not as the material it left out. A `dtls/` endpoint is asked of the
+/// `tls/` link's keys, as a certificate beside its pre-shared key is refused by the material's own
+/// judgement; the open asks [`admits_keys`] of each endpoint after.
+pub fn has_sealed_keys_alone(view: &EndpointView<'_>) -> bool {
+    let read = match view.scheme {
+        #[cfg(feature = "quic")]
+        Scheme::Quic => quic_keys(),
+        #[cfg(feature = "quic-datagram")]
+        Scheme::QuicDatagram => quic_keys(),
+        _ => tls_text_keys(),
     };
     view.admits_keys(&|pair: &str| read.reads(pair))
 }
@@ -1324,6 +1333,17 @@ mod tests {
             std::assert_eq!(admits_keys(text), admitted, "{text}");
             std::assert_eq!(read_dial_host(text).is_ok(), admitted, "{text}");
             std::assert_eq!(parse_listen_locator(text).is_ok(), admitted, "{text}");
+        }
+        #[cfg(feature = "dtls")]
+        for (config, known) in [("enable_mtls=1", true), ("other=1", false)] {
+            let text = std::format!("dtls/127.0.0.1:7447#{config}");
+            std::assert!(!admits_keys(&text), "{text}");
+            let known = known && LinkKey::EnableMtls.read_by_the_build();
+            std::assert_eq!(
+                has_sealed_keys_alone(&read_endpoint(&text)),
+                known,
+                "{text}"
+            );
         }
         let checked = "tls/127.0.0.1:7447#root_ca_certificate=/ca.pem;verify_name_on_connect=true";
         let built = LinkKey::VerifyNameOnConnect.read_by_the_build();

@@ -364,9 +364,18 @@ impl EndpointView<'_> {
 }
 
 /// The key of a span's `pair`, as the log names it: its value may be a secret, and so may a pair
-/// that states no key.
+/// that states no key, or what stands in a key's place, as a secret ending in base64's `=` does. A
+/// key is named only where it is written as those of the links are, in small letters and `_`, but for
+/// the `_base64` some end in, as a secret of a link's length is not.
 fn key_of(pair: &str) -> &str {
-    split_once_byte(pair, KEY_SEPARATOR).map_or("(a word)", |(key, _)| key)
+    let key = split_once_byte(pair, KEY_SEPARATOR).map_or("", |(key, _)| key);
+    let name = key.strip_suffix("_base64").unwrap_or(key);
+    let named = |byte: u8| byte.is_ascii_lowercase() || byte == b'_';
+    if !name.is_empty() && name.bytes().all(named) {
+        key
+    } else {
+        "(a word)"
+    }
 }
 
 /// The address an endpoint's text is written with.
@@ -1035,6 +1044,27 @@ mod tests {
                 let text = alloc::format!("{scheme}/h:1#{config}");
                 assert!(takes(&text), "{text}");
             }
+        }
+    }
+
+    /// The log names a key written as the links' are, misspelled or not, and nothing that may be a
+    /// secret written where a key goes: hex or base64, with its padding read for a pair's `=`, and a
+    /// word that is no pair. Turned red by the text before a pair's `=` named whatever it is.
+    #[test]
+    fn a_text_in_a_keys_place_is_named_only_where_it_reads_as_a_key() {
+        for named in ["none", "enable_mlts", "root_ca_certificat_base64"] {
+            assert_eq!(key_of(&alloc::format!("{named}=1")), named);
+        }
+        for hidden in [
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90==",
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90=n",
+            "obLD1OX2BxgpOktcbX6PkA==",
+            "obLD1OX2BxgpOktcbX6PkA",
+            "word",
+            "=1",
+            "_base64=1",
+        ] {
+            assert_eq!(key_of(hidden), "(a word)", "{hidden}");
         }
     }
 
