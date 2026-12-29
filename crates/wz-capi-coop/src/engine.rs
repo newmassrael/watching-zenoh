@@ -29431,6 +29431,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links left owing and those whose peers are still to be read out are given for it.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn drain_links(&self) -> u64 {
+        #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
+        self.tell_silences();
         let mut sleep = sleep_us;
         let drain = CloseDrain {
             waits: self.rooms.waits(),

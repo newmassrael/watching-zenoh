@@ -653,6 +653,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
+    fn silent_for(&self, silent_us: u64) {
+        on_flow!(self, flow => flow.silent_for(silent_us))
+    }
+
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
     }

@@ -18430,6 +18430,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.reached_session()
     }
 
+    /// When this link last heard its peer, on the session's clock in milliseconds: its last receipt,
+    /// or its establishment where that is later. What the link's lease counts from, kept past the
+    /// session's end; `None` before the establishment.
+    pub fn heard_at_ms(&self) -> Option<u64> {
+        word_stamp(self.link.stamps.heard())
+    }
+
     /// The lease this link is let go for once its peer is quiet, in milliseconds: the one the
     /// peer's Open said, longer or shorter than the link's own, as a peer paces what it sends by
     /// the lease it said (`io/zenoh-transport/src/unicast/establishment/open.rs` @
