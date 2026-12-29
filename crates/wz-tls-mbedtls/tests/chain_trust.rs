@@ -438,6 +438,30 @@ fn a_chain_that_fills_the_longest_message_is_presented_by_either_end() {
     );
 }
 
+/// A chain a byte longer than the longest message this build sends makes no identity, and says so
+/// where the chain is read, before its key: no handshake could present it. Turned red by a chain
+/// measured by anything but the message the library writes (a part of a certificate's entry, or the
+/// message's header, left out).
+#[test]
+fn a_chain_a_byte_past_the_longest_message_is_refused_where_it_is_read() {
+    let _library = library();
+    let authority = Authority::new();
+    let end = end_of_message(
+        &authority,
+        ExtendedKeyUsagePurpose::ServerAuth,
+        MESSAGE_MAX + 1,
+    );
+    let chain = with_the_authoritys(&end, &authority);
+    for key in [end.key_pem(), CString::from(c"not a key")] {
+        let refused = Identity::from_pem(&chain, &key).err();
+        assert_eq!(refused, Some(TlsError::ChainTooLong));
+    }
+    assert!(
+        Identity::from_pem(&end.chain_pem(), &end.key_pem()).is_ok(),
+        "CONTROL: the end's certificate alone"
+    );
+}
+
 #[test]
 fn a_server_with_roots_requires_a_client_chain_that_verifies() {
     let _library = library();

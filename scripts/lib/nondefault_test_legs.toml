@@ -6020,6 +6020,12 @@
 "wz-capi-pico:advanced_block::time_head_tests:::8d274003 os-host" = ""
 "wz-capi-pico:advanced_block::time_head_tests:::8d274003 peer" = ""
 
+# An open whose TLS material makes no channel says why in the library's log (`tests/log_sink.rs`),
+# which only a build with both the log's doors and the `tls/` link compiles.
+"wz-capi-pico:an_open_whose_chain_no_message_holds:a7a3e7bb" = "wz-capi-pico|hook|an_open_whose_chain_no_message_holds|"
+"wz-capi-pico:an_open_whose_chain_no_message_holds:a7a3e7bb log-sink" = ""
+"wz-capi-pico:an_open_whose_chain_no_message_holds:a7a3e7bb tls-mbedtls" = ""
+
 # The same transport in the multi-threaded peer: the library's unit tests of the door and the file of sessions over the pipe, whose datagram pair
 # and two-member group (`multicast-transport`) this engine carries too. `multi-thread` gives
 # each session the read task that steps it while the test thread waits. The filter names both

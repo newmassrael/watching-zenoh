@@ -417,6 +417,55 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     unset();
 }
 
+/// An open whose certificate chain no handshake could present says so in the library's log by its
+/// return, where its code is the one of every TLS material that makes no channel. Turned red by a
+/// refusal of the material kept with no record.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
+    use base64::{engine::general_purpose, Engine};
+    use wz_capi_pico::result::Z_EINVAL;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let base64_of = |pem: &str| {
+        std::ffi::CString::new(general_purpose::STANDARD.encode(pem)).expect("base64 has no NUL")
+    };
+    let chain = base64_of(&format!("{}\n", cert.trim_end()).repeat(64));
+    // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
+    let opened = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in [
+            (Z_CONFIG_LISTEN_KEY, c"tls/127.0.0.1:7447"),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, &chain),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, &base64_of(&key)),
+        ] {
+            let inserted = zp_config_insert(z_config_loan_mut(&mut cfg), key, value.as_ptr());
+            assert_eq!(inserted, Z_OK);
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+    };
+    assert_eq!(opened, Z_EINVAL);
+    let told = kept.messages("session");
+    assert!(
+        told.iter().any(|(level, message)| {
+            *level == ZEXT_LOG_LEVEL_ERROR && message.contains("the certificate chain this end")
+        }),
+        "the refusal reached the sink by the open's return: {told:?}"
+    );
+    unset();
+}
+
 /// In sessions the application drives, every record is handed on their drive thread, the end of
 /// the dialler's link among them, which the listener's close makes and the dialler's step writes
 /// and hands on. Turned red by a delivery on a thread of the library, a step that hands nothing

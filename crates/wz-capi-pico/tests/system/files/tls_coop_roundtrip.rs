@@ -690,6 +690,29 @@ fn a_chain_of_several_certificates_is_presented_by_the_listener_and_the_dial() {
     carries_each_way(&dialer, &listener);
 }
 
+/// A chain longer than one message of the handshake, which no peer could be presented, refuses the
+/// open of a listener and of a dial under mutual TLS with the code of material that makes no
+/// channel, where the open would come up and every handshake after it fail. Turned red by a chain
+/// that is not measured as it is read.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn a_chain_no_message_holds_refuses_the_open_of_either_end() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (cert, key) = localhost_cert_key_pem();
+    let [listens, dials] = presenting(&repeated(&cert, 64), &cert, &key);
+    for (role, keys) in [
+        (Z_CONFIG_LISTEN_KEY, listens),
+        (Z_CONFIG_CONNECT_KEY, dials),
+    ] {
+        let port = KeptPort::take();
+        let mut entries = vec![(role, value(&format!("tls/127.0.0.1:{}", port.port())))];
+        entries.extend(keys);
+        let code = Opened::asked(config(&time, &entries)).err();
+        assert_eq!(code, Some(wz_capi_pico::result::Z_EINVAL), "key {role:#x}");
+    }
+}
+
 /// The text of a value this file made.
 fn text(value: &CStr) -> &str {
     value.to_str().expect("a UTF-8 path")

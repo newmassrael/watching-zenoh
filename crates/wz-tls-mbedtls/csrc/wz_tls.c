@@ -441,6 +441,22 @@ static int pk_complete_public(mbedtls_pk_context *pk, const unsigned char *key)
 }
 #endif
 
+/* Whether the Certificate message that presents `crt` and every certificate after it fits the
+ * library's send buffer, where it is written whole: 4 bytes of header, 1 for the request context,
+ * which is empty in a handshake, 3 for the list's length, and for each certificate 3 for its
+ * length and 2 for its extensions, of which the library sends none (RFC 8446 section 4.4.2;
+ * `vendor/mbedtls/library/ssl_tls13_generic.c` @
+ * `static int ssl_tls13_write_certificate_body(`). */
+static int chain_fits(const mbedtls_x509_crt *crt)
+{
+	size_t len = 4 + 1 + 3;
+
+	for (; crt != NULL; crt = crt->next) {
+		len += 3 + crt->raw.len + 2;
+	}
+	return len <= MBEDTLS_SSL_OUT_CONTENT_LEN;
+}
+
 int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *chain,
 			     size_t chain_len, const unsigned char *key, size_t key_len)
 {
@@ -466,6 +482,9 @@ int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *
 	rc = mbedtls_x509_crt_parse(&id->crt, chain, chain_len);
 	if (rc > 0) {
 		rc = MBEDTLS_ERR_X509_CERT_UNKNOWN_FORMAT;
+	}
+	if (rc == 0 && !chain_fits(&id->crt)) {
+		rc = WZ_TLS_E_CHAIN_TOO_LONG;
 	}
 	if (rc == 0) {
 		rc = mbedtls_pk_parse_key(&id->pk, key, key_len, NULL, 0);
