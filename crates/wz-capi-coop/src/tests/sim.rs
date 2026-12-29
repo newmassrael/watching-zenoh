@@ -4491,12 +4491,14 @@ impl StreamSocket for SimStream {
         if state.counts_nothing {
             return None;
         }
+        let end = state.streams.get(&self.id);
+        let (acked, held) = (end.map_or(0, |end| end.acked), 0);
         #[cfg(wz_owes_answers)]
-        let read = state
+        let (acked, held) = state
             .full_stack
             .as_ref()
             .filter(|stack| stack.at == self.peer)
-            .map(|stack| {
+            .map_or((acked, held), |stack| {
                 // What the peer read and its host has not told of is not acknowledged.
                 #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
                 let untold = stack.untold.unwrap_or(0);
@@ -4504,13 +4506,10 @@ impl StreamSocket for SimStream {
                 let untold = 0;
                 (stack.read, stack.held.len() as u32 + untold)
             });
-        #[cfg(not(wz_owes_answers))]
-        let read: Option<(u32, u32)> = None;
-        let end = state.streams.get(&self.id);
         Some(wz_runtime_coop::session_drive::PeerCounts {
-            acked: read.map_or_else(|| end.map_or(0, |end| end.acked), |(read, _)| read),
+            acked,
             came: end.map_or(0, |end| end.inbox.len() as u32),
-            held: read.map_or(0, |(_, held)| held),
+            held,
         })
     }
 
