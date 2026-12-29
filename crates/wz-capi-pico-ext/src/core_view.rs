@@ -1097,6 +1097,10 @@ pub mod decl_watch {
     pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
     /// `kind` of an event: the listener lost events, `id` of them.
     pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `phase` of an event: a declaration the peer held when the listener was declared.
+    pub const ZEXT_DECLARATION_PHASE_INITIAL: u8 = 1;
+    /// `phase` of an event: what came after the listener was declared.
+    pub const ZEXT_DECLARATION_PHASE_LIVE: u8 = 2;
     /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
     pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 

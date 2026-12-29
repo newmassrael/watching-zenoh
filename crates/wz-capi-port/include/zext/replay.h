@@ -365,8 +365,10 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t declarations_lost; /* since revision
                                  @abi-revision(replay-declarations-lost):
                                  declarations of the publishers' queryables
-                                 the watch lost (ZEXT_DECLARATION_LOST); not
-                                 zero, the rounds may miss a publisher or wait
+                                 the watch lost (ZEXT_DECLARATION_LOST). The
+                                 subscriber then reads what each peer holds from
+                                 the start and asks a publisher it missed; until
+                                 it has, the rounds may miss a publisher or wait
                                  on one that went */
 } zext_replay_subscriber_counts_t;
 
@@ -410,7 +412,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new(
     zext_moved_closure_replay_sample_t *callback,
     const zext_replay_subscriber_options_t *options);
 
-/* Judge the deadlines now and hand on what an ended round released. */
+/* Judge the deadlines now and hand on what an ended round released, and read
+ * what each peer holds again where the watch lost declarations and the session
+ * had no listener to spare then (declarations_lost). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_poll(const zext_loaned_replay_subscriber_t *this_);
 /* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */
