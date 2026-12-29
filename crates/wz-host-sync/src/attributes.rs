@@ -132,8 +132,7 @@ impl ThreadName {
 /// host's default or its maker's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadAttributes {
-    /// The bytes of the thread's stack, 0 for the host's default: its body's own, beside what the
-    /// host's C library takes of a stack for the program's thread-locals.
+    /// The bytes of the thread's stack, 0 for the host's default.
     pub stack_bytes: usize,
     /// The CPUs the thread may run on, bit `n` CPU `n`, 0 for those its maker may run on.
     pub affinity: u64,
@@ -339,7 +338,8 @@ impl Told {
 /// and otherwise by `role` where one is given and `thread-names` is on: the thread, once it set the attributes stated on itself, or the refusal of
 /// the first the host did not take, the body then dropped unrun and the thread joined. Nothing
 /// stated is [`crate::spawn_fn`]'s thread; a stack alone is set as the thread is made, with no wait
-/// for it.
+/// for it. The stack stated is the body's own, beside what the host's C library takes of one for the
+/// program's thread-locals.
 #[cfg(any(unix, windows))]
 pub fn spawn_attributed<F: FnOnce() + Send + 'static>(
     role: Option<&'static ThreadRole>,
