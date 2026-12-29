@@ -82,8 +82,9 @@ use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
-    Carried, CloseWait, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer,
-    RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
+    Carried, CloseWait, LinkCause, LinkCauseKind, LinkDropCause, LinkEnds, LinkRoom,
+    LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU,
+    STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -880,7 +881,9 @@ pub(crate) fn made_in_waits<S: StreamSocket>(
         }
         if left_us == 0 {
             stream.shutdown();
-            return Err(LinkOpenError::Refused);
+            return Err(
+                LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0))
+            );
         }
         // A wait that tells no time still spends the bound, so it is over whatever the stack says.
         left_us = left_us.saturating_sub(stream.wait_opening(left_us.min(each_us)).max(1));

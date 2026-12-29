@@ -24,6 +24,7 @@ use crate::session_drive::{BodyPlace, LinkProto, Locator, PendingDial, SessionLi
 #[cfg(test)]
 use crate::session_drive::{InCell, MadeHold, OpenedLink};
 use crate::stream_link::DialPeer;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::Refusal;
 
@@ -303,7 +304,9 @@ fn step_over<D, P: ?Sized>(
         None => Walk::Past(match poll(begun.pending.as_mut()?, place) {
             Some(Ok(())) => return Some(Ok(())),
             Some(Err(why)) => why,
-            None if begun.walk.left() > 0 && late() => LinkOpenError::Refused,
+            None if begun.walk.left() > 0 && late() => {
+                LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0))
+            }
             None => return None,
         }),
     };
@@ -318,7 +321,7 @@ fn step_over<D, P: ?Sized>(
 /// as the dial begins: an address it names has none to pass to, and a host it names is resolved and
 /// walked. Refused with the endpoint's own refusal for a text no dial reaches, before any resolver is
 /// asked, and the network's otherwise: the refusal of the last address tried, and
-/// [`LinkOpenError::Refused`] for a host that resolves to no address, an answer a later dial may not
+/// [`LinkOpenError::Refused`], told as a name with no address, for a host that resolves to no address, an answer a later dial may not
 /// meet. Over the calls rather than a stack, so its walk is held by tests that need no stack.
 // Always inlined: [`walk_on`] is its one caller in a build.
 #[inline(always)]
@@ -343,7 +346,9 @@ fn walk_addresses<'a, D, P: ?Sized>(
                 }
                 Err(why) => return Err(Refusal::Locator(why)),
             };
-            (over, LinkOpenError::Refused, to)
+            let nowhere =
+                LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::NameNotFound, 0));
+            (over, nowhere, to)
         }
         Walk::Past(why) => (DialOver::default(), why, begun.walk.next_locator()),
     };

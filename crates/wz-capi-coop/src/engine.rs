@@ -235,6 +235,8 @@ use wz_session_core::entropy::EntropySource;
 use wz_session_core::face_send::Holder;
 use wz_session_core::placed::{ValuePlace, ValueWritten};
 // What a droppable put meets of a held face's place, a put's alone.
+#[cfg(feature = "call-cause")]
+use wz_session_core::endpoint_tries::Came;
 #[cfg(all(feature = "push", not(wz_one_link)))]
 use wz_session_core::face_send::Behind;
 #[cfg(all(
@@ -270,6 +272,8 @@ use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+#[cfg(feature = "call-cause")]
+use wz_session_core::link_restriction::{LinkSlot, SlotKind};
 #[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
@@ -9563,6 +9567,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The census of the lives of the session's faces, which each move of a face's life keeps
     /// (`FaceLife::input`): how many handshakes run, with no walk of the faces.
     lives: LifeCensus,
+    /// What came of each endpoint of the session, as its faces' lives and its ports try them.
+    #[cfg(feature = "call-cause")]
+    tries: wz_session_core::endpoint_tries::EndpointTries,
     /// How many faces hold facts whose session stands, which each move of a face's facts keeps
     /// (`HeldFacts`): what a step counts as its faces up, with no walk of the faces.
     standing: FacesStanding,
@@ -13393,6 +13400,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         self.speaks_on_faces() && !self.hushed
     }
 
+    /// What the session tells of the endpoint `slot` names ([`SessionApi::endpoint_facts`]), `up`
+    /// being whether the faces hold a link to it or a join of its group: `None` for a slot no
+    /// endpoint of the session's is numbered by.
+    #[cfg(feature = "call-cause")]
+    fn endpoint_facts(
+        &self,
+        slot: LinkSlot,
+        up: impl FnOnce(SlotKind) -> bool,
+    ) -> Option<wz_capi_port::EndpointFacts> {
+        let endpoints = &self.transport.endpoints;
+        let kind = slot.kind();
+        let stands = match kind {
+            // A dial role that looks its node up writes the endpoints of the node it found from the
+            // first row on, which is its own before it finds one.
+            SlotKind::Dial(row) => {
+                let looks_up = row == 0 && self.looks_up();
+                (looks_up || usize::from(row) < endpoints.dials()).then(|| up(kind))
+            }
+            SlotKind::Listener(row) => {
+                let row = usize::from(row);
+                (row < endpoints.listens()).then(|| self.port_listens(row))
+            }
+            SlotKind::Group(row) => (usize::from(row) < self.config.groups).then(|| up(kind)),
+            SlotKind::Unnumbered => None,
+        }?;
+        Some(self.tries.read(slot, stands))
+    }
+
+    /// Whether the dial role looks up the node it dials.
+    #[cfg(feature = "call-cause")]
+    fn looks_up(&self) -> bool {
+        #[cfg(feature = "lookup-walk")]
+        return self.lookup.is_some();
+        #[cfg(not(feature = "lookup-walk"))]
+        false
+    }
+
+    /// Whether the port of the endpoint the config lists in `row` listens.
+    #[cfg(feature = "call-cause")]
+    fn port_listens(&self, row: usize) -> bool {
+        #[cfg(feature = "listen")]
+        return self
+            .transport
+            .links
+            .listening_rows()
+            .any(|(at, _)| at == row);
+        #[cfg(not(feature = "listen"))]
+        {
+            let _ = row;
+            false
+        }
+    }
+
+    /// Listen on the port of the endpoint the config lists in `row`
+    /// (`TransportState::listen_row`), what came of it noted in the endpoint's record.
+    #[cfg(feature = "listen")]
+    #[inline(always)]
+    fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
+        let listened = self.transport.listen_row(row);
+        #[cfg(feature = "call-cause")]
+        {
+            self.tries.note(EndpointAt::Listen(row), Came::Tried);
+            match &listened {
+                Ok(()) => self.tries.note(EndpointAt::Listen(row), Came::Up),
+                Err(refused) => self.note_port_refused(refused),
+            }
+        }
+        listened
+    }
+
+    /// Note why the port `refused` names does not listen in its endpoint's record: refused as it
+    /// was listened on, or by its stack since.
+    #[cfg(all(feature = "listen", feature = "call-cause"))]
+    #[cold]
+    #[inline(never)]
+    fn note_port_refused(&mut self, refused: &TransportRefusal) {
+        if let TransportRefusal::Listen(EndpointRefusal { endpoint, .. }) = refused {
+            self.tries
+                .note(*endpoint, Came::Failed(refused.link_cause()));
+        }
+    }
+
     /// The node the dial role's lookup found last, whose zid each link dialled to the endpoints it
     /// wrote must carry (`DialNamed::dialled_for`); `None` for a session that dials the endpoints its config
     /// lists.
@@ -13453,6 +13542,65 @@ impl<
 
     fn up_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut CoreFaceUp> {
         faces.get_mut(at).map(|place| &mut place.up)
+    }
+
+    #[cfg(feature = "call-cause")]
+    fn note_try(
+        faces: &FaceTable<Rec>,
+        engine: &mut EngineHalf<L, C, Abi>,
+        at: usize,
+        row: usize,
+        came: Came,
+    ) {
+        let Some(place) = faces.get(at) else {
+            return;
+        };
+        #[cfg(feature = "group")]
+        if let Some(nth) =
+            group::NthGroup::at_place(at).filter(|nth| nth.row() < engine.config.groups)
+        {
+            engine.tries.note(EndpointAt::Group(nth.row()), came);
+            return;
+        }
+        if matches!(place.life.role(), LinkRole::Dial | LinkRole::Added { .. }) {
+            engine.tries.note(EndpointAt::Dial(row), came);
+        }
+    }
+}
+
+/// Whether a face of `state` holds a link up to the endpoint the session dials that `kind` names, or
+/// stands on the join of the group it names.
+#[cfg(feature = "call-cause")]
+fn holds_endpoint<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+    kind: SlotKind,
+) -> bool {
+    let up = |life: &wz_session_core::link_life::FaceLife| {
+        life.phase() == wz_session_core::link_life::LinkPhase::Up
+    };
+    match kind {
+        SlotKind::Dial(row) => {
+            #[cfg(feature = "group")]
+            let groups = state.engine.config.groups;
+            state.faces.placed().any(|(at, place)| {
+                // A group's face lies among the dialled ones, and dials no row of theirs.
+                #[cfg(feature = "group")]
+                if group::NthGroup::at_place(at).is_some_and(|nth| nth.row() < groups) {
+                    return false;
+                }
+                #[cfg(not(feature = "group"))]
+                let _ = at;
+                matches!(place.life.role(), LinkRole::Dial | LinkRole::Added { .. })
+                    && place.life.endpoint_row() == usize::from(row)
+                    && up(&place.life)
+            })
+        }
+        #[cfg(feature = "group")]
+        SlotKind::Group(row) => group::NthGroup::of_config(usize::from(row))
+            .place()
+            .and_then(|at| state.faces.get(at))
+            .is_some_and(|place| up(&place.life)),
+        _ => false,
     }
 }
 
@@ -13710,7 +13858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let opens_else = self.dial_walks() || self.engine.config.groups > 0;
             for row in 0..rows {
                 let listened = if behind {
-                    self.engine.transport.listen_row(row)
+                    self.engine.listen_row(row)
                 } else {
                     #[cfg(feature = "link-times")]
                     let pace = self.engine.port_pace(row);
@@ -13720,7 +13868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         |refused| {
                             matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
                         },
-                        |core| core.engine.transport.listen_row(row),
+                        |core| core.engine.listen_row(row),
                     )
                 };
                 let Err(refused) = listened else {
@@ -13874,7 +14022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
             let listened = if self.engine.transport.links.port_tries_at(row, now_us) {
-                self.engine.transport.listen_row(row)
+                self.engine.listen_row(row)
             } else {
                 Err(TransportRefusal::Listen(EndpointRefusal::new(
                     EndpointAt::Listen(row),
@@ -18471,6 +18619,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_leaders, wz_close_waits_place))]
             left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
+            #[cfg(feature = "call-cause")]
+            left_empty(addr_of_mut!((*at).engine.tries));
             left_empty(addr_of_mut!((*at).engine.standing));
             left_empty(addr_of_mut!((*at).engine.links_so_far));
             #[cfg(feature = "listen")]
@@ -18695,6 +18845,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "lookup-walk")]
                             lookup: _,
                         lives: _,
+                        #[cfg(feature = "call-cause")]
+                            tries: _,
                         standing: _,
                     },
                 faces: _,
@@ -30972,6 +31124,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         counts
     }
 
+    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session.
+    #[cfg(feature = "call-cause")]
+    pub(crate) fn endpoint_facts(
+        &self,
+        slot: LinkSlot,
+    ) -> Result<Option<wz_capi_port::EndpointFacts>, Declined> {
+        self.read_live(|core| {
+            core.engine
+                .endpoint_facts(slot, |kind| holds_endpoint(core, kind))
+        })
+        .ok_or(Declined::Closed)
+    }
+
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
     /// it closed. Its links' totals, those up and those let go of
     /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
@@ -32126,6 +32291,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
         Session::session_link_counts(self)
+    }
+
+    #[cfg(feature = "call-cause")]
+    #[inline(always)]
+    fn endpoint_facts(
+        &self,
+        slot: LinkSlot,
+    ) -> Result<Option<wz_capi_port::EndpointFacts>, Declined> {
+        Session::endpoint_facts(self, slot)
     }
 
     #[cfg(feature = "session-counts")]

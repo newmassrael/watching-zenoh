@@ -174,6 +174,7 @@ fn refused(errno: c_int) -> LinkOpenError {
         libc::EMFILE | libc::ENFILE => LinkOpenError::Exhausted,
         _ => LinkOpenError::Refused,
     }
+    .told_by(|| wz_session_core::link::LinkCause::of_os_error(errno))
 }
 
 impl PosixFifoOpen {
