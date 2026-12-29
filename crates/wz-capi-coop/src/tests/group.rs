@@ -301,14 +301,17 @@ fn a_group_its_close_could_not_leave_goes_with_the_engine() {
 }
 
 /// A put longer than the group's batch crosses the group as a chain of fragments, which the other
-/// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
-/// chain is heard. Turned red by a chain the other member drops, or hands out in part. Run under
-/// each seed of `SEEDS`, every member stepped by the test's turns.
+/// member reassembles and hears whole, before the put that follows it. The put writes the chain in
+/// one call, which may be more than the other member's link queues before it is read, so that
+/// member's stack keeps what the link refuses and hands it in once told the link was read down.
+/// CONTROL: the put after the chain is heard. Turned red by a chain the other member drops, or hands
+/// out in part, or by a link that refused a datagram and never says it was read down. Run under each
+/// seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_put_longer_than_the_batch_crosses_the_group_whole() {
     each_seed(|seed| {
         let turns = Turns::new(seed);
-        /// A payload whose put is a chain of two fragments, which the second's reassembly holds.
+        /// A payload whose put is a chain of fragments, which the second's reassembly holds.
         const CHAIN: [u8; 3_000] = [0x63; 3_000];
         let network = Arc::new(Network::default());
         let first = turns
@@ -319,6 +322,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
             .expect("the second joins");
         members_know_each_other(&turns, &first, &second);
         let heard = subscribe(&second, "demo/group/**");
+        network.keeps.store(true, Ordering::SeqCst);
 
         world_put(&first, "demo/group/chain", &CHAIN);
         world_put(&first, "demo/group/small", b"after-the-chain");
@@ -339,6 +343,10 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
                 .iter()
                 .any(|payload| *payload == CHAIN),
             "the second heard the whole chain"
+        );
+        assert!(
+            network.kept.lock().unwrap().is_empty(),
+            "all its stack kept was handed in"
         );
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
