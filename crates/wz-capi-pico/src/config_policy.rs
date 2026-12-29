@@ -1331,7 +1331,8 @@ impl DocumentRows {
 /// The zenoh document `text` read into `rows`, which state nothing, or
 /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once by the table of
 /// `crate::config_members`, keeping no tree, at most `CONFIG_DOCUMENT_DEPTH` deep, the
-/// outermost object being 1, after one leading byte order mark, which an editor may write. Its
+/// outermost object being 1. A leading byte order mark, which an editor may write, is left out of
+/// the text the rows keep, so a document is known with it and without. Its
 /// `zext` member is read into the rows; with `keys`, a config's, every other member is read
 /// into them, and without, a runtime's, stepped over and still checked.
 #[cfg(feature = "config-document")]
@@ -3865,6 +3866,7 @@ mod tests {
             "",
             "unheard/192.0.2.1:7447",
             "tcp/192.0.2.1:70000",
+            "tcp/192.0.2.3:7447#=lo",
         ]
         .map(|locator| alloc::format!(r#"["{locator}"]"#));
         let lists = endpoints.iter().flat_map(|list| {
@@ -5050,7 +5052,6 @@ mod tests {
             r#"{ connect: { timeout_ms: 1, timeout_ms: 2 } }"#,
             r#"{ routing: {}, routing: {} }"#,
             r#"{ mode: "client", listen: { endpoints: ["tcp/127.0.0.1:1"] }, zext: { profile: "no-such-profile" } }"#,
-            "\u{feff}\u{feff}{ mode: \"client\" }",
         ] {
             assert_eq!(
                 config.document(refused),
@@ -5335,13 +5336,18 @@ mod tests {
         assert!(config.state().policies.holds_no_document());
     }
 
-    /// One leading byte order mark, which an editor on Windows writes, is stepped over.
+    /// A byte order mark, which an editor on Windows writes first, is white space of JSON5's.
     #[cfg(feature = "config-document")]
     #[test]
     fn a_leading_byte_order_mark_is_taken() {
-        let mut config = Config::new();
-        assert_eq!(config.document("\u{feff}{ mode: \"peer\" }"), Z_OK);
-        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        for marked in [
+            "\u{feff}{ mode: \"peer\" }",
+            "\u{feff}\u{feff}{ mode: \"peer\" }",
+        ] {
+            let mut config = Config::new();
+            assert_eq!(config.document(marked), Z_OK);
+            assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        }
     }
 
     /// zenoh's own reference document is read whole, every name it states being one of zenoh's,
