@@ -778,12 +778,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 }
                                 None => sample,
                             };
+                            // A row walked through a column shares the sample with the column's sides.
                             #[cfg(feature = "transport-shm")]
-                            if last && row.is_handed_alone() {
-                                if let Some(call) = sample.last_call {
-                                    call.mark();
-                                }
-                            }
+                            let told;
+                            #[cfg(feature = "transport-shm")]
+                            let sample = if last && row.is_handed_alone() {
+                                told = SampleRef {
+                                    last_call: sample.last_call.made(),
+                                    ..*sample
+                                };
+                                &told
+                            } else {
+                                sample
+                            };
                             self.hand_subscriber(entity, row, sample);
                             reached = reached.saturating_add(1);
                         }

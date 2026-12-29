@@ -110,7 +110,7 @@ pub struct ReplyRef<'a> {
     #[cfg(feature = "alloc")]
     pub attachment_shared: Option<&'a crate::link::RxBytes>,
     /// Whether the call the reply is handed in is the last that reads its payload, as
-    /// [`LastCall`](crate::sink::LastCall) says of a sample's. `false` is always right.
+    /// [`LastCall::Now`](crate::sink::LastCall::Now) says of a sample's. `false` is always right.
     #[cfg(feature = "transport-shm")]
     pub last_call: bool,
     /// The timestamp stack the Response carried (extension `0x7`), when it was instrumented.

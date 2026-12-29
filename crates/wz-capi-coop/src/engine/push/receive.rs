@@ -239,8 +239,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = records.face;
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
-        #[cfg(feature = "transport-shm")]
-        let last_call = wz_session_core::sink::LastCall::new();
         let mut came = NOTHING_CAME;
         let owned: Option<Sample> = held.0.hand().project_push(face, record, &mut came);
         #[cfg(all(test, feature = "std"))]
@@ -253,7 +251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Nothing of this body reads the payload once the walk made its last call.
         #[cfg(feature = "transport-shm")]
         {
-            sample.last_call = Some(&last_call);
+            sample.last_call = wz_session_core::sink::LastCall::ToCome;
         }
         #[cfg(feature = "gossip")]
         if held.0.engine.heard_again(face.id(), &sample) {

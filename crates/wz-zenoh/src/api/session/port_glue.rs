@@ -503,12 +503,12 @@ pub(super) fn subscriber_sink(
         ) {
             Ok(sample) => {
                 #[cfg(all(feature = "shared-memory", wz_engine))]
-                if let (Some(call), Some(payload)) = (view.last_call, view.payload_shared) {
-                    if call.is_marked() {
-                        // SAFETY: the engine marked this call as the last that reads the payload,
-                        // and `view` is read no more here.
-                        unsafe { crate::api::shm::transport::let_go(payload) };
-                    }
+                if let (wz_session_core::sink::LastCall::Now, Some(payload)) =
+                    (view.last_call, view.payload_shared)
+                {
+                    // SAFETY: the engine says this call is the last that reads the payload, and
+                    // `view` is read no more here.
+                    unsafe { crate::api::shm::transport::let_go(payload) };
                 }
                 ordered.deliver(sample);
             }

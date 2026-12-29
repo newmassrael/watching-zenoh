@@ -105,10 +105,10 @@ pub struct SampleRef<'a> {
     /// The storage `attachment` lies in, as `payload_shared`.
     #[cfg(feature = "alloc")]
     pub attachment_shared: Option<&'a crate::link::RxBytes>,
-    /// Where the producer says that the call under way is the last its payload is read in
-    /// ([`LastCall`]); `None` for a producer that never says so.
+    /// Whether the call the sample is handed in is the last that reads its payload ([`LastCall`]).
+    /// `LastCall::Unsaid` is always right.
     #[cfg(feature = "transport-shm")]
-    pub last_call: Option<&'a LastCall>,
+    pub last_call: LastCall,
     /// The frame `payload` is a range of, when the producer names it rather than a shared value
     /// of the payload itself: a keeper takes its reference to that range
     /// ([`Self::payload_shared_owned`]), and a sample no one keeps makes none.
@@ -130,31 +130,31 @@ pub struct SampleRef<'a> {
     pub verdict: Option<&'a crate::frame_verdict::Verdict>,
 }
 
-/// Whether the call a sample is handed in is the last that reads its payload: once it is marked,
-/// neither the producer nor any sink it hands the sample to later reads the payload, so the call may
-/// have the storage let go of the producer's reference to a buffer of shared memory, and whoever it
-/// hands the buffer to then holds it alone.
-///
-/// Atomic, as a record is lent across threads; the mark and its reading are of one thread.
+/// Whether the call a sample is handed in is the last that reads its payload. In the last call the
+/// callee may have the storage let go of the producer's reference to a buffer of shared memory, and
+/// whoever it hands the buffer to then holds it alone.
 #[cfg(feature = "transport-shm")]
-#[derive(Debug, Default)]
-pub struct LastCall(core::sync::atomic::AtomicBool);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LastCall {
+    /// The producer says nothing: it, or a call after this one, may read the payload.
+    #[default]
+    Unsaid,
+    /// The producer reads the payload no more once the last call is made, and this is not that call as
+    /// far as its maker knows.
+    ToCome,
+    /// This call is the last: nothing reads the payload after it.
+    Now,
+}
 
 #[cfg(feature = "transport-shm")]
 impl LastCall {
-    /// Not the last call.
-    pub const fn new() -> Self {
-        Self(core::sync::atomic::AtomicBool::new(false))
-    }
-
-    /// The call made next is the last.
-    pub fn mark(&self) {
-        self.0.store(true, core::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Whether the call under way is the last.
-    pub fn is_marked(&self) -> bool {
-        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    /// What the maker of the last call says in it: `Now` where the producer promised one, and nothing
+    /// of a producer that did not.
+    pub const fn made(self) -> Self {
+        match self {
+            Self::Unsaid => Self::Unsaid,
+            Self::ToCome | Self::Now => Self::Now,
+        }
     }
 }
 
@@ -265,7 +265,7 @@ impl<'a> SampleRef<'a> {
             #[cfg(feature = "alloc")]
             attachment_shared: None,
             #[cfg(feature = "transport-shm")]
-            last_call: None,
+            last_call: LastCall::Unsaid,
             #[cfg(feature = "alloc")]
             frame: None,
             #[cfg(feature = "alloc")]
@@ -883,6 +883,19 @@ mod tests {
                 "a sample record owns nothing to drop"
             );
         }
+    }
+
+    /// The maker of a last call says so to the producer that promised one alone. Turned red by a call
+    /// said to be the last of a producer that reads the payload yet, whose buffer the callee would let
+    /// go of.
+    #[cfg(feature = "transport-shm")]
+    #[test]
+    fn a_last_call_is_said_of_a_promised_one_alone() {
+        assert_eq!(LastCall::Unsaid.made(), LastCall::Unsaid);
+        assert_eq!(LastCall::ToCome.made(), LastCall::Now);
+        assert_eq!(LastCall::Now.made(), LastCall::Now);
+        let made = SampleRef::new("demo/a", b"p", SampleKind::Put, Reliability::Reliable);
+        assert_eq!(made.last_call, LastCall::Unsaid);
     }
 
     /// A record made from its parts carries no verdict: only a session's judge gives one. Turned
