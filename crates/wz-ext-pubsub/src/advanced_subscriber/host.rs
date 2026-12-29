@@ -1819,8 +1819,7 @@ fn asked<'a, E: SubscriberHost>(
 }
 
 /// Issue one get of `query` on `keyexpr`, feeding each reply to the machine and running `finish`
-/// when the get is over. Whether the engine refused it for want of a row and tells the machine once
-/// there is one ([`Entry::GetRoom`]). MUST be called with the state lock released.
+/// when the get is over. MUST be called with the state lock released.
 ///
 /// The get's callback is called with the subscriber's part, which the engine holds for the get
 /// its column owns, and carries `finish` as its tag ([`Finish::tag`]); the query names the part
@@ -1833,9 +1832,9 @@ fn issue_get<E: SubscriberHost>(
     keyexpr: &str,
     query: &QueryAsk<'_>,
     finish: Finish,
-) -> bool {
+) -> Asked {
     let Some(engine) = E::upgrade(&shared.engine) else {
-        return false;
+        return Asked::Done;
     };
     let part = shared.place();
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
@@ -1852,7 +1851,28 @@ fn issue_get<E: SubscriberHost>(
         None,
         callback,
     );
-    engine.tells_get_room() && matches!(asked, Err(Refusal::TableFull))
+    match asked {
+        Err(Refusal::TableFull) if engine.tells_get_room() => Asked::NoRow,
+        Ok(0) | Err(Refusal::Unavailable)
+            if engine.tells_get_room() && shared.dest.allows_remote() =>
+        {
+            Asked::Nobody
+        }
+        _ => Asked::Done,
+    }
+}
+
+/// What came of asking a get ([`ask`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// It is out, or over with nothing more to ask.
+    Done,
+    /// The engine had no row for it, and tells the machine once there is one ([`Entry::GetRoom`]).
+    NoRow,
+    /// It is over with no node asked, which the engine tells the machine of once one comes: none was
+    /// linked, or no link took it, as the last one's does not once it ended, before the session reads
+    /// that it did.
+    Nobody,
 }
 
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
@@ -1901,10 +1921,9 @@ enum GetOn<'a> {
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
-/// it is over, within `timeout_ms`. The one path every get of the subscriber takes, the selector and the key as data. A
-/// key too long to write is a get no session sends, and it is over before it starts. Whether it is
-/// one to ask again once there is room, as [`issue_get`] says. MUST be called with the state lock
-/// released.
+/// it is over, within `timeout_ms`. The one path every get of the subscriber takes, the selector and
+/// the key as data. A key too long to write is a get no session sends, and it is over before it
+/// starts. MUST be called with the state lock released.
 // Out of line: the recovery, the history and the late publishers' gets call this one body.
 #[inline(never)]
 fn ask<E: SubscriberHost>(
@@ -1913,7 +1932,7 @@ fn ask<E: SubscriberHost>(
     parameters: &GetParameters,
     finish: Finish,
     timeout_ms: u32,
-) -> bool {
+) -> Asked {
     // Written where this call keeps it, for the two keys the subscriber derives.
     let mut key = FixedKey::new();
     let keyexpr = match on {
@@ -1944,7 +1963,7 @@ fn ask<E: SubscriberHost>(
         }
         Err(_) => {
             finish_get(shared, finish);
-            false
+            Asked::Done
         }
     }
 }
@@ -1964,14 +1983,23 @@ unsafe fn ask_history<E: SubscriberHost>(
     counted: bool,
 ) -> bool {
     let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
-    let refused = ask(shared, on, &parameters, finish, shared.timeout_ms);
-    if refused {
-        // The refused get's end ran within the ask, and this walk holds the column's turn, so
-        // nothing went on between that end and this.
+    if let (Finish::Source(tag), Some(engine)) = (finish, E::upgrade(&shared.engine)) {
+        let by = (engine.now_ms()).saturating_add(u64::from(shared.timeout_ms));
+        let nodes = engine.nodes_came();
         // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.owe_history(counted)) };
+        unsafe { decide(shared, |state| state.note_asking(tag, by, nodes)) };
     }
-    refused
+    let asked = ask(shared, on, &parameters, finish, shared.timeout_ms);
+    // The end of a get that is not out ran within the ask, and this walk holds the column's turn, so
+    // nothing went on between that end and this.
+    match (asked, finish) {
+        // SAFETY: the caller's.
+        (Asked::NoRow, _) => unsafe { decide(shared, |state| state.owe_history(counted)) },
+        // SAFETY: the caller's.
+        (Asked::Nobody, Finish::History) => unsafe { await_next_node(shared) },
+        _ => {}
+    }
+    asked == Asked::NoRow
 }
 
 /// Note the nodes the engine came to reach so far, before a get of every publisher's history is
@@ -2003,7 +2031,10 @@ unsafe fn await_next_node<E: SubscriberHost>(shared: &Shared<E>) {
         return;
     };
     // SAFETY: the caller's.
-    while !engine.awaits_node_after(unsafe { decide(shared, |state| state.nodes_at_ask()) }) {
+    while !engine.awaits_node_after(
+        unsafe { decide(shared, |state| state.nodes_at_ask()) },
+        None,
+    ) {
         // SAFETY: the caller's.
         unsafe {
             decide(shared, |state| state.owe_history(false));
@@ -2083,7 +2114,7 @@ unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
     // SAFETY: the caller's.
     let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
-    if !E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node_after(since)) {
+    if !E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node_after(since, None)) {
         // SAFETY: the caller's.
         unsafe { decide(shared, State::node_came) };
         // SAFETY: the caller's.
@@ -2236,8 +2267,9 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
 
 /// Ask the recovery get `request` names, over within `timeout_ms` of `now`, with the state let go
 /// of. One the engine has no row for is owed until then ([`State::owe_recovery`]), which is the
-/// answer; any other refused, or that reaches nobody, ends within its asking, which takes its mark
-/// back, gives up the hole it was asked for and asks for the next one nobody was asked for.
+/// answer, and one that finds no node to ask waits as long for one ([`State::owe_to_node`]). Any
+/// other refused, or that reaches nobody, ends within its asking, which takes its mark back, gives up
+/// the hole it was asked for and asks for the next one nobody was asked for.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2251,23 +2283,53 @@ unsafe fn ask_recovery<E: SubscriberHost>(
     mut timeout_ms: u32,
 ) -> bool {
     let tag = request.tag;
+    let engine = E::upgrade(&shared.engine);
     loop {
         let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+        let by = now.saturating_add(u64::from(timeout_ms));
+        let nodes = engine.as_ref().map_or(0, |engine| engine.nodes_came());
         // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.count_asking(tag)) };
-        let refused = ask(
+        unsafe {
+            decide(shared, |state| {
+                state.count_asking(tag);
+                state.note_asking(tag, by, nodes);
+            })
+        };
+        let asked = ask(
             shared,
             GetOn::Source(request.source.zid(), request.source.eid()),
             &parameters,
             Finish::Source(tag),
             timeout_ms,
         );
+        let refused = asked == Asked::NoRow;
         // The refused get's end ran within the ask, and this walk holds the column's turn, so
         // nothing went on between that end and this.
-        let by = now.saturating_add(u64::from(timeout_ms));
         // SAFETY: the caller's.
         if refused && unsafe { decide(shared, |state| state.owe_recovery(tag, by)) } {
             return true;
+        }
+        // Its own cache may have answered with no node linked; none holds more of a source of this
+        // session's own.
+        // SAFETY: the caller's.
+        let short = unsafe { decide(shared, |state| state.ended_short(tag)) };
+        if let Some(engine) = engine.as_ref().filter(|engine| {
+            short
+                && shared.dest.allows_remote()
+                && engine.session_zid() != request.source.zid()
+                && (asked == Asked::Nobody || engine.awaits_node())
+        }) {
+            // SAFETY: the caller's.
+            if unsafe { decide(shared, |state| state.owe_to_node(tag, now)) } {
+                if waits_for_node(engine, nodes as u16, by) {
+                    return refused;
+                }
+                // SAFETY: the caller's.
+                if let Some(again) = unsafe { decide(shared, |state| state.take_owed(tag)) } {
+                    request = again;
+                    continue;
+                }
+            }
         }
         // SAFETY: the caller's.
         match unsafe { end_recovery(shared, tag) } {
@@ -2297,9 +2359,47 @@ unsafe fn end_recovery<E: SubscriberHost>(
     unsafe { decide(shared, |state| state.recovery_after(tag)) }
 }
 
-/// Take up the recoveries that found no row in the engine's table of gets: where `room` came ask
-/// each until one is refused again, and give up those whose time is come, whose holes are told. Each
-/// is asked with the state let go of, so a sample that comes meanwhile is walked as any other.
+/// Whether the engine tells the column of a node it comes to reach.
+fn tells_nodes<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    E::upgrade(&shared.engine).is_some_and(|engine| engine.tells_get_room())
+}
+
+/// Whether no node came past the `nodes` the engine had come to reach, by their low bits: the column
+/// is told once one does, and by `by_ms` ([`Entry::GetRoom`]).
+fn waits_for_node<E: SubscriberHost>(engine: &E, nodes: u16, by_ms: u64) -> bool {
+    let came = engine.nodes_came();
+    came as u16 == nodes && engine.awaits_node_after(came, Some(by_ms))
+}
+
+/// Ask again, over within `timeout_ms` of `now`, the get the source `tag` names was owed, a node having
+/// come for it: for what follows its last sample, or, of a source nothing of which was handed on,
+/// for its history under the subscriber's bounds. Whether the engine had no row for it.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn ask_node<E: SubscriberHost>(
+    shared: &Shared<E>,
+    tag: SourceTag,
+    now: u64,
+    timeout_ms: u32,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(request) = (unsafe { decide(shared, |state| state.take_owed(tag)) }) else {
+        return false;
+    };
+    if request.from_sn.is_some() {
+        // SAFETY: the caller's.
+        return unsafe { ask_recovery(shared, request, now, timeout_ms) };
+    }
+    let on = GetOn::Source(request.source.zid(), request.source.eid());
+    // SAFETY: the caller's.
+    unsafe { ask_history(shared, on, Finish::Source(tag), false) }
+}
+
+/// Take up the gets the sources are owed: where `room` came ask each that found no row in the
+/// engine's table of gets until one is refused again, ask each that waits for a node once one came,
+/// and give up those whose time is come, whose holes are told. Each is asked with the state let go
+/// of, so a sample that comes meanwhile is walked as any other.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2327,6 +2427,21 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                     // SAFETY: the caller's.
                     unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
                 }
+            }
+            Owed::Node(tag, nodes, left) => {
+                let by = now.saturating_add(u64::from(left));
+                let waits = E::upgrade(&shared.engine)
+                    .is_none_or(|engine| waits_for_node(&engine, nodes, by));
+                // SAFETY: the caller's.
+                if !waits && unsafe { ask_node(shared, tag, now, left) } {
+                    room = RoomWord::None;
+                }
+            }
+            Owed::Unanswered(tag) => {
+                // SAFETY: the caller's.
+                let run = unsafe { decide(shared, |state| state.unanswered(tag)) };
+                // SAFETY: the caller's.
+                unsafe { hand_run(shared, run, None, now) };
             }
         }
     }
@@ -2393,7 +2508,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         // SAFETY: as above.
         unsafe { ask_awaited(shared) };
     }
-    let room = match entry {
+    let mut room = match entry {
         Entry::GetRoom { last: false } => RoomWord::Came,
         Entry::GetRoom { last: true } => RoomWord::Over,
         _ => RoomWord::None,
@@ -2433,10 +2548,22 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
                 // SAFETY: as above.
                 unsafe { await_next_node(shared) };
             }
-            // SAFETY: as above.
-            let run = unsafe { decide(shared, |state| finish.run(state)) };
-            // SAFETY: as above.
-            unsafe { hand_run(shared, run, None, now) };
+            // One whose node went before it answered is asked of the next, below where one came.
+            let owed = match (finish, end) {
+                (Finish::Source(tag), GetOutcome::Cut) if tells_nodes(shared) => {
+                    // SAFETY: as above.
+                    unsafe { decide(shared, |state| state.owe_to_node(tag, now)) }
+                }
+                _ => false,
+            };
+            if owed {
+                room = RoomWord::Came;
+            } else {
+                // SAFETY: as above.
+                let run = unsafe { decide(shared, |state| finish.run(state)) };
+                // SAFETY: as above.
+                unsafe { hand_run(shared, run, None, now) };
+            }
             if of_every {
                 let mut from = 0;
                 // SAFETY: as above.

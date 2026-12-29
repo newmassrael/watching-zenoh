@@ -419,6 +419,99 @@ fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
     all_whole(&forms);
 }
 
+/// The numbers a subscriber that recovers what it missed is handed of a publisher whose link is lost,
+/// three values put meanwhile, and lost again this many `turns` after the next value told of them, to
+/// come `back` or not.
+unsafe fn recovered(turns: u32, back: bool) -> Vec<u32> {
+    let told = Told::default();
+    let world = World::new();
+    let streams = Streams::new();
+    let key = key_of(c"demo/adv/hole");
+    let writes = streams.open_listening(&world, &mut config(None));
+    let publisher = publisher(&writes, &key);
+    let hears = streams.open_dialling(&world, &mut config(None));
+    world.for_ms(1_000);
+    let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.recovery.is_enabled = true;
+    let mut closure = std::mem::zeroed();
+    let context = std::ptr::from_ref(&told).cast_mut().cast::<c_void>();
+    let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
+    assert_eq!(made, Z_OK);
+    let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+    let declared = ze_declare_advanced_subscriber(
+        z_session_loan(&*hears),
+        &mut subscriber,
+        z_view_keyexpr_loan(&key),
+        z_closure_sample_move(&mut closure),
+        &mut options,
+    );
+    assert_eq!(declared, Z_OK);
+    world.for_ms(1_000);
+    put(&publisher);
+    world.for_ms(1_000);
+    assert_eq!(*told.lock().unwrap(), [0], "CONTROL: the link carries");
+    streams.lose();
+    for _ in 0..3 {
+        put(&publisher);
+    }
+    world.for_ms(2_000);
+    put(&publisher);
+    for _ in 0..turns {
+        world.turn();
+    }
+    if back {
+        streams.lose();
+        world.for_ms(2_000);
+        // Says that the one before it is missing where the second loss took that too.
+        put(&publisher);
+        world.for_ms(15_000);
+        let handed = told.lock().unwrap().clone();
+        retract(subscriber, publisher, Vec::new());
+        for node in [hears, writes] {
+            world.close(node);
+        }
+        return handed;
+    }
+    streams.lose();
+    let mut publisher = publisher;
+    let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
+    assert_eq!(retracted, Z_OK);
+    world.close(writes);
+    world.for_ms(2_000);
+    assert_eq!(*told.lock().unwrap(), [0], "CONTROL: what came is held");
+    world.for_ms(15_000);
+    let handed = told.lock().unwrap().clone();
+    let retracted = ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+    assert_eq!(retracted, Z_OK);
+    world.close(hears);
+    handed
+}
+
+/// A subscriber whose link goes while what it missed is asked for is handed all of it once the link is
+/// up again. Turned red by a recovery get that ended with its link taken for one that says the hole is
+/// gone (`State::owe_to_node`).
+#[test]
+fn a_recovery_whose_link_is_lost_is_asked_for_once_it_is_up_again() {
+    let _program = crate::programs::admit();
+    for turns in 0..8 {
+        // SAFETY: every value is a live local of the call, let go of once.
+        let handed = unsafe { recovered(turns, true) };
+        assert!(whole(&handed, 6), "lost {turns} turns on: {handed:?}");
+    }
+}
+
+/// What a subscriber holds back for a node that never comes back goes on once the time of the get its
+/// link's end cut is over, with nothing else to walk the subscriber. Turned red by a wait for a node
+/// with no instant the session tells it by (`Session::awaits_node_after`).
+#[test]
+fn what_a_recovery_held_goes_on_when_its_node_never_comes_back() {
+    let _program = crate::programs::admit();
+    // SAFETY: every value is a live local of the call, let go of once.
+    let handed = unsafe { recovered(0, false) };
+    assert_eq!(handed, [0, 4]);
+}
+
 /// A subscriber whose node is dialled by the publisher's is handed the same, declared before that
 /// node came or at any turn of the first of its link. Turned red as the test above is.
 #[test]
