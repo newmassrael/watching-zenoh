@@ -307,36 +307,54 @@ fn a_number_lost_before_it_was_used_is_learnt_as_well() {
 }
 
 /// A link that loses a number each time it is opened again is closed after longer and longer waits,
-/// up to the lease, and after six of them stands, its peer read as one that may have declared any
-/// key. Turned red by a count that goes with its link (`Reopened`), and by one with no last
-/// (`Pace::spent`).
+/// up to the peer's lease, and after four of those the next stands, its peer read as one that may
+/// have declared any key: six in a row at the defaults, and nine where the session's keep-alives are
+/// a twentieth of its peer's lease, whose doubled waits take longer to come to it. Turned red by a
+/// count that goes with its link (`Reopened`), and by one with no last (`Pace::spent`).
 #[test]
 fn a_link_that_loses_a_number_each_time_is_opened_again_less_and_less_often() {
+    use wz_session_core::session_init_params::KeepAliveConf;
+    let cases: [(u64, KeepAliveConf, &[u64]); 2] = [
+        (ROUTER_LEASE_MS, KeepAliveConf::PICO, &[0, 1, 2, 4, 4, 4]),
+        (
+            ROUTER_LEASE_MS / 10,
+            KeepAliveConf::new(2),
+            &[0, 1, 2, 4, 8, 16, 20, 20, 20],
+        ),
+    ];
     each_seed(|seed| {
-        let what = format!("(seed {seed:#x})");
-        let (sim, engine, mut peer) = dialled_by(seed, "udp", WhatAmI::Peer);
-        let (_, told) = filtered(&engine);
-        let mut waits = Vec::new();
-        for _ in 0..6 {
+        for (lease_ms, keep_alive, mores) in cases {
+            let what = format!("a lease of {lease_ms} (seed {seed:#x})");
+            let stated = client_config().with(|config| crate::CoopConfig {
+                lease_ms,
+                keep_alive,
+                ..config
+            });
+            let none = crate::OpenKeyIds::none();
+            let (sim, engine, mut peer) =
+                dialled_by_stated(stated, synced(), none, seed, "udp", WhatAmI::Peer);
+            let (_, told) = filtered(&engine);
+            let mut waits = Vec::new();
+            for _ in mores {
+                declares(&sim, &engine, &peer, &[]);
+                loses_numbered_keys(&sim, &engine, &peer);
+                waits.push(is_let_go_of(&sim, &engine, &peer, &told, &what));
+                drop(peer);
+                peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            }
+            let interval = keep_alive.interval_ms(lease_ms);
+            for (at, more) in mores.iter().enumerate() {
+                let more = (more * interval).min(ROUTER_LEASE_MS);
+                let past = waits[at].abs_diff(waits[0] + more);
+                assert!(past <= 5 * FINE_STEP_MS, "{at} of {waits:?} {what}");
+            }
             declares(&sim, &engine, &peer, &[]);
             loses_numbered_keys(&sim, &engine, &peer);
-            waits.push(is_let_go_of(&sim, &engine, &peer, &told, &what));
-            drop(peer);
-            peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            passes(&sim, &engine, LONG_MS);
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
+            SessionDrive::close(&*engine);
         }
-        let interval =
-            wz_session_core::session_init_params::KeepAliveConf::PICO.interval_ms(ROUTER_LEASE_MS);
-        for (at, more) in [0, 1, 2, 4, 4, 4].into_iter().enumerate() {
-            let more = (more * interval).min(ROUTER_LEASE_MS);
-            let past = waits[at].abs_diff(waits[0] + more);
-            assert!(past <= 5 * FINE_STEP_MS, "{at} of {waits:?} {what}");
-        }
-        declares(&sim, &engine, &peer, &[]);
-        loses_numbered_keys(&sim, &engine, &peer);
-        passes(&sim, &engine, LONG_MS);
-        assert_eq!(engine.faces_up(), 1, "{what}");
-        assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
-        SessionDrive::close(&*engine);
     });
 }
 

@@ -1399,12 +1399,24 @@ mod after_a_loss {
         scheme: &str,
         whatami: WhatAmI,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        dialled_by_stated(client_config(), policy, ids, seed, scheme, whatami)
+    }
+
+    /// [`dialled_by_keyed`], the session stated by `stated`.
+    fn dialled_by_stated(
+        stated: super::super::Stated,
+        policy: SessionPolicy,
+        ids: crate::OpenKeyIds,
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
         let mut limits = SessionLimits::defaults();
         limits
             .select_declaration_sync_final_timeout_ms(u32::MAX as usize)
             .expect("a test build's domain holds every wait");
         let sim = Sim::new(seed);
-        let config = client_config()
+        let config = stated
             .with(|config| crate::CoopConfig {
                 whatami: WhatAmI::Peer,
                 ..config
