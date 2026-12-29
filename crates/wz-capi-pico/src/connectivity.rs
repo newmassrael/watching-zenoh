@@ -3363,6 +3363,7 @@ mod told_tests {
         member.is_multicast = true;
         member.ends = RowEnds::Member {
             at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+            from: None,
         };
         member.group = group;
         LinkTexts::read(&member, &list)

@@ -83,6 +83,13 @@ mod told_doors;
     target_os = "linux",
     feature = "object-pool",
     feature = "time-base",
+    feature = "link-tls-psk"
+))]
+mod tls_psk_roundtrip;
+#[cfg(all(
+    target_os = "linux",
+    feature = "object-pool",
+    feature = "time-base",
     feature = "transport-link-unixpipe"
 ))]
 mod unixpipe_link_roundtrip;

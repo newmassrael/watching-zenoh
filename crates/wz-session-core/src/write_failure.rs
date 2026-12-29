@@ -230,6 +230,13 @@ pub fn mark_noted() {
     ANY.store(true, Ordering::Relaxed);
 }
 
+/// Whether the calling thread's write noted a link that did not take it, which no door told yet.
+#[cold]
+#[inline(never)]
+pub fn noted() -> bool {
+    bits_of(FAILED.read()) != 0
+}
+
 /// The calling thread's record, as its door laid it.
 pub fn record() -> [usize; RECORD_WORDS] {
     RECORD.read()
@@ -335,6 +342,7 @@ mod tests {
         forget();
         assert_eq!(take(), None, "the write was answered as sent");
 
+        assert!(!noted());
         on_link(Some(0), ROOM);
         set_record([7; RECORD_WORDS]);
         let answer = in_callback(|| {

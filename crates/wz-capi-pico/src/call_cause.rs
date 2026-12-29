@@ -627,4 +627,44 @@ mod tests {
             assert_eq!(last(), outside);
         });
     }
+
+    /// A callback called through the one door every plane has starts with no failure and leaves the
+    /// thread what it had: nothing, a record, or the links a write that is still being made noted.
+    /// Turned red by a door that asks the record alone, or that leaves what the callback's calls
+    /// failed of where the thread had none.
+    #[test]
+    fn a_called_callback_leaves_the_thread_what_it_had() {
+        use wz_session_core::link::LinkCause;
+        unsafe extern "C" fn fails(_: *const core::ffi::c_void, calls: *mut core::ffi::c_void) {
+            assert_eq!(last().result, 0, "a callback starts with none");
+            assert!(!write_failure::noted(), "nor with a write's links");
+            guarded(|| Z_EINVAL);
+            write_failure::on_link(Some(9), LinkCause::new(LinkCauseKind::SendRoom, 0));
+            // SAFETY: the counter `call` hands.
+            unsafe { *calls.cast::<usize>() += 1 };
+        }
+        in_callback(|| {
+            let mut calls = 0usize;
+            let mut call = || {
+                let calls = core::ptr::from_mut(&mut calls).cast();
+                // SAFETY: `fails` reads no argument, and its context is the counter.
+                unsafe { InCallback::call(fails, core::ptr::null(), calls) };
+            };
+            call();
+            assert_eq!(last().serial, 0, "a callback's failure is not the thread's");
+            assert!(!write_failure::noted());
+
+            let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+            write_failure::on_link(Some(2), reset);
+            call();
+            let kept = write_failure::take().expect("the write's own");
+            assert_eq!((kept.links, kept.slot, kept.cause), (1, Some(2), reset));
+
+            guarded(|| Z_ERR_SESSION_CLOSED);
+            let outside = last();
+            call();
+            assert_eq!(last(), outside);
+            assert_eq!(calls, 3);
+        });
+    }
 }

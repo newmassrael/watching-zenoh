@@ -2021,7 +2021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What the session's own lease leaves its KeepAlive (`KeepAliveConf::lease_left_us`): the bound
     /// of a wait on what is no one link of a face's.
-    #[cfg(any(feature = "link-settings", all(wz_send_waits, not(wz_one_link))))]
+    #[cfg(all(wz_send_waits, not(wz_one_link)))]
     fn session_lease_left_us(core: &super::EngineState<L, C, Abi>) -> u64 {
         let config = &core.engine.config;
         let pace = core.engine.policy.keep_alive_pace();
@@ -2031,7 +2031,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the lease of the link of the face at place `at` leaves its KeepAlive
     /// (`SessionLinkActions::lease_left_us`), which a wait made in the link's own send is bounded
     /// by too; the session's for a group and for a link that went.
-    #[cfg(feature = "link-settings")]
+    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
     fn lease_left_on(&self, core: &super::EngineState<L, C, Abi>, at: usize) -> u64 {
         self.of_waited_link(core, at, |link| link.lease_left_us())
             .unwrap_or_else(|| Self::session_lease_left_us(core))
@@ -2039,7 +2039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The longest lease a link of `waited` advertises, the session's among them where one of them
     /// is no link of a face's or none is named.
-    #[cfg(feature = "link-settings")]
+    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
     fn longest_lease_ms(&self, core: &super::EngineState<L, C, Abi>, waited: &DroppedOn) -> u64 {
         let session_ms = core.engine.config.lease_ms;
         if waited.is_every() {

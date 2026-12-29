@@ -772,6 +772,13 @@ pub trait ExtChainRead<'f>: Copy + core::fmt::Debug {
     /// one that announces none, answered as `Self::patch_and_region` is.
     #[cfg(all(feature = "codec-init-body", feature = "static-key-ids"))]
     fn key_table_digest(self) -> Option<u64>;
+
+    /// The digest of the key-id dictionary an Init's chain announces (`crate::extkeytable`),
+    /// `None` for one that announces none, answered as `Self::patch_and_region` is.
+    #[cfg(all(feature = "codec-init-body", feature = "shared-key-ids"))]
+    fn dictionary_digest(self) -> Option<u64> {
+        crate::extkeytable::peer_dictionary_in(self.entries())
+    }
 }
 
 /// The extension chain a decoded message owns ([`InboundFrame`]), as its judgement reads it.
@@ -4352,6 +4359,12 @@ mod control_read_tests {
                     assert_eq!(
                         message.chain().key_table_digest(),
                         frame.control_chain().key_table_digest(),
+                        "{wire:02x?}"
+                    );
+                    #[cfg(feature = "shared-key-ids")]
+                    assert_eq!(
+                        message.chain().dictionary_digest(),
+                        frame.control_chain().dictionary_digest(),
                         "{wire:02x?}"
                     );
                 }

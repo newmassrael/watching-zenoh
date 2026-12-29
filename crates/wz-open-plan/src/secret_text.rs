@@ -257,10 +257,15 @@ mod tests {
         }
     }
 
-    /// CONTROL: a document that states no secret is reported as it is, a scalar among them.
+    /// CONTROL: a document that states no secret is reported as it is, a scalar among them and a
+    /// text that is no endpoint.
     #[test]
     fn a_document_with_no_secret_is_reported_as_it_is() {
-        for text in [r#"{"a":[null,true,1.50,"x#y=z"],"b":{}}"#, "null", "[]"] {
+        for text in [
+            r#"{"a":[null,true,1.50,"x#iface=z","a/b=c"],"b":{}}"#,
+            "null",
+            "[]",
+        ] {
             let document = parse(text).expect("json5");
             assert_eq!(shown_document(&document), document, "{text}");
         }
@@ -275,15 +280,17 @@ mod tests {
             format!("{:?}", SecretEndpoints::from(plain.clone())),
             format!("{plain:?}")
         );
-        let keyed: SecretEndpoints = ["tls/h:1#psk=0badc0de;psk_identity=n", "tcp/h:2"]
+        let keyed: SecretEndpoints = ["tls/h:1#psk=0badc0de;iface=lo", "tcp/h:2"]
             .into_iter()
             .map(String::from)
             .collect();
         assert_eq!(
             format!("{keyed:?}"),
-            r#"["tls/h:1#psk=<8 bytes>;psk_identity=n", "tcp/h:2"]"#
+            r#"["tls/h:1#psk=<8 bytes>;iface=lo", "tcp/h:2"]"#
         );
-        assert_eq!(keyed[0], "tls/h:1#psk=0badc0de;psk_identity=n");
+        assert_eq!(keyed[0], "tls/h:1#psk=0badc0de;iface=lo");
+        let bare = SecretEndpoints::from(vec![String::from("tls/h:1#0badc0de")]);
+        assert_eq!(format!("{bare:?}"), r#"["tls/h:1#<no name, 8 bytes>"]"#);
         assert_eq!(SecretEndpoints::default(), Vec::<String>::new());
     }
 }

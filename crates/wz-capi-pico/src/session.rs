@@ -9235,7 +9235,8 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         HandshakeLoss::LinkLost => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
         HandshakeLoss::ClosedByPeer
         | HandshakeLoss::MessageRefused
-        | HandshakeLoss::OpenAckLost => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+        | HandshakeLoss::OpenAckLost
+        | HandshakeLoss::SessionHeld => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
         HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
