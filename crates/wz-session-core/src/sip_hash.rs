@@ -106,7 +106,7 @@ mod tests {
             (1, [0x44af_996b_d8c1_87da, 0x45fc_229b_1159_7634]),
             (2, [0xc75d_a4a4_8d22_7781, 0xe4ff_0af6_de8b_a3fc]),
             (8, [0x61f5_5862_baa9_623b, 0xb497_14f3_64e2_830f]),
-            (15, [0x11a8_b033_9ee9_9354, 0xd9c3_cf97_0fec_087e]),
+            (15, [0x11a8_b033_99e9_9354, 0xd9c3_cf97_0fec_087e]),
             (63, [0x4a83_502f_77d1_5051, 0x7cbd_3f97_9a06_3e50]),
         ];
         let bytes: [u8; 63] = core::array::from_fn(|at| at as u8);

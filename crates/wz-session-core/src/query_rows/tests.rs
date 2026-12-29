@@ -701,6 +701,26 @@ fn a_refused_reply_is_one_of_its_own_query() {
     }
 }
 
+/// A reply that agrees with one refused in all of its print but one word is another: it takes neither its
+/// place nor its count. Turned red by a print kept or compared short of its 128 bits.
+#[test]
+fn a_reply_that_agrees_in_part_of_a_print_is_another() {
+    let refused = print(0x5a5a);
+    let words = |at: usize| 1u64 << (32 * (at % 2));
+    for at in 0..4 {
+        let mut half = [0x5a5a, 1];
+        half[at / 2] ^= words(at);
+        let near = ReplyPrint::of(half);
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        holds.refuse_reply(1, 7, Some(refused));
+        holds.reply_went(1, 7, near);
+        assert!(holds.is_cut(1, 7), "word {at}");
+        holds.reply_went(1, 7, refused);
+        assert!(!holds.is_cut(1, 7), "CONTROL: word {at}");
+    }
+}
+
 /// A query is whole again once each of the replies refused of it went, in whatever order, as many as it
 /// keeps, and any of them refused again meanwhile is one still. One refused past those leaves the query
 /// short though each goes after all, so that nothing missing is taken for sent. Turned red by a
