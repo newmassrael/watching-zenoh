@@ -8694,10 +8694,9 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
             .dial(vec![format!("tcp/127.0.0.1:{dead}")])
             .listen(vec![format!("tcp/127.0.0.1:{bound}")]),
     );
-    assert_eq!(
-        refused,
-        Some(crate::OpenError::PartialConnectivity),
-        "no node listens on the endpoint it dials, and it redials none"
+    assert!(
+        matches!(refused, Some(crate::OpenError::PartialConnectivity(_))),
+        "no node listens on the endpoint it dials, and it redials none: {refused:?}"
     );
     std::net::TcpListener::bind(std::net::SocketAddr::from((LOOPBACK, bound)))
         .expect("the failed open let go of its port");

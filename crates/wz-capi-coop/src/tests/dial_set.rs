@@ -459,10 +459,10 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
         connect_required: true,
         ..OpenPersistence::default()
     };
-    assert_eq!(
+    assert!(matches!(
         open_with_result(listening_peer(&router, refused.clone(), required)),
-        Some(OpenError::PartialConnectivity)
-    );
+        Some(OpenError::PartialConnectivity(_))
+    ));
     let dialling_only = |persistence| {
         listening_peer(&router, refused.clone(), persistence).listen(Vec::<String>::new())
     };
@@ -495,7 +495,7 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
 fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open() {
     let router = Router::start(CatchAll::None);
     let refused = refused_port();
-    assert_eq!(
+    assert!(matches!(
         open_with_result(
             config(&router)
                 .with(|config| CoopConfig {
@@ -512,8 +512,8 @@ fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open(
                     router.endpoint()
                 ])
         ),
-        Some(OpenError::PartialConnectivity)
-    );
+        Some(OpenError::PartialConnectivity(_))
+    ));
 }
 
 /// An endpoint dialled besides the dial role's that does not answer yet is dialled again at the
@@ -542,9 +542,11 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
             .dial(vec![router.endpoint(), format!("udp/127.0.0.1:{late}")])
     };
     let router = Router::start(CatchAll::None);
-    assert_eq!(
-        open_with_result(config(&router, OpenRetry::Once)),
-        Some(OpenError::PartialConnectivity),
+    assert!(
+        matches!(
+            open_with_result(config(&router, OpenRetry::Once)),
+            Some(OpenError::PartialConnectivity(_))
+        ),
         "CONTROL: no node answers the second endpoint and it is dialled once"
     );
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
@@ -1021,7 +1023,10 @@ fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
             },
             ..config
         });
-        assert_eq!(opened.err(), Some(OpenError::PartialConnectivity), "{case}");
+        assert!(
+            matches!(opened.err(), Some(OpenError::PartialConnectivity(_))),
+            "{case}"
+        );
         let ms = (sim.clock().now_us() - began) / 1_000;
         assert_eq!(ms, over_ms, "{case}");
     }
