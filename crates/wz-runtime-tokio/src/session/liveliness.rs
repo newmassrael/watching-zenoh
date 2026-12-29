@@ -565,7 +565,7 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessToken<R, T> {
         // until the lease expires, and nothing anywhere said so.
         if let Err(error) = self.teardown() {
             log::error!(
-                "wz: a liveliness token's retraction did not reach the wire \
+                "a liveliness token's retraction did not reach the wire \
                  (token id {}): {error:?}. Peers will hold this node as alive \
                  until the lease expires.",
                 self.id

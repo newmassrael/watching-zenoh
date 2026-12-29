@@ -56,14 +56,15 @@
 
 /* What the far end answers, in order: the InitAck to the session's InitSyn and the
  * OpenAck to its OpenSyn, the bytes of crates/wz-session-wire-fixtures
- * (craft_initack_wire_with_caps, craft_openack_wire) the Rust target sends:
+ * (craft_initack_wire_with_caps, craft_openack_wire_with_lease) the Rust target sends:
  * InitAck (S and A flags) at protocol version 0x09 from a peer of the 4-byte id
  * A0 A1 A2 A3, the resolutions the session asks (2 and 2) and a batch of 1024
  * unchanged, so nothing but the fuzzer's bytes after it can refuse the session, and
- * the 2-byte cookie C0 01; OpenAck with a lease of 0 and an initial sn of 0. */
+ * the 2-byte cookie C0 01; OpenAck with an initial sn of 0 and a lease of 2^32 - 1 ms,
+ * past any run of an input, as the far end never speaks after what the input holds. */
 static const uint8_t INIT_ACK[] = {0x40 | 0x20 | 0x01, 0x09, 0x31, 0xA0, 0xA1, 0xA2, 0xA3,
                                    2 | (2 << 2), 0x00, 0x04, 0x02, 0xC0, 0x01};
-static const uint8_t OPEN_ACK[] = {0x20 | 0x02, 0x00, 0x00};
+static const uint8_t OPEN_ACK[] = {0x20 | 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x00};
 
 #define FAIL(...)                                      \
     do {                                               \

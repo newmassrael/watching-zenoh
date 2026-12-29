@@ -3,9 +3,8 @@
 
 //! A filtered write and a querier's get under each value of `write-filter-scope`: `session`, one
 //! verdict for the session and every face and group sent the write; `link`, a face sent it only
-//! where its peer declared a match, a group the filters ask only where a member did, and a group
-//! they do not ask always; `off`, no Interest asked and nothing held back; `peer-told`, any put
-//! sent to every face but one whose peer ended its initial declarations and wants none of it.
+//! where its peer declared a match, and every group; `off`, no Interest asked and nothing held
+//! back; `peer-told`, any put sent to every face but one whose peer ended its initial declarations and wants none of it.
 //!
 //! Each test runs in the simulated world (`tests::sim`). The faces' tests open a session to one
 //! router stand-in, which dials a second beside it; each router counts every Push, Interest and
@@ -786,12 +785,12 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
         for (policy, sent, interests) in [(fixed, 1, 0), (control, 0, 1)] {
             let sim = Sim::new(seed);
             let scope = policy.write_filter_scope();
-            let router = sim.stand_in(CatchAll::None);
+            let router = sim.stream_stand_in();
             let dictionary = KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary");
             let engine = sim
                 .open_ip_keyed(
                     super::sim::SESSION_HOST,
-                    sim.config(),
+                    sim.stream_config(),
                     policy,
                     crate::OpenKeyIds::shared(dictionary),
                 )
@@ -896,9 +895,10 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
 
 /// Beside a link whose peer declared nothing, a group no filter asks is sent a filtered put under
 /// `link`, and the link is not: the group's place says nothing of a face. Under `session`, the
-/// CONTROL, the filter's one answer sends it to both. Turned red by a face let in by the group no
+/// CONTROL, the filter's one answer sends it to both. The link brings each message once, so its
+/// peer's silence is an answer. Turned red by a face let in by the group no
 /// filter asks, or a group held back by what the link's peer did not declare
-/// (`FilterMatch::group`, `FilterMatch::takes`).
+/// (`Reach::group`, `FilterMatch::takes`).
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 #[test]
 fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
@@ -908,12 +908,12 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
     each_seed(|seed| {
         for (scope, on_the_link) in [(WriteFilterScope::Link, 0), (WriteFilterScope::Session, 1)] {
             let sim = Sim::new(seed);
-            let router = sim.stand_in(CatchAll::None);
+            let router = sim.stream_stand_in();
             let engine = open_member_under(
                 &sim,
                 SESSION_HOST,
                 0xa1,
-                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |config| config.set_dial([format!("tcp/{STAND_IN_AT}")]),
                 |policy| {
                     policy
                         .select_write_filter_scope(scope)
@@ -1023,7 +1023,7 @@ mod groups {
     /// Under `link` a group the filters do not ask, whose members declare nothing to the session,
     /// is sent a filtered put no member declared a match for, as under `session`, the CONTROL:
     /// the filter's answer, which says nothing matches, holds nothing back there. Turned red by a
-    /// match that leaves out a group no filter asks (`FilterMatch::group`).
+    /// match that leaves out a group no filter asks (`Reach::group`).
     #[test]
     fn under_link_a_group_the_filters_do_not_ask_gets_every_put() {
         each_seed(|seed| {
@@ -1052,66 +1052,61 @@ mod groups {
         });
     }
 
-    /// Under `link` a group the filters ask (`Mapped`) is sent a filtered put once a member of
-    /// it declared a match, and held back before: the CONTROL is the put before the member's
-    /// subscriber, which the filter holds back. Turned red by a match that leaves out every group
-    /// the filters ask, or reads a group's members off another face (`FilterMatch::group`).
+    /// A group the filters ask (`Mapped`) is sent every filtered put, before a member of it declared
+    /// a match and after, under each scope that judges by declarations: what a member declared may
+    /// be lost unseen, so nothing declared is no proof that no member wants it. The CONTROL is the
+    /// matching status, which counts what was declared alone and says so at both puts. Turned red by a
+    /// filter that holds a put back from a group for want of a member's declaration
+    /// (`FilterJudging::grouped`, `Reach::group`).
     #[test]
-    fn under_link_a_group_whose_member_declared_gets_the_put() {
+    fn a_group_the_filters_ask_gets_every_put_whatever_its_members_declared() {
         each_seed(|seed| {
-            let turns = Turns::new(seed);
-            let network = Arc::new(Network::default());
-            let publisher = member(
-                &turns,
-                &network,
-                1,
+            for scope in [
+                WriteFilterScope::Session,
                 WriteFilterScope::Link,
-                GroupDeclarations::Mapped,
-            );
-            let subscriber = member(
-                &turns,
-                &network,
-                2,
-                WriteFilterScope::Link,
-                GroupDeclarations::Mapped,
-            );
-            let filter = filter_of(&publisher);
-            let opts = PublishOptions::put().with_locality(Locality::Remote);
-            assert_eq!(
-                publisher.publish_filtered(
-                    filter,
-                    b"scope-held-put",
-                    wz_capi_port::FilteredWrite::Options(&opts)
-                ),
-                FilteredPut::Suppressed,
-                "CONTROL: no member declared a match yet"
-            );
-            subscriber
-                .declare_entity_on_wire(
-                    KEY,
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::ListenerAsk::subscriber(
-                        Locality::Any,
-                        wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                    ),
-                )
-                .expect("a session with ids left declares");
-            turns.until("the member's subscriber to open the filter", || {
-                !publisher.write_filter_active(filter)
-            });
-            let put = publisher.publish_filtered(
-                filter,
-                b"scope-mapped-put",
-                wz_capi_port::FilteredWrite::Options(&opts),
-            );
-            assert!(matches!(put, FilteredPut::Sent(_)), "{put:?}");
-            turns.until("the put to leave on the group", || {
-                carried(&network, 1, b"scope-mapped-put")
-            });
-            assert!(!carried(&network, 1, b"scope-held-put"));
-            SessionDrive::close(&*subscriber);
-            SessionDrive::close(&*publisher);
+                WriteFilterScope::PeerTold,
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let [publisher, subscriber] =
+                    [1, 2].map(|id| member(&turns, &network, id, scope, GroupDeclarations::Mapped));
+                let filter = filter_of(&publisher);
+                let sent = |payload: &'static [u8]| {
+                    let put = publisher.publish_filtered(
+                        filter,
+                        payload,
+                        wz_capi_port::FilteredWrite::Options(
+                            &PublishOptions::put().with_locality(Locality::Remote),
+                        ),
+                    );
+                    assert!(matches!(put, FilteredPut::Sent(_)), "{scope:?}: {put:?}");
+                    turns.until("the put to leave on the group", || {
+                        carried(&network, 1, payload)
+                    });
+                };
+                assert!(
+                    publisher.write_filter_active(filter),
+                    "CONTROL: {scope:?}: no member declared a match yet"
+                );
+                sent(b"scope-undeclared-put");
+                subscriber
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a session with ids left declares");
+                turns.until("the member's subscriber to be counted", || {
+                    !publisher.write_filter_active(filter)
+                });
+                sent(b"scope-declared-put");
+                SessionDrive::close(&*subscriber);
+                SessionDrive::close(&*publisher);
+            }
         });
     }
 }

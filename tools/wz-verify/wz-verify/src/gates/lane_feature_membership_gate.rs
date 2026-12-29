@@ -154,11 +154,21 @@ struct Lane {
     arrays: BTreeSet<String>,
 }
 
-/// A filter: one name, or the names a `for` loop iterates.
+/// A filter: one name, or the names a `for` loop iterates or a command lists.
 #[derive(Clone, Debug, PartialEq)]
 enum Filter {
     One(String),
     Many(Vec<String>),
+}
+
+impl Filter {
+    /// The names, any of which selects a test.
+    fn into_names(self) -> Vec<String> {
+        match self {
+            Filter::One(one) => vec![one],
+            Filter::Many(many) => many,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -430,7 +440,7 @@ fn parse_invocation(
             _ if t.starts_with('-') => {
                 i += if matches!(
                     t,
-                    "--features" | "--manifest-path" | "--target" | "--profile"
+                    "--features" | "--manifest-path" | "--target" | "--target-dir" | "--profile"
                 ) {
                     2
                 } else {
@@ -438,23 +448,28 @@ fn parse_invocation(
                 };
             }
             _ => {
-                if inv.positive.is_none() {
-                    let positive = py::strip_chars(t, "\"'");
-                    if positive.chars().any(|c| "$`*?".contains(c)) {
-                        let var = py::strip_chars(positive.trim_start_matches('$'), "{}");
-                        let Some(names) = resolve_loop_var(loops, var, at) else {
-                            return Err(Stop::Unexpressable(format!(
-                                "filter {} is assembled at runtime and no `for {var} in ...` in \
-                                 this lane names its values; this gate cannot say which tests it \
-                                 selects",
-                                py_str(positive)
-                            )));
-                        };
-                        inv.positive = Some(Filter::Many(names.clone()));
-                    } else {
-                        inv.positive = Some(Filter::One(positive.to_string()));
+                let positive = py::strip_chars(t, "\"'");
+                let named = if positive.chars().any(|c| "$`*?".contains(c)) {
+                    let var = py::strip_chars(positive.trim_start_matches('$'), "{}");
+                    let Some(names) = resolve_loop_var(loops, var, at) else {
+                        return Err(Stop::Unexpressable(format!(
+                            "filter {} is assembled at runtime and no `for {var} in ...` in \
+                             this lane names its values; this gate cannot say which tests it \
+                             selects",
+                            py_str(positive)
+                        )));
+                    };
+                    Filter::Many(names.clone())
+                } else {
+                    Filter::One(positive.to_string())
+                };
+                // libtest runs a test that any of its filters selects.
+                inv.positive = Some(match inv.positive.take() {
+                    None => named,
+                    Some(before) => {
+                        Filter::Many([before.into_names(), named.into_names()].concat())
                     }
-                }
+                });
                 i += 1;
             }
         }
@@ -1174,6 +1189,30 @@ mod tests {
         assert!(matches!(
             read("cargo test -p p -- --ignored --skip"),
             Err(Stop::Crash(_))
+        ));
+        // Red if a command's second filter is dropped: the tests it alone selects would be said to
+        // run nowhere. A directory a flag names is no filter.
+        let listed = read("cargo test -p p --target-dir t --test x -- c::one \"$leg\" d --ignored")
+            .expect("read");
+        assert_eq!(
+            listed.positive,
+            Some(Filter::Many(strings(&["c::one", "a", "b", "d"])))
+        );
+        assert!(selects(
+            "d_test",
+            "d_test",
+            true,
+            &listed.positive,
+            &[],
+            false
+        ));
+        assert!(!selects(
+            "e_nor",
+            "e_nor",
+            true,
+            &listed.positive,
+            &[],
+            false
         ));
         let one = |f: &str| Some(Filter::One(f.into()));
         assert!(selects("a_test", "a_test", true, &one("a_"), &[], false));

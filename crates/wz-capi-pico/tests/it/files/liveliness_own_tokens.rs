@@ -74,14 +74,17 @@ fn kinds(heard: &Heard) -> Vec<i32> {
 unsafe fn config() -> z_owned_config_t {
     let mut config = std::mem::zeroed();
     assert_eq!(z_config_default(&mut config), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut config),
-            ZEXT_CONFIG_LIMITS_KEY,
-            c"MAX_LOCAL_TOKENS=2,MAX_LIVELINESS_SUBSCRIPTIONS=2".as_ptr(),
-        ),
-        Z_OK
-    );
+    // A build that does not read the key gives every session the build's bound.
+    if cfg!(feature = "config-limits") {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut config),
+                ZEXT_CONFIG_LIMITS_KEY,
+                c"MAX_LOCAL_TOKENS=2,MAX_LIVELINESS_SUBSCRIPTIONS=2".as_ptr(),
+            ),
+            Z_OK
+        );
+    }
     config
 }
 

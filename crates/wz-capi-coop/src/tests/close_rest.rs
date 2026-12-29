@@ -7,21 +7,27 @@
 //! never does holds the close for its linger, once however many links the session has. Over the
 //! simulated world, whose stream ends hold a bounded number of bytes unread (`Sim::bound_streams`).
 
+use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{GetOf, GetOrder, ReplyCallback, SessionDrive, WireKey};
+use wz_capi_port::{
+    GetOf, GetOrder, ListenerAsk, ReplyCallback, SessionDrive, SubscriberSink, WireKey,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    is_turning, turn_beside, Beside, IpEngine, SetClock, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
+    is_turning, turn_beside, write_beside, Beside, IpEngine, SetClock, Sim, StandIn, SESSION_HOST,
+    SPOKEN_KEEP_ALIVE, STAND_IN_AT,
 };
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
@@ -426,6 +432,115 @@ fn a_close_waits_its_linger_once_however_many_of_its_peers_hang() {
         if !second_hangs {
             assert!(heard(&peers[1]).len() >= took);
         }
+    }
+}
+
+/// A close made inside a callback of a read reads what the session's other peers send while one hangs
+/// with its link full, as a close made outside does: a peer that has more to send than a stream end
+/// holds before it reads again sends it all at once, and not once the hung peer is given up on, by
+/// when its own send may have given up on the session, and it reads every put. The CONTROLs are the
+/// close made outside, and that peer, which had not read the last put before either close.
+/// Turned red by a drain of the links that reads no peer where its own thread is the session's reader
+/// (`Session::read_out_beside_the_drain`): the peer is still sending as the drain ends.
+#[test]
+fn a_close_inside_a_callback_reads_the_peers_beside_a_full_link() {
+    const GO: &str = "demo/close/go";
+    /// What the second peer sends before it reads: three times what a stream end holds.
+    const SENDS: usize = 3 * WINDOW;
+    /// How long that may take, in microseconds: a few turns of the close, whose wait for the hung
+    /// peer is many times as long.
+    const SENT_WITHIN_US: u64 = 500_000;
+    for inside in [false, true] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (peers, engine) = listening(&sim, queued);
+        let began = Arc::new(AtomicBool::new(false));
+        let (begins, session) = (Arc::clone(&began), EngineHold::downgrade(&engine));
+        engine
+            .declare_entity_on_wire(
+                GO,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        begins.store(true, Ordering::SeqCst);
+                        if let Some(engine) = session.upgrade() {
+                            SessionDrive::close(&*engine);
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        peers[0].freeze();
+        // A put the first link has no room for spends its wait there, and is taken by the others.
+        sim.spend_idle_waits();
+        let (clock, mut took) = (sim.clock(), 0);
+        let from = clock.now_us();
+        while took < MOST && put(&engine, took, 700, &blocking()) && clock.now_us() == from {
+            took += 1;
+            sim.turns_to_rest();
+        }
+        assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        sim.turns_to_rest();
+        peers[1].freeze();
+        let last = took + 1;
+        let _ = put(&engine, last, 700, &blocking());
+        let last = u32::try_from(last).expect("a few puts");
+        assert!(
+            !heard(&peers[1]).contains(&last),
+            "CONTROL: the last put is not read"
+        );
+
+        let at = sim
+            .dialled_from(PEER_HOSTS[1], LISTENS_AT)
+            .expect("the second peer's stream");
+        let _waits = read_again(&sim, vec![], 0);
+        let (second, sent, begun) = (Rc::clone(&peers[1]), Cell::new(0), Arc::clone(&began));
+        let sent_at = Rc::new(Cell::new(None::<u64>));
+        let (notes, reads) = (Rc::clone(&sent_at), clock.clone());
+        let from = clock.now_us();
+        let _sends = sim.beside_each_turn(move || {
+            if !begun.load(Ordering::SeqCst) {
+                return;
+            }
+            while sent.get() < SENDS
+                && write_beside(
+                    at,
+                    &[SPOKEN_KEEP_ALIVE[sent.get() % SPOKEN_KEEP_ALIVE.len()]],
+                ) == 1
+            {
+                sent.set(sent.get() + 1);
+            }
+            if sent.get() == SENDS && notes.get().is_none() {
+                notes.set(Some(reads.now_us() - from));
+                second.thaw();
+            }
+        });
+        if inside {
+            peers[2].push(GO, b"go");
+            sim.reads_until(&engine, "the callback", || began.load(Ordering::SeqCst));
+        } else {
+            began.store(true, Ordering::SeqCst);
+            SessionDrive::close(&*engine);
+        }
+        let held_us = clock.now_us() - from;
+        assert!(
+            held_us > 2 * SENT_WITHIN_US,
+            "CONTROL, inside {inside}: the hung peer held the close for {held_us} us"
+        );
+        let sent_us = sent_at.get();
+        assert!(
+            sent_us.is_some_and(|us| us < SENT_WITHIN_US),
+            "closed inside a callback: {inside}: the second peer sent it all after {sent_us:?} us"
+        );
+        sim.turns_to_rest();
+        assert!(
+            heard(&peers[1]).contains(&last),
+            "closed inside a callback: {inside}: the second peer read the last put"
+        );
     }
 }
 

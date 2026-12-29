@@ -344,7 +344,11 @@ mod tests {
     /// The answer of a `z_open` of a client whose config names no locator, scouting for
     /// `BUDGET_MS` of `time`.
     fn open_that_scouts(time: &WorldTime) -> ZResult {
-        let mut config = scouting(time, BUDGET_MS);
+        open_of(scouting(time, BUDGET_MS))
+    }
+
+    /// What `z_open` answers for `config`.
+    fn open_of(mut config: z_owned_config_t) -> ZResult {
         // SAFETY: a zeroed handle is the null one, which the open overwrites, and a config the
         // open consumes.
         unsafe {
@@ -373,6 +377,48 @@ mod tests {
             (BUDGET_MS..=BUDGET_MS + LOOK_MS).contains(&ended),
             "a budget of {BUDGET_MS} ms ended at {ended} ms"
         );
+    }
+
+    /// A `z_open` whose config names no locator and turns multicast scouting off is refused with
+    /// `_Z_ERR_SCOUT_NO_RESULTS` at once, asking nobody, with a node there to answer; a `z_scout`
+    /// under the same config, which is the program's own ask, finds it. Turned red by an open that
+    /// asks the group past the key, and by a scout that reads it.
+    #[test]
+    fn an_open_told_not_to_scout_asks_nobody_and_a_scout_still_does() {
+        let told_not_to = |time: &WorldTime| {
+            let mut config = scouting(time, BUDGET_MS);
+            // SAFETY: a live config and a C string.
+            let stated = unsafe {
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    crate::config::MULTICAST_SCOUTING_KEY,
+                    c"false".as_ptr(),
+                )
+            };
+            assert_eq!(stated, Z_OK);
+            config
+        };
+        let time = standing();
+        let group = group_of(&time);
+        group.each_look_takes(1);
+        group.answers(Some(hello(&NODE, AT)));
+        assert_eq!(open_of(told_not_to(&time)), Z_ERR_SCOUT_NO_RESULTS);
+        assert_eq!(group.scouts(), 0, "nobody was asked");
+        assert_eq!(time.now_ms(), 0, "nor waited for");
+        let found = RefCell::new(Vec::new());
+        let on_zid = |zid| found.borrow_mut().push(zid);
+        let mut config = told_not_to(&time);
+        // SAFETY: live values the scout consumes.
+        let answered = telling(&on_zid, |closure| unsafe {
+            z_scout(
+                z_config_move(&mut config),
+                z_closure_hello_move(closure),
+                core::ptr::null(),
+            )
+        });
+        assert_eq!(answered, Z_OK);
+        assert_eq!(group.scouts(), 1, "the program's own ask");
+        assert_eq!(*found.borrow(), [id(&NODE)]);
     }
 
     /// An open that scouts goes to the locators of the node that answers: one that names a link no

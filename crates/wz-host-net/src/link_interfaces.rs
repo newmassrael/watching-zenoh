@@ -1092,7 +1092,7 @@ fn the_one_carrier(iface: &str, carriers: &[u32]) -> std::io::Result<u32> {
         [] => Err(std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
             format!(
-                "wz: locator #iface={iface} is an address no local interface carries, \
+                "locator #iface={iface} is an address no local interface carries, \
                  so it cannot select a v6 multicast interface"
             ),
         )),
@@ -1103,7 +1103,7 @@ fn the_one_carrier(iface: &str, carriers: &[u32]) -> std::io::Result<u32> {
         several => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "wz: locator #iface={iface} is carried by {} interfaces (indices \
+                "locator #iface={iface} is carried by {} interfaces (indices \
                  {several:?}), so it does not name one; give the interface name instead",
                 several.len()
             ),
@@ -1146,14 +1146,14 @@ pub fn multicast_iface_selector_v6(iface: &str) -> std::io::Result<Option<u32>> 
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "wz: locator #iface={iface} is an IPv4 address and cannot select the \
+                "locator #iface={iface} is an IPv4 address and cannot select the \
                  interface of an IPv6 multicast group (the protocols must match)"
             ),
         ));
     }
     let undetermined = || {
         log::warn!(
-            "wz: locator #iface={iface} ignored for multicast \
+            "locator #iface={iface} ignored for multicast \
              (interface resolution unavailable on this platform)"
         );
         Ok(None)
@@ -1164,7 +1164,7 @@ pub fn multicast_iface_selector_v6(iface: &str) -> std::io::Result<Option<u32>> 
             Err(IfaceResolveError::Undetermined) => undetermined(),
             Err(e) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("wz: locator #iface={iface} is {e}; refusing to bind the multicast socket"),
+                format!("locator #iface={iface} is {e}; refusing to bind the multicast socket"),
             )),
         };
     }
@@ -1174,22 +1174,22 @@ pub fn multicast_iface_selector_v6(iface: &str) -> std::io::Result<Option<u32>> 
             Err(IfaceResolveError::Undetermined) => undetermined(),
             Err(e) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("wz: locator #iface={iface} is {e}; refusing to bind the multicast socket"),
+                format!("locator #iface={iface} is {e}; refusing to bind the multicast socket"),
             )),
         },
         Ok(_) => Err(std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
             format!(
-                "wz: locator #iface={iface} is up but carries no IPv6 address, so it \
+                "locator #iface={iface} is up but carries no IPv6 address, so it \
                  cannot select a v6 multicast interface (zenoh would silently \
-                 substitute another non-loopback interface; wz refuses rather than \
+                 substitute another non-loopback interface; refusing rather than \
                  pin a NIC the config did not name)"
             ),
         )),
         Err(IfaceResolveError::Undetermined) => undetermined(),
         Err(e) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("wz: locator #iface={iface} is {e}; refusing to bind the multicast socket"),
+            format!("locator #iface={iface} is {e}; refusing to bind the multicast socket"),
         )),
     }
 }
@@ -1200,7 +1200,7 @@ pub fn multicast_iface_selector_v6(iface: &str) -> std::io::Result<Option<u32>> 
 #[cfg(not(feature = "locator-iface"))]
 pub fn multicast_iface_selector_v6(iface: &str) -> std::io::Result<Option<u32>> {
     log::warn!(
-        "wz: locator #iface={iface} ignored for multicast \
+        "locator #iface={iface} ignored for multicast \
          (build without the locator-iface feature)"
     );
     Ok(None)
@@ -1259,7 +1259,7 @@ pub fn multicast_iface_selector_v4(iface: &str) -> std::io::Result<Option<std::n
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "wz: locator #iface={iface} is an IPv6 address and cannot select the \
+                "locator #iface={iface} is an IPv6 address and cannot select the \
                  interface of an IPv4 multicast group (the protocols must match)"
             ),
         ));
@@ -1274,9 +1274,9 @@ pub fn multicast_iface_selector_v4(iface: &str) -> std::io::Result<Option<std::n
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::AddrNotAvailable,
                 format!(
-                    "wz: locator #iface={iface} is up but carries no IPv4 address, so it \
+                    "locator #iface={iface} is up but carries no IPv4 address, so it \
                      cannot select a v4 multicast interface (zenoh would silently \
-                     substitute another non-loopback interface; wz refuses rather than \
+                     substitute another non-loopback interface; refusing rather than \
                      pin a NIC the config did not name)"
                 ),
             )),
@@ -1287,7 +1287,7 @@ pub fn multicast_iface_selector_v4(iface: &str) -> std::io::Result<Option<std::n
         // platform where it merely warns on tcp.
         Err(IfaceResolveError::Undetermined) => {
             log::warn!(
-                "wz: locator #iface={iface} ignored for multicast \
+                "locator #iface={iface} ignored for multicast \
                  (interface resolution unavailable on this platform)"
             );
             Ok(None)
@@ -1295,7 +1295,7 @@ pub fn multicast_iface_selector_v4(iface: &str) -> std::io::Result<Option<std::n
         // The three upstream hard-error arms.
         Err(e) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("wz: locator #iface={iface} is {e}; refusing to bind the multicast socket"),
+            format!("locator #iface={iface} is {e}; refusing to bind the multicast socket"),
         )),
     }
 }
@@ -1307,7 +1307,7 @@ pub fn multicast_iface_selector_v4(iface: &str) -> std::io::Result<Option<std::n
 #[cfg(not(feature = "locator-iface"))]
 pub fn multicast_iface_selector_v4(iface: &str) -> std::io::Result<Option<std::net::Ipv4Addr>> {
     log::warn!(
-        "wz: locator #iface={iface} ignored for multicast \
+        "locator #iface={iface} ignored for multicast \
          (build without the locator-iface feature)"
     );
     Ok(None)

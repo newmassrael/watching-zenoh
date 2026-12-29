@@ -152,6 +152,12 @@ fn an_absent_multicast_iface_refuses_the_bind_rather_than_warning() {
         std::io::ErrorKind::InvalidInput,
         "an unresolvable #iface= must refuse the bind; got {err:?}"
     );
+    // The text goes to the program's own log, which knows no name of this library's.
+    let told = err.to_string();
+    assert!(
+        told.starts_with("locator #iface=wz/no/such/dev is "),
+        "{told}"
+    );
 }
 
 /// R2584 — the loopback's kernel index, read from sysfs so that it does not

@@ -152,8 +152,8 @@
     },
     {
       "path": "include/zenoh-pico/config.h",
-      "sha256": "7d00c5afb425eb05fc9af3ff0ac9feb6c09813a7069209ebea759bb485100370",
-      "size": 24343
+      "sha256": "74fac8e517dfc82a33e5a8e67c7bf2bd061fed99e2a23b9df0aa1c527309bd5f",
+      "size": 24387
     }
   ]
 }

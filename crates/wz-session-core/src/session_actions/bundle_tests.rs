@@ -466,9 +466,21 @@ struct CountingLink {
     lends: AtomicBool,
     /// The memory of each slot lent, by its number.
     slots: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
+    /// The clock's millisecond the link's stream takes nothing from on.
+    #[cfg(feature = "reader-never-waits")]
+    untaken_from_ms: core::sync::atomic::AtomicU64,
+    /// How many times the session asked how long the stream took nothing.
+    #[cfg(feature = "reader-never-waits")]
+    looks: AtomicUsize,
 }
 
 impl BoxedLinkDriver for CountingLink {
+    #[cfg(feature = "reader-never-waits")]
+    fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        u32::try_from(now_ms - self.untaken_from_ms.load(Ordering::SeqCst)).expect("a short test")
+    }
+
     fn leaves_rest(&self) -> bool {
         self.rest.load(Ordering::SeqCst)
     }
@@ -6764,7 +6776,7 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
-    /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
+    /// took is not taken, so the next frame carries it. One refusal is counted, the fragment's. Turned red by a chain that mints a
     /// fragment's number before its slot is lent, or a stop no slot was lent for that takes one
     /// (the next frame on SN 2), or by a stop fragment written with no slot.
     #[test]
@@ -6777,6 +6789,11 @@ mod chain_cut_without_a_stop_fragment {
             Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)))
         );
         assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(
+            actions.tx_refusals().no_slot,
+            1,
+            "the fragment's refusal, and none of the stop"
+        );
         link.free();
         assert_eq!(put(&actions, 1), Some(Ok(())));
         let sent = link.sent.lock().expect("the sends");
@@ -6790,6 +6807,21 @@ mod chain_cut_without_a_stop_fragment {
             sent[1][1], 1,
             "the next frame carries the cut fragment's SN"
         );
+    }
+
+    /// A chain whose link has room for its first fragment alone, and lends no slot for the stop
+    /// behind it, is one drop, its message's: the stop is no message, and none is refused for want
+    /// of a slot. Turned red by a stop whose refused claim is counted (`PlaceState::send_empty`).
+    #[test]
+    fn a_stop_its_link_lends_no_slot_for_is_no_drop_of_its_own() {
+        let link = CuttingLink::new(1, 1);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(put(&actions, long), Some(Ok(())), "dropped, not refused");
+        assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(actions.tx_refusals().no_slot, 0, "no message lacked a slot");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(actions.stats_report().tx.n_dropped, 1, "the message alone");
     }
 
     /// The first fragment of a message its frame's slot is found too small for is written in that
@@ -7756,7 +7788,7 @@ mod kept_at_close {
     use std::sync::Mutex;
 
     use super::{params, NoEntropy, PlainRuntime, StillClock};
-    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::session_actions::{SessionActionsBinding, SessionLinkActions};
@@ -7828,6 +7860,7 @@ mod kept_at_close {
             len: usize,
             reliability: Reliability,
             priority: Priority,
+            _carried: Carried,
         ) -> Option<LinkSendOutcome> {
             if self.busy.load(Ordering::SeqCst) {
                 return None;
@@ -11320,6 +11353,64 @@ mod link_stamps {
             holds, 0,
             "the stamps and the peer's lease are read under no lock"
         );
+    }
+
+    /// A session that bounds how long its peer may take nothing ends the link once it has for that
+    /// long, as one whose lease ran out and no sooner, and is due then; one that bounds nothing asks
+    /// its link nothing. Turned red by timers that leave the bound out of the due, that end the link
+    /// before the bound, or that ask a link the bound of naught names.
+    #[cfg(feature = "reader-never-waits")]
+    #[test]
+    fn a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one() {
+        use crate::driver_loop::IterationEvent;
+        use crate::lease::LeaseCheckOutcome;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+
+        const FROM_MS: u64 = 100;
+        for (bound_ms, ends) in [(0, false), (300, true)] {
+            let link = alloc::sync::Arc::new(super::CountingLink::default());
+            link.untaken_from_ms.store(FROM_MS, Ordering::SeqCst);
+            let mut params = super::params();
+            params
+                .limits
+                .select_link_tx_no_progress_ms(bound_ms)
+                .expect("the test build keeps the limit's whole range");
+            let actions = Actions::new_generic(super::sink_of(&link), params, super::StillClock)
+                .expect("the heap has room");
+            let mut engine = machine(&actions);
+            establish(&actions.link);
+            actions
+                .link
+                .fact_established_at(|slot| *slot = Some(FROM_MS));
+            let end_ms = FROM_MS + 300;
+            assert!(
+                super::lapse_ms(FROM_MS, actions.adopted_lease_ms()) > end_ms,
+                "CONTROL: the lease has time left"
+            );
+            let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+            let mut outcomes = alloc::vec::Vec::new();
+            let mut sink = |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Lease(outcome) = event {
+                    outcomes.push(outcome);
+                }
+            };
+            for now_ms in [FROM_MS, end_ms - 1] {
+                timers.fire_due(&mut engine, &*actions, now_ms, &mut sink);
+            }
+            let due_ms = timers.due_ms(&mut engine, &*actions, end_ms - 1);
+            timers.fire_due(&mut engine, &*actions, end_ms, &mut sink);
+            let looks = link.looks.load(Ordering::SeqCst);
+            if ends {
+                assert_eq!(outcomes, [LeaseCheckOutcome::Expired], "at the bound alone");
+                assert!(due_ms.is_some_and(|due_ms| due_ms <= end_ms), "{due_ms:?}");
+                assert!(looks > 0);
+            } else {
+                assert!(outcomes.is_empty(), "{outcomes:?}");
+                assert_eq!(looks, 0, "a session that bounds nothing asks nothing");
+            }
+        }
     }
 
     /// What a timer sends it sends under the hold of the driver's sends, and a tick the line spoke
@@ -20068,7 +20159,7 @@ mod link_place {
     use std::sync::Mutex;
 
     use super::PlainRuntime;
-    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome};
     #[cfg(feature = "transport-tx-lend")]
     use crate::link::{LinkRoom, RoomAnswer, RoomWait, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
@@ -20202,6 +20293,7 @@ mod link_place {
             bytes: &[u8],
             reliability: Reliability,
             priority: Priority,
+            _carried: Carried,
         ) -> Option<LinkSendOutcome> {
             if self.busy.load(Ordering::SeqCst) {
                 return None;
@@ -21674,7 +21766,7 @@ mod handshake_axes {
                 batch_size: 512,
             })
         });
-        let given: Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
+        let given: std::vec::Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
         assert!(given.iter().all(|rid| *rid <= 255), "{given:?}");
         assert_eq!(given[..2], [1, 2]);
     }
