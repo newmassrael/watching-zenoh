@@ -193,17 +193,20 @@ impl World {
         )
     }
 
-    /// Fill what the link of the peer `n`, whose room is taken, holds of its own, with no send's wait
-    /// spent on it: a peer found at rest by one is waited for by no send after it until it takes more
-    /// (`Session::progress_left_us`). Its peer reads what found it full, and the puts its link then
+    /// Take the room of the links of `stalled`, and fill what each holds of its own, with no send's
+    /// wait spent on them: a peer found at rest by one is waited for by no send after it until it takes more
+    /// (`Session::progress_left_us`). Each reads what found its link full, and the puts the links then
     /// held are made again.
     #[cfg(not(wz_in_place))]
-    fn fill_unwaited(&self, n: usize) {
-        let held = self.stall(&[n]);
-        let peer = self.peers[n].1;
-        room_again(peer);
+    fn fill_unwaited(&self, stalled: &[usize]) {
+        let held = self.stall(stalled);
+        for &n in stalled {
+            self.sim.give_room(self.peers[n].1);
+        }
         self.sim.rest(&self.engine);
-        self.sim.withhold_room(peer);
+        for &n in stalled {
+            self.sim.withhold_room(self.peers[n].1);
+        }
         let waited = Rc::new(Cell::new(false));
         let full = Rc::clone(&waited);
         self.sim.beside_withheld_room(move || full.set(true));
@@ -292,7 +295,7 @@ fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
             #[cfg(wz_in_place)]
             world.sim.withhold_room(slow);
             #[cfg(not(wz_in_place))]
-            world.fill_unwaited(0);
+            world.fill_unwaited(&[0]);
             let waited = Rc::new(Cell::new(false));
             let gives = Rc::clone(&waited);
             world.sim.beside_withheld_room(move || {
@@ -632,7 +635,7 @@ fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
             for (stalled, closes) in [(&[0][..], false), (&[0], true), (&[0, 1], true)] {
                 let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}, closes {closes}");
                 let world = World::new(seed, true);
-                world.stall(stalled);
+                world.fill_unwaited(stalled);
                 let slow = world.peers[0].1;
                 let session = EngineHold::downgrade(&world.engine);
                 let waited = Rc::new(Cell::new(false));
