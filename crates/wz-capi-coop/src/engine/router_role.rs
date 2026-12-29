@@ -756,6 +756,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         .unwrap_or(Err(SendWireError::TransportUnavailable))
     }
 
+    // A face with no link maps nothing, and takes no message either.
+    #[cfg(wz_router_transport_shm)]
+    fn map_relayed(
+        &self,
+        msg: &mut NetworkMessage,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Option<Vec<Box<dyn wz_session_core::extshm::ShmReservation>>> {
+        self.read(|actions| actions.map_relayed(msg, holds))
+            .flatten()
+    }
+
     #[cfg(wz_router_session_extshm)]
     fn acknowledge_shm_slice(&self, band: usize) {
         let _ = self.read(|actions| actions.acknowledge_shm_slice(band));

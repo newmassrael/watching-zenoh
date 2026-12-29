@@ -7175,8 +7175,6 @@ impl<
         };
         #[cfg(not(feature = "transport-shm"))]
         let sent = actions.send_network_message_qos(msg, reliable, express, priority);
-        // A put in shared memory of the node's own session is sent here, inside its route.
-        local_publish::note(sent);
         sent.is_ok()
     }
 
@@ -8721,12 +8719,21 @@ impl<
         // tables held: it is owed to the publisher, who sends it once they are released
         // ([`local_publish`]). Anything else is sent as it always was.
         let sent = if local_publish::defers(&msg) {
+            #[cfg(feature = "transport-shm")]
+            let mut msg = msg;
+            #[cfg(feature = "transport-shm")]
+            let Some(shm) = self.shm_relay.map_for(&face.actions, &mut msg) else {
+                self.shm_relay_dropped.bump();
+                return false;
+            };
             local_publish::send_or_owe(
                 &face.actions,
                 msg,
                 reliable,
                 express,
                 priority,
+                #[cfg(feature = "transport-shm")]
+                shm,
                 &*self.clock,
             )
         } else {

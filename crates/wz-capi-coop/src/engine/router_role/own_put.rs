@@ -206,7 +206,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .try_send_network_message_asked(&push.msg, reliable, express, priority, ask)
                 };
                 let sent = match tried {
-                    Ok(()) => Ok(Probed::Sent),
+                    Ok(()) => {
+                        #[cfg(wz_router_transport_shm)]
+                        push.shm.commit();
+                        Ok(Probed::Sent)
+                    }
                     Err(Unsent::NoRoom) => {
                         leg.push = Some(push);
                         leg.admitted = true;
@@ -222,7 +226,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         priority,
                         EgressAsk::Qos,
                     ) {
-                        Ok(()) => Ok(Probed::Sent),
+                        Ok(()) => {
+                            #[cfg(wz_router_transport_shm)]
+                            push.shm.commit();
+                            Ok(Probed::Sent)
+                        }
                         Err(SendWireError::NoRoom) => Ok(Probed::NoRoom),
                         Err(error) => Err(error),
                     },

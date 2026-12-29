@@ -220,6 +220,16 @@ where
             .send_network_message_relayed(msg, reliable, express, priority, holds)
     }
 
+    #[cfg(feature = "transport-shm")]
+    fn map_relayed(
+        &self,
+        msg: &mut NetworkMessage,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Option<alloc::vec::Vec<alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>>>
+    {
+        self.0.map_relayed(msg, holds)
+    }
+
     #[cfg(feature = "session-extshm")]
     fn acknowledge_shm_slice(&self, band: usize) {
         self.0.acknowledge_shm_slice(band);

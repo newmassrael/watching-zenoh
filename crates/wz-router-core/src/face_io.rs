@@ -193,6 +193,16 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         holds: &dyn wz_session_core::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError>;
 
+    /// Maps the shared-memory slices of `msg`'s payload as [`Self::send_network_message_relayed`]
+    /// does, for a send made later: the references it took for the descriptors, to commit once the
+    /// link took the message. `None` when the message is not to be sent.
+    #[cfg(feature = "transport-shm")]
+    fn map_relayed(
+        &self,
+        msg: &mut NetworkMessage,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Option<alloc::vec::Vec<alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>>>;
+
     /// Acknowledges one shared-memory slice of priority band `band` the face's link received.
     #[cfg(feature = "session-extshm")]
     fn acknowledge_shm_slice(&self, band: usize);

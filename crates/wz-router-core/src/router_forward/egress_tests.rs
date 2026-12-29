@@ -1944,8 +1944,9 @@ fn a_blocking_local_put_tells_what_its_destinations_links_made_of_it() {
     }
 }
 
-/// The same of a put whose payload lies in shared memory, which is sent inside its route. Turned red
-/// by a send made there that tells the span nothing (`local_publish::note`).
+/// The same of a put whose payload lies in shared memory, mapped for each destination as it is
+/// routed. Turned red by a put of it no span defers (`local_publish::defers`), whose link's answer no
+/// one is told.
 #[cfg(all(feature = "transport-shm", target_os = "linux"))]
 #[test]
 fn a_blocking_local_put_of_shared_memory_tells_what_its_destinations_link_made_of_it() {

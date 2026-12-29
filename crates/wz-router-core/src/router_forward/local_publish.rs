@@ -40,8 +40,9 @@
 //! again, and no one else says that a destination never got the push. A publisher whose faces' links
 //! wait in no send of theirs makes the owed sends itself ([`OwnSends::make`]).
 //!
-//! A push whose payload is in shared memory keeps the send it had, as the relay's mapping of the
-//! payload for the destination cannot be undone and retried.
+//! A push whose payload is in shared memory is mapped for its destination as it is routed
+//! (`ShmRelay::map_for`) and sent as any other is from there on: what it names is
+//! its own, so it is kept for as long as it waits, and given back where no link takes it.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -114,6 +115,9 @@ pub struct OwedPush<F: FaceIo> {
     pub express: bool,
     /// The lane it goes on.
     pub priority: Priority,
+    /// The references of the shared memory it names, which its link's taking it commits.
+    #[cfg(feature = "transport-shm")]
+    pub shm: crate::shm_relay::MappedRefs,
 }
 
 /// Makes the sends a publisher owes, in their order and with no table held, each until it left or
@@ -144,6 +148,10 @@ impl<F: FaceIo> OwedPush<F> {
             self.express,
             self.priority,
         );
+        #[cfg(feature = "transport-shm")]
+        if sent.is_ok() {
+            self.shm.commit();
+        }
         // The wait is what backpressure on a publisher costs it, which is worth a line when it was
         // long, and a refusal is worth one at any length.
         let took = super::between(began, clock());
@@ -358,26 +366,13 @@ impl Drop for Scope {
 }
 
 /// Whether the span open on this thread defers the send of `msg`: one is open, and `msg` is a
-/// push whose payload is not in shared memory (the module's rule). Any other send is none that is
-/// deferred, and the caller makes it as it always did.
+/// push. Any other send is none that is deferred, and the caller makes it as it always did.
 pub(super) fn defers(msg: &NetworkMessage) -> bool {
-    if OWED.with(|owed| owed.borrow().is_none()) {
-        return false;
-    }
-    match msg {
-        // A Put whose payload is held in shared memory keeps its send (the module's rule).
-        #[cfg(feature = "transport-shm")]
-        NetworkMessage::Push(push) => !matches!(&push.body,
-            wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put)
-                if !wz_session_core::put_payload::shm_descriptors(put).is_empty()),
-        #[cfg(not(feature = "transport-shm"))]
-        NetworkMessage::Push(_) => true,
-        _ => false,
-    }
+    matches!(msg, NetworkMessage::Push(_)) && OWED.with(|owed| owed.borrow().is_some())
 }
 
 /// A link answered `sent` to a push sent inside the span open on this thread, if one is.
-pub(super) fn note(sent: Result<(), SendWireError>) {
+fn note(sent: Result<(), SendWireError>) {
     if let Some(mut sends) = SENDS.get() {
         sends.note(sent);
         SENDS.set(Some(sends));
@@ -385,7 +380,8 @@ pub(super) fn note(sent: Result<(), SendWireError>) {
 }
 
 /// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when
-/// it finds no room. Whether it was sent or is owed. A send made here, waiting, is timed on
+/// it finds no room, with the references of the shared memory it names. Whether it was sent or is
+/// owed. A send made here, waiting, is timed on
 /// `clock`, the router's.
 pub(super) fn send_or_owe<F: FaceIo>(
     actions: &F,
@@ -393,10 +389,13 @@ pub(super) fn send_or_owe<F: FaceIo>(
     reliable: bool,
     express: bool,
     priority: Priority,
+    #[cfg(feature = "transport-shm")] shm: crate::shm_relay::MappedRefs,
     clock: &(dyn Fn() -> u64 + Send + Sync),
 ) -> bool {
     match actions.try_send_own_put(&msg, reliable, express, priority) {
         Ok(()) => {
+            #[cfg(feature = "transport-shm")]
+            shm.commit();
             note(Ok(()));
             true
         }
@@ -409,6 +408,8 @@ pub(super) fn send_or_owe<F: FaceIo>(
                 reliable,
                 express,
                 priority,
+                #[cfg(feature = "transport-shm")]
+                shm,
             });
             // Given back where the span was opened by a router over faces of another type, whose
             // list cannot hold this send: it is made here, waiting, as before a span owed any.

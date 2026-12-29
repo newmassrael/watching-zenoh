@@ -10581,11 +10581,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         holds: &dyn crate::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError> {
+        // A message that cannot be mapped is dropped.
+        let Some(reservations) = self.map_relayed(&mut msg, holds) else {
+            return Ok(false);
+        };
+        // A send that fails drops `reservations` with the `?`, which gives every reference back.
+        self.send_network_message_qos(msg, reliable, express, priority)?;
+        for reservation in reservations {
+            reservation.commit();
+        }
+        Ok(true)
+    }
+
+    /// The first half of [`Self::send_network_message_relayed`], for a forwarder that sends `msg`
+    /// later: its shared-memory slices mapped for what this peer can read, and the references taken
+    /// for the descriptors it is sent. They are the forwarder's to commit once a link took the
+    /// message, and go back where they are dropped before. `None` is a message not to be sent, a
+    /// descriptor in it naming a chunk `holds` holds nothing for.
+    #[cfg(all(feature = "transport-shm", feature = "codec-push"))]
+    pub fn map_relayed(
+        &self,
+        msg: &mut crate::network_message::NetworkMessage,
+        holds: &dyn crate::extshm::ShmRelayHolds,
+    ) -> Option<Vec<alloc::boxed::Box<dyn crate::extshm::ShmReservation>>> {
         use crate::network_message::NetworkMessage;
         let mut reservations = Vec::new();
         // Upstream maps the shared-memory buffers of every message kind that carries one with
         // the same function: a Put's payload, the value of a query and the payload of a reply.
-        let mapped = match &mut msg {
+        let mapped = match msg {
             NetworkMessage::Push(push) => match &mut push.body {
                 crate::wire::PushOwnedVariant::CodecZenohMsgPut(put) => {
                     crate::put_payload::relay_shm_slices(
@@ -10613,17 +10636,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ),
             _ => Ok(()),
         };
-        // A message that cannot be mapped is dropped, and `reservations` goes with it, which
-        // gives every reference taken for the slices before the one that failed back.
-        if mapped.is_err() {
-            return Ok(false);
-        }
-        // A send that fails drops `reservations` with the `?`, which gives every reference back.
-        self.send_network_message_qos(msg, reliable, express, priority)?;
-        for reservation in reservations {
-            reservation.commit();
-        }
-        Ok(true)
+        // Where one slice fails `reservations` is dropped, which gives every reference taken for the
+        // slices before it back.
+        mapped.is_ok().then_some(reservations)
     }
 
     /// What [`Self::send_network_message_relayed`] makes of ONE shared-memory slice of a message,
