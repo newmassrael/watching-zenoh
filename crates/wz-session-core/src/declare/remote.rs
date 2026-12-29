@@ -839,9 +839,20 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// The lowest id of a row of `kind` marked unheard still.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(super) fn first_unheard(&self, keys: &P::Keys, kind: DeclKind) -> Option<u64> {
+        self.least_unheard(keys, kind, 0..=u64::MAX)
+    }
+
+    /// The lowest of `ids` a row of `kind` marked unheard still is held under.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub(crate) fn least_unheard(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
         self.rows(keys, kind)
             .into_entries()
-            .filter_map(|(id, row)| row.said.unheard().then_some(id))
+            .filter_map(|(id, row)| (row.said.unheard() && ids.contains(&id)).then_some(id))
             .min()
     }
 
