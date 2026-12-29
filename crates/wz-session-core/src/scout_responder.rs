@@ -316,30 +316,23 @@ pub fn answer_scout_from(
     datagram: &[u8],
     asker: Option<IpAddr>,
 ) -> ScoutDecision {
-    answer_scout_under(
-        identity,
-        datagram,
-        asker,
-        ScoutingExtRule::BUILD,
-        crate::ext_admit::ChainRules::BUILD,
-    )
+    answer_scout_under(identity, datagram, asker, ScoutingExtRule::BUILD)
 }
 
-/// [`answer_scout_from`] under the scouting rule `rule` and the chain rules `rules`: a Scout
-/// whose chain `rules` judge so that `rule` refuses it is not answered, before any gate reads
-/// its body.
+/// [`answer_scout_from`] under the scouting rule `rule`: a Scout whose chain it refuses is not
+/// answered, before any gate reads its body.
 fn answer_scout_under(
     identity: &ResponderIdentity,
     datagram: &[u8],
     asker: Option<IpAddr>,
     rule: ScoutingExtRule,
-    rules: crate::ext_admit::ChainRules,
 ) -> ScoutDecision {
     let frame = match parse_scouting(datagram) {
         Ok(f) => f,
         Err(_) => return ScoutDecision::Ignored(ScoutIgnored::Undecodable),
     };
-    let verdict = frame.ext_admission(rules);
+    // No chain rule of the build's own has an entry to judge in a Scout: the namespace declares none.
+    let verdict = frame.ext_admission(crate::ext_admit::ChainRules::PICO);
     let body = match frame {
         ScoutingFrame::Scout { body, .. } => body,
         _ => return ScoutDecision::Ignored(ScoutIgnored::NotAScout),
@@ -589,34 +582,20 @@ mod tests {
         wire
     }
 
-    /// A responder judges a Scout's chain by the rules it is handed: a Scout carrying an entry of
-    /// the reserved encoding with the `M` bit clear is answered under zenoh-pico's rules and not
-    /// under C33's, under either scouting rule, and its frame's own verdict says the same. Turned
-    /// red by a responder or a verdict that judges by `ChainRules::BUILD`.
-    #[cfg(feature = "ext-body-rules")]
+    /// A Scout carrying an entry of the reserved encoding with the `M` bit clear is not answered,
+    /// under either scouting rule, and its frame's own verdict says the same. Turned red by a
+    /// scouting rule that reads the encoding past, or by a verdict that does not ask it.
     #[test]
-    fn a_scouts_chain_is_judged_by_the_rules_the_responder_is_handed() {
+    fn a_scout_carrying_the_reserved_encoding_is_not_answered() {
         use crate::ext_admit::ChainRules;
         let me = peer_identity();
         let reserved = scout_with_ext(0x6F);
         let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
         let frame = parse_scouting(&reserved).expect("the Scout decodes");
-        assert_eq!(
-            frame.ext_admission(ChainRules::PICO),
-            ExtAdmission::Admissible
-        );
-        assert_eq!(frame.ext_admission(ChainRules::BODY), refused);
+        assert_eq!(frame.ext_admission(ChainRules::PICO), refused);
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
-            let hello = answered(answer_scout_under(
-                &me,
-                &reserved,
-                None,
-                rule,
-                ChainRules::PICO,
-            ));
-            assert!(!hello.is_empty(), "{rule:?}");
             assert_eq!(
-                answer_scout_under(&me, &reserved, None, rule, ChainRules::BODY),
+                answer_scout_under(&me, &reserved, None, rule),
                 ScoutDecision::Ignored(ScoutIgnored::ChainRefused { verdict: refused }),
                 "{rule:?}"
             );
@@ -632,13 +611,7 @@ mod tests {
     fn a_scouts_unknown_mandatory_extension_is_the_presets_to_refuse() {
         let me = peer_identity();
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
-            let hello = answered(answer_scout_under(
-                &me,
-                &scout_with_ext(0x05),
-                None,
-                rule,
-                crate::ext_admit::ChainRules::BUILD,
-            ));
+            let hello = answered(answer_scout_under(&me, &scout_with_ext(0x05), None, rule));
             assert!(!hello.is_empty(), "{rule:?} answered with no Hello");
         }
         let mandatory = scout_with_ext(0x15);
@@ -647,17 +620,10 @@ mod tests {
             &mandatory,
             None,
             ScoutingExtRule::ReadPast,
-            crate::ext_admit::ChainRules::BUILD,
         ));
         assert!(!hello.is_empty());
         assert_eq!(
-            answer_scout_under(
-                &me,
-                &mandatory,
-                None,
-                ScoutingExtRule::Refuse,
-                crate::ext_admit::ChainRules::BUILD,
-            ),
+            answer_scout_under(&me, &mandatory, None, ScoutingExtRule::Refuse),
             ScoutDecision::Ignored(ScoutIgnored::ChainRefused {
                 verdict: ExtAdmission::UnknownMandatory { eid: 0x15 },
             })

@@ -61,7 +61,11 @@
 
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+#[cfg(not(all(feature = "model", feature = "os-host")))]
+use core::sync::atomic::AtomicUsize as RcCount;
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+#[cfg(all(feature = "model", feature = "os-host"))]
+use wz_host_sync::atomic::AtomicUsize as RcCount;
 
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
@@ -95,8 +99,8 @@ const RC_MAX_COUNT: usize = i32::MAX as usize;
 /// last strong releases that book-keeping weak, which is what actually frees
 /// the block when no user weak remains.
 struct RcBlock {
-    strong: AtomicUsize,
-    weak: AtomicUsize,
+    strong: RcCount,
+    weak: RcCount,
 }
 
 /// Allocate a fresh counter (pico `_z_rc_init`). `strong = weak = 1`.
@@ -107,8 +111,8 @@ pub unsafe extern "C" fn _z_rc_init(cnt: *mut *mut c_void) -> ZResult {
             return Z_ERR_NULL;
         }
         let block = match crate::bytes::try_box(RcBlock {
-            strong: AtomicUsize::new(1),
-            weak: AtomicUsize::new(1),
+            strong: RcCount::new(1),
+            weak: RcCount::new(1),
         }) {
             Ok(block) => block,
             Err(no_room) => return crate::bytes::no_room_code(no_room),
@@ -163,6 +167,17 @@ pub unsafe extern "C" fn _z_rc_increase_weak(cnt: *mut c_void) -> ZResult {
 ///
 /// Releasing the book-keeping weak here (and only here) is what pico does, and
 /// it is why this may also free the block and null `*cnt`.
+///
+/// The caller clears the value at `true`, so what every other holder did with it before its
+/// release happens before this returns, whether or not a weak keeps the block. The order is the
+/// decrement's own, not a fence's after it, which ThreadSanitizer does not read; the lock a build with
+/// threads takes beside it is for the channels.
+///
+/// A channel left with one holder is closed here, in a build with threads.
+///
+/// # Safety
+/// `cnt` is null or the second word of a counted reference as pico's header lays every one out
+/// (`{ _val, _cnt }`, `_Z_REFCOUNT_DEFINE_STRUCTS`), whose value stands while it is counted.
 #[no_mangle]
 pub unsafe extern "C" fn _z_rc_decrease_strong(cnt: *mut *mut c_void) -> bool {
     guard_val(|| {
@@ -172,7 +187,11 @@ pub unsafe extern "C" fn _z_rc_decrease_strong(cnt: *mut *mut c_void) -> bool {
         let Some(block) = rc_block(*cnt) else {
             return false;
         };
-        if block.strong.fetch_sub(1, Ordering::Release) > 1 {
+        #[cfg(feature = "multi-thread")]
+        let before = leave_channel(cnt, block);
+        #[cfg(not(feature = "multi-thread"))]
+        let before = block.strong.fetch_sub(1, Ordering::AcqRel);
+        if before > 1 {
             return false;
         }
         // Destroy the weak that `_z_rc_init` took on the strong set's behalf.
@@ -193,12 +212,10 @@ pub unsafe extern "C" fn _z_rc_decrease_weak(cnt: *mut *mut c_void) -> bool {
         let Some(block) = rc_block(raw) else {
             return false;
         };
-        if block.weak.fetch_sub(1, Ordering::Release) > 1 {
+        // The last one frees the counters, which no other holder may still be reading.
+        if block.weak.fetch_sub(1, Ordering::AcqRel) > 1 {
             return false;
         }
-        // Pair the `Release` decrements: no thread may still be reading the
-        // counters once we free them.
-        fence(Ordering::Acquire);
         drop(Box::from_raw(raw.cast::<RcBlock>()));
         *cnt = core::ptr::null_mut();
         true
@@ -384,6 +401,63 @@ struct Channel {
     state: Mutex<ChannelState>,
     not_empty: Condvar,
     not_full: Condvar,
+    /// The channel made before this one, of those that stand. Read and written under
+    /// [`CHANNELS`]'s lock alone.
+    #[cfg(feature = "multi-thread")]
+    older: AtomicPtr<Channel>,
+}
+
+/// The newest of the channels that stand, each naming the one before it: what tells a counted
+/// reference to a channel from one to anything else, as pico counts them all with one function.
+#[cfg(feature = "multi-thread")]
+static CHANNELS: Lock<AtomicPtr<Channel>> = Lock::new(AtomicPtr::new(core::ptr::null_mut()));
+
+/// Let go of one strong reference of `block`, whose place in the reference is `cnt`, and answer how
+/// many there were. A channel left with one holder is closed: a push that waits for a place in it
+/// would wait for a pull no one is left to make, and the undeclare that waits for that push with
+/// it. pico leaves both waiting. The holder left may be the program's handler, whose channel its
+/// callback has closed already.
+///
+/// The channel cannot go meanwhile: its last holder takes it off [`CHANNELS`] before it frees it.
+///
+/// # Safety
+/// As [`_z_rc_decrease_strong`]'s, and `block` is `*cnt`'s.
+#[cfg(feature = "multi-thread")]
+unsafe fn leave_channel(cnt: *mut *mut c_void, block: &RcBlock) -> usize {
+    let (before, closed) = CHANNELS.with(|newest| {
+        // With no channel, or as the last holder, nothing is read of the value.
+        let mut at = if block.strong.load(Ordering::Relaxed) > 1 {
+            *newest.get_mut()
+        } else {
+            core::ptr::null_mut()
+        };
+        if !at.is_null() {
+            // SAFETY: the caller's: the word before the counter names the value, which this
+            // reference still holds. A channel's value starts with the channel's handle.
+            let value = unsafe { cnt.sub(1).read() }.cast::<*mut Channel>();
+            let named = if value.is_null() {
+                core::ptr::null_mut()
+            } else {
+                // SAFETY: as above.
+                unsafe { value.read() }
+            };
+            while !at.is_null() && !core::ptr::eq(at, named) {
+                // SAFETY: a channel on the list stands while the list's lock is held.
+                at = unsafe { &(*at).older }.load(Ordering::Relaxed);
+            }
+        }
+        let before = block.strong.fetch_sub(1, Ordering::AcqRel);
+        let closed = before == 2 && !at.is_null();
+        if closed {
+            // SAFETY: as above.
+            unsafe { &*at }.shut();
+        }
+        (before, closed)
+    });
+    if closed {
+        crate::process_pool::HELD_ROOM.tell();
+    }
+    before
 }
 
 impl Channel {
@@ -406,7 +480,58 @@ impl Channel {
             });
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).not_empty)));
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).not_full)));
+            #[cfg(feature = "multi-thread")]
+            addr_of_mut!((*at).older).write(AtomicPtr::new(core::ptr::null_mut()));
         }
+    }
+
+    /// Take no more elements, and wake every push and pull that waits.
+    fn shut(&self) {
+        self.state.lock().closed = true;
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+    }
+
+    /// Put the channel at `at` on [`CHANNELS`].
+    ///
+    /// # Safety
+    /// `at` is a boxed channel's, not on the list, and stands until [`Self::unlist`] has taken it
+    /// off.
+    #[cfg(feature = "multi-thread")]
+    unsafe fn list(at: *mut Self) {
+        CHANNELS.with(|newest| {
+            let older = core::mem::replace(newest.get_mut(), at);
+            // SAFETY: the caller's.
+            unsafe { &(*at).older }.store(older, Ordering::Relaxed);
+        });
+    }
+
+    /// Take the channel at `at` off [`CHANNELS`].
+    ///
+    /// # Safety
+    /// `at` is a channel on the list.
+    #[cfg(feature = "multi-thread")]
+    unsafe fn unlist(at: *mut Self) {
+        CHANNELS.with(|newest| {
+            // SAFETY: every channel on the list stands, the caller's among them.
+            let older = unsafe { &(*at).older }.load(Ordering::Relaxed);
+            let first = newest.get_mut();
+            if core::ptr::eq(*first, at) {
+                *first = older;
+                return;
+            }
+            let mut newer = *first;
+            while !newer.is_null() {
+                // SAFETY: as above.
+                let next = unsafe { &(*newer).older };
+                let named = next.load(Ordering::Relaxed);
+                if core::ptr::eq(named, at) {
+                    next.store(older, Ordering::Relaxed);
+                    return;
+                }
+                newer = named;
+            }
+        });
     }
 
     /// A channel of `capacity` places in a box of its own, or [`NoRoom`] when the heap refuses
@@ -516,8 +641,10 @@ unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
         Ok(channel) => channel,
         Err(no_room) => return crate::bytes::no_room_code(no_room),
     };
-    slot.cast::<*mut c_void>()
-        .write(Box::into_raw(channel).cast::<c_void>());
+    let channel = Box::into_raw(channel);
+    #[cfg(feature = "multi-thread")]
+    Channel::list(channel);
+    slot.cast::<*mut c_void>().write(channel.cast::<c_void>());
     Z_OK
 }
 
@@ -675,8 +802,7 @@ enum Settled {
 
 /// End the take of the element at `elem` where it was refused, as [`push`] is asked to put the
 /// element into `channel`: a channel with no memory for a new element is one with no place for it.
-/// `None` where the element is one to push; else what the push answers, the element released but
-/// where the channel is closed, whose push leaves it to its caller.
+/// `None` where the element is one to push; else what the push answers, the element released.
 ///
 /// # Safety
 /// As [`push`]'s.
@@ -703,22 +829,21 @@ unsafe fn settle_refused_take(
             },
         }
     };
-    match settled {
+    let (gone, code) = match settled {
         Settled::Taken(gone) => {
             tell_lost(gone);
-            None
+            return None;
         }
-        Settled::Closed => Some(Z_RES_CHANNEL_CLOSED),
-        Settled::Lost(gone, code) => {
-            tell_lost(gone);
-            if let Some(free) = free_f {
-                let mut raw = elem;
-                // SAFETY: the caller's: the element is this call's to release.
-                unsafe { free(&mut raw) };
-            }
-            Some(code)
-        }
+        Settled::Closed => (0, Z_RES_CHANNEL_CLOSED),
+        Settled::Lost(gone) => (gone, refused.code),
+    };
+    tell_lost(gone);
+    if let Some(free) = free_f {
+        let mut raw = elem;
+        // SAFETY: the caller's: the element is this call's to release.
+        unsafe { free(&mut raw) };
     }
+    Some(code)
 }
 
 /// The most a push waits, in milliseconds, with nothing given back and nothing left in its channel:
@@ -814,7 +939,9 @@ fn tell_lost(gone: usize) {
     }
 }
 
-/// Push one element, applying the collection's [`FullPolicy`].
+/// Push one element, applying the collection's [`FullPolicy`]. A closed channel frees the element
+/// it does not take: pico's channel macro hands the element over whatever the push answers
+/// (`api/handlers.h` @ `"%s failed: %i", #collection_push_f, ret`), so one left to it leaks.
 ///
 /// # Safety
 /// `elem` must be an element the caller transfers ownership of, and `free_f`
@@ -838,10 +965,7 @@ unsafe fn push(
         }
     }
     let mut state = channel.state.lock();
-    // The element the ring evicted, released AFTER the lock is dropped: the
-    // free function is C code that may re-enter this library (a
-    // `z_owned_sample_t`'s drop runs this crate's own `z_sample_drop`), and
-    // running it under the channel mutex is how a self-deadlock gets built.
+    // The element the ring evicted.
     let mut evicted: Option<*mut c_void> = None;
     if !state.closed && state.items.is_full() {
         match policy {
@@ -855,39 +979,36 @@ unsafe fn push(
             FullPolicy::EvictOldest => {
                 evicted = state.items.pop_front();
             }
+            // Left to the ring below, which hands it back for want of a place.
             #[cfg(not(feature = "multi-thread"))]
-            FullPolicy::DropNewest => {
-                // Released like an evicted element, outside the lock; nothing was
-                // added, so nobody is woken.
-                drop(state);
-                if let Some(free) = free_f {
-                    let mut raw = elem as *mut c_void;
-                    free(&mut raw);
-                }
-                return Z_OK;
-            }
+            FullPolicy::DropNewest => {}
         }
     }
-    if state.closed {
-        // A closed channel accepts nothing more. The element is the caller's to
-        // release; report the closure rather than leaking it into a collection
-        // that will never be pulled.
-        drop(state);
-        return Z_RES_CHANNEL_CLOSED;
-    }
+    let closed = state.closed;
     // A ring of no places holds nothing even once its oldest is evicted: the new element is
     // released, as a fifo's that drops it is, and not kept past the ring's capacity.
-    let refused = state.items.push_back(elem.cast_mut()).err();
+    let refused = if closed {
+        Some(elem.cast_mut())
+    } else {
+        state.items.push_back(elem.cast_mut()).err()
+    };
     drop(state);
     if refused.is_none() {
         channel.not_empty.notify_one();
     }
+    // Released with the lock let go: the free function is C code that may re-enter this library (a
+    // `z_owned_sample_t`'s drop runs this crate's own `z_sample_drop`), and running it under the
+    // channel mutex is how a self-deadlock gets built.
     if let Some(free) = free_f {
         for mut raw in [evicted, refused].into_iter().flatten() {
             free(&mut raw);
         }
     }
-    Z_OK
+    if closed {
+        Z_RES_CHANNEL_CLOSED
+    } else {
+        Z_OK
+    }
 }
 
 /// Pull one element: in pico's multi-threaded arm, blocking until one arrives or
@@ -971,11 +1092,7 @@ unsafe fn close(slot: *mut c_void) -> ZResult {
         Ok(channel) => channel,
         Err(refused) => return refused,
     };
-    let mut state = channel.state.lock();
-    state.closed = true;
-    drop(state);
-    channel.not_empty.notify_all();
-    channel.not_full.notify_all();
+    channel.shut();
     // A push that waits for memory waits on no condition of the channel's.
     #[cfg(feature = "multi-thread")]
     crate::process_pool::HELD_ROOM.tell();
@@ -999,6 +1116,8 @@ unsafe fn clear(slot: *mut c_void, free_f: z_element_free_f) {
         return;
     }
     slot.cast::<*mut c_void>().write(core::ptr::null_mut());
+    #[cfg(feature = "multi-thread")]
+    Channel::unlist(handle.cast::<Channel>());
     let mut channel = Box::from_raw(handle.cast::<Channel>());
     // The only reference there is: no lock to take. A mutex a panic left poisoned on a host still
     // holds the elements, which are ours to release. The queue is taken whole, not copied, and
@@ -1252,6 +1371,49 @@ mod tests {
         }
     }
 
+    /// The last strong release reads what every holder wrote before its own, in every schedule of
+    /// two holders within the model checker's bound, with a weak that keeps the block: its caller
+    /// clears the value then (pico `_rc_drop`). Turned red by a strong release that neither orders
+    /// nor is made under [`CHANNELS`]'s lock: a fence left to the weak's is the last weak's alone.
+    #[cfg(all(feature = "model", feature = "os-host", feature = "multi-thread"))]
+    #[test]
+    fn the_last_strong_release_reads_what_the_other_holder_wrote() {
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU32;
+
+        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+            let mut cnt: *mut c_void = core::ptr::null_mut();
+            // SAFETY: a local counter, one strong for each thread and a weak that outlives both.
+            unsafe {
+                assert_eq!(_z_rc_init(&mut cnt), Z_OK);
+                assert_eq!(_z_rc_increase_strong(cnt), Z_OK);
+                assert_eq!(_z_rc_increase_weak(cnt), Z_OK);
+            }
+            let value = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+            let release = |mut held: *mut c_void, own: &AtomicU32, other: &AtomicU32| {
+                own.store(1, Ordering::Relaxed);
+                // SAFETY: the holder's own strong, let go of once.
+                if unsafe { _z_rc_decrease_strong(&mut held) } {
+                    assert_eq!(
+                        other.load(Ordering::Relaxed),
+                        1,
+                        "the last holder missed what the other wrote"
+                    );
+                }
+            };
+            let (theirs, at) = (Arc::clone(&value), cnt as usize);
+            let thread = wz_host_sync::spawn_fn(move || {
+                release(at as *mut c_void, &theirs.1, &theirs.0);
+            })
+            .expect("a thread of the model");
+            release(cnt, &value.0, &value.1);
+            thread.join();
+            // SAFETY: the weak taken above, the one hold of the block left.
+            unsafe { assert!(_z_rc_decrease_weak(&mut cnt), "the weak was the last") };
+        });
+        assert!(runs > 1, "one schedule is no search: {runs}");
+    }
+
     #[test]
     fn a_weak_outlives_the_last_strong() {
         let mut cnt: *mut c_void = core::ptr::null_mut();
@@ -1356,18 +1518,50 @@ mod tests {
                 assert_eq!(_z_ring_mt_push(elem(value), ctx, Some(free_usize)), Z_OK);
             }
             assert_eq!(_z_ring_mt_close(ctx.cast()), Z_OK);
-            let refused = elem(3);
             assert_eq!(
-                _z_ring_mt_push(refused, ctx, Some(free_usize)),
+                _z_ring_mt_push(elem(3), ctx, Some(free_usize)),
                 Z_RES_CHANNEL_CLOSED
             );
-            let mut raw = refused.cast_mut();
-            free_usize(&mut raw);
             let mut out: usize = 0;
             let dst = (&mut out as *mut usize).cast::<c_void>();
             assert_eq!(_z_ring_mt_pull(dst, ctx, Some(move_usize)), Z_OK);
             assert_eq!(out, 1, "nothing was evicted for the refused push");
             _z_ring_mt_clear(&mut ring, Some(free_usize));
+        }
+    }
+
+    /// A closed collection frees the element it refuses, once and at the push, and still holds
+    /// what it held. Turned red by an element left to the caller, which pico's channel macro never
+    /// frees.
+    #[test]
+    fn a_closed_collection_frees_the_element_it_refuses() {
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counts(slot: *mut *mut c_void) {
+            FREED.fetch_add(1, Ordering::Relaxed);
+            free_usize(slot);
+        }
+        // SAFETY: two collections of this frame, and elements the functions above release.
+        unsafe {
+            let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 2), Z_OK);
+            let at = fifo.as_mut_ptr().cast::<c_void>();
+            assert_eq!(_z_fifo_mt_push(elem(1), at, Some(counts)), Z_OK);
+            assert_eq!(_z_fifo_mt_close(fifo.as_mut_ptr()), Z_OK);
+            let refused = _z_fifo_mt_push(elem(2), at, Some(counts));
+            assert_eq!(refused, Z_RES_CHANNEL_CLOSED);
+            assert_eq!(FREED.load(Ordering::Relaxed), 1, "the refused one alone");
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(counts));
+            assert_eq!(FREED.load(Ordering::Relaxed), 2, "and the held one");
+
+            let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 2), Z_OK);
+            assert_eq!(_z_ring_mt_close(ring.as_mut_ptr()), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            let refused = _z_ring_mt_push(elem(3), at, Some(counts));
+            assert_eq!(refused, Z_RES_CHANNEL_CLOSED);
+            assert_eq!(FREED.load(Ordering::Relaxed), 3);
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(counts));
+            assert_eq!(FREED.load(Ordering::Relaxed), 3, "nothing was kept");
         }
     }
 
@@ -1395,9 +1589,11 @@ mod tests {
     #[cfg(not(feature = "multi-thread"))]
     #[test]
     fn a_single_threaded_fifo_drops_the_newest_and_never_blocks() {
-        static FREED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        static LAST: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
         unsafe extern "C" fn record_free(slot: *mut *mut c_void) {
-            FREED.lock().unwrap().push(*slot as usize);
+            FREED.fetch_add(1, Ordering::Relaxed);
+            LAST.store(*slot, Ordering::Relaxed);
             free_usize(slot);
         }
         let mut fifo = _z_fifo_mt_t {
@@ -1415,9 +1611,10 @@ mod tests {
                 Z_OK,
                 "a full single-threaded push does not block"
             );
+            assert_eq!(FREED.load(Ordering::Relaxed), 1);
             assert_eq!(
-                FREED.lock().unwrap().as_slice(),
-                &[third as usize],
+                LAST.load(Ordering::Relaxed),
+                third.cast_mut(),
                 "the element freed is the new one"
             );
             let mut out: usize = 0;
@@ -1456,6 +1653,143 @@ mod tests {
             );
             _z_ring_mt_clear(&mut ring, Some(free_usize));
         }
+    }
+
+    /// One holder's counted reference to a fifo of `usize` elements, laid out as
+    /// `_Z_REFCOUNT_DEFINE` lays out the handler's and the callback's.
+    #[cfg(feature = "multi-thread")]
+    #[repr(C)]
+    struct Holder {
+        value: *mut _z_fifo_mt_t,
+        count: *mut c_void,
+    }
+
+    // SAFETY: the fifo's calls take its own lock, and the counters are atomic.
+    #[cfg(feature = "multi-thread")]
+    unsafe impl Send for Holder {}
+
+    #[cfg(feature = "multi-thread")]
+    impl Holder {
+        /// The handler and the callback of a new fifo, as `z_fifo_channel_sample_new` makes them.
+        fn pair(capacity: usize) -> (Self, Self) {
+            let mut value = Box::new(core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit());
+            let mut count = core::ptr::null_mut();
+            // SAFETY: the fifo's place is the box's, and the counter this frame's.
+            unsafe {
+                assert_eq!(_z_fifo_mt_init(value.as_mut_ptr(), capacity), Z_OK);
+                assert_eq!(_z_rc_init(&mut count), Z_OK);
+                assert_eq!(_z_rc_increase_strong(count), Z_OK);
+            }
+            let value = Box::into_raw(value).cast::<_z_fifo_mt_t>();
+            (Self { value, count }, Self { value, count })
+        }
+
+        /// Push `value`, as the channel's callback does once it has read that the handler stands.
+        fn push(&self, value: usize) -> ZResult {
+            // SAFETY: the fifo stands while this holder does.
+            unsafe { _z_fifo_mt_push(elem(value), self.value.cast(), Some(free_usize)) }
+        }
+
+        fn is_closed(&self) -> bool {
+            // SAFETY: as above.
+            let channel = unsafe { channel(self.value.cast()) };
+            channel.is_ok_and(|channel| channel.state.lock().closed)
+        }
+
+        /// Let go of the reference, and of the fifo with the last one.
+        fn leave(mut self) {
+            let at = core::ptr::from_mut(&mut self);
+            // SAFETY: the count is this reference's, let go of once; the last holder frees what
+            // `pair` made.
+            unsafe {
+                if _z_rc_decrease_strong(addr_of_mut!((*at).count)) {
+                    _z_fifo_mt_clear(self.value, Some(free_usize));
+                    drop(Box::from_raw(
+                        self.value.cast::<core::mem::MaybeUninit<_z_fifo_mt_t>>(),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A push into a full fifo ends with the closure once the handler that would pull from it is
+    /// let go of, whichever of the two comes first. Turned red by a handler's end that tells the
+    /// channel nothing.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_push_into_a_full_fifo_ends_once_its_handler_is_let_go() {
+        let (handler, callback) = Holder::pair(1);
+        assert_eq!(callback.push(1), Z_OK);
+        let pushing = std::thread::spawn(move || (callback.push(2), callback));
+        // SAFETY: the callback's reference holds the fifo until it leaves below.
+        let fifo = unsafe { channel(handler.value.cast()) }.expect("the fifo's channel");
+        handler.leave();
+        assert!(fifo.state.lock().closed, "nobody is left to pull");
+        let (pushed, callback) = pushing.join().expect("the callback's thread");
+        assert_eq!(pushed, Z_RES_CHANNEL_CLOSED);
+        callback.leave();
+    }
+
+    /// The same in every schedule of the two threads within the model checker's bound, from the
+    /// callback's first push to its end, where a push no one wakes is a deadlock.
+    #[cfg(all(feature = "multi-thread", feature = "model"))]
+    #[test]
+    fn a_callback_at_a_full_fifo_ends_beside_its_handlers_end_in_every_schedule() {
+        wz_host_sync::model::check(|| {
+            let (handler, callback) = Holder::pair(1);
+            let pushing = wz_host_sync::spawn_fn(move || {
+                let pushed = [callback.push(1), callback.push(2)];
+                assert_eq!(pushed[1], Z_RES_CHANNEL_CLOSED, "after {}", pushed[0]);
+                callback.leave();
+            })
+            .expect("a thread of the model");
+            handler.leave();
+            pushing.join();
+        });
+    }
+
+    /// The end of one of two holders closes the channel they held and no other: not one made
+    /// before it or after it, and none for a count of something that is no channel; nor does the
+    /// end of one of three. Turned red by a list that names the wrong channel, or that loses the
+    /// others as one is taken off it.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn the_end_of_a_holder_closes_its_own_channel_alone() {
+        let made: [(Holder, Holder); 4] = core::array::from_fn(|_| Holder::pair(1));
+        let [first, second, third, fourth] = made;
+        // SAFETY: the count is of this frame's, and names a cell no channel is in.
+        unsafe {
+            let mut cell = 7usize;
+            let mut other = Holder {
+                value: core::ptr::from_mut(&mut cell).cast(),
+                count: core::ptr::null_mut(),
+            };
+            let at = core::ptr::from_mut(&mut other);
+            assert_eq!(_z_rc_init(addr_of_mut!((*at).count)), Z_OK);
+            assert_eq!(_z_rc_increase_strong(other.count), Z_OK);
+            assert!(!_z_rc_decrease_strong(addr_of_mut!((*at).count)));
+            assert!(_z_rc_decrease_strong(addr_of_mut!((*at).count)));
+        }
+        // SAFETY: a third holder of the second channel.
+        assert_eq!(unsafe { _z_rc_increase_strong(second.1.count) }, Z_OK);
+        let more = Holder { ..second.1 };
+        let open = |holders: [&Holder; 4]| holders.map(|holder| !holder.is_closed());
+        let callbacks = [&first.1, &second.1, &third.1, &fourth.1];
+        assert_eq!(open(callbacks), [true; 4]);
+        more.leave();
+        assert_eq!(open(callbacks), [true; 4], "two holders are left");
+        third.0.leave();
+        assert_eq!(open(callbacks), [true, true, false, true]);
+        third.1.leave();
+        second.0.leave();
+        assert!(second.1.is_closed(), "found past one taken off");
+        assert!(!first.1.is_closed() && !fourth.1.is_closed());
+        fourth.0.leave();
+        fourth.1.leave();
+        first.0.leave();
+        assert!(first.1.is_closed(), "found past the newest taken off");
+        first.1.leave();
+        second.1.leave();
     }
 
     #[cfg(feature = "multi-thread")]
@@ -1916,14 +2250,20 @@ mod refused_take_tests {
         }
     }
 
-    /// A fifo closed while its push waits for memory ends the push with the closure and holds
-    /// nothing of it. Turned red by a wait that does not read the closure.
+    /// A fifo closed while its push waits for memory ends the push with the closure, frees the
+    /// element and holds nothing of it. Turned red by a wait that does not read the closure, or by
+    /// the element left to the caller.
     #[cfg(feature = "multi-thread")]
     #[test]
     fn a_fifo_closed_while_a_push_waits_for_memory_ends_it() {
         static FIFO: std::sync::atomic::AtomicPtr<c_void> =
             std::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
         static ASKED: AtomicUsize = AtomicUsize::new(0);
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counts(slot: *mut *mut c_void) {
+            FREED.fetch_add(1, Ordering::Relaxed);
+            release(slot);
+        }
         /// Refuses each time, the fifo closed by the second one.
         unsafe fn closes(_: *mut u8, _: *const c_void, _: LayIn<'_>) -> ZResult {
             if ASKED.fetch_add(1, Ordering::Relaxed) == 1 {
@@ -1940,9 +2280,10 @@ mod refused_take_tests {
             assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 4), Z_OK);
             let at = fifo.as_mut_ptr().cast::<c_void>();
             FIFO.store(at, Ordering::Relaxed);
-            let sent = send(5, &const { by(closes) }, _z_fifo_mt_push, at, Some(release));
+            let sent = send(5, &const { by(closes) }, _z_fifo_mt_push, at, Some(counts));
             assert_eq!(sent, Z_RES_CHANNEL_CLOSED);
             assert_eq!(ASKED.load(Ordering::Relaxed), 2, "closed as it was asked");
+            assert_eq!(FREED.load(Ordering::Relaxed), 1, "the element is freed");
             assert_eq!(next(_z_fifo_mt_try_pull, at), Err(Z_RES_CHANNEL_CLOSED));
             _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(release));
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut held));

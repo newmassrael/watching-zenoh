@@ -351,10 +351,18 @@ pub const fn link_full_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static
 
 /// The error reply a get is handed before its end where a reply to it was let go of: it came while
 /// the get's callback ran for another, the session had no room to keep it till that call ended, and
-/// it came by no link whose read could stop before it.
+/// it came by no link whose read could stop before it; or it was longer than the longest message the
+/// session rejoins.
 /// Shaped as [`timeout_reply`].
 pub const fn reply_lost_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
     session_error(rid, b"Reply lost")
+}
+
+/// The error reply a get is handed before its end where the session's links were still to be opened as
+/// it was asked: what came, if anything, is of the nodes linked by then alone. Shaped as
+/// [`timeout_reply`].
+pub const fn not_linked_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
+    session_error(rid, b"Not linked yet")
 }
 
 /// An error reply of the session's own to the get `rid`, which no key names, its text under
@@ -1238,8 +1246,9 @@ mod consolidating_sink_tests {
         assert_eq!(r.timestamp, None);
     }
 
-    /// The reply of a link's end, of a full link, and of a reply lost, is the timeout's but for its text. Turned red
-    /// by a shape of its own, which a caller that reads the text of one could not read of the other.
+    /// The reply of a link's end, of a full link, of a reply lost and of links not opened yet is the
+    /// timeout's but for its text. Turned red by a shape of its own, which a caller that reads the text
+    /// of one could not read of the other.
     #[test]
     fn a_links_end_is_told_in_the_timeout_replys_shape() {
         let timed_out = timeout_reply(42);
@@ -1247,6 +1256,7 @@ mod consolidating_sink_tests {
             (link_lost_reply(42), &b"Link lost"[..]),
             (link_full_reply(42), &b"Link full"[..]),
             (reply_lost_reply(42), &b"Reply lost"[..]),
+            (not_linked_reply(42), &b"Not linked yet"[..]),
         ] {
             assert_eq!(told.payload, text);
             assert_eq!(

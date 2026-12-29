@@ -377,6 +377,20 @@ struct Kept {
 }
 
 impl QueryMarshal {
+    /// The word a kept query holds another by while both wait in a line of their one owner's, who hands
+    /// neither to anybody: the declared row of its key, which a query that came by a link names none of
+    /// ([`z_loaned_keyexpr_t::borrowed`]). It is null again before the query is read.
+    ///
+    /// # Safety
+    /// `handle` is a kept query's.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) unsafe fn next_in_line(
+        handle: *mut c_void,
+    ) -> *mut Option<core::ptr::NonNull<c_void>> {
+        // SAFETY: the caller's; the two options are of pointers to sized types, laid out alike.
+        unsafe { core::ptr::addr_of_mut!((*handle.cast::<Self>()).loaned_keyexpr._handle).cast() }
+    }
+
     /// The marshal showing `view`, its bytes read where the view holds them, answered as `answered`
     /// says.
     /// Its encoding's view is UNBOUND: [`Self::bind`] runs once the value lies at its final address,

@@ -300,6 +300,18 @@ where
         }
     }
 
+    // As its device: a lane's datagrams come out of the buffers its port's socket was given.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), S::Error>> {
+        match self {
+            Self::Own(socket) => socket.size_buffers(buffers),
+            Self::Lane { .. } => Some(Ok(())),
+        }
+    }
+
     // As its device: a lane's packets carry the mark its port's socket was given.
     #[cfg(feature = "link-socket-place")]
     fn mark_packets(&self, class: u32) -> Option<Result<bool, S::Error>> {

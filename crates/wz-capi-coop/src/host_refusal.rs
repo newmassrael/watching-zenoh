@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the library's log says of a place of its own a session did not get, a group it did not join
-//! or a port it does not listen on: nothing else tells the program of one the session goes on
-//! without. One body writes both, so the formatting is linked once.
+//! What the library's log says of a place a session goes on without, a group it did not join, a port
+//! it does not listen on or a link it had no face for: nothing else tells the program of one. One
+//! body writes them all, so the formatting is linked once.
 
-/// Say in the log that `place`, a group or a port of the session, came to `what`, for `why`. A
+/// Say in the log that `place`, a group, a port or a link of the session, came to `what`, for `why`. A
 /// caller asks whether the build's log is told at all first (`diag::Doublings::TELLS`), so a build
 /// without it holds none of the words.
 #[cold]

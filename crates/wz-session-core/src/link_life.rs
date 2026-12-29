@@ -1126,6 +1126,18 @@ impl TimesUs {
     }
 }
 
+/// Whether the endpoint dialled is dialled once more for an OpenAck that was lost
+/// ([`UnicastLink::dial_once_more`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnceMore {
+    /// It lost none.
+    No,
+    /// It lost one, and its handshake's end dials it again.
+    Owed,
+    /// The dial under way is that one, within the time the first was given.
+    Made,
+}
+
 /// The numbers the machine does not read.
 #[derive(Debug, Clone, Copy)]
 struct LinkData {
@@ -1161,6 +1173,11 @@ struct LinkData {
     /// Whether the session goes on without the link when no endpoint answered its open
     /// ([`UnicastLink::rest_when_unreached`]).
     rests_unreached: bool,
+    /// Whether the open waits for no link, so that no refusal ends its retry
+    /// ([`UnicastLink::dial_behind`]).
+    behind: bool,
+    /// Whether the endpoint dialled is dialled once more ([`UnicastLink::dial_once_more`]).
+    once_more: OnceMore,
     /// Whether the session goes on without the link once it was up and is lost with no endpoint
     /// to dial again ([`UnicastLink::rest_when_lost`]).
     rests_lost: bool,
@@ -1399,6 +1416,12 @@ impl LinkData {
         #[cfg(not(feature = "link-settings"))]
         let open_us = session_us;
         let deadline_us = now_us.saturating_add(open_us);
+        // The time of the first of the two dials, which its deadline still holds.
+        let deadline_us = if self.once_more == OnceMore::Made {
+            deadline_us.min(self.deadline_us)
+        } else {
+            deadline_us
+        };
         if self.bounded {
             deadline_us.min(self.pace.until_us)
         } else {
@@ -1515,6 +1538,8 @@ impl UnicastLink {
                 #[cfg(feature = "retry-schedule")]
                 redial_next_ms: None,
                 rests_unreached: false,
+                behind: false,
+                once_more: OnceMore::No,
                 rests_lost: false,
                 #[cfg(feature = "link-settings")]
                 dial_open_us: None,
@@ -1604,6 +1629,20 @@ impl UnicastLink {
     /// ([`Self::rest_when_unreached`]).
     pub fn rests_when_unreached(&self) -> bool {
         self.data.rests_unreached
+    }
+
+    /// Have each try of the open's retry that is refused, whatever for, be followed by the next at
+    /// the retry's pace ([`Self::end_retry`] ends nothing): what an open that returns without its
+    /// links asks. No caller is left for the refusal to answer, and an answer that reads as refused
+    /// need not be the node's own fault: over a carrier that lost its OpenAck, a node sends its next
+    /// message where that answer should come. Asked before the open.
+    pub fn dial_behind(&mut self) {
+        self.data.behind = true;
+    }
+
+    /// Whether the open's retry goes on past a refusal ([`Self::dial_behind`]).
+    pub fn dials_behind(&self) -> bool {
+        self.data.behind
     }
 
     /// Have the session end with this link again where no endpoint answers its open, as a link
@@ -1919,9 +1958,33 @@ impl UnicastLink {
     /// such an error and answers with it
     /// (`vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`). Told
     /// by the engine that kept the refusal, before the refused dial is told; a link that was up
-    /// redials as it does after any walk, which no retry of the open paces.
-    pub fn end_retry(&mut self) {
+    /// redials as it does after any walk, which no retry of the open paces. Whether it ended it: a
+    /// link of an open that waits for none keeps its retry ([`Self::dial_behind`]).
+    pub fn end_retry(&mut self) -> bool {
+        if self.data.behind {
+            return false;
+        }
         self.data.pace.end();
+        true
+    }
+
+    /// Dial the endpoint whose handshake runs once more as that handshake ends, at once and within
+    /// the time its first dial was given: what an open that waits for the link asks where the node
+    /// opened and its OpenAck was lost, which its next dial of the node would not lose again. Told by
+    /// the engine that kept the refusal, before the end is told. Whether it does at `now_us`: once an
+    /// endpoint, of a link that was never up, and not of one no open waits for, which its retry dials
+    /// again ([`Self::dial_behind`]).
+    pub fn dial_once_more(&mut self, now_us: u64) -> bool {
+        let dials = !self.data.behind
+            && now_us < self.data.deadline_us
+            && !self.data.has_been_up
+            && self.data.once_more == OnceMore::No
+            && matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
+            && self.engine.get_current_state() == UnicastLinkState::Handshaking;
+        if dials {
+            self.data.once_more = OnceMore::Owed;
+        }
+        dials
     }
 
     /// The row of the endpoint the link dials, or whose link's handshake runs: what names the
@@ -2137,6 +2200,11 @@ impl UnicastLink {
                             self.data.redial_next_ms = None;
                         }
                         Some(UnicastLinkEvent::HandshakeDone)
+                    }
+                    LinkInput::Ended if self.data.once_more == OnceMore::Owed => {
+                        self.dial_row(self.data.row);
+                        self.data.once_more = OnceMore::Made;
+                        Some(FROM_HANDSHAKING.next)
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
                     LinkInput::HeldElsewhere => Some(if self.data.stays() {
@@ -2502,6 +2570,7 @@ impl UnicastLink {
     fn dial_row(&mut self, row: usize) {
         self.data.row = row;
         self.data.stage = DialStage::Owed;
+        self.data.once_more = OnceMore::No;
         #[cfg(feature = "link-settings")]
         {
             self.data.dial_open_us = None;
@@ -2640,6 +2709,11 @@ impl FaceLife {
         self.0.rest_when_unreached();
     }
 
+    /// [`UnicastLink::dial_behind`].
+    pub fn dial_behind(&mut self) {
+        self.0.dial_behind();
+    }
+
     /// [`UnicastLink::end_when_unreached`].
     pub fn end_when_unreached(&mut self) -> bool {
         self.0.end_when_unreached()
@@ -2703,9 +2777,14 @@ impl FaceLife {
         self.0.dial_passed(now_us);
     }
 
+    /// [`UnicastLink::dial_once_more`].
+    pub fn dial_once_more(&mut self, now_us: u64) -> bool {
+        self.0.dial_once_more(now_us)
+    }
+
     /// [`UnicastLink::end_retry`].
-    pub fn end_retry(&mut self) {
-        self.0.end_retry();
+    pub fn end_retry(&mut self) -> bool {
+        self.0.end_retry()
     }
 
     /// [`UnicastLink::bound_dial`].
@@ -3814,6 +3893,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "link-times")]
     use crate::link_settings::LinkRetry;
+    use alloc::format;
     use alloc::vec::Vec;
 
     /// The census an open leaves as its zeroed image holds it is the census of no handshake. Turned
@@ -5506,6 +5586,120 @@ mod tests {
         assert_eq!(deadline(own, 200 * MS), Some(1200 * MS));
         let over = own.input(LinkInput::Tick, 1200 * MS);
         assert!(over.ends_session(), "no try past the time of the retry");
+    }
+
+    /// A link of an open that waits for none keeps its retry through a refusal no retry answers: the
+    /// next try comes at the retry's own first wait and not at once, a retry bounded in time still
+    /// ends when that is over, and one of a single try has no other. The CONTROL is the link of an
+    /// open that waits, which the same refusal ends. Turned red by a retry ended whatever the open
+    /// does (`UnicastLink::end_retry`), or by a dial made again with no wait.
+    #[test]
+    fn a_link_no_open_waits_for_is_dialled_again_past_a_refusal() {
+        for (open_retry, behind) in [
+            (OpenRetry::Endless, false),
+            (OpenRetry::Endless, true),
+            (OpenRetry::For { ms: 250 }, true),
+            (OpenRetry::Once, true),
+        ] {
+            let told = format!("{open_retry:?}, behind {behind}");
+            let mut slot = MaybeUninit::uninit();
+            let link = made(
+                &mut slot,
+                LinkTimes {
+                    open_retry,
+                    ..TIMES
+                },
+                1,
+            );
+            if behind {
+                link.dial_behind();
+            }
+            assert_eq!(link.dials_behind(), behind);
+            link.input(LinkInput::Open, 0);
+            link.input(LinkInput::DialMade, 0);
+            link.input(LinkInput::HandshakeBegun, 0);
+            assert_eq!(link.end_retry(), !behind, "{told}");
+            let refused = link.input(LinkInput::Ended, MS);
+            if !behind || open_retry == OpenRetry::Once {
+                assert!(refused.ends_session(), "{told}");
+                continue;
+            }
+            assert!(refused.dial().is_none(), "dialled again at once: {told}");
+            let LinkPhase::Backoff { until_us } = link.phase() else {
+                panic!("no wait before the next try: {told}");
+            };
+            assert!(until_us > MS, "{told}");
+            assert_eq!(
+                link.input(LinkInput::Tick, until_us).dial(),
+                Some(0),
+                "{told}"
+            );
+            if open_retry != OpenRetry::Endless {
+                link.input(LinkInput::DialPending, until_us);
+                let over = link.input(LinkInput::Tick, 251 * MS);
+                assert!(over.ends_session(), "past the retry's time: {told}");
+            }
+        }
+    }
+
+    /// An endpoint whose OpenAck was lost is dialled once more at once, whatever the open's retry,
+    /// within the time its first dial was given: given up where that time ends, and not dialled a
+    /// third time. The endpoint after it has one more of its own. A link no open waits for, one up
+    /// before and a handshake past its time are dialled so never. Turned red by a second dial given a
+    /// time of its own (`LinkData::deadline_from`), a third, or one made of a link that was up.
+    #[test]
+    fn an_endpoint_whose_open_ack_was_lost_is_dialled_once_more_in_its_time() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 2);
+        assert!(!link.dial_once_more(0), "no handshake runs");
+        link.input(LinkInput::Open, 0);
+        for row in 0..2u64 {
+            let from = row * 1000 * MS;
+            link.input(LinkInput::DialMade, from);
+            link.input(LinkInput::HandshakeBegun, from);
+            assert!(!link.dial_once_more(from + 1000 * MS), "past its time");
+            assert!(link.dial_once_more(from + 400 * MS), "endpoint {row}");
+            assert_eq!(
+                link.input(LinkInput::Ended, from + 400 * MS).dial(),
+                Some(row as usize),
+                "the same endpoint at once"
+            );
+            link.input(LinkInput::DialPending, from + 400 * MS);
+            link.input(LinkInput::DialMade, from + 500 * MS);
+            link.input(LinkInput::HandshakeBegun, from + 500 * MS);
+            assert!(!link.dial_once_more(from + 600 * MS), "a third dial");
+            assert_eq!(
+                link.wake_at(from + 600 * MS),
+                Some(from + 1000 * MS),
+                "in the time of the first"
+            );
+            let over = link.input(LinkInput::Tick, from + 1000 * MS);
+            if row == 0 {
+                assert_eq!(over.dial(), Some(1), "the endpoint after it");
+            } else {
+                assert!(over.ends_session());
+            }
+        }
+        let mut slot = MaybeUninit::uninit();
+        let behind = made(&mut slot, TIMES, 1);
+        behind.dial_behind();
+        behind.input(LinkInput::Open, 0);
+        behind.input(LinkInput::DialMade, 0);
+        behind.input(LinkInput::HandshakeBegun, 0);
+        assert!(!behind.dial_once_more(MS), "its retry dials it");
+        let mut slot = MaybeUninit::uninit();
+        let up = made(&mut slot, TIMES, 1);
+        bring_up(up, 0);
+        up.input(LinkInput::Ended, MS);
+        #[cfg(feature = "face-departures")]
+        up.input(LinkInput::DepartureTold, MS);
+        up.input(LinkInput::DialMade, MS);
+        up.input(LinkInput::HandshakeBegun, MS);
+        assert!(
+            matches!(up.phase(), LinkPhase::Handshaking { .. }),
+            "CONTROL: dialled again after its loss"
+        );
+        assert!(!up.dial_once_more(2 * MS), "a link that was up");
     }
 
     /// A link the session goes on without rests where no endpoint answered its open: no session
