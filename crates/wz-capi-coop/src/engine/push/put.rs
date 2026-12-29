@@ -456,6 +456,9 @@ pub(in crate::engine) enum Answer<'p> {
     Through(&'p str),
     /// Held back by its write filter (`FilteredPut::Suppressed`): nothing is sent.
     HeldBack,
+    /// Of an entity the tables hold no more, which nothing names the key of
+    /// (`FanoutError::EntityGone`): nothing is sent.
+    Gone,
     /// Not plain on this node (`FilteredPut::NotPlain`): nothing is sent, and the caller takes
     /// the general publish.
     NotPlain,
@@ -532,7 +535,13 @@ impl<'p> Asked<'p> {
         }
         matches!(
             answer,
-            Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped | Answer::Unlinked)
+            Some(
+                Answer::HeldBack
+                    | Answer::Gone
+                    | Answer::NotPlain
+                    | Answer::Dropped
+                    | Answer::Unlinked
+            )
         )
     }
 
@@ -2157,6 +2166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
             Answer::HeldBack => return self.count_held_back(put.filter()),
+            Answer::Gone => return FilteredPut::Sent(Err(FanoutError::EntityGone)),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
@@ -2174,6 +2184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
             Answer::HeldBack => return self.count_held_back(put.filter()),
+            Answer::Gone => return FilteredPut::Sent(Err(FanoutError::EntityGone)),
             Answer::NotPlain => return FilteredPut::NotPlain,
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
@@ -2217,7 +2228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // filter's whose row names the put, or the publisher's its options name.
             #[cfg(feature = "link-history-gate")]
             let Some(gate) = self.gate_of(put.filter(), opts.publisher) else {
-                return FilteredPut::Suppressed;
+                return FilteredPut::Sent(Err(FanoutError::EntityGone));
             };
             if let Err(error) = self.route_own_put(
                 router,
@@ -7001,8 +7012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: None,
         }) {
             FilteredPut::Sent(sent) => sent,
-            // A publish its caller names has no filter to hold it back, and is no plain put; one
-            // whose publisher is gone (`Self::gates_of_publisher`) is sent nowhere.
+            // A publish its caller names has no filter to hold it back, and is no plain put.
             FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
     }
@@ -7699,7 +7709,7 @@ mod asked_tests {
         assert!(!asked.stops(), "CONTROL: no leg answered yet");
         asked.answer_first(Answer::Through("k"));
         assert!(!asked.stops(), "the legs after a sent put send it");
-        for answer in [Answer::HeldBack, Answer::NotPlain] {
+        for answer in [Answer::HeldBack, Answer::Gone, Answer::NotPlain] {
             let asked = Asked::new();
             asked.answer_first(answer);
             assert!(asked.stops(), "{answer:?} stops the legs after it");
