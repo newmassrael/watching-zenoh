@@ -5527,11 +5527,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // What was parked speaks the line in the KeepAlive's place, so it may not wait longer. A
         // reservation refused is let go, and may have led the ring: what was published behind it
         // leads now, and is written with the rest. A frame's rest is written on by the KeepAlive it
-        // speaks for.
+        // speaks for, which is owed still while the stream leaves some of it.
         if !spoken || self.leaves_rest() || tx.ring_moves().parked() {
             self.write_owed(tx);
         }
-        if spoken {
+        if spoken && self.leaves_rest() {
+            self.took_nothing()
+        } else if spoken {
             LinkSendOutcome::Sent
         } else {
             LinkSendOutcome::Dropped(LinkDropCause::Oversize)
@@ -12024,8 +12026,9 @@ mod tests {
         }
 
         /// The link's KeepAlive writes the rest of a frame on, so a peer that reads again has it with
-        /// no other send of the link's. Turned red by a KeepAlive that leaves the rest to the next
-        /// frame, or that goes into it.
+        /// no other send of the link's, and answers no room while some of the rest is left, so its
+        /// session owes it still. Turned red by a KeepAlive that leaves the rest to the next frame,
+        /// that goes into it, or that says it was sent behind a rest its stream did not take.
         #[test]
         fn a_keep_alive_writes_the_rest_of_a_frame_on() {
             let link = shaped(WAIT_US);
@@ -12033,12 +12036,16 @@ mod tests {
             link.pipe().takes.set(Some(1));
             let keep_alive = [wz_session_core::wire_const::T_MID_KEEP_ALIVE];
             for _ in 0..2 {
-                let _ = link.send_blocking(&keep_alive, Reliability::Reliable);
+                assert_eq!(
+                    link.send_blocking(&keep_alive, Reliability::Reliable),
+                    LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+                );
             }
             let written = link.pipe().writes.borrow().concat();
             assert_eq!(written, batch(b"first")[..4], "CONTROL: one byte more");
             link.pipe().takes.set(None);
-            let _ = link.send_blocking(&keep_alive, Reliability::Reliable);
+            let sent = link.send_blocking(&keep_alive, Reliability::Reliable);
+            assert_eq!(sent, LinkSendOutcome::Sent);
             let written = link.pipe().writes.borrow().concat();
             assert!(written.starts_with(&batch(b"first")), "{written:?}");
             assert!(ring_is_free(&link));
