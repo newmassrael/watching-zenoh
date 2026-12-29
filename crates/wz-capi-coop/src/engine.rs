@@ -21481,6 +21481,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "listen",
         feature = "push",
+        feature = "query",
+        feature = "queryable",
         feature = "threads",
         wz_one_lock
     ))]
