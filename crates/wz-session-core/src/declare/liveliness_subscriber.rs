@@ -649,6 +649,17 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
                 .any(|(_, row)| !row.said.taken_back() && row.keyexpr.as_ref() == key)
     }
 
+    /// EXPLORATION
+    #[doc(hidden)]
+    #[cfg(feature = "storage-profile")]
+    pub fn unheard_dump(self, id: u64) -> bool {
+        let (table, keys) = self.parts();
+        table
+            .tokens(keys)
+            .into_entries()
+            .any(|(held, row)| held == id && row.said.unheard())
+    }
+
     /// Whether nothing the session keeps holds the key of the peer's token `id` beside its row
     /// ([`TokenNews::said_alone`]).
     #[cfg(feature = "storage-profile")]

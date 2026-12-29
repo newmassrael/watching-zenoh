@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Every way a group of one session and two nodes can go, up to a depth: a node opens its transport
+//! at one of three addresses, again or anew, declares and takes back, answers what it is asked, has a
+//! datagram lost, and leaves without a word. After each the session is told of each key what the
+//! nodes that stand hold, and once all is quiet it owes no ask.
+
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::frame_encode::encode_frame_with_declare;
+use wz_session_core::interest_build::interest_body;
+use wz_session_core::join_decode::read_join;
+use wz_session_core::keyexpr_match::keyexpr_intersects;
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::wireexpr_resolve::id_and_suffix;
+use wz_session_core_test_support as fx;
+
+use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+use super::group_wire::{hand_in_from, params, walk_datagram};
+use crate::EngineHold;
+
+const NODES: usize = 2;
+const AT: [&str; 3] = [
+    "udp/198.51.100.7:40001",
+    "udp/198.51.100.7:40002",
+    "udp/198.51.100.7:40003",
+];
+const KEYS: [&str; 2] = ["demo/alive/a", "demo/alive/b"];
+/// The lease the nodes state: nothing lapses but by [`Does::Lapse`].
+const LEASE_MS: u64 = 1_000_000;
+
+/// What happens in the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Does {
+    /// A node opens its transport at an address: the program it was, or one that starts again.
+    Opens {
+        node: usize,
+        at: usize,
+        again: bool,
+    },
+    Joins(usize),
+    Answers(usize),
+    Says(usize, usize),
+    Unsays(usize, usize),
+    /// It leaves without a word.
+    Goes(usize),
+    /// The next datagram of the node is lost.
+    Loses(usize),
+    /// Each address no node was heard at for its lease ends, and with it the one of a node that
+    /// stands and was not heard.
+    Lapse(Option<usize>),
+}
+
+/// An ask a node heard and has not answered.
+#[derive(Clone)]
+struct Asked {
+    id: u64,
+    tokens: bool,
+    key: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct Node {
+    at: Option<usize>,
+    next: u8,
+    /// The id and the key of each token it holds.
+    tokens: Vec<(u64, usize)>,
+    ids: u64,
+    knows: bool,
+    asked: Vec<Asked>,
+    loses: bool,
+    /// Whether its address ended while it stood, and nothing of it was heard since.
+    unheard: bool,
+}
+
+struct Group {
+    turns: Turns,
+    network: Arc<Network>,
+    session: EngineHold<WorldMember>,
+    told: Arc<Mutex<Vec<(bool, String)>>>,
+    nodes: [Node; NODES],
+    /// Whose row each address is the last word of, as the session was told it.
+    whose: [Option<usize>; 3],
+    replays: bool,
+    read: usize,
+    seen: usize,
+    /// How many times each key may still be told alive.
+    puts: [usize; 2],
+    alive: [bool; 2],
+    trace: Vec<String>,
+}
+
+impl Group {
+    fn opens(replays: bool) -> Self {
+        let turns = Turns::new(1);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.join_interval_ms = 60_000_000;
+        let session = turns.open(&network, 1, config).expect("the member joins");
+        let told: Arc<Mutex<Vec<(bool, String)>>> = Arc::default();
+        let into = Arc::clone(&told);
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            let alive = sample.kind == LivelinessSampleKind::Put;
+            into.lock()
+                .unwrap()
+                .push((alive, sample.keyexpr.to_owned()));
+        });
+        session
+            .declare_entity_on_wire(
+                "demo/alive/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(true, sink),
+            )
+            .expect("the engine has liveliness");
+        turns.for_ms(10);
+        Self {
+            turns,
+            network,
+            session,
+            told,
+            nodes: Default::default(),
+            whose: [None; 3],
+            replays,
+            read: 0,
+            seen: 0,
+            puts: [0; 2],
+            alive: [false; 2],
+            trace: Vec::new(),
+        }
+    }
+
+    fn sends(&mut self, node: usize, datagram: &[u8]) {
+        let at = self.nodes[node].at.expect("it stands");
+        if core::mem::take(&mut self.nodes[node].loses) {
+            self.trace.push("    lost".to_owned());
+            return;
+        }
+        hand_in_from(&self.network, 1, AT[at], datagram);
+        self.turns.for_ms(5);
+    }
+
+    fn joins(&mut self, node: usize) {
+        let mut stated = params(11 + node as u8);
+        stated.lease_ms = LEASE_MS;
+        let conduits = wz_session_core::sn::MulticastTxConduits::new(
+            wz_session_core::sn::mask_from_res(stated.seq_num_res),
+        );
+        let mut join = wz_session_core::multicast_join::encode_join(&stated, &conduits);
+        let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
+        let end = join.len() - if join.ends_with(&level) { 2 } else { 0 };
+        join[end - 2..end].fill(self.nodes[node].next);
+        if !self.nodes[node].loses {
+            self.whose[self.nodes[node].at.expect("it stands")] = Some(node);
+            self.nodes[node].unheard = false;
+        }
+        self.sends(node, &join);
+    }
+
+    fn declares(
+        &mut self,
+        node: usize,
+        said: wz_session_core::transport_profile::owned::DeclareOwned,
+    ) {
+        let sn = u64::from(self.nodes[node].next);
+        self.nodes[node].next += 1;
+        assert!(self.nodes[node].next < 128, "a number of one byte");
+        let frame = encode_frame_with_declare(sn, fx::stamped(said), true);
+        self.sends(node, &frame);
+    }
+
+    /// Whether `does` can happen now.
+    fn can(&self, does: Does) -> bool {
+        let up = |node: usize| self.nodes[node].at.is_some();
+        match does {
+            Does::Opens { node, at, again } => {
+                self.nodes.iter().all(|other| other.at != Some(at) || other.at == self.nodes[node].at)
+                    && (again || self.nodes[node].next != 0 || !self.nodes[node].tokens.is_empty())
+                    // The JOIN of a node lost at another's address: what it says after is heard of
+                    // that one, which nothing on the wire tells apart.
+                    && !(self.nodes[node].loses && self.whose[at].is_some_and(|whose| whose != node))
+                    // The first of the addresses that nothing tells apart.
+                    && (self.whose[at].is_some()
+                        || (0..at).all(|before| self.whose[before].is_some()))
+            }
+            Does::Joins(node) => up(node),
+            Does::Loses(node) => !self.nodes[node].loses,
+            Does::Goes(node) => up(node),
+            Does::Answers(node) => up(node) && !self.nodes[node].asked.is_empty(),
+            Does::Says(node, key) => up(node) && self.nodes[node].tokens.iter().all(|t| t.1 != key),
+            Does::Unsays(node, key) => {
+                up(node) && self.nodes[node].tokens.iter().any(|t| t.1 == key)
+            }
+            Does::Lapse(None) => (0..3)
+                .any(|at| self.whose[at].is_some_and(|whose| self.nodes[whose].at != Some(at))),
+            Does::Lapse(Some(node)) => self.nodes[node]
+                .at
+                .is_some_and(|at| self.whose[at] == Some(node)),
+        }
+    }
+
+    fn does(&mut self, does: Does) -> Result<(), String> {
+        self.trace.push(format!("{does:?}"));
+        self.turns.passes(1_300);
+        let mut own = [0; 2];
+        match does {
+            Does::Opens { node, at, again } => {
+                let opened = &mut self.nodes[node];
+                opened.at = Some(at);
+                opened.next = 0;
+                opened.knows = false;
+                opened.asked.clear();
+                if again {
+                    opened.tokens.clear();
+                    opened.ids = 0;
+                }
+                self.joins(node);
+                if self.replays {
+                    for (id, key) in self.nodes[node].tokens.clone() {
+                        self.declares(node, token(id, key, None));
+                    }
+                }
+            }
+            Does::Joins(node) => self.joins(node),
+            Does::Answers(node) => self.answers(node),
+            Does::Says(node, key) => {
+                self.nodes[node].ids += 1;
+                let id = self.nodes[node].ids;
+                self.nodes[node].tokens.push((id, key));
+                self.puts[key] += 1;
+                self.declares(node, token(id, key, None));
+            }
+            Does::Unsays(node, key) => {
+                let at = self.nodes[node]
+                    .tokens
+                    .iter()
+                    .position(|t| t.1 == key)
+                    .unwrap();
+                let (id, _) = self.nodes[node].tokens.remove(at);
+                own[key] = 1;
+                self.declares(
+                    node,
+                    fx::declare_envelope_undecl_token(fx::undecl_token(id)),
+                );
+            }
+            Does::Goes(node) => self.nodes[node].at = None,
+            Does::Loses(node) => self.nodes[node].loses = true,
+            Does::Lapse(deaf) => {
+                for _ in 0..3 {
+                    self.turns.passes(LEASE_MS / 5 * 2);
+                    for node in 0..NODES {
+                        if let Some(at) = self.nodes[node].at.filter(|_| deaf != Some(node)) {
+                            hand_in_from(&self.network, 1, AT[at], &[0x04]);
+                        }
+                    }
+                    self.turns.for_ms(10);
+                }
+                for at in 0..3 {
+                    self.whose[at] = self.whose[at]
+                        .filter(|whose| deaf != Some(*whose) && self.nodes[*whose].at == Some(at));
+                }
+                if let Some(node) = deaf {
+                    self.nodes[node].unheard = true;
+                }
+            }
+        }
+        self.turns.for_ms(10);
+        self.turns.passes(110);
+        self.turns.for_ms(10);
+        self.hears();
+        self.judges(own)
+    }
+
+    /// Have each node take what the session sent since.
+    fn hears(&mut self) {
+        let datagrams = self.network.datagrams.lock().unwrap();
+        for (_, datagram) in &datagrams[self.read..] {
+            for node in self.nodes.iter_mut().filter(|node| node.at.is_some()) {
+                if read_join(datagram).is_some() {
+                    node.knows = true;
+                    continue;
+                }
+                if !node.knows {
+                    continue;
+                }
+                walk_datagram(datagram, |message| {
+                    let Some(NetworkMessage::Interest(interest)) = message else {
+                        return;
+                    };
+                    let Some(body) =
+                        interest_body(&interest.header_c_or_f).filter(|_| interest.c())
+                    else {
+                        return;
+                    };
+                    let key = body.keyexpr.as_option().map(|key| {
+                        let (_, suffix) = id_and_suffix(&key.body);
+                        suffix.unwrap_or_default().to_owned()
+                    });
+                    node.asked.push(Asked {
+                        id: interest.interest_id,
+                        tokens: body.to(),
+                        key,
+                    });
+                });
+            }
+        }
+        self.read = datagrams.len();
+    }
+
+    fn answers(&mut self, node: usize) {
+        for ask in core::mem::take(&mut self.nodes[node].asked) {
+            for (id, key) in self.nodes[node].tokens.clone() {
+                let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
+                if ask.tokens && ask.key.as_ref().is_none_or(meets) {
+                    self.declares(node, token(id, key, Some(ask.id)));
+                }
+            }
+            self.declares(node, fx::declare_envelope_decl_final_with_interest(ask.id));
+        }
+    }
+
+    /// Whether each thing told since is one the contract has.
+    fn judges(&mut self, mut own: [usize; 2]) -> Result<(), String> {
+        let told = self.told.lock().unwrap()[self.seen..].to_vec();
+        self.seen += told.len();
+        for (alive, key) in told {
+            self.trace.push(format!("    told {key} {alive}"));
+            let key = KEYS.iter().position(|held| *held == key).unwrap();
+            self.alive[key] = alive;
+            if alive {
+                if self.puts[key] == 0 {
+                    return Err("alive again and not gone between".to_owned());
+                }
+                self.puts[key] -= 1;
+            } else {
+                self.puts[key] += 1;
+                let holds = |node: &Node| {
+                    node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
+                };
+                if own[key] != 0 {
+                    own[key] -= 1;
+                } else if self.nodes.iter().any(holds) {
+                    return Err("gone while a node that stands holds it".to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// All that is lost is over: every node that stands says JOINs and answers, then the addresses
+    /// none stands at end.
+    fn settles(&mut self) -> Result<(), String> {
+        for node in &mut self.nodes {
+            node.loses = false;
+        }
+        for lapse in [false, true] {
+            if lapse && self.can(Does::Lapse(None)) {
+                self.does(Does::Lapse(None))?;
+            }
+            for _ in 0..30 {
+                for node in 0..NODES {
+                    for does in [Does::Joins(node), Does::Answers(node)] {
+                        if self.can(does) {
+                            self.does(does)?;
+                        }
+                    }
+                }
+                if !self.session.group_words().contains(&true) {
+                    break;
+                }
+            }
+        }
+        for key in 0..2 {
+            let held = self
+                .nodes
+                .iter()
+                .any(|n| n.at.is_some() && n.tokens.iter().any(|t| t.1 == key));
+            if held != self.alive[key] {
+                let what = if held { "unknown" } else { "still alive" };
+                return Err(format!("{what} at rest"));
+            }
+        }
+        if self.session.group_words().contains(&true) {
+            return Err("owed at rest".to_owned());
+        }
+        Ok(())
+    }
+
+    /// What tells this group from another, for all that comes after.
+    fn print(&self) -> u64 {
+        let mut into = std::collections::hash_map::DefaultHasher::new();
+        let (rows, tokens, rest) = self.session.group_print();
+        for (addr, zid, state, joins, asks, stated, expected) in rows {
+            let at = AT.iter().position(|at| at.ends_with(&format!(":{}", addr)));
+            let whose = zid.map(|zid| usize::from(zid) - 11);
+            let current = whose.is_some_and(|node| at.is_some() && self.nodes[node].at == at);
+            (at, whose, state, joins, asks).hash(&mut into);
+            if current {
+                let next = self.nodes[whose.unwrap()].next;
+                (
+                    u64::from(next).wrapping_sub(expected),
+                    u64::from(next).wrapping_sub(stated),
+                )
+                    .hash(&mut into);
+            } else {
+                (expected.min(1), stated.min(1)).hash(&mut into);
+            }
+        }
+        (tokens, rest, self.whose, self.puts, self.alive).hash(&mut into);
+        let latest = self
+            .nodes
+            .iter()
+            .flat_map(|n| n.asked.iter().map(|a| a.id))
+            .max();
+        for node in &self.nodes {
+            let asked: Vec<_> = node
+                .asked
+                .iter()
+                .map(|a| (latest.unwrap() - a.id, a.tokens))
+                .collect();
+            (
+                node.at,
+                node.next != 0,
+                &node.tokens,
+                node.ids,
+                node.knows,
+                asked,
+                node.loses,
+                node.unheard,
+            )
+                .hash(&mut into);
+        }
+        into.finish()
+    }
+}
+
+fn token(
+    id: u64,
+    key: usize,
+    asked: Option<u64>,
+) -> wz_session_core::transport_profile::owned::DeclareOwned {
+    let token = fx::decl_token(id, 0, Some(KEYS[key]));
+    match asked {
+        Some(id) => fx::declare_envelope_decl_token_with_interest(token, id),
+        None => fx::declare_envelope_decl_token(token),
+    }
+}
+
+fn every() -> Vec<Does> {
+    let mut every = vec![Does::Lapse(None)];
+    for node in 0..NODES {
+        every.extend([
+            Does::Joins(node),
+            Does::Answers(node),
+            Does::Goes(node),
+            Does::Loses(node),
+        ]);
+        every.push(Does::Lapse(Some(node)));
+        for key in 0..2 {
+            every.extend([Does::Says(node, key), Does::Unsays(node, key)]);
+        }
+        for at in 0..3 {
+            every.extend([true, false].map(|again| Does::Opens { node, at, again }));
+        }
+    }
+    every
+}
+
+#[test]
+fn every_way_explore() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let every = every();
+    let started = std::time::Instant::now();
+    let mut reds: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+    'worlds: for replays in [false, true] {
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
+        for depth in 1..=9 {
+            let at = AtomicUsize::new(0);
+            let threads = std::thread::available_parallelism()
+                .map_or(4, |n| n.get())
+                .min(16);
+            let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
+                std::thread::scope(|scope| {
+                    let hands: Vec<_> = (0..threads)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                let mut found = Vec::new();
+                                loop {
+                                    let Some(path) =
+                                        frontier.get(at.fetch_add(1, Ordering::Relaxed))
+                                    else {
+                                        break found;
+                                    };
+                                    if started.elapsed().as_secs() > 420 {
+                                        break found;
+                                    }
+                                    for &does in &every {
+                                        let mut group = Group::opens(replays);
+                                        for &before in path {
+                                            group.does(before).expect("a way walked before");
+                                        }
+                                        if !group.can(does) {
+                                            SessionDrive::close(&*group.session);
+                                            continue;
+                                        }
+                                        let went = group.does(does);
+                                        let print = group.print();
+                                        let went = went.and_then(|()| {
+                                            if seen.contains(&print) {
+                                                Ok(())
+                                            } else {
+                                                group.settles()
+                                            }
+                                        });
+                                        let mut path = path.clone();
+                                        path.push(does);
+                                        let red = went
+                                            .err()
+                                            .map(|why| (why, core::mem::take(&mut group.trace)));
+                                        found.push((path, print, red));
+                                        SessionDrive::close(&*group.session);
+                                    }
+                                }
+                            })
+                        })
+                        .collect();
+                    hands
+                        .into_iter()
+                        .flat_map(|hand| hand.join().unwrap())
+                        .collect()
+                });
+            let mut next = Vec::new();
+            for (path, print, red) in found {
+                if !seen.insert(print) {
+                    continue;
+                }
+                match red {
+                    Some((why, trace)) => {
+                        let at = reds
+                            .entry(format!("depth {depth} replays {replays} {why}"))
+                            .or_insert((0, trace));
+                        at.0 += 1;
+                    }
+                    None => next.push(path),
+                }
+            }
+            eprintln!(
+                "replays {replays} depth {depth}: {} new states, {} threads, {:?}",
+                next.len(),
+                threads,
+                started.elapsed()
+            );
+            frontier = next;
+            if started.elapsed().as_secs() > 420 {
+                break 'worlds;
+            }
+            if started.elapsed().as_secs() > 210 && !replays {
+                continue 'worlds;
+            }
+        }
+    }
+    for (why, (count, trace)) in &reds {
+        eprintln!("RED {why}: {count}");
+        for line in trace {
+            eprintln!("    {line}");
+        }
+    }
+    panic!("{} kinds red", reds.len());
+}
