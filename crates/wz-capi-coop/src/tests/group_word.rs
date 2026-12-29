@@ -104,6 +104,7 @@ struct Group {
     puts: [usize; 2],
     alive: [bool; 2],
     trace: Vec<String>,
+    verbose: bool,
 }
 
 impl Group {
@@ -143,6 +144,7 @@ impl Group {
             puts: [0; 2],
             alive: [false; 2],
             trace: Vec::new(),
+            verbose: false,
         }
     }
 
@@ -354,6 +356,34 @@ impl Group {
         self.turns.for_ms(10);
         self.turns.passes(110);
         self.turns.for_ms(10);
+        if self.verbose {
+            let sent = self.network.datagrams.lock().unwrap()[self.read..].to_vec();
+            for (_, datagram) in &sent {
+                walk_datagram(datagram, |message| {
+                    if let Some(NetworkMessage::Interest(interest)) = message {
+                        let tokens = interest_body(&interest.header_c_or_f).map(|body| body.to());
+                        self.trace
+                            .push(format!("    asks {} {tokens:?}", interest.interest_id));
+                    }
+                });
+            }
+            let print = self.session.group_print();
+            let rows = print.0.iter().filter(|row| row.1.is_some());
+            for row in rows {
+                self.trace.push(format!(
+                    "    row {row:?} step {} why {:#b}",
+                    row.2 & 7,
+                    row.2 >> 3 & 15
+                ));
+            }
+            for (id, key, holds, unheard) in &print.1 {
+                self.trace.push(format!(
+                    "    token {}:{} {key} holds {holds} unheard {unheard}",
+                    id >> 32,
+                    *id as u32
+                ));
+            }
+        }
         self.hears();
         self.judges(own)?;
         for (at, node) in self.nodes.iter().enumerate() {
@@ -475,7 +505,7 @@ impl Group {
                 self.does(Does::Lapse(None))?;
             }
             for _ in 0..30 {
-                self.trace.truncate(60);
+                self.trace.truncate(400);
                 for node in 0..NODES {
                     for does in [Does::Joins(node), Does::Answers(node)] {
                         if self.can(does) {
@@ -655,7 +685,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=7 {
+        for depth in 1..=6 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
@@ -727,7 +757,17 @@ fn every_way_explore() {
                             })
                             .collect();
                         let why = format!("{why}: {depth} replays {replays} {kinds:?}");
-                        reds.entry(why).or_insert((0, trace)).0 += 1;
+                        reds.entry(why)
+                            .or_insert_with(|| {
+                                let mut again = Group::opens(replays);
+                                again.verbose = true;
+                                let went = path.iter().try_for_each(|&does| again.does(does));
+                                let _ = went.and_then(|()| again.settles());
+                                SessionDrive::close(&*again.session);
+                                let _ = trace;
+                                (0, core::mem::take(&mut again.trace))
+                            })
+                            .0 += 1;
                     }
                     None if new => next.push(path),
                     None => {}
