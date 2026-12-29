@@ -6896,13 +6896,12 @@ const fn held_wait_us(
 /// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
 /// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
 /// on or its stack's wait ends at once, since a caller that asked again at once would spin. One body
-/// for each such wait: a flush's (`Session::batch_written`, `Session::written_or_wait`), a change told as it is made
-/// (`replay::at_once`), and the looks of a send that waits for its links' room
-/// (`Session::look_for_room`, `Session::passes_until_room`).
+/// for each such wait: a flush's (`Session::batch_written`, `Session::written_or_wait`), and the
+/// looks of a send that waits for its links' room (`Session::look_for_room`,
+/// `Session::passes_until_room`).
 #[cfg(any(
     all(wz_window_waits, feature = "threads"),
-    all(wz_send_waits, not(wz_one_link)),
-    all(wz_told_at_once, not(wz_in_place))
+    all(wz_send_waits, not(wz_one_link))
 ))]
 fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64) {
     match on.filter(|&on| waits.waits_for_room(on)) {
@@ -6916,10 +6915,7 @@ fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64)
 /// [`wait_owed`] in a build of one thread, for the links `owing` names
 /// (`LinkSupervisor::owing_waits`): for the input too of one that reads ahead, as nothing else
 /// reads it meanwhile and the peer's leaving would else be found at the wait's end alone.
-#[cfg(all(
-    not(feature = "threads"),
-    any(wz_window_waits, all(wz_told_at_once, not(wz_in_place)))
-))]
+#[cfg(all(not(feature = "threads"), wz_window_waits))]
 fn wait_owing<W: LinkWaits + ?Sized>(
     waits: &W,
     owing: &wz_runtime_coop::faces::OwingWaits,

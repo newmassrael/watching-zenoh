@@ -490,6 +490,63 @@ fn a_flush_whose_peer_leaves_in_its_wait_returns_then() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Declare subscribers on `engine` until one waits for room and the peer leaves in that wait.
+#[cfg(wz_told_at_once)]
+fn declares_until(engine: &IpEngine, left_at: &Cell<Option<u64>>) {
+    let _waited = (0..FILL)
+        .map(|one| {
+            engine.declare_entity_on_wire(
+                &format!("demo/own/{one}"),
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
+            )
+        })
+        .find(|_| left_at.get().is_some())
+        .expect("CONTROL: a declaration waits for room");
+}
+
+/// A peer's put made after another call lost the session's one link in its wait is answered as one
+/// made after the link's end: that wait was the other call's, and its end is not the put's. CONTROL:
+/// the other call waited. Turned red by a wait's end left for the next put to read
+/// (`SessionLinkActions::ended_a_wait`).
+#[cfg(any(wz_told_at_once, feature = "query"))]
+#[test]
+fn a_put_after_a_call_that_lost_the_link_in_its_wait_is_answered_as_one_made_after() {
+    type Waits = fn(&IpEngine, &Cell<Option<u64>>);
+    #[cfg(feature = "query")]
+    fn asks_until(engine: &IpEngine, left_at: &Cell<Option<u64>>) {
+        let _waited = (0..FILL)
+            .map(|_| Call::Get.make(engine))
+            .find(|_| left_at.get().is_some())
+            .expect("CONTROL: a get waits for room");
+    }
+    let others: &[(&str, Waits)] = &[
+        #[cfg(wz_told_at_once)]
+        ("declaration", declares_until),
+        #[cfg(feature = "query")]
+        ("get", asks_until),
+    ];
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for &(other, waits) in others {
+        for leaves in LEAVES {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_router, engine) = session_of(&sim, Session::Peer, SendWithoutLink::Refuse);
+                let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+                waits(&engine, &left_at);
+                let (told, _) = Call::Blocking.make(&engine);
+                if told != Told::Sent {
+                    let told = format!("{other} {leaves:?}: {told:?} (seed {seed:#x})");
+                    wrong.borrow_mut().push(told);
+                }
+            });
+        }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A declaration that waits for its link's room, in a session that tells its peer of each as it is
 /// made, returns as the link's peer leaves. CONTROL: one of them waited. Turned red by a change that
 /// waits for the room of a link whose peer left to the end of its wait (`replay::at_once`).
@@ -502,17 +559,7 @@ fn a_declaration_whose_peer_leaves_in_its_wait_returns_then() {
             let sim = Sim::new(seed);
             let (_router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
             let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
-            let _waited = (0..FILL)
-                .map(|one| {
-                    engine.declare_entity_on_wire(
-                        &format!("demo/own/{one}"),
-                        WireKey::literal(),
-                        None,
-                        ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
-                    )
-                })
-                .find(|_| left_at.get().is_some())
-                .expect("CONTROL: a declaration waits for room");
+            declares_until(&engine, &left_at);
             let after_us = since(&sim, &left_at);
             if after_us > ANSWERS_US {
                 let late = format!("{leaves:?}: after {after_us} us (seed {seed:#x})");
