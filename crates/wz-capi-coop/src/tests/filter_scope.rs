@@ -49,11 +49,11 @@ fn under(scope: WriteFilterScope) -> SessionPolicy {
 /// The two routers of `sim`, each a node of its own, and a session under `policy` opened to the
 /// first, which then dials the second as a face of its own, both links' handshakes complete.
 fn on_two_faces(sim: &Sim, policy: SessionPolicy) -> (StandIn, StandIn, EngineHold<Engine>) {
-    let first = sim.stand_in(CatchAll::None);
-    let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
-    let engine = sim.open_ip_under(sim.config(), policy);
+    let first = sim.stream_stand_in();
+    let second = sim.tcp_stand_in(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip_under(sim.stream_config(), policy);
     engine
-        .attach_face(&format!("udp/{SECOND_AT}"))
+        .attach_face(&format!("tcp/{SECOND_AT}"))
         .expect("the second router is dialled");
     sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
     (first, second, engine)
@@ -732,8 +732,8 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         ] {
             let sim = Sim::new(seed);
             let policy = under(scope);
-            let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip_under(sim.config(), policy);
+            let router = sim.stream_stand_in();
+            let engine = sim.open_ip_under(sim.stream_config(), policy);
             let filter = publisher_filter(&engine);
             assert!(
                 engine.write_filter_active(filter),

@@ -3730,15 +3730,6 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Step `engine` until `filter`, which nothing matches, holds back what it is given: its router
-/// ended its answer, before which the filter lets every write go.
-#[cfg(feature = "push")]
-fn until_held_back(engine: &Engine, filter: wz_capi_port::FilterId) {
-    until(engine, "the router to end its answer", || {
-        engine.write_filter_holds_back(filter)
-    });
-}
-
 // Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
 // (`tests::dial_set`) and a client's rounds (`tests::routed_ping`).
 #[cfg(any(feature = "listen", all(feature = "push", feature = "threads")))]
@@ -5322,8 +5313,9 @@ fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
 #[test]
 #[cfg(feature = "push")]
 fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = sim::Sim::new(0x5eed_0f17);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -5339,7 +5331,8 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         )
         .expect("a session with ids left declares")
         .id;
-    until_held_back(&engine, filter);
+    // The router ended its answer: it holds no subscriber.
+    sim.rest(&engine);
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -5358,14 +5351,14 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
     );
 
     router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
+    sim.reads_until(&engine, "the filter to open", || {
         !engine.write_filter_active(filter)
     });
     assert_eq!(
         engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0)),
     );
-    until(&engine, "the router to receive the put", || {
+    sim.reads_until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
 
@@ -5382,8 +5375,9 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let sim = sim::Sim::new(0x5eed_0f17);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -5399,7 +5393,8 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )
         .expect("a session with ids left declares")
         .id;
-    until_held_back(&engine, filter);
+    // The router ended its answer: it holds no subscriber.
+    sim.rest(&engine);
     let opts = PublishOptions::put();
     assert_eq!(
         engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
@@ -5421,14 +5416,14 @@ fn a_filtered_publish_is_held_back_then_sent() {
     );
 
     router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
+    sim.reads_until(&engine, "the filter to open", || {
         !engine.write_filter_active(filter)
     });
     assert!(matches!(
         engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
         FilteredPut::Sent(Ok(_))
     ));
-    until(&engine, "the router to receive the put", || {
+    sim.reads_until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
@@ -5443,7 +5438,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         ),
         "its door sends it with options, once"
     );
-    until(&engine, "the router to receive the general put", || {
+    sim.reads_until(&engine, "the router to receive the general put", || {
         router.seen(|s| s.pushes) == 2
     });
     let params = opts.plain_put_params().expect("a plain put");
@@ -5458,7 +5453,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         engine.put_bare(filter, b"v"),
         FilteredPut::Sent(Ok(_))
     ));
-    until(&engine, "the router to receive the plain put", || {
+    sim.reads_until(&engine, "the router to receive the plain put", || {
         router.seen(|s| s.pushes) == 3
     });
     SessionDrive::close(&*engine);

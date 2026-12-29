@@ -194,7 +194,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
  * to say so and each group of the set the filters do not ask; under off every
- * link of its set that is up. The *_unnamed
+ * link of its set that is up. The peer of a link that may lose a declaration
+ * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
  * entities are on no link: z_*_get_matching_status counts them. Sized: the
  * whole struct is its base. */

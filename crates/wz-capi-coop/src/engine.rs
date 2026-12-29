@@ -15991,8 +15991,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let facts = place
             .facts
             .bring_up(&mut self.engine.standing, || facts(apart));
-        // A client reads the end of its router's declarations over every link, as zenoh-pico's does.
-        place.row.loses_unseen &= self.engine.config.whatami != WhatAmI::Client;
         // A face whose row its watchers are told by: its arrival is held untold, and told with the
         // row its facts keep once the session is let go of.
         #[cfg(feature = "connectivity")]

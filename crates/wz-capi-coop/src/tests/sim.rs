@@ -4671,6 +4671,19 @@ impl Sim {
         client_config().dial(vec![format!("udp/{STAND_IN_AT}")])
     }
 
+    /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
+    /// message once, over which a peer that declared nothing and said so holds writes back.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_config(&self) -> crate::tests::Stated {
+        client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
+    }
+
+    /// The router stand-in [`Self::stream_config`] dials, which holds no subscriber.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_stand_in(&self) -> StandIn {
+        self.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None)
+    }
+
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
