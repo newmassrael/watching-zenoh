@@ -11246,6 +11246,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.rearm();
     }
 
+    /// Have this link's due read anew by its next step, the send that kept one of its steps out
+    /// ([`crate::driver_loop::EventSink::sends`]) having let the link go: what that step was to
+    /// write is owed still, and no deadline brings it before the next tick's.
+    pub fn due_as_let_in(&self) {
+        self.link.rearm();
+    }
+
     /// Whether a close has ever been asked of this session through
     /// [`Self::request_close`]: true from the first request on, whether or not
     /// the drive loop has raised it yet. A session the peer or a timeout closed
@@ -20340,8 +20347,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             // Not waited for to the end: the send that holds the link may wait for a peer whose own
             // read waits likewise.
-            let mut sent = Err(SendWireError::HeldConduit);
-            sink.sends(
+            // One kept out by a send that has it due as it lets go is asked for no sooner, as one the
+            // link has no room for.
+            let mut sent = Err(SendWireError::NoRoom);
+            let done = sink.sends(
                 false,
                 crate::thin_call::Step::new(&mut || {
                     #[cfg(feature = "transport-batching")]
@@ -20349,6 +20358,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
                 }),
             );
+            if !done {
+                sent = Err(SendWireError::HeldConduit);
+            }
             sent
         }
         #[cfg(not(feature = "transport-keepalive"))]

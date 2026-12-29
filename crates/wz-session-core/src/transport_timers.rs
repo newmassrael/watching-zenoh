@@ -273,8 +273,9 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     }
     // The KeepAlive the tick owes is sent here, and one owed since its link had no room is tried at
     // each turn, not woken for: a wake at
-    // once would spin on a link whose room has not come back. One that another send's hold kept
-    // out is due at once: the take that refused it waited its turn in the lock's line first, so the
+    // once would spin on a link whose room has not come back. So is one that another send's hold
+    // kept out where that send makes it due as it lets go (`EventSink::sends`). Elsewhere it is due
+    // at once: the take that refused it waited its turn in the lock's line first, so the
     // next one waits likewise, and a turn that only tried would miss every gap between two sends. A
     // reading without a judge, which cannot tell the two apart, leaves an owed one to the turn at
     // once, as it leaves a deadline reached: read by the deadlines alone it is due a tick on.
