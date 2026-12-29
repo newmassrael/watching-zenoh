@@ -24,8 +24,8 @@
 //! (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`).
 //!
 //! What a member may hold of one kind is what the table its rows are in lets one peer hold. Its
-//! keyexprs are `MAX_MEMBER_KEYEXPRS` at most, so one member cannot take the room of the others
-//! (`past_member_keyexprs`).
+//! keyexprs are `MAX_MEMBER_KEYEXPRS` at most (`past_member_keyexprs`), which a build may put at
+//! every id there is: the rows the group's face shares among its members are then the bound.
 
 use crate::driver_loop::InPlaceRecord;
 
@@ -52,7 +52,7 @@ pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'
     // Narrowed as upstream narrows it, so no id a member sends reaches another's rows.
     let raw = *id & u64::from(u32::MAX);
     if raw != 0 {
-        *id = (sender << TAG_SHIFT) | raw;
+        *id = crate::wire_id::sender_entity_id(sender, raw);
     }
 }
 
@@ -64,6 +64,16 @@ pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
     key: u64,
     held: impl FnOnce() -> I,
 ) -> bool {
+    /// The keyexpr ids a member names a key by: every `u16` but zero.
+    const EVERY_ID: usize = u16::MAX as usize;
+    // No member declares one more than every id, so no row is read to count them.
+    crate::caps::MAX_MEMBER_KEYEXPRS < EVERY_ID
+        && past_keyexprs(key, crate::caps::MAX_MEMBER_KEYEXPRS, held)
+}
+
+/// [`past_member_keyexprs`] of a member that may hold `most`.
+#[inline]
+fn past_keyexprs<I: Iterator<Item = u64>>(key: u64, most: usize, held: impl FnOnce() -> I) -> bool {
     let sender = key >> TAG_SHIFT;
     if sender == 0 {
         return false;
@@ -72,7 +82,7 @@ pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
     held()
         .filter(|other| other >> TAG_SHIFT == sender && *other != key)
         .count()
-        >= crate::caps::MAX_MEMBER_KEYEXPRS
+        >= most
 }
 
 /// A kind of declaration a member's departure retracts.
@@ -320,20 +330,27 @@ mod tests {
     /// counts the key declared again, or one that asks for the rows of sender 0.
     #[test]
     fn a_members_keyexprs_are_counted_by_its_tag() {
-        let most = u64::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("it fits");
+        const MOST: usize = 16;
+        let most = MOST as u64;
         let key = |sender: u64, id: u64| (sender << 32) | id;
         let held = || (1..=most).map(|id| key(1, id));
-        assert!(past_member_keyexprs(key(1, most + 1), held));
-        if most > 0 {
-            assert!(!past_member_keyexprs(key(1, 1), held), "a held id again");
-            assert!(!past_member_keyexprs(key(2, 1), held), "another member's");
-        }
+        assert!(past_keyexprs(key(1, most + 1), MOST, held));
+        assert!(!past_keyexprs(key(1, 1), MOST, held), "a held id again");
+        assert!(!past_keyexprs(key(2, 1), MOST, held), "another member's");
+        let unread = || -> core::iter::Empty<u64> { panic!("the table is read") };
         assert!(
-            !past_member_keyexprs(key(0, most + 1), || -> core::iter::Empty<u64> {
-                panic!("the table is read for a link's one peer")
-            }),
+            !past_keyexprs(key(0, most + 1), MOST, unread),
             "a link's one peer is no member"
         );
+        if crate::caps::MAX_MEMBER_KEYEXPRS >= usize::from(u16::MAX) {
+            assert!(
+                !past_member_keyexprs(key(1, most + 1), unread),
+                "a member that may declare every id is not counted"
+            );
+        } else {
+            let held = || (1..=u64::from(u16::MAX)).map(|id| key(1, id));
+            assert!(past_member_keyexprs(key(1, 1 << 16), held));
+        }
     }
 
     /// A record walk handed a member's tag hands each record under it, a subscriber's Declare by

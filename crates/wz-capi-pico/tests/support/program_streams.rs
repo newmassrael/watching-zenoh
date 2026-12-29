@@ -197,6 +197,9 @@ struct Carried {
     /// How many sends more the links of a transport take ([`Streams::give_room`]), by its index;
     /// one not here takes every send.
     room: Vec<(usize, usize)>,
+    /// The links nothing is taken on ([`Streams::stop_reading`]), each by the index of the transport
+    /// that sends on it and of the one that does not read it.
+    stopped: Vec<(usize, usize)>,
     /// What is on its way to each end, in the order it was sent, where the test holds the network
     /// ([`Streams::hold`]); `None` where each send arrives in its call.
     under_way: Option<Vec<(End, Arrival)>>,
@@ -811,6 +814,10 @@ impl Streams {
         {
             let mut carried = self.carried();
             let of = from.transport;
+            if carried.stopped.contains(&(of, to.transport)) {
+                carried.refused_for_room += 1;
+                return ZEXT_LINK_WOULD_BLOCK;
+            }
             if let Some((_, room)) = carried.room.iter_mut().find(|(at, _)| *at == of) {
                 let Some(left) = room.checked_sub(1) else {
                     carried.refused_for_room += 1;
@@ -983,6 +990,29 @@ impl Streams {
             for end in writers {
                 self.tell(end, ZEXT_LINK_EVENT_WRITABLE);
             }
+        }
+    }
+
+    /// The session at index `to` stops reading its link from the one at index `from`, which finds no
+    /// room there and has it on its other links; or, not `stopped`, reads it again, which `from` is
+    /// told.
+    pub(crate) fn stop_reading(&self, from: usize, to: usize, stopped: bool) {
+        let writers: Vec<End> = {
+            let mut carried = self.carried();
+            carried.stopped.retain(|link| *link != (from, to));
+            if stopped {
+                carried.stopped.push((from, to));
+                return;
+            }
+            let ends = carried.streams.iter().flatten().copied();
+            let writers = ends.filter(|end| {
+                let peer = carried.peer_of(*end).map(|peer| peer.transport);
+                end.transport == from && peer == Some(to)
+            });
+            writers.collect()
+        };
+        for end in writers {
+            self.tell(end, ZEXT_LINK_EVENT_WRITABLE);
         }
     }
 

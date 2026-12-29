@@ -409,6 +409,7 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
         remote_decls: each,
         shared_decls: 0,
         interests: each,
+        shared_interests: 0,
     };
     let bytes = PeerTables::<Lent>::arena_bytes(rows).expect("within the address space")
         + pool_rows.arena_bytes().expect("small pools")

@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a session's close does with what it accepted and its link's full stream has not taken: the
+//! peer that stopped reading for less than the lease it said, and longer than the link's keep-alive
+//! interval, reads all of it once it reads again, whichever holder it waited in, and a peer that
+//! never does holds the close for its linger, once however many links the session has. Over the
+//! simulated world, whose stream ends hold a bounded number of bytes unread (`Sim::bound_streams`).
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{GetOf, GetOrder, ReplyCallback, SessionDrive, WireKey};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::WhatAmI;
+
+use super::sim::{
+    is_turning, turn_beside, Beside, IpEngine, SetClock, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
+};
+use super::{client_config, config_zid, CatchAll, ROUTER_ZID};
+use crate::{CoopConfig, EngineHold};
+
+const KEY: &str = "demo/close/rest";
+
+/// The bytes a stream end holds unread: about two batches of the session's links.
+const WINDOW: usize = 2_000;
+
+/// The most puts a link takes before its stream is full.
+const MOST: usize = 4_096;
+
+/// How long a put waits for its link's room, so that the one that finds none ends soon.
+const PUT_WAIT_US: u64 = 50_000;
+
+const LINGER_MS: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 / 1_000;
+
+/// Where a session that listens does, and the hosts its peers dial from.
+const LISTENS_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+const PEER_HOSTS: [IpAddr; 3] = [
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)),
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+];
+
+/// The config `config` whose puts wait [`PUT_WAIT_US`], a put given up on leaving its link up.
+fn queued(config: CoopConfig) -> CoopConfig {
+    CoopConfig {
+        tx_queue: TxQueueConf {
+            wait_before_close_us: PUT_WAIT_US,
+            expiry_keeps_session: true,
+            ..config.tx_queue
+        },
+        ..config
+    }
+}
+
+/// [`queued`], and the session's peers let it go only after a minute with no whole batch of it read,
+/// so one that reads a batch in small parts reads it to its end.
+fn queued_for_slow_peers(config: CoopConfig) -> CoopConfig {
+    CoopConfig {
+        lease_ms: 60_000,
+        ..queued(config)
+    }
+}
+
+/// A session at rest over TCP with a router of `lease_ms`, a stand-in of the world.
+fn dialled(sim: &Sim, lease_ms: u64) -> (Rc<StandIn>, EngineHold<IpEngine>) {
+    dialled_with(sim, lease_ms, queued)
+}
+
+/// [`dialled`], the session of the config `with` makes.
+fn dialled_with(
+    sim: &Sim,
+    lease_ms: u64,
+    with: fn(CoopConfig) -> CoopConfig,
+) -> (Rc<StandIn>, EngineHold<IpEngine>) {
+    let router = sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, lease_ms, CatchAll::Held);
+    let engine = sim.open_ip(
+        sim.config()
+            .with(with)
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
+    sim.rest(&engine);
+    (Rc::new(router), engine)
+}
+
+/// A session that listens at rest over TCP with the peers of [`PEER_HOSTS`] that dialled it, stand-ins
+/// of the world.
+fn listening(
+    sim: &Sim,
+    with: fn(CoopConfig) -> CoopConfig,
+) -> ([Rc<StandIn>; 3], EngineHold<IpEngine>) {
+    let engine = sim.open_ip(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..with(config)
+            })
+            .listen(vec![format!("tcp/{LISTENS_AT}")]),
+    );
+    let dialler = sim.dialler();
+    let mut zid = 0xc0;
+    let peers = PEER_HOSTS.map(|host| {
+        zid += 1;
+        Rc::new(dialler.tcp(host, LISTENS_AT, zid, WhatAmI::Peer, CatchAll::Held))
+    });
+    sim.rest(&engine);
+    (peers, engine)
+}
+
+/// The `n`th put of `bytes` bytes with `opts`: whether the session took it.
+fn put(engine: &IpEngine, n: usize, bytes: usize, opts: &PublishOptions<'_>) -> bool {
+    let mut value = vec![0x5a; bytes.max(4)];
+    value[..4].copy_from_slice(&u32::try_from(n).expect("a few puts").to_le_bytes());
+    engine
+        .publish_on_wire_all(KEY, &WireKey::literal(), &value, opts)
+        .is_ok()
+}
+
+fn blocking() -> PublishOptions<'static> {
+    PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block)
+}
+
+/// The numbers of the puts of [`KEY`] the stand-in read.
+fn heard(peer: &StandIn) -> Vec<u32> {
+    peer.seen(|seen| {
+        seen.samples
+            .iter()
+            .filter(|(key, _)| key == KEY)
+            .map(|(_, value)| u32::from_le_bytes(value[..4].try_into().expect("four bytes")))
+            .collect()
+    })
+}
+
+/// Have `peers` read again once the world's clock is `after_ms` past now, in whatever wait of the
+/// session's close that falls: a wait for room moves the clock itself, and one for input a
+/// millisecond.
+fn read_again(sim: &Sim, peers: Vec<Rc<StandIn>>, after_ms: u64) -> Beside {
+    let clock = sim.clock();
+    let at_us = clock.now_us() + after_ms * 1_000;
+    let turned = clock.clone();
+    sim.beside_stream_waits(move || {
+        if !is_turning() {
+            turned.advance_ms(1);
+            turn_beside();
+        }
+    });
+    sim.beside_each_turn(move || {
+        if clock.now_us() >= at_us {
+            for peer in &peers {
+                peer.thaw();
+            }
+        }
+    })
+}
+
+/// Have `peer`, which stopped, read what its stack holds each `every_ms` of the world's clock from now
+/// on, until `until_ms`, and stop again: `read_again` first, whose waits run the clock.
+fn read_slowly(sim: &Sim, peer: Rc<StandIn>, every_ms: u64, until_ms: u64) -> Beside {
+    let clock = sim.clock();
+    let from_us = clock.now_us();
+    let next_ms = std::cell::Cell::new(every_ms);
+    let reads = std::cell::Cell::new(0u8);
+    sim.beside_each_turn(move || {
+        let now_ms = (clock.now_us() - from_us) / 1_000;
+        // The world's schedule turns the peer before this or after, so it reads in two turns.
+        match reads.get() {
+            0 if now_ms >= next_ms.get() && next_ms.get() <= until_ms => {
+                next_ms.set(next_ms.get() + every_ms);
+                reads.set(2);
+                peer.thaw();
+            }
+            0 => peer.freeze(),
+            left => reads.set(left - 1),
+        }
+    })
+}
+
+/// How long the close of `engine` took by the world's clock, in milliseconds.
+fn closed_in_ms(clock: &SetClock, engine: &IpEngine) -> u64 {
+    let from = clock.now_us();
+    SessionDrive::close(engine);
+    (clock.now_us() - from) / 1_000
+}
+
+/// A peer that stops reading for less than its lease and reads again hears every put the session
+/// took, in order, whichever holder the last of them waited in as the session closed: whole frames
+/// of the link's ring, many messages of one batch, or the fragments of a put longer than a batch.
+/// So where the stop outlasts the link's keep-alive interval, of a lease of a second and of the
+/// default one. The CONTROLs are the put its link had no room for, and the peer that read less than
+/// all before the close.
+/// Turned red by a close that gives up on a stream that takes nothing before its linger
+/// (`StreamFlow::close_turn_by` in `wz-runtime-coop`).
+#[test]
+fn a_peer_that_stops_for_less_than_its_lease_hears_every_put_a_full_link_took() {
+    for (lease_ms, stops_ms) in [(1_000, 750), (10_000, 7_000)] {
+        for bytes in [700, 4, 3_000] {
+            let case = format!("lease {lease_ms}, puts of {bytes}");
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine) = dialled(&sim, lease_ms);
+            sim.reset_takes_unread();
+            // A put in fragments is taken once its last one is, so the window holds a few of them.
+            sim.bound_streams(WINDOW.max(3 * bytes));
+            router.freeze();
+            let took = (0..MOST)
+                .take_while(|&n| put(&engine, n, bytes, &blocking()))
+                .count();
+            assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
+            assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
+            assert!(heard(&router).is_empty(), "CONTROL {case}");
+            let _beside = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
+            let took_ms = closed_in_ms(&sim.clock(), &engine);
+            router.thaw();
+            sim.turns_to_rest();
+            let sent: Vec<u32> = (0..).take(took).collect();
+            assert_eq!(heard(&router), sent, "{case}, closed in {took_ms} ms");
+            assert!(
+                (stops_ms..LINGER_MS).contains(&took_ms),
+                "CONTROL {case}: closed in {took_ms} ms"
+            );
+        }
+    }
+}
+
+/// As above for puts of every priority, which each wait in a lane of their own where the build has
+/// them: each priority's puts are heard in order, and none is lost.
+/// Turned red as the one above.
+#[test]
+fn a_full_links_puts_of_every_priority_are_heard() {
+    const BANDS: [Priority; 3] = [Priority::RealTime, Priority::Data, Priority::Background];
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (router, engine) = dialled(&sim, 10_000);
+    sim.reset_takes_unread();
+    sim.bound_streams(WINDOW);
+    router.freeze();
+    let mut took: Vec<u32> = Vec::new();
+    for n in 0..MOST {
+        let opts = blocking().with_priority(BANDS[n % BANDS.len()]);
+        if !put(&engine, n, 700, &opts) {
+            break;
+        }
+        took.push(u32::try_from(n).expect("a few puts"));
+    }
+    assert!((1..MOST).contains(&took.len()), "CONTROL: {}", took.len());
+    let _beside = read_again(&sim, vec![Rc::clone(&router)], 7_000);
+    let took_ms = closed_in_ms(&sim.clock(), &engine);
+    router.thaw();
+    sim.turns_to_rest();
+    let mut all = heard(&router);
+    all.sort_unstable();
+    assert_eq!(all, took, "closed in {took_ms} ms");
+}
+
+/// A peer that never reads again holds the close of a link that owes it puts for the lease it said,
+/// and for the linger where that is the shorter, as one does that has every byte.
+/// Turned red by a close that waits its linger for a rest whatever the peer's lease says, or by one
+/// that gives up on a rest sooner (`StreamFlow::done_by_us` in `wz-runtime-coop`).
+#[test]
+fn a_peer_that_reads_no_more_holds_a_full_links_close_for_its_lease() {
+    for (lease_ms, holds_ms) in [(1_000, 1_000), (30_000, LINGER_MS)] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled(&sim, lease_ms);
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, 700, &blocking()))
+            .count();
+        assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        assert!(
+            (holds_ms..holds_ms + 10).contains(&took_ms),
+            "lease {lease_ms}: closed in {took_ms} ms"
+        );
+    }
+}
+
+/// A peer that never reads again holds the close for the linger, and one more that hangs with every
+/// byte in its stack holds it no longer: the close of a session is bounded once, whatever its links
+/// owe and however many hang. The peer that reads hears all it was sent. The CONTROL is the first
+/// peer's link, which had no room left.
+/// Turned red by a read-out that begins each link's time anew once the last of them has written
+/// (`Session::let_go_links`), or by a close whose own turn after the drain's does
+/// (`LinkSupervisor::finish_end` in `wz-runtime-coop`).
+#[test]
+fn a_close_waits_its_linger_once_however_many_of_its_peers_hang() {
+    for second_hangs in [false, true] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (peers, engine) = listening(&sim, queued);
+        assert_eq!(engine.faces_up(), 3, "CONTROL");
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        peers[0].freeze();
+        // A put one link has no room for spends its wait there, and is taken by the other.
+        sim.spend_idle_waits();
+        let (clock, mut took) = (sim.clock(), 0);
+        let from = clock.now_us();
+        while took < MOST && put(&engine, took, 700, &blocking()) && clock.now_us() == from {
+            took += 1;
+            sim.turns_to_rest();
+            // The last put leaves the second peer's stack holding what it has not read.
+            if second_hangs && took == 1 {
+                peers[1].freeze();
+            }
+        }
+        assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        assert!(
+            (LINGER_MS..LINGER_MS + 10).contains(&took_ms),
+            "the second hangs {second_hangs}: closed in {took_ms} ms"
+        );
+        sim.turns_to_rest();
+        if !second_hangs {
+            assert!(heard(&peers[1]).len() >= took);
+        }
+    }
+}
+
+/// A get that stands as its session closes ends with the close and not with the close's wait for a
+/// peer that never reads again: within the time it was asked with, whichever wait that is, the one for
+/// room of a link that owes its peer puts, or the one for the end of a peer that has every byte in its
+/// stack. The CONTROLs are the get, which stands as the close begins, and the close, which waits past
+/// the get's time.
+/// Turned red by a close that ends its gets after either wait (`Session::close`).
+#[test]
+fn a_get_ends_as_its_session_closes_whatever_the_close_waits_for() {
+    const TIMEOUT_MS: u32 = 3_000;
+
+    /// Notes the world's clock as the get's callback is let go of.
+    struct LetGo(SetClock, Arc<Mutex<Option<u64>>>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            *self.1.lock().unwrap() = Some(self.0.now_us());
+        }
+    }
+
+    for owes in [true, false] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled(&sim, 30_000);
+        router.send(super::Command::Silence);
+        sim.rest(&engine);
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let asked = sim.clock().now_us();
+        let ended = Arc::<Mutex<Option<u64>>>::default();
+        let held = LetGo(sim.clock(), Arc::clone(&ended));
+        let mut opts = super::get::remote_get();
+        opts.timeout_ms = TIMEOUT_MS;
+        let issued = engine.issue_get(
+            &GetOrder::plain(
+                "demo/close/ask",
+                &WireKey::literal(),
+                GetOf::Query(opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(1));
+        if owes {
+            let took = (0..MOST)
+                .take_while(|&n| put(&engine, n, 700, &blocking()))
+                .count();
+            assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        }
+        assert_eq!(*ended.lock().unwrap(), None, "CONTROL: owes {owes}");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        assert!(took_ms >= LINGER_MS, "CONTROL: closed in {took_ms} ms");
+        let ended = ended.lock().unwrap().expect("the close ended the get");
+        let lasted_ms = (ended - asked) / 1_000;
+        assert!(
+            lasted_ms <= u64::from(TIMEOUT_MS),
+            "owes {owes}: the get ended after {lasted_ms} ms"
+        );
+    }
+}
+
+/// The bytes of a put a peer that reads [`SIP`] at a time takes in many reads, and what it holds
+/// unread.
+const LONG: usize = 700;
+const SIP: usize = 50;
+
+/// How far from its bound a close beside a peer that reads may end: it counts a wait the peer ended
+/// early whole.
+const SPARE_MS: u64 = 20;
+
+/// A close is over when the linger is, counted from its start, though its peer reads on slowly and is
+/// not through: what the peer takes breaks its silence alone. One that reads for a while and stops is
+/// let go of after the lease it said from there, where that is sooner.
+/// The CONTROL is the peer that reads on: more than its lease after the close began it was not through.
+/// Turned red by a close that counts its linger from the last byte its peer took, or its peer's
+/// silence from the close's start (`StreamFlow::close_turn_by` in `wz-runtime-coop`).
+#[test]
+fn a_peer_that_reads_on_slowly_holds_the_close_for_its_linger_in_all() {
+    const EVERY_MS: u64 = 2_500;
+    for (lease_ms, until_ms, ends_ms) in [
+        (4_000, u64::MAX, LINGER_MS),
+        (4_000, 5_000, 9_000),
+        (30_000, 5_000, LINGER_MS),
+    ] {
+        let case = format!("lease {lease_ms}, reads until {until_ms}");
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled_with(&sim, lease_ms, queued_for_slow_peers);
+        sim.reset_takes_unread();
+        sim.bound_streams(SIP);
+        router.freeze();
+        assert!(put(&engine, 0, LONG, &blocking()), "CONTROL {case}");
+        let _waits = read_again(&sim, vec![], 0);
+        let _reads = read_slowly(&sim, Rc::clone(&router), EVERY_MS, until_ms);
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        assert!(
+            (ends_ms - SPARE_MS..ends_ms + SPARE_MS).contains(&took_ms),
+            "{case}: closed in {took_ms} ms"
+        );
+    }
+}
+
+/// Two peers that hang beside one that reads on slowly hold the close for one linger, not one each:
+/// the links are let go of side by side.
+/// Turned red by a drain that gives its links their time one after the other
+/// (`LinkSupervisor::close_turn` in `wz-runtime-coop`).
+#[test]
+fn peers_that_hang_beside_a_slow_one_add_nothing_to_the_close() {
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (peers, engine) = listening(&sim, queued_for_slow_peers);
+    assert_eq!(engine.faces_up(), 3, "CONTROL");
+    sim.reset_takes_unread();
+    sim.bound_streams(SIP);
+    for peer in &peers {
+        peer.freeze();
+    }
+    assert!(put(&engine, 0, LONG, &blocking()), "CONTROL");
+    let _waits = read_again(&sim, vec![], 0);
+    let _reads = read_slowly(&sim, Rc::clone(&peers[1]), 2_500, u64::MAX);
+    let took_ms = closed_in_ms(&sim.clock(), &engine);
+    assert!(
+        (LINGER_MS - SPARE_MS..LINGER_MS + SPARE_MS).contains(&took_ms),
+        "closed in {took_ms} ms"
+    );
+}

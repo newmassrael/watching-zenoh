@@ -18,7 +18,7 @@ use wz_session_core::session_init_params::SESSION_FIXED_STORAGE;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::redial_heap::{counted, held_after, uncounted};
+use super::redial_heap::{counted, held_after, uncounted, FIRST_MESSAGE_BLOCKS};
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
 use super::{client_config, config_zid, Command};
 use crate::CoopConfig;
@@ -42,22 +42,14 @@ const PHASES: [&str; 5] = [
 /// session's storage is fixed at its open. Its link's batches are then all it may take of the heap ([`link_blocks`]).
 pub(super) const FACES_LIE_IN_THE_OPENS_MEMORY: bool = SESSION_FIXED_STORAGE;
 
-/// The book of a pipeline link's records, and its list.
-const BOOK: u64 = 2;
-/// The buffer such a link's handshake is read into, and its list.
-const HANDSHAKE_BUFFER: u64 = 2;
-/// The lists such a link's queue is shaped by once its session is established.
-const QUEUE_LISTS: u64 = 2;
-
-/// The blocks the link of a face takes of the heap as it comes up, `sent` the messages it sent
-/// until then (`Sim::sent_by`): none, but where a link's batches are its pipeline's
-/// (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes [`BOOK`],
-/// [`HANDSHAKE_BUFFER`], the batch of each message and [`QUEUE_LISTS`]; a `stream` link then takes
-/// its receive pool, a list and as many buffers as its receive buffer size holds batches. The
-/// messages are counted and not stated, since which of them a side sends is the protocol's: a side
-/// that dials tells its peer it is alive at its establishment, and one that accepts does not. A
-/// message after the queue is shaped makes the batch of its lane, and no lane sends two by then.
-pub(super) fn link_blocks(stream: bool, sent: u64) -> u64 {
+/// The blocks the link of a face takes of the heap as it comes up: none, but where a link's batches are
+/// its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes
+/// the book of its records and its list (2), the buffer its handshake is read into and its list (2),
+/// the batch of each of its two messages of the handshake (2) and the two lists its queue is shaped
+/// by (2); a `stream` link then takes its receive pool, a list and as many buffers as its receive
+/// buffer size holds batches. What the session tells the peer as the face comes up is beside them
+/// ([`FIRST_MESSAGE_BLOCKS`]).
+pub(super) fn link_blocks(stream: bool) -> u64 {
     if !cfg!(feature = "link-pipeline") {
         return 0;
     }
@@ -67,8 +59,7 @@ pub(super) fn link_blocks(stream: bool, sent: u64) -> u64 {
         .pool_shape(usize::from(config.batch_size))
         .buffers;
     let pool = u64::try_from(pool).expect("a pool's buffers are counted");
-    let batches = BOOK + HANDSHAKE_BUFFER + sent + QUEUE_LISTS;
-    batches + if stream { 1 + pool } else { 0 }
+    8 + if stream { 1 + pool } else { 0 }
 }
 
 /// The host `10.0.0.{last}` of the world.
@@ -242,7 +233,8 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
 /// its open (`SESSION_FIXED_STORAGE`, as the C library's builds do): the link the port hands
 /// over, its buffers and the face lie in the memory the open reserved. A build whose links hold
 /// their batches as zenoh's pipeline does (`link-pipeline`) takes those of the allocator at each
-/// link, and nothing beside them ([`link_blocks`]). A build whose sessions keep their growable
+/// link, that of the subscriber it tells the node among them ([`FIRST_MESSAGE_BLOCKS`]), and
+/// nothing beside them ([`link_blocks`]). A build whose sessions keep their growable
 /// storage holds a handshake's bytes on the heap by design, and is held to the CONTROL
 /// alone, [`faces_in_turn_counted`]'s, each face comes up within its counted reads.
 /// Turned red by an accept, a link or a face made of the heap, which the message names by phase.
@@ -257,7 +249,7 @@ fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
         if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 [counts[0], counts[3]],
-                sent.map(|sent| link_blocks(true, sent)),
+                [link_blocks(true) + FIRST_MESSAGE_BLOCKS; 2],
                 "a face accepted after the open allocates (seed {seed:#x}; {})",
                 named(counts)
             );
@@ -269,9 +261,9 @@ fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
 /// nothing of the heap, where the build fixes a session's storage at its open
 /// (`SESSION_FIXED_STORAGE`): the link the port sorts out for the new source, its buffers and the
 /// face lie in the memory the open reserved, but for the batches of a pipeline's link
-/// ([`link_blocks`]). A build whose faces take memory of their own
-/// ([`FACES_LIE_IN_THE_OPENS_MEMORY`]) is held to the CONTROL alone: the port is bound and the face
-/// comes up within the counted reads.
+/// ([`link_blocks`]), which tells the node nothing: the listener declares nothing. A build whose
+/// faces take memory of their own ([`FACES_LIE_IN_THE_OPENS_MEMORY`]) is held to the CONTROL alone:
+/// the port is bound and the face comes up within the counted reads.
 /// Turned red by a link, a handshake or a face of the acceptor made of the heap.
 #[cfg(feature = "udp-listen")]
 #[test]

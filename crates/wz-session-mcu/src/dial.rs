@@ -80,10 +80,11 @@ pub fn dial_failed(refused: LinkOpenError) -> DialFailed {
         LinkOpenError::Unsupported | LinkOpenError::GroupPortShared => {
             DialFailed::Refused(DialRefused::Unsupported)
         }
-        LinkOpenError::Refused => DialFailed::Unreachable,
         LinkOpenError::Exhausted | LinkOpenError::AddressInUse | LinkOpenError::NoMemory => {
             DialFailed::Exhausted
         }
+        // Refused, and what a build whose log is told holds of a port refused, which no dial meets.
+        _ => DialFailed::Unreachable,
     }
 }
 

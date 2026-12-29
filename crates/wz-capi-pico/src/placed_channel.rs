@@ -50,9 +50,9 @@ pub const ZEXT_CHANNEL_FULL_REFUSE: zext_channel_full_t = 0;
 pub const ZEXT_CHANNEL_FULL_DROP_OLDEST: zext_channel_full_t = 1;
 
 /// The capacity `zext_channel_options_default` writes: [`default_capacity`] of the default
-/// element in the build's arena.
+/// element in an arena whose memory is taken whole.
 const DEFAULT_CAPACITY: usize =
-    default_capacity(DEFAULT_ELEMENT_BYTES, crate::process_pool::BUILT_ARENA_AREA);
+    default_capacity(DEFAULT_ELEMENT_BYTES, crate::process_pool::LEAST_ARENA_AREA);
 
 /// The capacity of the default options for elements of `element` bytes where the payload arena's
 /// blocks span `area` bytes: half the places whose reservation the arena admits at a channel's
@@ -1445,7 +1445,7 @@ mod tests {
         assert_eq!(default_capacity(element, element), 1);
         let admitted = crate::bytes::Reservation::slots_within(
             element,
-            crate::process_pool::BUILT_ARENA_AREA,
+            crate::process_pool::LEAST_ARENA_AREA,
             usize::MAX,
         );
         assert_eq!(DEFAULT_CAPACITY, (admitted / 2).max(1));
@@ -1458,18 +1458,17 @@ mod tests {
     fn the_builds_arena_area_is_the_area_its_arena_lays() {
         use crate::bytes::block_tests::blocks_of_an_arena;
 
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+        blocks_of_an_arena(crate::process_pool::least_arena_bytes(), |room| {
             assert_eq!(
                 room + crate::bytes::HEAD,
-                crate::process_pool::BUILT_ARENA_AREA
+                crate::process_pool::LEAST_ARENA_AREA
             );
         });
     }
 
     /// The default capacity of each named profile, from the arena bytes and the default element
-    /// its file states (`configs/profiles/`): the limits' defaults half of 31 places of 4,352
-    /// bytes; host-peer, host-peer-ext and host-dtls half of 42; the profiles of 300,000-byte
-    /// messages half of 20 places of 300,256. Turned red by a default that is not half the places
+    /// its file states (`configs/profiles/`): half of 31 places of 4,352 bytes at the limits'
+    /// defaults, and the profiles of 300,000-byte messages half of 20 places of 300,256. Turned red by a default that is not half the places
     /// (`default_capacity`), or an arena laid other than `process_pool::area_of` lays it.
     #[test]
     fn each_named_profile_has_its_default_capacity() {
@@ -1478,16 +1477,14 @@ mod tests {
             crate::bytes::Reservation::slots_within(element, area(bytes), usize::MAX)
         };
         assert_eq!(places(4352, 137_024), 31);
-        assert_eq!(places(4352, 188_224), 42);
-        assert_eq!(places(300_256, 6_106_304), 20);
+        assert_eq!(places(300_256, 6_055_104), 20);
         assert_eq!(
             default_capacity(4352, area(137_024)),
             15,
             "the limits' defaults"
         );
-        assert_eq!(default_capacity(4352, area(188_224)), 21, "host-peer-ext");
         assert_eq!(
-            default_capacity(300_256, area(6_106_304)),
+            default_capacity(300_256, area(6_055_104)),
             10,
             "host-peer-all"
         );
@@ -2406,7 +2403,7 @@ mod tests {
         /// among them, is given back by the time it returns.
         fn in_own_arena(f: impl FnOnce(usize)) {
             crate::bytes::block_tests::blocks_of_an_arena(
-                crate::process_pool::built_arena_bytes(),
+                crate::process_pool::least_arena_bytes(),
                 |_| f(crate::bytes::block_tests::arena_free_bytes()),
             );
         }

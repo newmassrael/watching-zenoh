@@ -24,13 +24,16 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
-    GetProcessAffinityMask, SetWaitableTimer, SwitchToThread, TlsAlloc, TlsGetValue, TlsSetValue,
-    WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
+    GetProcessAffinityMask, SetWaitableTimer, SwitchToThread, TlsAlloc, TlsFree, TlsGetValue,
+    TlsSetValue, WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, STACK_SIZE_PARAM_IS_A_RESERVATION,
     TIMER_ALL_ACCESS, TLS_OUT_OF_INDEXES,
 };
 #[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
+
+pub mod image;
+pub(crate) use image::KEPT_NOTE;
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
 /// performance counter reads `deadline_ns`. It may end sooner: the caller reads the word again.
@@ -116,8 +119,8 @@ const DUE_NOW: i64 = 0;
 
 /// What a thread sleeps on for a time of its own: a timer of high resolution, which ends the sleep
 /// at its due within about half a millisecond, where the system's other waits end at a tick of its
-/// timer, and which a wake of its word sets due now. Kept for the process's life on pages of their
-/// own, their timers with them (the lifetime of the sessions' owner ports in `wz-runtime-posix`).
+/// timer, and which a wake of its word sets due now. Kept on pages of their own, their timers with them,
+/// until the image is unloaded ([`image::let_go_of_timed_waits`]).
 ///
 /// Where a timed wait finds it is kept, so that the wait itself never fails: a session's open and a
 /// thread this crate starts keep the first run of them, their timers made, and are refused where the
@@ -161,7 +164,8 @@ static KEEPING: crate::Mutex<()> = crate::Mutex::new(());
 /// The waiters a run is made of, on one page of their own.
 const WAITERS_A_RUN: usize = 16;
 
-const _: () = assert!(WAITERS_A_RUN * core::mem::size_of::<Waiter>() <= 4096);
+// The page holds the run and the note it is kept by.
+const _: () = assert!(WAITERS_A_RUN * core::mem::size_of::<Waiter>() + KEPT_NOTE <= 4096);
 
 /// Keep the first run of waiters, each with its timer made, and the thread-local place a bound
 /// waiter is found in: nothing once kept. The system's code where it gives no page, timer or place,
@@ -187,6 +191,32 @@ pub(crate) fn keep_timed_waits() -> Result<(), u32> {
     Waiter::run_made(timer_made, WAITERS_A_RUN)?.give_back();
     KEPT.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Close the timer of every waiter kept and give the thread-local place back
+/// ([`image::let_go_of_timed_waits`]).
+///
+/// # Safety
+/// As [`image::let_go_of_timed_waits`].
+unsafe fn let_go_of_timed_waits() {
+    let mut at = WAITERS.swap(ptr::null_mut(), Ordering::Acquire);
+    // SAFETY: as in `wake_timed`.
+    while let Some(waiter) = unsafe { at.as_ref() } {
+        let timer = waiter.timer.swap(ptr::null_mut(), Ordering::Relaxed);
+        if !timer.is_null() {
+            // SAFETY: the waiter's timer, closed once, which no wait sleeps on (the caller's
+            // contract).
+            unsafe { CloseHandle(timer) };
+        }
+        at = waiter.next.cast_mut();
+    }
+    KEPT.store(false, Ordering::Release);
+    let bound = BOUND.swap(TLS_OUT_OF_INDEXES, Ordering::AcqRel);
+    if bound != TLS_OUT_OF_INDEXES {
+        // SAFETY: the place `keep_timed_waits` made, given back once, which no thread reads after
+        // (the caller's contract).
+        unsafe { TlsFree(bound) };
+    }
 }
 
 /// The calling thread's last error code, the code a refusal of the system's answers.
@@ -283,6 +313,8 @@ impl Waiter {
                 return Err(code);
             }
         }
+        // SAFETY: as above.
+        unsafe { image::keep(page, 4096) };
         // SAFETY: as above.
         let last = unsafe { first.add(WAITERS_A_RUN - 1) };
         let mut head = WAITERS.load(Ordering::Relaxed);
@@ -468,7 +500,9 @@ unsafe extern "system" fn entry(param: *mut c_void) -> u32 {
     let arg = lent.waiter.start.swap(ptr::null_mut(), Ordering::Acquire);
     // SAFETY: `spawn_with`'s caller's contract: `arg` is what `crate::enter` is called with.
     lent.run(|| unsafe { crate::enter(arg) });
-    0
+    // SAFETY: `spawn_with` took the reference; the run gave the waiter back, and nothing else is
+    // held here.
+    unsafe { image::end_thread() }
 }
 
 /// Start a thread that calls `crate::enter` with `arg`, bound to a waiter of its own
@@ -494,6 +528,11 @@ unsafe fn spawn_with(
     stack_bytes: usize,
 ) -> Option<(Thread, usize)> {
     let lent = bind().ok()?;
+    // The thread keeps the image its code lies in loaded until it ends, whatever the program
+    // frees meanwhile.
+    if !image::hold() {
+        return None;
+    }
     lent.waiter.start.store(arg, Ordering::Release);
     let flags = if stack_bytes == 0 {
         0
@@ -513,7 +552,9 @@ unsafe fn spawn_with(
         )
     };
     if handle.is_null() {
-        // Dropped here: given back.
+        // SAFETY: taken above, for the thread that was not started.
+        unsafe { image::let_go() };
+        // The waiter is dropped here: given back.
         return None;
     }
     // The thread's from here: its entry gives it back as it ends.
@@ -526,7 +567,7 @@ unsafe fn spawn_with(
 ///
 /// # Safety
 /// As [`spawn`].
-#[cfg(feature = "thread-attributes")]
+#[cfg(feature = "thread-stacks")]
 pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
     // SAFETY: the caller's contract.
     unsafe { spawn_with(arg, Lent::bound, stack_bytes) }

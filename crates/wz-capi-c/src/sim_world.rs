@@ -62,9 +62,10 @@ use crate::session::{
 use crate::session_step::{wz_capi_c_session_step, wz_capi_c_session_step_report_t};
 #[cfg(feature = "time-base")]
 use crate::time_base::{
-    wz_capi_c_config_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_advanced,
-    wz_capi_c_time_base_drop, wz_capi_c_time_base_loan, wz_capi_c_time_base_move,
-    wz_capi_c_time_base_new, wz_capi_c_time_base_storage_t, wz_capi_c_time_base_t,
+    wz_capi_c_config_time_base, wz_capi_c_loaned_time_base_t, wz_capi_c_owned_time_base_t,
+    wz_capi_c_time_base_advanced, wz_capi_c_time_base_drop, wz_capi_c_time_base_loan,
+    wz_capi_c_time_base_move, wz_capi_c_time_base_new, wz_capi_c_time_base_storage_t,
+    wz_capi_c_time_base_t,
 };
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
@@ -132,15 +133,16 @@ impl WorldTime {
     /// # Safety
     /// `config` is an owned config.
     unsafe fn give(&self, config: &mut z_owned_config_t) {
-        let time_base = self.time_base.load(core::sync::atomic::Ordering::SeqCst);
         // SAFETY: the caller's config, and the program's reference to the world's time base.
-        let given = unsafe {
-            wz_capi_c_config_time_base(
-                z_config_loan_mut(config),
-                wz_capi_c_time_base_loan(time_base),
-            )
-        };
+        let given = unsafe { wz_capi_c_config_time_base(z_config_loan_mut(config), self.loan()) };
         assert_eq!(given, Z_OK, "the world has not ended");
+    }
+
+    /// The time base, on loan until the world ends.
+    fn loan(&self) -> *const wz_capi_c_loaned_time_base_t {
+        let time_base = self.time_base.load(core::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the program's reference to the world's time base, or null once the world ended.
+        unsafe { wz_capi_c_time_base_loan(time_base) }
     }
 
     /// Let go of the program's reference: the time base goes with the last session that holds it.
@@ -240,6 +242,8 @@ struct State {
     tap: Option<(usize, Vec<u8>)>,
     /// The transport whose writes go nowhere ([`World::silence`]).
     silent: Option<usize>,
+    /// The transport whose program reads nothing sent to it ([`World::stop_reading`]).
+    unread: Option<usize>,
     /// What was written to each listener that is no session's, by its link, since the test last read
     /// it ([`World::stranger_listens`]).
     heard: BTreeMap<wz_capi_c_link_t, Vec<u8>>,
@@ -602,8 +606,9 @@ impl World {
             .map_or_else(Vec::new, |asked| asked.at_ms.clone())
     }
 
-    /// A stream dialled to the world's `n`th locator by no session: its far end says nothing and
-    /// reads nothing, and the listener's session takes it as it takes any other.
+    /// A stream dialled to the world's `n`th locator by no session, which the listener's session takes
+    /// as it takes any other: its far end takes what it is written, which the test reads
+    /// ([`Self::heard`]), and says what the test has it say ([`Self::says`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
     pub(crate) fn stranger_dials(&self, n: u16) -> Stranger {
@@ -612,6 +617,7 @@ impl World {
             link: wz_capi_c_link_t::from(self.state().accepted) + 1,
         };
         let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state().heard.insert(end.link, Vec::new());
         assert_eq!(self.dial(end, &locator), WZ_CAPI_C_LINK_OK);
         Stranger(end)
     }
@@ -633,13 +639,13 @@ impl World {
         Stranger(end)
     }
 
-    /// What was written to `stranger`, a listener, since it was last asked.
+    /// What was written to `stranger` since it was last asked.
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
     pub(crate) fn heard(&self, stranger: Stranger) -> Vec<u8> {
         let mut state = self.state();
         let heard = state.heard.get_mut(&stranger.0.link);
-        core::mem::take(heard.expect("a stranger that listens"))
+        core::mem::take(heard.expect("a stranger of this world"))
     }
 
     /// Have `stranger` write `batch` to the session at the other end of its stream, under its length
@@ -676,6 +682,34 @@ impl World {
         self.state().silent = Some(node.transport);
     }
 
+    /// Have `node`'s program read nothing sent to it from here on: every write to it would block.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn stop_reading(&self, node: &Node) {
+        self.state().unread = Some(node.transport);
+    }
+
+    /// Have that program read what is sent to it again: those that write to it may.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn read_again(&self) {
+        let ends: Vec<End> = {
+            let mut state = self.state();
+            let unread = state.unread.take();
+            let sent_to = |end: &&End| Some(end.transport) == unread;
+            state
+                .streams
+                .iter()
+                .flatten()
+                .filter(sent_to)
+                .copied()
+                .collect()
+        };
+        for end in ends {
+            self.drain(end);
+        }
+    }
+
     /// Read on its way what `node` writes to its links from here on ([`Self::tapped`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -706,6 +740,9 @@ impl World {
         let (to, wide, behind, lost) = {
             let state = self.state();
             let to = state.peer_of(from)?;
+            if state.unread == Some(to.transport) {
+                return Some(WZ_CAPI_C_LINK_WOULD_BLOCK);
+            }
             let behind = state.in_flight.iter().any(|(end, _)| *end == to);
             let lost = state.silent == Some(from.transport);
             (to, state.wide, behind, lost)
@@ -897,6 +934,22 @@ impl World {
             self.time.clock.advance_ms(CYCLE_MS);
         }
         self.turns_to_rest();
+    }
+
+    /// The time base that tells the world's time, on loan until the world ends.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn time_base(&self) -> *const wz_capi_c_loaned_time_base_t {
+        self.time.loan()
+    }
+
+    /// Move the world's time on by `ms`, with no turn made.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn advance_ms(&self, ms: u64) {
+        self.time.clock.advance_ms(ms);
     }
 
     /// The world's time, in whole milliseconds.
@@ -1251,13 +1304,15 @@ mod tests {
     }
 
     /// A stream that holds what the end it is sent to has no room for takes a send past that end's
-    /// queue whole, and hands it on in order behind what it holds as the end is read down; what is
-    /// read on its way is what was sent, and the world does not rest before. CONTROL: a stream of
-    /// a world that holds nothing refuses the same send. Turned red by bytes handed on out of
-    /// their order, a rest with bytes in flight, or a send read twice.
+    /// queue whole, and hands it on as that end is read down, in the order it was sent: a send that
+    /// would fit waits for the one before it that does not. The world does not rest with one of
+    /// them on its way. What a value sent so arrives as is `tests::fragmentation`'s. CONTROL: a
+    /// stream of a world that holds nothing refuses the same send. Turned red by a send handed on
+    /// past one before it, or a rest with bytes in flight.
     #[cfg(feature = "peer")]
     #[test]
     fn a_stream_that_holds_what_is_sent_hands_it_on_in_order() {
+        const HELD: [usize; 2] = [4, 2];
         let world = World::new();
         let listening = world.opened(
             &[
@@ -1267,32 +1322,43 @@ mod tests {
             "the listener opens",
         );
         world.turns_to_rest();
-        let Stranger(dialling) = world.stranger_dials(0);
+        let stranger = world.stranger_dials(0);
+        let Stranger(dialling) = stranger;
         let queue = wz_session_core::caps::APP_LINK_QUEUE_BYTES;
-        // Batches of no bytes, which a session reads past.
+        // Batches of no message: the listener refuses the first, and reads on two bytes at a time
+        // until its close is over, which the world's time standing still keeps from coming.
         let sent = vec![0; queue - queue % 2];
         assert_eq!(world.carry(dialling, &sent), Some(WZ_CAPI_C_LINK_OK));
         assert_eq!(
-            world.carry(dialling, &[0; 4]),
+            world.carry(dialling, &[0; HELD[0]]),
             Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
             "CONTROL: the queue is full"
         );
         world.carries_all();
-        for bytes in [&[0; 4][..], &[0; 2][..]] {
-            assert_eq!(world.carry(dialling, bytes), Some(WZ_CAPI_C_LINK_OK));
+        for len in HELD {
+            assert_eq!(
+                world.carry(dialling, &vec![0; len]),
+                Some(WZ_CAPI_C_LINK_OK)
+            );
         }
-        let held: Vec<usize> = world
-            .state()
-            .in_flight
-            .iter()
-            .map(|(_, bytes)| bytes.len())
-            .collect();
-        assert_eq!(held, [4, 2]);
+        let holds = || -> Vec<usize> {
+            let state = world.state();
+            state
+                .in_flight
+                .iter()
+                .map(|(_, bytes)| bytes.len())
+                .collect()
+        };
         world.hand_on();
-        assert_eq!(world.state().in_flight.len(), 2, "the queue is full yet");
-        assert!(!world.rests());
-        world.turns_to_rest();
-        assert_eq!(world.state().in_flight.len(), 0);
+        assert_eq!(holds(), HELD, "the queue is full yet");
+        world.turns_until("the stream hands on what it holds", || {
+            let held = holds();
+            assert!(HELD.ends_with(&held), "handed on past one before: {held:?}");
+            assert!(held.is_empty() || !world.rests(), "a rest with {held:?}");
+            held.is_empty()
+        });
+        #[cfg(feature = "time-base")]
+        assert!(world.is_up(stranger), "taken by the end it was sent to");
         world.end([listening]);
     }
 

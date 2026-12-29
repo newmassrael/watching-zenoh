@@ -671,13 +671,13 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
     });
 }
 
-/// A put whose caller is told it was dropped is lost by no row of its face: the session accepted
-/// nothing of it (`LinkFacts::messages_lost_this_life`), whichever link had no room and whether its
-/// queue asked for some first. The CONTROL is that puts were told dropped at each link. Turned red
-/// by a told drop counted as a loss.
+/// A put whose caller is told it was dropped is lost by the row of the link that had no room for it,
+/// once, and by no other (`LinkFacts::messages_lost_this_life`), whichever link that was and whether
+/// its queue asked for some first. The CONTROL is that puts were told dropped at each link. Turned
+/// red by a told drop no row counts, or one counted twice.
 #[cfg(all(feature = "session-extqos", feature = "link-facts"))]
 #[test]
-fn a_put_told_dropped_is_lost_by_no_row_of_a_joined_face() {
+fn a_put_told_dropped_is_lost_by_the_row_of_its_link_alone() {
     use wz_session_core::qos::Priority;
     use wz_session_core::session_init_params::HeldDrop;
 
@@ -688,16 +688,19 @@ fn a_put_told_dropped_is_lost_by_no_row_of_a_joined_face() {
             let heard = hear(&listener, "lab/**");
             put_until_heard(&sim, &client, "lab/first", &heard, b"heard");
             sim.turns_to_rest();
-            for (port, priority) in [(ports[1], Priority::Background), (ports[0], Priority::Data)] {
-                sim.withhold_room(port);
+            let mut lost = [Some(0), Some(0)];
+            for (row, priority) in [(1, Priority::Background), (0, Priority::Data)] {
+                sim.withhold_room(ports[row]);
+                let dropped = told_dropped(&client, priority);
+                lost[row] = u64::try_from(dropped).ok();
                 assert!(
-                    told_dropped(&client, priority) > 0,
+                    dropped > 0,
                     "CONTROL: {held_drop:?}, seed {seed:#x}: puts at {priority:?} are told dropped"
                 );
                 assert_eq!(
                     lost_by_row(&client),
-                    [Some(0), Some(0)],
-                    "{held_drop:?}, seed {seed:#x}: no row counts a put its caller was told of"
+                    lost,
+                    "{held_drop:?}, seed {seed:#x}: each on its link"
                 );
             }
             // The close then writes what the links owe, and waits for no peer's room.

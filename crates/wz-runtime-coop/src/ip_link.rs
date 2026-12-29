@@ -598,6 +598,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.lost()
     }
 
+    fn part_came(&self) -> bool {
+        self.0.part_came()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }
@@ -605,6 +609,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         self.0.waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        self.0.may_hold_unread()
     }
 
     #[cfg(feature = "keeps-rest")]
@@ -618,8 +627,23 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(feature = "keeps-rest")]
+    fn took_owed(&self) -> bool {
+        self.0.took_owed()
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.0.peer_counts()
+    }
+
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn read_ahead(&self) -> Option<bool> {
+        self.0.read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

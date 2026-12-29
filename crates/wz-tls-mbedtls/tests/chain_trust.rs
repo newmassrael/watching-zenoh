@@ -23,18 +23,31 @@ mod common;
 #[path = "common/memory.rs"]
 mod memory;
 
+use std::ffi::CString;
+
 use rcgen::ExtendedKeyUsagePurpose;
 
-use common::{client_config, library, server_config, Authority, NOW_UNIX};
+use common::{client_config, library, server_config, Authority, End, NOW_UNIX};
 use memory::{Network, Served, Wire};
 use wz_tls_mbedtls::channel::{
     arena_peak, Identity, Io, Role, ServerName, Session, Step, TlsError, Transport, Trust, Zid,
 };
 
+/// The longest message of the handshake this build sends (`MBEDTLS_SSL_OUT_CONTENT_LEN`,
+/// `config/wz_tls_mbedtls_config.h`): a host's, or a device's.
+const MESSAGE_MAX: usize = if cfg!(feature = "rsa") { 16_383 } else { 1_500 };
+
 /// What a client that verifies a two-link chain (root, end) with a name check may take from the
-/// arena, in bytes. Measured at 26,656 on the pinned Mbed TLS; a verification that grows past
-/// this is a failing test, not a late surprise on a device whose arena is its whole budget.
-const CHAIN_CLIENT_ARENA: usize = 32 << 10;
+/// arena, in bytes, the one send buffer of its session in it. Measured on the pinned Mbed TLS at
+/// 23,398 on a device's build and 43,990 on a host's. A verification that grows past this is a
+/// failing test, not a late surprise on a device whose arena is its whole budget. Turned red by a
+/// copy of the send buffer made to encrypt a record (`MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`).
+const CHAIN_CLIENT_ARENA: usize = (26 << 10) - 1_500 + MESSAGE_MAX + CURVE_NUMBERS;
+
+/// What a host's curves work on in the arena while a signature or an exchange is made: their code
+/// is the library's general one, whose big numbers are allocated, where a device's driver of the
+/// one curve allocates nothing (`MBEDTLS_PSA_P256M_DRIVER_ENABLED`, `config/wz_tls_crypto_config.h`).
+const CURVE_NUMBERS: usize = if cfg!(feature = "rsa") { 4 << 10 } else { 0 };
 
 /// The IPv4 loopback as the address a client dialled.
 const LOOPBACK: ServerName<'static> =
@@ -135,6 +148,7 @@ fn a_client_verifies_the_servers_chain_and_names_the_key_it_proved() {
     let presented = served.ended().expect("the server served");
     assert_eq!(presented, None, "no client certificate was asked for");
     let (peak, _) = arena_peak().expect("the build measures the arena");
+    println!("a client that verifies a chain: arena peak {peak} B");
     assert!(
         peak <= CHAIN_CLIENT_ARENA,
         "a client that verifies a chain used {peak} bytes of the arena, over its {CHAIN_CLIENT_ARENA}"
@@ -369,6 +383,90 @@ fn a_server_presents_its_chain_and_a_rustls_client_verifies_it() {
     let peer = wz_server(Blocking(wire), &identity, None).expect("the server served");
     client.ended().expect("the client verified");
     assert_eq!(peer, None, "a server with no roots asks for no certificate");
+}
+
+/// An end of `authority`'s whose certificate and the authority's own after it are, as a TLS 1.3
+/// Certificate message, `message` bytes: 4 of header, 1 of request context, 3 of the list's length,
+/// and 5 beside each certificate (RFC 8446 section 4.4.2). An ECDSA signature is a byte or two longer
+/// or shorter from one to the next, so ends are issued until one is that long.
+fn end_of_message(authority: &Authority, usage: ExtendedKeyUsagePurpose, message: usize) -> End {
+    let want = message - (4 + 1 + 3) - 2 * 5 - authority.cert.der().len();
+    let mut pad = want / 2;
+    loop {
+        let end = authority.issue_padded(usage.clone(), pad);
+        let len = end.cert.der().len();
+        if len == want {
+            return end;
+        }
+        pad = pad + want - len;
+    }
+}
+
+/// The chain file of `end`: its certificate and the authority's after it.
+fn with_the_authoritys(end: &End, authority: &Authority) -> CString {
+    let chain = [end.chain_pem().to_bytes(), authority.root_pem().to_bytes()].concat();
+    CString::new(chain).expect("PEM has no NUL")
+}
+
+/// A chain that fills the longest message this build sends is presented whole, by a server and by a
+/// client under mutual TLS, and rustls takes it: the longest message is one the protocol's record
+/// carries. Turned red by a send buffer shorter than [`MESSAGE_MAX`], and by one so long that the
+/// library's padding takes the record past the protocol's length.
+#[test]
+fn a_chain_that_fills_the_longest_message_is_presented_by_either_end() {
+    let _library = library();
+    let authority = Authority::new();
+    let identity_of = |usage| {
+        let end = end_of_message(&authority, usage, MESSAGE_MAX);
+        let identity = Identity::from_pem(&with_the_authoritys(&end, &authority), &end.key_pem())
+            .expect("a chain of one message");
+        (end, identity)
+    };
+
+    let (_, identity) = identity_of(ExtendedKeyUsagePurpose::ServerAuth);
+    let (wire, client) = Network::new().pinged(client_config(&authority, None));
+    wz_server(Blocking(wire), &identity, None).expect("the server served");
+    client.ended().expect("the client verified");
+
+    let (end, identity) = identity_of(ExtendedKeyUsagePurpose::ClientAuth);
+    let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let trust = Trust::roots(&authority.root_pem(), Some(NOW_UNIX)).expect("the roots");
+    let served = Network::new().serve(server_config(&server, Some(&authority)));
+    wz_client(
+        &served,
+        Some(&identity),
+        &trust,
+        Some(ServerName::Host(c"localhost")),
+    )
+    .expect("the client is verified");
+    assert_eq!(
+        served.ended().expect("the server served").as_deref(),
+        Some(end.cert.der().as_ref())
+    );
+}
+
+/// A chain a byte longer than the longest message this build sends makes no identity, and says so
+/// where the chain is read, before its key: no handshake could present it. Turned red by a chain
+/// measured by anything but the message the library writes (a part of a certificate's entry, or the
+/// message's header, left out).
+#[test]
+fn a_chain_a_byte_past_the_longest_message_is_refused_where_it_is_read() {
+    let _library = library();
+    let authority = Authority::new();
+    let end = end_of_message(
+        &authority,
+        ExtendedKeyUsagePurpose::ServerAuth,
+        MESSAGE_MAX + 1,
+    );
+    let chain = with_the_authoritys(&end, &authority);
+    for key in [end.key_pem(), CString::from(c"not a key")] {
+        let refused = Identity::from_pem(&chain, &key).err();
+        assert_eq!(refused, Some(TlsError::ChainTooLong));
+    }
+    assert!(
+        Identity::from_pem(&end.chain_pem(), &end.key_pem()).is_ok(),
+        "CONTROL: the end's certificate alone"
+    );
 }
 
 #[test]

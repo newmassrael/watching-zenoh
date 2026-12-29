@@ -2063,7 +2063,7 @@ pub(crate) mod hooked {
     ///
     /// # Safety
     /// As [`spawn`].
-    #[cfg(feature = "thread-attributes")]
+    #[cfg(feature = "thread-stacks")]
     pub(crate) unsafe fn spawn_sized(
         arg: *mut core::ffi::c_void,
         stack_bytes: usize,

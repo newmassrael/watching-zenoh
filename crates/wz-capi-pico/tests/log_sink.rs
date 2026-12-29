@@ -11,6 +11,10 @@
 
 use wz_test_panics as _;
 
+// The files a session reads its TLS material from.
+#[cfg(feature = "tls-mbedtls")]
+#[path = "system/links/scratch.rs"]
+mod scratch;
 // The program's sessions, on its own time and over its own streams.
 #[cfg(all(
     feature = "app-transport",
@@ -413,6 +417,233 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
         link.iter()
             .any(|seen| seen.level == ZEXT_LOG_LEVEL_WARN && seen.message.starts_with("dial 0: ")),
         "the refusal reached the sink by the open's return: {link:?}"
+    );
+    unset();
+}
+
+/// An advanced publisher or subscriber past those its session holds is refused for want of memory,
+/// and the log says why once: by the name of the limit that bounds them and the number it admits.
+/// Turned red by a refusal with no record, by one that names the other's limit, or by a declaration
+/// that was admitted and told of.
+#[cfg(all(
+    feature = "advanced",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread"
+))]
+#[test]
+fn an_advanced_entity_past_the_sessions_limit_is_told_of_by_the_limits_name() {
+    use streams::Streams;
+    use world::World;
+    use wz_capi_pico::advanced::{
+        ze_declare_advanced_publisher, ze_declare_background_advanced_subscriber,
+    };
+    use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_config_default, z_loaned_sample_t,
+        z_owned_config_t, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        Z_CONFIG_LISTEN_KEY,
+    };
+    use wz_session_core::caps::{MAX_ADVANCED_PUBLISHERS, MAX_ADVANCED_SUBSCRIBERS};
+
+    unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut c_void) {}
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: a config of this frame, which the open consumes.
+    let node = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        streams
+            .open_with(&world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, Streams::LOCATOR)])
+            .expect("a session of the world opens")
+    };
+    // SAFETY: the session and the key are live for each declaration, and every entity is left to
+    // the session, whose close ends it.
+    let declare = |subscriber: bool| unsafe {
+        let session = z_session_loan(&*node);
+        let mut key = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"probe/told".as_ptr()),
+            Z_OK
+        );
+        let key = z_view_keyexpr_loan(&key);
+        if subscriber {
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(unheard), None, std::ptr::null_mut()),
+                Z_OK
+            );
+            ze_declare_background_advanced_subscriber(
+                session,
+                key,
+                z_closure_sample_move(&mut closure),
+                std::ptr::null_mut(),
+            )
+        } else {
+            let mut publisher = std::mem::zeroed();
+            ze_declare_advanced_publisher(session, &mut publisher, key, std::ptr::null())
+        }
+    };
+    let told = || {
+        wz_session_core::diag::flush();
+        let records = kept
+            .records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|seen| seen.message.starts_with("an advanced "))
+            .map(|seen| seen.message.clone())
+            .collect::<Vec<_>>();
+        records
+    };
+    for (subscriber, admitted, message) in [
+        (
+            false,
+            MAX_ADVANCED_PUBLISHERS,
+            format!(
+                "an advanced publisher is refused: the session holds {MAX_ADVANCED_PUBLISHERS}, \
+                 as many as MAX_ADVANCED_PUBLISHERS admits"
+            ),
+        ),
+        (
+            true,
+            MAX_ADVANCED_SUBSCRIBERS,
+            format!(
+                "an advanced subscriber is refused: the session holds {MAX_ADVANCED_SUBSCRIBERS}, \
+                 as many as MAX_ADVANCED_SUBSCRIBERS admits"
+            ),
+        ),
+    ] {
+        let before = told();
+        for at in 0..admitted {
+            assert_eq!(declare(subscriber), Z_OK, "{at} of {admitted}");
+        }
+        assert_eq!(told(), before, "those admitted are not told of");
+        assert_eq!(declare(subscriber), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(told().last(), Some(&message));
+        assert_eq!(told().len(), before.len() + 1, "told once");
+    }
+    world.close(node);
+    unset();
+}
+
+/// An open of an endpoint whose metadata asks for what no link of the build gives names each of its
+/// keys in the library's log, no value of them, and goes on to dial it; a group's endpoint is told
+/// of the same. CONTROL: the key of its config, told as before. Turned red by a metadata passed
+/// over with no word (`EndpointView::tell_unread_metadata`).
+#[cfg(all(
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn an_endpoint_whose_metadata_no_link_reads_is_told_of_by_its_keys() {
+    use streams::Streams;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
+    let opened = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                c"tcp/192.0.2.1:7447?rel=1;prio=hidden#none=lo".as_ptr()
+            ),
+            Z_OK
+        );
+        streams.carry(&mut cfg);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+    };
+    assert_ne!(opened, Z_OK, "nobody listens at the locator");
+    let told = |at: &str| -> Vec<String> {
+        kept.messages("session")
+            .into_iter()
+            .filter(|(level, said)| *level == ZEXT_LOG_LEVEL_WARN && said.contains(at))
+            .map(|(_, said)| said)
+            .filter(|said| said.contains("passed over"))
+            .collect()
+    };
+    let of =
+        |at: &str, key: &str| format!("the endpoint {at}: the key `{key}` is passed over, unread");
+    let at = "tcp/192.0.2.1:7447";
+    assert_eq!(told(at), ["rel", "prio", "none"].map(|key| of(at, key)));
+    assert!(
+        kept.of("link")
+            .iter()
+            .any(|seen| seen.message.starts_with("dial 0: ")),
+        "the endpoint was dialled"
+    );
+    let group = "udp/224.0.0.224:7446";
+    wz_session_core::group_locator::tell_unread_keys("udp/224.0.0.224:7446?rel=1#iface=lo");
+    wz_session_core::diag::flush();
+    assert_eq!(told(group), [of(group, "rel")]);
+    unset();
+}
+
+/// An open whose certificate chain no handshake could present says so in the library's log by its
+/// return, where its code is the one of every TLS material that makes no channel. Turned red by a
+/// refusal of the material kept with no record.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
+    use wz_capi_pico::result::Z_EINVAL;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("tls-chain-told");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let key = files.file("key.pem", &key);
+    // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
+    let opened = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in [
+            (Z_CONFIG_LISTEN_KEY, c"tls/127.0.0.1:7447"),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, &chain),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, &key),
+        ] {
+            let inserted = zp_config_insert(z_config_loan_mut(&mut cfg), key, value.as_ptr());
+            assert_eq!(inserted, Z_OK);
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+    };
+    assert_eq!(opened, Z_EINVAL);
+    let told = kept.messages("session");
+    assert!(
+        told.iter().any(|(level, message)| {
+            *level == ZEXT_LOG_LEVEL_ERROR && message.contains("the certificate chain this end")
+        }),
+        "the refusal reached the sink by the open's return: {told:?}"
     );
     unset();
 }

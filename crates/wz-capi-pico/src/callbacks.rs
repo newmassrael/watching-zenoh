@@ -193,16 +193,19 @@ impl SampleCallback for PicoSample {
                         next,
                     )
                 },
-                None => while next.next_apart(sample) {},
+                None => while next.next_apart(sample) && next.more() {},
             },
             #[cfg(feature = "advanced")]
             Self::Raw(raw) => {
                 while next.next_apart(sample) {
                     raw.hand(sample, shows_timestamp);
+                    if !next.more() {
+                        break;
+                    }
                 }
             }
             #[cfg(feature = "advanced")]
-            Self::Column(_) => while next.next_apart(sample) {},
+            Self::Column(_) => while next.next_apart(sample) && next.more() {},
         }
     }
 }
@@ -709,9 +712,13 @@ pub(crate) enum PicoReply {
         ended: crate::get_end::zext_get_end_fn,
         state: wz_capi_port::ToldState,
     },
-    /// A get of an owner, which the advanced subscriber's host asks for its part.
+    /// A get of an owner, which the advanced subscriber's host asks for its part, and what the
+    /// engine made of it so far, beside the tag as the told form's is.
     #[cfg(feature = "advanced")]
-    Owned(OwnedReply),
+    Owned {
+        owned: OwnedReply,
+        state: wz_capi_port::ToldState,
+    },
 }
 
 /// A C program's reply closure.
@@ -727,7 +734,7 @@ pub(crate) struct OwnedReply {
     call: unsafe fn(context: *mut c_void, reply: &ReplyRef<'_>),
     context: *mut c_void,
     tag: u64,
-    end: unsafe fn(context: *mut c_void, tag: u64),
+    end: wz_capi_port::OwnerEnd,
 }
 
 #[cfg(any(feature = "query", feature = "advanced"))]
@@ -784,19 +791,15 @@ impl PicoReply {
     }
 
     /// What the engine made of a get told its end so far; `None` for one told no end.
-    #[cfg(all(feature = "query", feature = "get-options"))]
     fn told_state(&self) -> Option<&wz_capi_port::ToldState> {
         match self {
+            #[cfg(feature = "query")]
+            Self::C(_) => None,
+            #[cfg(all(feature = "query", feature = "get-options"))]
             Self::Told { state, .. } => Some(state),
-            _ => None,
+            #[cfg(feature = "advanced")]
+            Self::Owned { state, .. } => Some(state),
         }
-    }
-
-    /// No get of this build is told its end.
-    #[cfg(not(all(feature = "query", feature = "get-options")))]
-    #[inline(always)]
-    fn told_state(&self) -> Option<&wz_capi_port::ToldState> {
-        None
     }
 }
 
@@ -834,7 +837,7 @@ impl wz_session_core::callbacks::GetCallback for PicoReply {
             }
             // SAFETY: `MadeReply::of_owner`'s contract: the call may be made from here, now.
             #[cfg(feature = "advanced")]
-            Self::Owned(owned) => unsafe {
+            Self::Owned { owned, .. } => unsafe {
                 if shows_timestamp || reply.timestamp.is_none() {
                     (owned.call)(owned.context, reply)
                 } else {
@@ -851,7 +854,7 @@ impl wz_capi_port::PortReply for PicoReply {
     #[cfg(feature = "advanced")]
     fn owned_context(&self) -> Option<*const c_void> {
         match self {
-            Self::Owned(owned) => Some(owned.context.cast_const()),
+            Self::Owned { owned, .. } => Some(owned.context.cast_const()),
             #[cfg(feature = "query")]
             Self::C(_) => None,
             #[cfg(all(feature = "query", feature = "get-options"))]
@@ -884,39 +887,43 @@ impl wz_capi_port::MadeReply for PicoReply {
         call: unsafe fn(context: *mut c_void, reply: &ReplyRef<'_>),
         context: *mut c_void,
         tag: u64,
-        end: unsafe fn(context: *mut c_void, tag: u64),
+        end: wz_capi_port::OwnerEnd,
     ) -> Self {
-        Self::Owned(OwnedReply {
-            call,
-            context,
-            tag,
-            end,
-        })
-    }
-}
-
-#[cfg(all(feature = "query", feature = "get-options"))]
-impl Drop for PicoReply {
-    fn drop(&mut self) {
-        if let Self::Told {
-            reply,
-            ended,
-            state,
-        } = self
-        {
-            // SAFETY: the program's contract for `ended`, which its door read: called once with
-            // the closure's context, here, as the callback is let go of after its last call, and
-            // before the closure's drop, which its parts run as they are dropped after this.
-            unsafe { ended(crate::get_end::end_code(state.told()), reply.parts.context) };
+        Self::Owned {
+            owned: OwnedReply {
+                call,
+                context,
+                tag,
+                end,
+            },
+            state: wz_capi_port::ToldState::new(),
         }
     }
 }
 
-#[cfg(feature = "advanced")]
-impl Drop for OwnedReply {
+#[cfg(any(all(feature = "query", feature = "get-options"), feature = "advanced"))]
+impl Drop for PicoReply {
     fn drop(&mut self) {
-        // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
-        unsafe { (self.end)(self.context, self.tag) };
+        match self {
+            #[cfg(feature = "query")]
+            Self::C(_) => {}
+            #[cfg(all(feature = "query", feature = "get-options"))]
+            Self::Told {
+                reply,
+                ended,
+                state,
+            } => {
+                // SAFETY: the program's contract for `ended`, which its door read: called once with
+                // the closure's context, here, as the callback is let go of after its last call, and
+                // before the closure's drop, which its parts run as they are dropped after this.
+                unsafe { ended(crate::get_end::end_code(state.told()), reply.parts.context) };
+            }
+            #[cfg(feature = "advanced")]
+            Self::Owned { owned, state } => {
+                // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
+                unsafe { (owned.end)(owned.context, owned.tag, state.told()) };
+            }
+        }
     }
 }
 

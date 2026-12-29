@@ -193,6 +193,12 @@ struct State {
     renumber_acks: Option<u64>,
     /// How many `OpenAck`s were carried renumbered.
     renumbered: usize,
+    /// How many batches the world carries before the one it loses (`World::lose_batch`).
+    #[cfg(feature = "config-policy")]
+    loses: Option<usize>,
+    /// How many of the `OpenAck`s sent from now on the world loses (`World::lose_open_acks`).
+    #[cfg(feature = "config-policy")]
+    loses_acks: usize,
     /// The ends whose stream went with nothing told to them: what they send is taken and goes
     /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
     /// the connection stands.
@@ -227,6 +233,9 @@ struct State {
     send_cap: Option<usize>,
     /// The ends whose send took the cap, which the next pass reports writable.
     blocked: Vec<End>,
+    /// The ends whose far end's program reads nothing more (`World::stop_reading`), and how many
+    /// sends of each are still taken before every one would block.
+    unread: Vec<(End, usize)>,
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
@@ -244,7 +253,8 @@ struct State {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     statements: Vec<Configure>,
 }
@@ -257,9 +267,24 @@ struct State {
     feature = "config-limits",
     feature = "config-policy",
     feature = "entropy-source",
-    feature = "link-tasks"
+    feature = "link-tasks",
+    feature = "unstable-api"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
+
+/// Whether `sent` is a batch that starts with an `OpenAck`: one length-prefixed batch of a stream,
+/// or a datagram's.
+#[cfg(feature = "config-policy")]
+fn is_open_ack(sent: &[u8]) -> bool {
+    use wz_codecs::wire_const::{FLAG_T_OPEN_A, T_MID_OPEN};
+    let batch = match sent.split_first_chunk::<2>() {
+        Some((prefix, body)) if usize::from(u16::from_le_bytes(*prefix)) == body.len() => body,
+        _ => sent,
+    };
+    batch
+        .first()
+        .is_some_and(|header| header & 0x1f == T_MID_OPEN && header & FLAG_T_OPEN_A != 0)
+}
 
 /// `batch`, one length-prefixed batch of a stream, again with the `initial_sn` it announces `by`
 /// numbers lower, where it is an `OpenAck`; `None` for any other batch.
@@ -434,12 +459,22 @@ impl Node {
     /// ([`Self::from_place`]).
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        any(
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            ),
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            )
+        )
     ))]
     pub(crate) fn into_place(self) -> *mut z_owned_session_t {
         core::mem::ManuallyDrop::new(self)
@@ -454,12 +489,22 @@ impl Node {
     /// `place` is what `into_place` gave up, taken back once for each time it was given up.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        any(
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            ),
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            )
+        )
     ))]
     pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
         // SAFETY: as the caller promises.
@@ -516,11 +561,41 @@ impl World {
         Self::carrying(DATAGRAMS)
     }
 
+    /// A world of streams whose time moves on by `step_ms` at each read this thread makes of it, so a
+    /// call that waits on this thread for room no turn brings ends its wait.
+    #[cfg(all(
+        not(wz_additional_apart),
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn moving(step_ms: u64) -> Arc<Self> {
+        Self::carrying_on(STREAMS, StillClock::of_this_thread(LOOKS, step_ms))
+    }
+
     fn carrying(network: Network) -> Arc<Self> {
+        Self::carrying_on(network, StillClock::new(LOOKS))
+    }
+
+    fn carrying_on(network: Network, clock: StillClock) -> Arc<Self> {
         Arc::new(Self {
             network,
             state: StdMutex::new(State::default()),
-            time: WorldTime::of(StillClock::new(LOOKS)),
+            time: WorldTime::of(clock),
             #[cfg(feature = "entropy-source")]
             draws: Arc::new(AtomicU64::new(0)),
         })
@@ -615,6 +690,19 @@ impl World {
         })
     }
 
+    /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
+    /// its has no room for waits for none.
+    #[cfg(all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    ))]
+    pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
+        self.open(Z_CONFIG_LISTEN_KEY, true)
+    }
+
     /// The listening session, driven by the application, whose listener's open the program answers
     /// as under way: the open returns without it listening, and it listens from the step after
     /// [`Self::report_listen`] reports it up.
@@ -672,7 +760,8 @@ impl World {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     pub(crate) fn configure_next_open(
         &self,
@@ -813,6 +902,67 @@ impl World {
         self.time.now_ms()
     }
 
+    /// Have the program of `node`, which dialled its one stream, read nothing of it from here on: the
+    /// stream takes `takes` more sends of the far end's and every one after them would block, until
+    /// [`Self::read_again`].
+    #[cfg(all(
+        not(wz_additional_apart),
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn stop_reading(&self, node: &Node, takes: usize) {
+        let mut state = self.state();
+        let far = state
+            .streams
+            .iter()
+            .find_map(|[dial, accepted]| (dial.transport == node.transport()).then_some(*accepted))
+            .expect("the session dialled a stream");
+        state.unread.push((far, takes));
+    }
+
+    /// Have every program read its streams again ([`Self::stop_reading`]): the next pass reports the
+    /// ends that send to it writable.
+    #[cfg(all(
+        not(wz_additional_apart),
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn read_again(&self) {
+        let mut state = self.state();
+        let unread = core::mem::take(&mut state.unread);
+        state.blocked.extend(unread.into_iter().map(|(end, _)| end));
+    }
+
     /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
     /// library from inside its own transport's send does.
     pub(crate) fn call_inside_next_send(&self, node: &Node, call: impl FnOnce() + Send + 'static) {
@@ -826,6 +976,20 @@ impl World {
         self.state()
             .scripted
             .push((node.transport(), answer, taken));
+    }
+
+    /// Lose the batch the world is handed after `before` more of them, whichever end sends it: taken
+    /// whole by the program's stack and carried nowhere, as a network loses a datagram, with
+    /// neither end told.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_batch(&self, before: usize) {
+        self.state().loses = Some(before);
+    }
+
+    /// Lose the next `count` `OpenAck`s sent, as [`Self::lose_batch`] loses a batch.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_open_acks(&self, count: usize) {
+        self.state().loses_acks = count;
     }
 
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
@@ -1038,7 +1202,8 @@ impl World {
                 feature = "config-limits",
                 feature = "config-policy",
                 feature = "entropy-source",
-                feature = "link-tasks"
+                feature = "link-tasks",
+                feature = "unstable-api"
             ))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
@@ -1177,11 +1342,32 @@ impl World {
         }
         let most = {
             let mut state = self.state();
-            if state.blocked.contains(&from) || state.failing.contains(&from) {
+            if state.blocked.contains(&from)
+                || state.failing.contains(&from)
+                || state.unread.contains(&(from, 0))
+            {
                 return Some((ZEXT_LINK_WOULD_BLOCK, 0));
+            }
+            if let Some((_, taken)) = state.unread.iter_mut().find(|(end, _)| *end == from) {
+                *taken -= 1;
             }
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
+            }
+            #[cfg(feature = "config-policy")]
+            if !bytes.is_empty() {
+                match state.loses {
+                    Some(0) => {
+                        state.loses = None;
+                        return Some((ZEXT_LINK_OK, bytes.len()));
+                    }
+                    Some(before) => state.loses = Some(before - 1),
+                    None => {}
+                }
+                if state.loses_acks > 0 && is_open_ack(bytes) {
+                    state.loses_acks -= 1;
+                    return Some((ZEXT_LINK_OK, bytes.len()));
+                }
             }
             if let Some(at) = state
                 .scripted
@@ -1292,6 +1478,7 @@ impl World {
                 state.late_dial = None;
             }
             state.orphans.retain(|orphan| *orphan != end);
+            state.unread.retain(|(unread, _)| *unread != end);
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
             peer
@@ -1485,9 +1672,9 @@ impl World {
         };
         assert_eq!(
             refused, None,
-            "a step of a session of the world was refused"
+            "{what}: a step of a session of the world was refused"
         );
-        assert!(!restless, "an open's turn never came to rest");
+        assert!(!restless, "{what}: an open's turn never came to rest");
         assert!(reached, "STALL: {what} after {TURNS} turns");
     }
 

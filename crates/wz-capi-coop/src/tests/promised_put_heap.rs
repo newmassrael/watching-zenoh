@@ -16,7 +16,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::SESSION_FIXED_STORAGE;
 use wz_session_core::WhatAmI;
 
-use super::redial_heap::counted;
+use super::redial_heap::{counted, FIRST_MESSAGE_BLOCKS};
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
 use super::{client_config, config_zid, CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
@@ -33,6 +33,10 @@ const ATTACHMENT: &[u8] = b"beside";
 
 /// The ids of the two nodes that dial the listener.
 const NODES: [u8; 2] = [0xc1, 0xc2];
+
+/// What the links of the two nodes take of the heap at each put of a run: the listener told the
+/// nodes nothing before the first, so it is the first message each link sends.
+const BY_THE_LINKS: [u64; 2] = [FIRST_MESSAGE_BLOCKS * NODES.len() as u64, 0];
 
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
@@ -114,9 +118,9 @@ fn puts_counted(
 /// A put to a set of nodes takes nothing of the heap where the build fixes a session's storage at
 /// its open (`SESSION_FIXED_STORAGE`, as the C library's builds do): each face's promise is kept
 /// in the publish's own rows, and its Push is written from the put's parts, one with metadata as a
-/// plain one. CONTROL, in every build: each put is heard by both
-/// nodes. Turned red by a promise that keeps an owned Push, or by a row of the pass made of the
-/// heap.
+/// plain one ([`BY_THE_LINKS`] is what a pipeline's links take of their own). CONTROL, in every
+/// build: each put is heard by both nodes. Turned red by a promise that keeps an owned Push, or by
+/// a row of the pass made of the heap.
 #[cfg(feature = "publish-targets")]
 #[test]
 fn a_put_to_a_set_of_nodes_takes_nothing_of_the_heap() {
@@ -136,7 +140,7 @@ fn a_put_to_a_set_of_nodes_takes_nothing_of_the_heap() {
         let blocks = puts_counted(&sim, &listener, &nodes, &stated);
         if SESSION_FIXED_STORAGE {
             assert_eq!(
-                blocks, [0; 2],
+                blocks, BY_THE_LINKS,
                 "a plain put and one with an attachment (seed {seed:#x})"
             );
         }
@@ -159,7 +163,7 @@ fn a_put_to_all_of_its_faces_or_none_takes_nothing_of_the_heap() {
         let blocks = puts_counted(&sim, &listener, &nodes, &stated);
         if SESSION_FIXED_STORAGE {
             assert_eq!(
-                blocks, [0; 2],
+                blocks, BY_THE_LINKS,
                 "a plain put and one with an attachment (seed {seed:#x})"
             );
         }

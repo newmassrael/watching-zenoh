@@ -57,13 +57,13 @@
 //! and the peers are wz-ap-demo. Absence is a hard FAIL rather than a skip.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use wz_host_test_support::stall::until;
+use wz_host_test_support::stall;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, demo_log_filter, graceful_terminate, read_captured,
@@ -370,7 +370,7 @@ fn compile_driver(
 /// Wait until `child`, whose words `capture` holds, says `needle`, which is how the
 /// harness knows a phase has been reached; one that ends without it fails here.
 fn wait_for_marker(child: &mut ChildGuard, capture: &mut File, needle: &str, arm: &str) {
-    until(
+    stall::until(
         format!("{arm}: {needle:?}, or the end of who says it"),
         || {
             // Asked before its words are read: what an ended program printed is all there.
@@ -459,14 +459,44 @@ fn relay_burst_with_its_open(mut server: TcpStream, mut client: TcpStream, key: 
     let _ = client.shutdown(Shutdown::Write);
 }
 
-/// A proxy in front of the demo at `upstream_port`, which publishes on `key`, that
-/// runs [`relay_burst_with_its_open`] for the one connection it serves. Returns the
-/// port the dialler is to use.
-fn spawn_coalescing_proxy(upstream_port: u16, key: String) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
-    let port = listener.local_addr().expect("proxy address").port();
+/// The dial of `driver`, whose words `capture` holds, to the proxy's `listener`. One that
+/// ends without dialling fails here with what it said: nobody else dials the proxy.
+fn dial_of_the_driver(
+    driver: &mut ChildGuard,
+    capture: &mut File,
+    listener: &TcpListener,
+    arm: &str,
+) -> TcpStream {
+    listener
+        .set_nonblocking(true)
+        .expect("a listener that is asked");
+    let client = stall::until("the driver's dial, or its end", || {
+        // Asked before the listener is: the dial of an ended driver is there already.
+        let ended = driver
+            .child_mut()
+            .try_wait()
+            .expect("it is this test's child");
+        match listener.accept() {
+            Ok((client, _)) => Some(client),
+            Err(why) if why.kind() == ErrorKind::WouldBlock => {
+                assert!(
+                    ended.is_none(),
+                    "{arm}: the driver ended ({ended:?}) and never dialled:\n{}",
+                    read_captured(capture)
+                );
+                None
+            }
+            Err(why) => panic!("{arm}: the proxy takes no dial: {why}"),
+        }
+    });
+    client.set_nonblocking(false).expect("a link that blocks");
+    client
+}
+
+/// A proxy for the one connection `client`, in front of the demo at `upstream_port`,
+/// which publishes on `key`: it runs [`relay_burst_with_its_open`].
+fn spawn_coalescing_proxy(client: TcpStream, upstream_port: u16, key: String) {
     std::thread::spawn(move || {
-        let (client, _) = listener.accept().expect("the driver's dial");
         let server = TcpStream::connect(("127.0.0.1", upstream_port)).expect("the demo's port");
         let mut from_client = client.try_clone().expect("a second handle of the dial");
         let mut to_server = server
@@ -478,7 +508,6 @@ fn spawn_coalescing_proxy(upstream_port: u16, key: String) -> u16 {
         });
         relay_burst_with_its_open(server, client, &key);
     });
-    port
 }
 
 /// How many Puts on `demo/tx/**` a demo's log says it received.
@@ -504,13 +533,13 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
     // `dial-coalesced` is the `dial` leg through the proxy above: the driver is
     // told `dial` and the endpoint of the proxy, which connects to the demo once
     // the driver connects to it.
+    let proxy = (mode == "dial-coalesced")
+        .then(|| TcpListener::bind("127.0.0.1:0").expect("bind the proxy"));
     let dials = mode.starts_with("dial");
     let driver_mode = if dials { "dial" } else { mode };
-    let driver_port = if mode == "dial-coalesced" {
-        spawn_coalescing_proxy(port, format!("demo/rt/{DIALLED}"))
-    } else {
-        port
-    };
+    let driver_port = proxy.as_ref().map_or(port, |listener| {
+        listener.local_addr().expect("proxy address").port()
+    });
 
     let spawn_driver = |capture: &File| {
         ChildGuard::wrap(
@@ -540,6 +569,10 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
         let listening = "listening on 127.0.0.1:";
         wait_for_marker(&mut demos[0], &mut first_stderr, listening, arm);
         driver_child = spawn_driver(&capture);
+        if let Some(listener) = &proxy {
+            let client = dial_of_the_driver(&mut driver_child, &mut capture, listener, arm);
+            spawn_coalescing_proxy(client, port, format!("demo/rt/{DIALLED}"));
+        }
         wait_for_marker(&mut driver_child, &mut capture, "DONE", arm);
     } else {
         driver_child = spawn_driver(&capture);
@@ -571,7 +604,7 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
 
     // The demo ends its run as the node it reached leaves, and the driver's put came to it ahead
     // of the driver's Close: what an ended demo logged is all it received.
-    until(format!("{arm}: the first demo's end"), || {
+    stall::until(format!("{arm}: the first demo's end"), || {
         demos[0]
             .child_mut()
             .try_wait()

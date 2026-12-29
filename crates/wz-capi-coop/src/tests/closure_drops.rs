@@ -852,8 +852,6 @@ pub(super) mod searches {
     use crate::EngineHold;
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
-    // Read by the undeclaration from inside a callback alone, a test of local subscribers.
-    #[cfg(feature = "local-subscriber")]
     use std::sync::OnceLock;
     use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
@@ -1076,6 +1074,88 @@ pub(super) mod searches {
         });
     }
 
+    /// A get whose deadline passes on another thread while its callback runs for a reply, which then
+    /// closes the session: the get is told of its deadline once that call returned, by whichever
+    /// thread ends it, and its callback let go of last, before the close returns. The calls of one
+    /// get never overlap. Turned red by an end handed beside the call
+    /// (`SessionTables::take_get`), by one left to a call that tells nothing
+    /// (`Session::get_call_ended`), or by a close that lets go of an ended get told nothing.
+    #[test]
+    #[cfg(feature = "query")]
+    fn a_get_timed_out_beside_its_call_is_told_after_it_and_before_the_close_returns() {
+        use super::super::get::remote_get;
+        use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        /// What the callback was handed, and its let-go, in order.
+        type Told = Arc<wz_host_sync::Mutex<Vec<String>>>;
+
+        /// Tells its callback let go of.
+        struct LetGo(Told);
+        impl Drop for LetGo {
+            fn drop(&mut self) {
+                self.0.lock().push("let go".to_owned());
+            }
+        }
+
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            router.send(Command::Silence);
+            sim.reads_until(&engine, "the router to settle", || {
+                router.seen(|s| s.settled)
+            });
+            let told = Told::default();
+            let begun = Arc::<Parker>::default();
+            let callback = {
+                let (told, begun, last) = (told.clone(), begun.clone(), LetGo(told.clone()));
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _ = &last;
+                    let what = String::from_utf8_lossy(&reply.payload.to_vec()).into_owned();
+                    told.lock().push(format!("{what} begins"));
+                    begun.unpark();
+                    switch_point();
+                    told.lock().push(format!("{what} returns"));
+                })
+            };
+            let opts = remote_get().with_consolidation(ConsolidationMode::None);
+            let issued = engine.issue_get(
+                &GetOrder::plain("demo/g/a", &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                callback,
+            );
+            assert_eq!(issued, Ok(1));
+            sim.reads_until(&engine, "the router to hold the query", || {
+                router.seen(|s| s.queries) == 1
+            });
+            let rid = router
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the router holds the query");
+            router.send(Command::ReplyBatch(rid, "demo/g/a", 1));
+            let at_the_close = scope(|threads| {
+                let closing = threads.spawn(|| {
+                    begun.park();
+                    engine.time_out_every_get();
+                    SessionDrive::close(&*engine);
+                    told.lock().clone()
+                });
+                // The closing thread runs beside the call, or once this one waits for it.
+                sim.reads_until(&engine, "the reply's call", || told.lock().len() >= 2);
+                closing.join()
+            });
+            assert_eq!(
+                at_the_close,
+                [
+                    "v begins",
+                    "v returns",
+                    "Timeout begins",
+                    "Timeout returns",
+                    "let go"
+                ]
+            );
+        });
+    }
+
     /// A declaration made once the close has begun is refused as on a closed session, its callback
     /// let go of with the refusal, though the close still waits for the subscriber's call to end: a
     /// subscriber's callback waits until the close has begun on another thread, then declares. The
@@ -1168,6 +1248,514 @@ pub(super) mod searches {
                 );
             });
             assert_eq!(counts.callbacks_dropped(), 1, "let go of once");
+        });
+    }
+
+    /// Counts its own drop once it ended: another thread may run between its begin and its end.
+    struct SlowDrop(Arc<AtomicUsize>);
+
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            switch_point();
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Two closes of one session, each on a thread of its own, both return once the callback's
+    /// drop ended, whichever of the two runs it. Turned red by a second close that waits for the
+    /// session to be released alone (`Session::close_again`), which returns ahead of the drop the
+    /// first still runs.
+    #[test]
+    fn two_closes_both_return_after_the_callbacks_drop_ended() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let dropped = Arc::<AtomicUsize>::default();
+            let guard = SlowDrop(dropped.clone());
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                let _held = &guard;
+            });
+            declare(&engine, "demo/twice/**", sink).expect("declared");
+            let closes = || {
+                SessionDrive::close(&*engine);
+                dropped.load(Ordering::SeqCst)
+            };
+            let seen = scope(|threads| {
+                let beside = threads.spawn(closes);
+                let here = closes();
+                (here, beside.join())
+            });
+            assert_eq!(seen, (1, 1), "the drops that ended as each close returned");
+        });
+    }
+
+    /// A close beside one made inside a callback returns once that callback returned and its drop
+    /// ended, though the first close, which its own callback cannot wait for, returned long before.
+    /// Turned red by a second close that waits for the first alone (`Session::close_again`).
+    #[test]
+    #[cfg(feature = "push")]
+    fn a_close_beside_one_made_in_a_callback_waits_for_the_callback() {
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            let dropped = Arc::<AtomicUsize>::default();
+            let call = Arc::<Call>::default();
+            let sink = {
+                let guard = SlowDrop(dropped.clone());
+                let session = EngineHold::downgrade(&engine);
+                let call = call.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &guard;
+                    SessionDrive::close(&*session.upgrade().expect("the session is open"));
+                    call.run();
+                })
+            };
+            declare(&engine, "demo/inside/**", sink).expect("declared");
+            router.send(Command::Push("demo/inside/a", b"p"));
+            scope(|threads| {
+                let closing = threads.spawn(|| {
+                    call.begins();
+                    SessionDrive::close(&*engine);
+                    (call.ended(), dropped.load(Ordering::SeqCst))
+                });
+                sim.reads_until(&engine, "the call that closes", || call.ended());
+                assert_eq!(
+                    closing.join(),
+                    (true, 1),
+                    "the call and the drop, as the close beside returned"
+                );
+            });
+        });
+    }
+
+    /// Closes the session as it drops, then undeclares another row of it.
+    struct Asks {
+        session: EngineHold<IpEngine>,
+        other: Arc<OnceLock<wz_capi_port::EntityRow>>,
+        answered: Arc<OnceLock<wz_capi_port::Retraction>>,
+    }
+
+    impl Asks {
+        /// What the drop asks, of the session's thread that runs it.
+        fn ask(&self) {
+            SessionDrive::close(&*self.session);
+            let other = *self.other.get().expect("declared before the drop");
+            let first = self.answered.set(self.session.undeclare_entity(other));
+            first.expect("dropped once");
+        }
+    }
+
+    impl Drop for Asks {
+        fn drop(&mut self) {
+            self.ask();
+        }
+    }
+
+    /// The other row a callback's drop asks for ([`Asks`]), and what it was answered.
+    #[derive(Default)]
+    struct Asked {
+        other: Arc<OnceLock<wz_capi_port::EntityRow>>,
+        answered: Arc<OnceLock<wz_capi_port::Retraction>>,
+        counts: Counts,
+    }
+
+    impl Asked {
+        fn of(&self, engine: &EngineHold<IpEngine>) -> Asks {
+            Asks {
+                session: engine.clone(),
+                other: Arc::clone(&self.other),
+                answered: Arc::clone(&self.answered),
+            }
+        }
+
+        /// Declare the other row, after the one whose callback's drop asks for it, so the close
+        /// reaches that one first.
+        fn declare_other(&self, engine: &IpEngine) {
+            let row = declare(engine, "demo/asks/other", self.counts.subscriber_sink());
+            self.other
+                .set(row.expect("declared"))
+                .expect("declared once");
+        }
+
+        /// The drop's undeclaration was answered as one after the close, and the other row's
+        /// callback was let go of once.
+        fn ended(&self) {
+            assert_eq!(
+                self.answered.get(),
+                Some(&wz_capi_port::Retraction::Closed),
+                "the undeclaration the drop made"
+            );
+            assert_eq!(
+                self.counts.callbacks_dropped(),
+                1,
+                "the other row's callback"
+            );
+        }
+    }
+
+    /// What a callback's drop, run by the session's close, asks of the session is answered at
+    /// once, as inside a callback: a close again, and the undeclaration of a row whose own
+    /// callback the close did not reach yet, which it lets go of after, once. Turned red, as a
+    /// deadlock of the close with itself, by a drop the close does not run as a delivery
+    /// (`Session::drop_by`).
+    #[test]
+    fn a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let asked = Asked::default();
+            let asks = asked.of(&engine);
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                let _held = &asks;
+            });
+            declare(&engine, "demo/asks/a", sink).expect("declared");
+            asked.declare_other(&engine);
+            SessionDrive::close(&*engine);
+            asked.ended();
+        });
+    }
+
+    /// As [`a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait`] for what a
+    /// callback's drop left to run once no delivery is in flight, as an advanced subscriber's column
+    /// leaves the callback it holds. Turned red, as a deadlock of the close with itself, by a
+    /// deferred let-go run once the delivery it was deferred in ended and in none of its own
+    /// (`Deliveries::pay_owed`).
+    #[test]
+    fn a_let_go_a_drop_in_the_close_defers_closes_and_undeclares_without_a_wait() {
+        /// Has the session let go of what it holds, as a column has it let go of a callback.
+        struct Defers {
+            session: EngineHold<IpEngine>,
+            node: Arc<wz_capi_port::DeferredLetGo>,
+        }
+
+        impl Drop for Defers {
+            fn drop(&mut self) {
+                // SAFETY: the node stands in the test's frame until its function ran, and is
+                // deferred once, here.
+                unsafe {
+                    self.session
+                        .defer_let_go(core::ptr::NonNull::from(&*self.node))
+                };
+            }
+        }
+
+        unsafe fn lets_go(at: *mut core::ffi::c_void) {
+            // SAFETY: the box the test leaked for this one call.
+            drop(unsafe { Box::from_raw(at.cast::<Asks>()) });
+        }
+
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let asked = Asked::default();
+            let asks = Box::into_raw(Box::new(asked.of(&engine)));
+            // SAFETY: `lets_go` is called with the box once, on whichever thread.
+            let node = Arc::new(unsafe { wz_capi_port::DeferredLetGo::new(lets_go, asks.cast()) });
+            let defers = Defers {
+                session: engine.clone(),
+                node: Arc::clone(&node),
+            };
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                let _held = &defers;
+            });
+            declare(&engine, "demo/asks/a", sink).expect("declared");
+            asked.declare_other(&engine);
+            SessionDrive::close(&*engine);
+            asked.ended();
+        });
+    }
+
+    /// As [`a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait`] for the drop at the
+    /// end of a run of Pushes, one of whose calls closed the session, which that close left it to: a
+    /// run's call ends after its deliveries. Turned red in a build with `push-runs`, as a deadlock
+    /// of the read with itself, by a row let go of at its last call's end in no delivery
+    /// (`Session::let_go_over`).
+    #[test]
+    #[cfg(feature = "push")]
+    fn a_callbacks_drop_at_the_end_of_its_closing_call_undeclares_without_a_wait() {
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            let asked = Asked::default();
+            let asks = asked.of(&engine);
+            let handed = AtomicUsize::new(0);
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                // The first of the frame is handed alone, the next in a run.
+                if handed.fetch_add(1, Ordering::SeqCst) == 1 {
+                    SessionDrive::close(&*asks.session);
+                }
+            });
+            declare(&engine, "demo/asks/a", sink).expect("declared");
+            asked.declare_other(&engine);
+            router.send(Command::PushBatch("demo/asks/a", 3));
+            sim.reads_until(&engine, "the drop after the call", || {
+                asked.answered.get().is_some()
+            });
+            asked.ended();
+        });
+    }
+
+    /// As [`a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait`] for the drop an
+    /// undeclaration runs, which waited for its row's running call: the close it makes ends, and the
+    /// undeclaration after it. Turned red, as a deadlock of the undeclaration with itself, by a
+    /// close (`Session::join_rest`) or an undeclaration after one (`Session::undeclare_row`) that
+    /// waits for the drop it is made in.
+    #[test]
+    #[cfg(feature = "push")]
+    fn a_callbacks_drop_in_its_undeclaration_closes_and_undeclares_without_a_wait() {
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            let asked = Asked::default();
+            let call = Arc::<Call>::default();
+            let sink = {
+                let (asks, call) = (asked.of(&engine), call.clone());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &asks;
+                    call.run();
+                })
+            };
+            let id = declare(&engine, "demo/asks/a", sink).expect("declared");
+            asked.declare_other(&engine);
+            router.send(Command::Push("demo/asks/a", b"p"));
+            scope(|threads| {
+                let undeclaring = threads.spawn(|| {
+                    call.begins();
+                    engine.undeclare_entity(id)
+                });
+                sim.reads_until(&engine, "the call", || call.ended());
+                assert_eq!(undeclaring.join(), wz_capi_port::Retraction::Retracted);
+            });
+            asked.ended();
+        });
+    }
+
+    /// Makes its call as it drops, as a callback's drop that takes its time.
+    struct DropCalls(Arc<Call>);
+
+    impl Drop for DropCalls {
+        fn drop(&mut self) {
+            self.0.run();
+        }
+    }
+
+    /// A close made while `lets_go` runs the drop that makes `call`, on another thread, returns
+    /// after that drop: what the callback held is its program's again once the close returned.
+    fn a_close_waits_for_the_drop_of(
+        engine: &EngineHold<IpEngine>,
+        call: &Call,
+        lets_go: impl FnOnce() + Send,
+    ) {
+        scope(|threads| {
+            let letting_go = threads.spawn(lets_go);
+            call.begins();
+            SessionDrive::close(&**engine);
+            let over = call.ended();
+            letting_go.join();
+            assert!(over, "the close returned while the drop ran");
+        });
+    }
+
+    /// A close waits for the drop of a subscriber's callback its undeclaration runs on another
+    /// thread, as zenoh-pico's waits on its session's sync group. Turned red by an undeclaration
+    /// that does not count the row it took (`Session::undeclare_row`), or a close that does not
+    /// wait for the count (`Session::join_rest`).
+    #[test]
+    fn a_close_waits_for_the_drop_an_undeclaration_beside_it_runs() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let call = Arc::<Call>::default();
+            let guard = DropCalls(call.clone());
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                let _held = &guard;
+            });
+            let id = declare(&engine, "demo/beside/a", sink).expect("declared");
+            a_close_waits_for_the_drop_of(&engine, &call, || {
+                let _ = engine.undeclare_entity(id);
+            });
+        });
+    }
+
+    /// As [`a_close_waits_for_the_drop_an_undeclaration_beside_it_runs`] for a get another thread
+    /// cancels: whichever of the two takes it out, its end is over as the close returned. The close
+    /// waits for no beginning of that end, which is a delivery once it began. Turned red by a
+    /// canceller that does not count the get it took (`Session::retire_gets_by`).
+    #[test]
+    #[cfg(feature = "query")]
+    fn a_close_waits_for_the_end_a_cancellation_beside_it_runs() {
+        unsafe fn ends(owner: *mut core::ffi::c_void, _tag: u64, _end: wz_capi_port::GetOutcome) {
+            // SAFETY: the owner is a `Call` that stands for the test (below).
+            unsafe { &*owner.cast::<Call>() }.run();
+        }
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            router.send(Command::Silence);
+            sim.reads_until(&engine, "the router to settle", || {
+                router.seen(|seen| seen.settled)
+            });
+            let call = Arc::<Call>::default();
+            let owner = Arc::as_ptr(&call).cast_mut().cast::<core::ffi::c_void>();
+            // SAFETY: the call stands until the test ends, after the get did, and neither function
+            // holds a lock the engine does.
+            let callback = unsafe {
+                wz_capi_port::ReplyCallback::of_owner(
+                    super::super::get::owner_reply,
+                    owner,
+                    1,
+                    ends,
+                )
+            };
+            let name = wz_capi_port::GetsOwner::of_place(owner);
+            let options = super::super::get::remote_get();
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/beside/get",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
+                        owner: Some(name),
+                        ..options.ask()
+                    }),
+                ),
+                None,
+                callback,
+            );
+            assert_eq!(issued, Ok(1), "asked");
+            scope(|threads| {
+                let cancelling = threads.spawn(|| {
+                    wz_capi_port::SessionApi::cancel_gets_of(&*engine, name, true);
+                });
+                SessionDrive::close(&*engine);
+                let over = call.ended();
+                cancelling.join();
+                assert!(over, "the close returned before the get's end was over");
+            });
+        });
+    }
+
+    /// As [`a_close_waits_for_the_drop_an_undeclaration_beside_it_runs`] for a listener of the faces
+    /// that the program's listeners stop. Turned red by a stop that is not counted
+    /// (`Session::stop_face_listener`).
+    #[test]
+    #[cfg(feature = "connectivity")]
+    fn a_close_waits_for_the_drop_a_stopped_face_listener_beside_it_runs() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let call = Arc::<Call>::default();
+            let guard = DropCalls(call.clone());
+            a_close_waits_for_the_drop_of(&engine, &call, || {
+                engine.stop_face_listener(|()| drop(guard));
+            });
+        });
+    }
+
+    /// As [`a_close_waits_for_the_drop_an_undeclaration_beside_it_runs`] for a declaration watch.
+    /// Turned red by an undeclaration that does not count the watch it took
+    /// (`Session::undeclare_decl_watch`).
+    #[test]
+    #[cfg(feature = "remote-declaration-watch")]
+    fn a_close_waits_for_the_drop_of_a_watch_undeclared_beside_it() {
+        use wz_capi_port::DeclWatchSink;
+        use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let call = Arc::<Call>::default();
+            let guard = DropCalls(call.clone());
+            let sink = DeclWatchSink::Shared(Arc::new(move |_: DeclWatchEvent<'_>| {
+                let _held = &guard;
+            }));
+            let watch = engine
+                .declare_decl_watch(DeclPlane::Subscribers, DeclWatchKey::default(), sink)
+                .expect("watched");
+            a_close_waits_for_the_drop_of(&engine, &call, || {
+                let _ = engine.undeclare_entity(watch);
+            });
+        });
+    }
+
+    /// As [`a_close_waits_for_the_drop_an_undeclaration_beside_it_runs`] for a periodic job. Turned
+    /// red by a stop that does not count the job it took (`Session::stop_ticker`).
+    #[test]
+    #[cfg(feature = "ticker")]
+    fn a_close_waits_for_the_drop_of_a_job_stopped_beside_it() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let call = Arc::<Call>::default();
+            let guard = DropCalls(call.clone());
+            let tick = wz_capi_port::Tick::shared(move || {
+                let _held = &guard;
+                true
+            });
+            let job = engine.start_ticker(1_000, tick).expect("started");
+            a_close_waits_for_the_drop_of(&engine, &call, || engine.stop_ticker(job));
+        });
+    }
+
+    /// A close finds no row whose undeclaration, on another thread, waits for a call of it still,
+    /// and returns after that call and the callback's drop all the same. Turned red by an
+    /// undeclaration counted from its drop on, and not from the hold that retired the row
+    /// (`Session::undeclare_row`).
+    #[test]
+    #[cfg(feature = "push")]
+    fn a_close_waits_for_the_call_an_undeclaration_beside_it_waits_for() {
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            let call = Arc::<Call>::default();
+            let dropped = Arc::<AtomicUsize>::default();
+            let sink = {
+                let (guard, call) = (SlowDrop(dropped.clone()), call.clone());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &guard;
+                    call.run();
+                })
+            };
+            let id = declare(&engine, "demo/beside/a", sink).expect("declared");
+            router.send(Command::Push("demo/beside/a", b"p"));
+            scope(|threads| {
+                let ending = threads.spawn(|| {
+                    call.begins();
+                    scope(|threads| {
+                        let undeclaring = threads.spawn(|| {
+                            let _ = engine.undeclare_entity(id);
+                        });
+                        SessionDrive::close(&*engine);
+                        let seen = (call.ended(), dropped.load(Ordering::SeqCst));
+                        undeclaring.join();
+                        seen
+                    })
+                });
+                sim.reads_until(&engine, "the call", || call.ended());
+                assert_eq!(
+                    ending.join(),
+                    (true, 1),
+                    "the call and the drop, as the close returned"
+                );
+            });
+        });
+    }
+
+    /// Two undeclarations beside each other, the drop of each closing the session and undeclaring
+    /// one row more, both return. Turned red, as a deadlock, by a close made in one of the drops that
+    /// waits for the other drop, or for the close made in it (`Session::close`, `Session::join_rest`).
+    #[test]
+    fn two_undeclarations_whose_drops_close_the_session_both_return() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let asked = [Asked::default(), Asked::default()];
+            let ids = asked.each_ref().map(|asked| {
+                let asks = asked.of(&engine);
+                let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &asks;
+                });
+                let id = declare(&engine, "demo/asks/a", sink).expect("declared");
+                asked.declare_other(&engine);
+                id
+            });
+            let [one, other] = ids;
+            scope(|threads| {
+                let beside = threads.spawn(|| {
+                    let _ = engine.undeclare_entity(one);
+                });
+                let _ = engine.undeclare_entity(other);
+                beside.join();
+            });
+            SessionDrive::close(&*engine);
+            for asked in &asked {
+                asked.ended();
+            }
         });
     }
 

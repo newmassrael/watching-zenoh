@@ -138,7 +138,7 @@ pub use wz_cdylib_runtime as c_runtime;
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
-        $crate::c_runtime::c_library_runtime!();
+        $crate::c_runtime::c_library_runtime!(at_unload = $crate::unload::let_go_at_unload);
     };
 }
 
@@ -922,6 +922,15 @@ mod link_stability_tests;
     )
 ))]
 mod refusal_slot;
+// The puts of a message sent in pieces, for the doors that cut one.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        any(feature = "replay-cache", feature = "transfer-sender"),
+        not(wz_additional_apart)
+    )
+))]
+mod piece_put;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_publisher;
@@ -1020,15 +1029,25 @@ mod sim_world;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
     feature = "config-policy",
-    feature = "config-limits"
+    feature = "config-limits",
+    any(
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        ),
+        all(
+            feature = "segment-sender",
+            feature = "transfer-sender",
+            feature = "replay-cache",
+            feature = "link-facts"
+        )
+    )
 ))]
 mod sim_world_surface;
 // A scouting group of a test's own, which a window and an open's lookup ask in place of the host's
@@ -1047,10 +1066,11 @@ mod world_time;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
+// The one-thread arm leaves out the tests of a write's plan, and with them what they alone call.
+#[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
 mod redial_world;
 // A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
 // held for the peer's lease.
@@ -1094,6 +1114,21 @@ mod send_failure_world;
     feature = "query"
 ))]
 mod program_call_world;
+// Gets cancelled from inside their session's own calls, every call on the thread that steps the
+// world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+mod cancel_inside_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
@@ -1218,6 +1253,10 @@ pub mod transfer_sender;
     feature = "device-requires"
 ))]
 mod tls_config;
+// What the library gives back as a program unloads it on Windows (`c_library_runtime!`).
+#[cfg(all(any(windows, test), feature = "os-host"))]
+#[doc(hidden)]
+pub mod unload;
 pub mod whatami;
 mod write_filter;
 pub mod zid;
@@ -1391,6 +1430,10 @@ mod layout_pins {
             "z_owned_encoding_t" => size_of::<crate::encoding::z_owned_encoding_t>(),
             // What the layer writes of an owned sample is its cell; the block's padding is inert.
             "z_owned_sample_t" => size_of::<crate::pubsub::SampleCell>(),
+            // Of a query and a reply, the handle and the word behind it.
+            "z_owned_query_t" | "z_owned_reply_t" => {
+                crate::handlers::channel_element_bytes(size_of::<crate::abi::Cell<()>>())
+            }
             "z_owned_closure_query_t" => size_of::<crate::query::z_owned_closure_query_t>(),
             "z_owned_queryable_t" => size_of::<crate::query::z_owned_queryable_t>(),
             "z_owned_querier_t" => size_of::<crate::querier::z_owned_querier_t>(),
@@ -1436,7 +1479,7 @@ mod layout_pins {
         assert_eq!(unnamed, absent, "the types this build does not declare");
         assert_eq!(
             checked + unnamed.len(),
-            13,
+            15,
             "every pin of the file was read"
         );
     }
@@ -1444,10 +1487,7 @@ mod layout_pins {
     #[test]
     fn an_element_pinned_by_its_handle_holds_the_handle_first() {
         let named: Vec<&str> = pins("WZ_PIN_HANDLE(").map(|(name, _)| name).collect();
-        assert_eq!(
-            named,
-            ["z_owned_query_t", "z_owned_reply_t", "z_owned_reply_err_t"]
-        );
+        assert_eq!(named, ["z_owned_reply_err_t"]);
         assert_eq!(offset_of!(crate::pubsub::z_owned_sample_t, handle), 0);
         assert_eq!(offset_of!(crate::query::z_owned_query_t, handle), 0);
         assert_eq!(offset_of!(crate::get::z_owned_reply_t, handle), 0);

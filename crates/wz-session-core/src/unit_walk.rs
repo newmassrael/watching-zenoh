@@ -145,8 +145,11 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
             break;
         }
         at = at.saturating_add(used);
-        if may_stop && at < datagram.len() && !on_event.takes_another() {
-            return (first, Some((at, None, None)));
+        if at < datagram.len() {
+            if may_stop && !on_event.takes_another() {
+                return (first, Some((at, None, None)));
+            }
+            on_event.goes_on(None);
         }
     }
     (first, None)

@@ -711,7 +711,7 @@ impl<'a> SpanCursor<'a> {
 
     /// Read `n` bytes of what the message carries for the application.
     ///
-    /// The one read that a run held by its front ([`Self::over`]) can end in:
+    /// The one read that a run held by its front (`Self::over`) can end in:
     /// where the field runs past the bytes at hand, the span covers all `n` and
     /// the value is the first `keep` of them, so a value shorter than its span
     /// says it was not read whole. `NeedMoreBytes` where the front does not

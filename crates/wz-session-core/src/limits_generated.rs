@@ -308,9 +308,8 @@ impl LimitSpec for MaxPendingQueries {
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_QUERIES);
-    const DOMAIN: LimitDomain =
-        LimitDomain::of_opened_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
-    const DEFAULT: Quota = Quota::opened(Self::CAPACITY, caps::MAX_PENDING_QUERIES_UNRAISED);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
 
 const _: LimitDomain = MaxPendingQueries::DOMAIN;
@@ -575,9 +574,10 @@ const _: LimitDomain = MaxDeclaredKeyexprs::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxDeclaredKeyexprsHeld = Limited<MaxDeclaredKeyexprs, { MaxDeclaredKeyexprs::HELD }>;
 
-/// `MAX_INBOUND_SUB_INTERESTS`: The peers' interests in this session's subscribers that the
-/// session remembers, so that a subscriber declared later is announced to them: one per
-/// publisher a peer holds with a write filter.
+/// `MAX_INBOUND_SUB_INTERESTS`: The interests in this session's subscribers, and a client's
+/// aggregated ones in its queryables, that one peer may have it remember, so that what is
+/// declared later is announced to it: one per publisher or querier the peer holds with a
+/// write filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxInboundSubInterests;
 
@@ -711,8 +711,8 @@ const _: LimitDomain = MaxPendingReplies::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxPendingRepliesHeld = Limited<MaxPendingReplies, { MaxPendingReplies::HELD }>;
 
-/// `MAX_PENDING_FINALS`: The queries a session may owe the end of an answer between two
-/// sends.
+/// `MAX_PENDING_FINALS`: The queries a session answers at once: each a callback runs on,
+/// one the program keeps to answer later, and one whose end waits for its link's room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxPendingFinals;
 
@@ -4969,11 +4969,11 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: PackedNames<54, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+pub static CAPACITY_LIMITS: PackedNames<53, { packed_len(&CAPACITY_LIMIT_IDS) }> =
     PackedNames::new(CAPACITY_LIMIT_IDS);
 
 /// The words [`CAPACITY_LIMITS`] packs, in its order.
-const CAPACITY_LIMIT_IDS: [&str; 54] = [
+const CAPACITY_LIMIT_IDS: [&str; 53] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "LINK_TX_BATCHES",
@@ -4990,7 +4990,6 @@ const CAPACITY_LIMIT_IDS: [&str; 54] = [
     "HELD_ENCODINGS",
     "MAX_ENCODING_SCHEMA_BYTES",
     "CONFIG_ENTRIES",
-    "MAX_SCOUT_HELLOS",
     "SCOUT_HELLO_LOCATORS",
     "SCOUT_RECORD_BYTES",
     "CONFIG_DOCUMENT_DEPTH",

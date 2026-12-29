@@ -32,8 +32,11 @@
 //! thread is inside of is called there too, as zenoh-pico calls it.
 //!
 //! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`. A query that
-//! arrives when every row is taken is refused and counted: it is not handed to a callback, and
-//! nothing answers it, not even a Final, as zenoh-pico refuses a query it cannot build.
+//! arrives when every row is taken is refused, counted and told in the log: it is not handed to a
+//! callback, and its asker is answered with an Err that says why, where a queryable would have been
+//! asked, and its Final, so that it neither waits its time out nor reads that nothing answers its
+//! key. A session on a host keeps rows for more queries than a program holds unanswered (their
+//! memory is touched as they are used), and one of a target with no host the few it states.
 //!
 //! ## A query belongs to its link
 //!
@@ -132,6 +135,10 @@ pub(super) struct Answer {
     /// (`RowAnswer::short`).
     #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
     pub(super) short: bool,
+    /// Whether a call of the query's own runs, the callback the reply is made in where the calling
+    /// thread is the session's reader (`RowAnswer::in_call`).
+    #[cfg(wz_replies_wait)]
+    pub(super) in_call: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
     pub(super) raised: Cell<bool>,
@@ -167,8 +174,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
     /// One hold of the query's Final: its callback returned. Only a query the router handed takes
-    /// one for a call (`Session::run_peer_queryable` takes none).
-    #[cfg(feature = "router")]
+    /// one for a call (`Session::run_peer_queryable` takes none), and an answer its program goes on
+    /// with (`Session::answer_kept`).
+    #[cfg(any(feature = "router", feature = "replay-cache"))]
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,
@@ -249,21 +257,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
-    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
+    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
-        #[cfg(wz_owes_answers)]
-        let kept = self.requests_refused();
-        #[cfg(not(wz_owes_answers))]
-        let kept = 0;
-        self.plane.refused().saturating_add(kept)
-    }
-
-    /// How many Requests were refused for want of room among those the reader keeps.
-    #[cfg(all(test, feature = "std", wz_owes_answers))]
-    fn requests_refused(&self) -> u64 {
-        self.requests_kept.refused()
+        self.plane.refused()
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their
@@ -368,6 +365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at: found.at,
             #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
+            #[cfg(wz_replies_wait)]
+            in_call: found.in_call,
             raised: Cell::new(found.in_call && found.raised),
         };
         let of = AnswerOf {

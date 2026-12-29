@@ -52,7 +52,7 @@ impl<T> Look for Option<T> {
 /// Look until the event `what` names came, and return what it brought:
 /// `until("the read's end", || read.is_finished())`, `until("the answer", || rx.try_recv().ok())`,
 /// `until("the child's exit", || child.try_wait().unwrap())`. It ends with the event alone; every
-/// [`SAID_EVERY`] it writes `what`, the caller's place and the test's name to the standard error.
+/// `SAID_EVERY` it writes `what`, the caller's place and the test's name to the standard error.
 /// `what` is written only then, so it can carry the state of the run.
 #[track_caller]
 pub fn until<L: Look>(what: impl Display, look: impl FnMut() -> L) -> L::Came {

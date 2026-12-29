@@ -361,8 +361,8 @@ pub(crate) const UDP_DEMUX_FACE_CHANNEL_CAP: usize = 256;
 /// reader than any earlier one did therefore allocated a block in the middle of
 /// the receive, on the path `runtime-zero-copy` keeps free of allocation:
 /// measured as one allocation in `tokio::sync::mpsc::block::Block::grow`, from
-/// the pump's `try_send`, in 16 of 40 stressed runs of the accept bursts of
-/// `tests/datagram_rx_pool_allocations.rs`. Here the entries are one
+/// the pump's `try_send`, in 16 of 40 stressed runs of a burst of accepted
+/// datagrams. Here the entries are one
 /// `VecDeque` that never shrinks, and under `runtime-zero-copy` it is sized to
 /// [`UDP_DEMUX_FACE_CHANNEL_CAP`] when the face opens, so a push never grows it;
 /// the receive pool's small class is sized to hold that whole queue (the

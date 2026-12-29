@@ -34,7 +34,7 @@ use wz_heap::tlsf::{GRANULE, SIZE_WORD_AT};
 
 use super::interned::BlockKind;
 use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LAID, LINK, NIL, SIZE};
-use crate::cache_arena::CacheTable as Blocks;
+use crate::cache_arena::Blocks;
 use crate::limit_binding::LimitSpec;
 use crate::limits::KeyArenaBytes;
 
@@ -181,6 +181,27 @@ impl KeyStore {
         self.set_word(at, SIZE, held_word(len, kind, 0));
         self.set_word(at, LINK, 1);
         Some((at, bytes as u32))
+    }
+
+    /// Whether the bytes of the far area no block has reached hold a block of `len` bytes.
+    #[cfg(wz_owes_interest)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn far_holds(&self, len: usize) -> bool {
+        let Some(area) = self.far.first().map(|far| far.bytes.get() as usize) else {
+            return false;
+        };
+        let reached = self.far().map_or(0, |far| {
+            // SAFETY: the state as in `take_far`, read alone.
+            unsafe { (*far.as_ptr()).blocks.reached_bytes() }
+        });
+        let need = len
+            .checked_add(HEADER_AT + BLOCK_HEADER)
+            .and_then(|need| need.checked_next_multiple_of(GRANULE));
+        need.is_some_and(|need| {
+            let used = head_bytes(area).saturating_add(reached);
+            area.saturating_sub(used) >= need
+        })
     }
 
     /// Hang the far block at `at`, its text written, in the tree.

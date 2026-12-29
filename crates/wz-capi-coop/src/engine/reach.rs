@@ -305,11 +305,16 @@ impl GrownPlaces {
         let mut fresh = (NonNull::dangling(), 0);
         if lacking > 0 {
             let row = core::mem::size_of::<GrownRow>();
+            // The run's last bytes are the host's, which gives a run back as a library's image goes.
             let bytes = lacking
                 .checked_mul(row)?
+                .checked_add(wz_host_sync::pages::KEPT_NOTE)?
                 .checked_next_multiple_of(wz_host_sync::pages::ALIGN)?;
-            let past = bytes.checked_div(row)?.checked_sub(lacking)?;
-            let base = wz_host_sync::pages::reserve(bytes)?.cast::<GrownRow>();
+            let past = bytes
+                .checked_sub(wz_host_sync::pages::KEPT_NOTE)?
+                .checked_div(row)?
+                .checked_sub(lacking)?;
+            let base = wz_host_sync::pages::reserve_kept(bytes)?.cast::<GrownRow>();
             fresh = (base, lacking);
             rest = PagesLeft {
                 // SAFETY: the run holds `lacking` places and `past` more.
@@ -415,6 +420,46 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
         })
     }
 
+    /// Whether `ask` answers `true` of an engine in the table, each asked under a count of it taken
+    /// for the ask, with no lock held. The rows are walked by their place, the lock taken anew for
+    /// each: a table that grows meanwhile puts its new rows before those walked, so the walk may ask
+    /// an engine twice and misses none that was in the table as it began.
+    ///
+    /// # Safety
+    /// Every engine put in the table is an `E`.
+    #[cfg(all(
+        feature = "query",
+        any(feature = "threads", all(test, feature = "std"))
+    ))]
+    unsafe fn any<E>(&'static self, ask: impl Fn(&E) -> bool) -> bool {
+        let mut from: usize = 0;
+        loop {
+            let found = ROWS_LOCK.with(|locked| {
+                let locked: &Locked = locked;
+                self.rows(locked)
+                    .enumerate()
+                    .skip(from)
+                    .find_map(|(at, row)| {
+                        let engine = row.engine.get(locked)?;
+                        // SAFETY: the row holds an engine a fill put there, an `E` by the caller's
+                        // contract, whose place stands while the row holds it
+                        // (`RowClaim::fill`); the count is taken under the lock the clear takes
+                        // it out under.
+                        let held = unsafe { Shared::retain_live(engine.cast::<E>()) }?;
+                        Some((at, held))
+                    })
+            });
+            let Some((at, held)) = found else {
+                return false;
+            };
+            // The count is let go of with the lock free: the last holder's drop takes it.
+            if ask(&held) {
+                return true;
+            }
+            from = at.saturating_add(1);
+        }
+    }
+
     /// Let go of the count the table is held to: every row may be taken again and, on the heap
     /// policy, the table takes rows of the heap again. `false`, the count kept, while a session
     /// holds a row.
@@ -460,6 +505,18 @@ impl RowSource for Static {
 
 /// The process's table of engines, of the build's storage policy.
 static ENGINES: <Profile as RowSource>::Rows = EngineRows::new();
+
+/// Whether `ask` answers `true` of a session's engine the process has open ([`EngineRows::any`]).
+///
+/// # Safety
+/// Every session the process opens is an `E`.
+// Out of line: asked where a wait is about to be made, and nowhere else.
+#[cfg(all(feature = "query", feature = "threads"))]
+#[inline(never)]
+pub(super) unsafe fn any_open<E>(ask: impl Fn(&E) -> bool) -> bool {
+    // SAFETY: the caller's.
+    unsafe { ENGINES.any(ask) }
+}
 
 /// A reach of an engine of type `E` through its row: where the row lies and the generation it was
 /// at, copied freely, keeping nothing of the engine standing.
@@ -519,7 +576,22 @@ impl<E> ReachEngine<E> {
     /// generations, and the row is retired. A count taken before is kept until it is given back.
     /// A reach whose row moved on already takes nothing out.
     pub(crate) fn close(&self, next_floor: Option<u32>) {
-        clear_row(self.row(), self.at.generation, next_floor);
+        end_row(self.row(), self.at.generation, next_floor, false);
+    }
+
+    /// [`Self::close`] of a session a call of which may run still: every reach ends as there, and the
+    /// engine stays in its row, asked whether a thread is inside a call of it ([`any_open`]), until it
+    /// is taken out ([`Self::vacate`]), the row vacant from then on.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn leave(&self, next_floor: Option<u32>) {
+        end_row(self.row(), self.at.generation, next_floor, true);
+    }
+
+    /// Take `engine` out of the row of this reach where its close left it there ([`Self::leave`]):
+    /// nothing where its row holds none, or a later session's.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn vacate(&self, engine: NonNull<E>) {
+        vacate_row(self.row(), engine.cast());
     }
 
     /// [`Self::close`] of a session whose entities' generations do not matter to the test.
@@ -574,25 +646,41 @@ impl<E> ReachEngine<E> {
     }
 }
 
-/// Take the engine out of `row`, the row of a reach that names the generation `named`, unless the
-/// row moved on from it or holds no engine, and leave the row the floor `next_floor`, or retire
-/// it with none: [`ReachEngine::close`], of no engine's type, so the session's close and its
-/// engine's last drop call one body.
+/// End every reach that names the generation `named` of `row`, unless the row moved on from it or
+/// holds no engine, and leave the row the floor `next_floor`, or retire it with none; its engine is
+/// taken out unless it `stays`. [`ReachEngine::close`] and [`ReachEngine::leave`], of no engine's
+/// type, so the session's close and its engine's last drop call one body.
 #[inline(never)]
-fn clear_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>) {
+fn end_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>, stays: bool) {
     let Some(row) = row else {
         return;
     };
     ROWS_LOCK.with(|locked| {
         let mark = row.mark();
         if generation(mark) == named && row.engine.get(locked).is_some() {
-            row.engine.set(locked, None);
+            if !stays {
+                row.engine.set(locked, None);
+            }
             let Some(floor) = next_floor else {
                 row.set_mark(RETIRED);
                 return;
             };
             row.floor.set(locked, floor);
             row.set_mark(generation(mark).wrapping_add(GENERATION_STEP));
+        }
+    });
+}
+
+/// [`ReachEngine::vacate`], of no engine's type.
+#[cfg(all(feature = "query", feature = "threads"))]
+#[inline(never)]
+fn vacate_row(row: Option<&'static Row>, engine: NonNull<()>) {
+    let Some(row) = row else {
+        return;
+    };
+    ROWS_LOCK.with(|locked| {
+        if row.engine.get(locked) == Some(engine) {
+            row.engine.set(locked, None);
         }
     });
 }
@@ -1331,6 +1419,78 @@ mod tests {
             1,
             "a closed engine is not reached"
         );
+    }
+
+    /// The table's one question is put to each engine it holds and to none it holds no more: past a
+    /// vacant row to the last engine, up to the first that answers yes, each count taken for it given
+    /// back. The CONTROL is the table before any engine is in it. Turned red by a walk that ends at a
+    /// vacant row, that asks an engine past its close, or that keeps the count it took.
+    #[cfg(feature = "query")]
+    #[test]
+    fn the_table_asks_each_engine_it_holds_and_no_other() {
+        static TABLE: EngineRows<1, true> = EngineRows::new();
+        let asks = |wanted: u32| {
+            let asked = core::cell::RefCell::new(Vec::new());
+            // SAFETY: every engine put in this table is a `u32`.
+            let found = unsafe {
+                TABLE.any(|engine: &u32| {
+                    asked.borrow_mut().push(*engine);
+                    *engine == wanted
+                })
+            };
+            let mut asked = asked.into_inner();
+            asked.sort_unstable();
+            (found, asked)
+        };
+        assert_eq!(asks(1), (false, Vec::new()), "CONTROL: an empty table");
+        let engines: Vec<Shared<u32>> = (1..=3)
+            .map(|number| Shared::try_boxed(number).expect("the heap has room for the engine"))
+            .collect();
+        let reaches: Vec<ReachEngine<u32>> = engines
+            .iter()
+            .map(|held| put(&TABLE, held).expect("a row of the heap"))
+            .collect();
+        assert_eq!(asks(0), (false, vec![1, 2, 3]));
+        for number in 1..=3 {
+            assert!(asks(number).0, "engine {number}");
+        }
+        reaches[1].clear();
+        assert_eq!(asks(2), (false, vec![1, 3]), "the closed one is not asked");
+        for held in &engines {
+            assert_eq!(Shared::holders(held), 1, "each count was given back");
+        }
+        for reach in &reaches {
+            reach.clear();
+        }
+    }
+
+    /// A close that leaves its engine in the row ends every reach of it, while the table's one
+    /// question still finds it and no open takes the row, until it is vacated; a holder of an earlier
+    /// session of the row vacates nothing of a later one.
+    /// Turned red by a leave that takes the engine out or keeps its reaches, or by a vacate that leaves
+    /// it there or takes out another's.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    #[test]
+    fn an_engine_left_in_its_row_is_asked_and_not_reached_until_it_is_vacated() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        // SAFETY: every engine put in this table is a `u32`.
+        let asked = || unsafe { TABLE.any(|_: &u32| true) };
+        let (first, second) = (engine(), engine());
+        let left = put(&TABLE, &first).expect("the one row");
+        left.leave(Some(7));
+        assert!(left.reach().is_none(), "no reach of it is left");
+        assert!(!left.is_current());
+        assert!(asked(), "it is still asked");
+        assert!(TABLE.claim().is_none(), "and its row is not taken");
+        left.vacate(Shared::as_ptr(&first));
+        assert!(!asked(), "vacated, it is asked no more");
+        let claim = TABLE.claim().expect("the row it vacated");
+        assert_eq!(claim.floor(), 7, "at the floor its close left");
+        // SAFETY: cleared below, before its engine goes.
+        let later = unsafe { claim.fill(Shared::as_ptr(&second)) };
+        left.vacate(Shared::as_ptr(&first));
+        assert!(later.reach().is_some(), "the later session keeps its row");
+        later.clear();
     }
 
     /// A row whose close reaches its last generation is retired: no open takes it again, so its

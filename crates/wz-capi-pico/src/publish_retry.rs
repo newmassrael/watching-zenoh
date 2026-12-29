@@ -564,8 +564,10 @@ mod tests {
                 zext_publisher_set_settings, zext_publisher_settings_t, ZEXT_QOS_RETRY,
             };
             use crate::result::ZEXT_ERR_BUSY;
-            /// What each put carries: less than a frame.
-            static PAYLOAD: [u8; 4_000] = [0x5a; 4_000];
+            /// What each put carries: half a batch, as no link begins a chain of fragments for a put
+            /// that may not wait for room.
+            static PAYLOAD: [u8; crate::sim_world::OPENED_BATCH / 2] =
+                [0x5a; crate::sim_world::OPENED_BATCH / 2];
             /// The puts at most made before one finds the link's queue full.
             const FILL_AT_MOST: usize =
                 2 + 2 * wz_session_core::caps::APP_LINK_QUEUE_BYTES / PAYLOAD.len();

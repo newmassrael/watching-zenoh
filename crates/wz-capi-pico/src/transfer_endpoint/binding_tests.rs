@@ -43,8 +43,8 @@ use crate::result::{
 use crate::session::z_loaned_session_t;
 use crate::zid::{z_id_t, z_info_zid};
 use crate::{
-    z_bytes_copy_from_str, z_loaned_config_t, z_owned_session_t, z_put, z_session_loan,
-    zp_config_insert,
+    z_bytes_copy_from_buf, z_bytes_copy_from_str, z_loaned_config_t, z_owned_session_t, z_put,
+    z_session_loan, zp_config_insert,
 };
 
 const CONTROL: &CStr = c"demo/transfer/control";
@@ -85,6 +85,20 @@ const STREAMED: Kind = Kind {
     place_bytes: 1 << 20,
 };
 
+/// [`STREAMED`], its pieces in the order they arrive and the last of them saying so, with no length
+/// of the message stated.
+const ARRIVED: Kind = Kind {
+    protocol: concat!(
+        r#"{"name":"arrived","transfer":{"layouts":{"part":{"record":[{"name":"id","bytes":1},"#,
+        r#"{"name":"end","bytes":1}]}},"channels":{"parts":{"layout":"part","classes":{"#,
+        r#""piece":{"roles":{"id":"id","last":"end"}}}}},"pieces":{"order":"arrival"}}}"#,
+        "\0"
+    ),
+    keys: &[STREAM],
+    piece_bytes: 1_024,
+    place_bytes: 1 << 20,
+};
+
 // The simulated world's C surface, declared as a C program that links the test build declares
 // it: a world is a pointer only.
 extern "C-unwind" {
@@ -99,8 +113,15 @@ extern "C-unwind" {
     fn zext_internal_sim_world_listening(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_dialling(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_driven(world: *const c_void) -> *mut z_owned_session_t;
+    fn zext_internal_sim_world_listening_driven(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_cap_sends(world: *const c_void, most: usize);
     fn zext_internal_sim_world_advance_ms(world: *const c_void, ms: u64);
+    fn zext_internal_sim_world_stop_reading(
+        world: *const c_void,
+        session: *mut z_owned_session_t,
+        takes: usize,
+    );
+    fn zext_internal_sim_world_read_again(world: *const c_void);
     fn zext_internal_sim_world_turns_until(
         world: *const c_void,
         what: *const c_char,
@@ -144,6 +165,18 @@ impl Sim {
     fn cap_sends(&self, most: usize) {
         // SAFETY: a live world.
         unsafe { zext_internal_sim_world_cap_sends(self.0, most) }
+    }
+
+    /// Have the program of `session` read nothing of its link from here on.
+    fn stop_reading(&self, session: *mut z_owned_session_t) {
+        // SAFETY: a live world and a dialling session it handed out.
+        unsafe { zext_internal_sim_world_stop_reading(self.0, session, 0) }
+    }
+
+    /// Have every program read its links again.
+    fn read_again(&self) {
+        // SAFETY: a live world.
+        unsafe { zext_internal_sim_world_read_again(self.0) }
     }
 
     fn advance_ms(&self, ms: u64) {
@@ -235,6 +268,22 @@ fn open_as(
     subscriptions: u8,
     peer: bool,
 ) -> *mut z_owned_session_t {
+    let opens = if listening {
+        zext_internal_sim_world_listening
+    } else {
+        zext_internal_sim_world_dialling
+    };
+    open_by(world, opens, targeted, subscriptions, peer)
+}
+
+/// [`open_as`], the session the one `opens` answers.
+fn open_by(
+    world: &Sim,
+    opens: unsafe extern "C-unwind" fn(*const c_void) -> *mut z_owned_session_t,
+    targeted: &'static CStr,
+    subscriptions: u8,
+    peer: bool,
+) -> *mut z_owned_session_t {
     let mut statement = Statement {
         limits: alloc::format!("MAX_SUBSCRIPTIONS={subscriptions}\0"),
         targeted,
@@ -247,11 +296,7 @@ fn open_as(
             state,
             core::ptr::from_mut(&mut statement).cast(),
         );
-        if listening {
-            zext_internal_sim_world_listening(world.0)
-        } else {
-            zext_internal_sim_world_dialling(world.0)
-        }
+        opens(world.0)
     }
 }
 
@@ -418,27 +463,40 @@ unsafe extern "C" fn heard(_: *const z_loaned_sample_t, context: *mut c_void) {
     (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
 }
 
-/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
-/// heard, and the link carries declarations in order, so `from` knows the binding's too.
-unsafe fn ready(world: &Sim, from: &End, to: &End) {
-    let count = AtomicUsize::new(0);
-    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
-    z_closure_sample(
-        &mut closure,
-        Some(heard),
-        None,
-        core::ptr::from_ref(&count).cast_mut().cast(),
-    );
+/// A view of `key`.
+unsafe fn view_of(key: &CStr) -> z_view_keyexpr_t {
     let mut view: z_view_keyexpr_t = core::mem::zeroed();
-    let ready = READY.to_bytes();
+    let key = key.to_bytes();
     assert_eq!(
-        z_view_keyexpr_from_substr(&mut view, ready.as_ptr().cast(), ready.len()),
+        z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len()),
         Z_OK
     );
+    view
+}
+
+/// A subscriber of `session` on `key` that counts in `count` what it is handed.
+unsafe fn counts(
+    session: *const z_loaned_session_t,
+    key: &CStr,
+    count: &AtomicUsize,
+) -> z_owned_subscriber_t {
+    calls(session, key, heard, core::ptr::from_ref(count).cast())
+}
+
+/// A subscriber of `session` on `key` that hands each sample to `call` with `context`.
+unsafe fn calls(
+    session: *const z_loaned_session_t,
+    key: &CStr,
+    call: unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void),
+    context: *const c_void,
+) -> z_owned_subscriber_t {
+    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+    z_closure_sample(&mut closure, Some(call), None, context.cast_mut());
+    let view = view_of(key);
     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
     assert_eq!(
         z_declare_subscriber(
-            z_session_loan(to.session),
+            session,
             &mut subscriber,
             z_view_keyexpr_loan(&view),
             z_closure_sample_move(&mut closure),
@@ -446,15 +504,35 @@ unsafe fn ready(world: &Sim, from: &End, to: &End) {
         ),
         Z_OK
     );
+    subscriber
+}
+
+/// A put of the program's own to `key`: its code.
+unsafe fn put_plain(session: *const z_loaned_session_t, key: &CStr) -> ZResult {
+    put_bytes(session, key, b"x")
+}
+
+/// [`put_plain`] of `bytes`.
+unsafe fn put_bytes(session: *const z_loaned_session_t, key: &CStr, bytes: &[u8]) -> ZResult {
+    let view = view_of(key);
+    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+    assert_eq!(copied, Z_OK);
+    z_put(
+        session,
+        z_view_keyexpr_loan(&view),
+        crate::bytes::z_bytes_move(&mut payload),
+        core::ptr::null(),
+    )
+}
+
+/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
+/// heard, and the link carries declarations in order, so `from` knows the binding's too.
+unsafe fn ready(world: &Sim, from: &End, to: &End) {
+    let count = AtomicUsize::new(0);
+    let mut subscriber = counts(z_session_loan(to.session), READY, &count);
     world.turns_until(c"the link", || {
-        let mut payload: z_owned_bytes_t = core::mem::zeroed();
-        assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
-        z_put(
-            z_session_loan(from.session),
-            z_view_keyexpr_loan(&view),
-            crate::bytes::z_bytes_move(&mut payload),
-            core::ptr::null(),
-        );
+        put_plain(z_session_loan(from.session), READY);
         count.load(Ordering::SeqCst) > 0
     });
     z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
@@ -505,6 +583,108 @@ fn a_bound_message_moves(node: fn(&End) -> z_id_t) {
             !received.is_empty() && over
         });
         assert_eq!(received, [whole], "the message, received once and whole");
+        sender.end(&world);
+        receiver.end(&world);
+    }
+}
+
+/// How many answers to an offer a subscriber heard: those that take it and those that do not.
+#[derive(Default)]
+struct Heard {
+    /// Samples that are no message of the protocol.
+    others: AtomicUsize,
+    taken: AtomicUsize,
+    busy: AtomicUsize,
+}
+
+impl Heard {
+    fn both(&self) -> [usize; 2] {
+        [&self.taken, &self.busy].map(|count| count.load(Ordering::SeqCst))
+    }
+}
+
+/// Count in the [`Heard`] at `context` a sample that answers an offer of the test protocol.
+unsafe extern "C" fn hears_answer(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    let heard = &*context.cast_const().cast::<Heard>();
+    let payload = super::port::payload(sample).unwrap_or_default();
+    // The kind is the first byte, and the word the one before the two of the time.
+    match (payload.first(), payload.get(13)) {
+        (Some(2), Some(1)) => heard.taken.fetch_add(1, Ordering::SeqCst),
+        (Some(2), Some(2)) => heard.busy.fetch_add(1, Ordering::SeqCst),
+        _ => heard.others.fetch_add(1, Ordering::SeqCst),
+    };
+}
+
+/// An offer of the test protocol of the transfer `id` of 50 bytes, from 1 to 2.
+fn offer(id: u8) -> [u8; 16] {
+    [1, 0, id, 0, 1, 0, 2, 0, TARGET as u8, 0, 0, 0, 50, 0, 0, 0]
+}
+
+/// A bound receiver of one place answers every offer it hears between two of its drives, those past
+/// the room for answers from the callback that hears them, and the message it is receiving
+/// meanwhile comes whole: its offer is taken, and each of the flood told the receiver is busy.
+#[test]
+fn a_flood_of_offers_breaks_no_message_a_bound_receiver_is_receiving() {
+    const OFFERS: usize = 150;
+    let world = Sim::new();
+    let heard = Heard::default();
+    // SAFETY: every endpoint, subscriber and session is let go of before the world ends, and
+    // `heard` outlives the subscriber.
+    unsafe {
+        let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
+        // Its program drives it, so its puts wait for no room, and are put again at the drives.
+        let driven = zext_internal_sim_world_driven;
+        let receiver = End::bound(&world, open_by(&world, driven, c"on", 4, false), 2);
+        ready(&world, &sender, &receiver);
+        let own = z_session_loan(sender.session);
+        let mut subscriber = calls(
+            own,
+            CONTROL,
+            hears_answer,
+            core::ptr::from_ref(&heard).cast(),
+        );
+        world.turns_until(c"the answers' way", || {
+            put_bytes(z_session_loan(receiver.session), CONTROL, b"x");
+            heard.others.load(Ordering::SeqCst) > 0
+        });
+        let whole = message(50);
+        sender.send(&whole, &receiver);
+        sender.drive();
+        world.turns_until(c"the offer taken", || {
+            receiver.drive();
+            heard.both() == [1, 0]
+        });
+        let mut offered = 0;
+        world.turns_until(c"answers past the room", || {
+            // Few a turn, so that no put waits for the room the world's next turn makes.
+            for n in (offered..OFFERS).take(5) {
+                // An id of the protocol has 4 bits, and the message sent has the first.
+                assert_eq!(put_bytes(own, CONTROL, &offer(2 + (n % 14) as u8)), Z_OK);
+            }
+            offered = OFFERS.min(offered + 5);
+            if offered > OFFERS / 2 {
+                sender.drive();
+            }
+            heard.both()[1] >= 40 && offered == OFFERS
+        });
+        // The link keeps the order, so every offer was heard while the message had the place.
+        ready(&world, &sender, &receiver);
+        let (mut received, mut over) = (Vec::new(), false);
+        world.turns_until(c"every answer and the message", || {
+            sender.drive();
+            receiver.drive();
+            for (event, bytes) in receiver.events() {
+                if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                    received.push(bytes);
+                }
+            }
+            let mut events = sender.events().into_iter();
+            over |= events.any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER);
+            over && heard.both().iter().sum::<usize>() > OFFERS
+        });
+        assert_eq!(heard.both(), [1, OFFERS]);
+        assert_eq!(received, [whole]);
+        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
         sender.end(&world);
         receiver.end(&world);
     }
@@ -565,6 +745,169 @@ fn a_bound_message_past_its_links_room_is_put_over_the_drives_that_follow() {
     }
 }
 
+/// What each of two receivers came to: the messages it was handed whole, and the bytes that had
+/// come of each it gave up.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Came {
+    handed: Vec<Vec<u8>>,
+    failed: Vec<(u8, u64)>,
+}
+
+/// The bytes of a message that outlasts what a link holds and the turns one is unread for.
+const LONG: usize = 256 * 1_024;
+
+/// Until when the second of two receivers' programs reads nothing of its link.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// It reads all along.
+    Never,
+    /// The first turns.
+    Turns(u32),
+    /// The sender is told how the message came out.
+    Told,
+}
+
+/// The message `whole`, in `kind`'s pieces put to the key, moves to two receivers over a link each: what each
+/// came to, and what the sender was told. The second's program reads nothing of its link as
+/// `unread` says. The sender's session states its `targeted-publication` as `targeted`, and is
+/// driven by its program, so a put waits for no room.
+fn moved_over_two_links(
+    kind: &Kind,
+    whole: &[u8],
+    targeted: &'static CStr,
+    unread: Unread,
+) -> ([Came; 2], Vec<u8>) {
+    /// The most bytes a link takes a turn, so the message outlasts the unread ones.
+    const TURN_BYTES: usize = 16 * 1_024;
+    /// The times the scene is looked at before it is over as it stands: two a turn of the world.
+    const MOST_TURNS: u32 = 1_900;
+    // SAFETY: every endpoint and session is let go of before the world ends.
+    unsafe {
+        let world = Sim::new();
+        let mut statement = Statement {
+            limits: String::from("MAX_SUBSCRIPTIONS=4\0"),
+            targeted,
+            peer: false,
+        };
+        zext_internal_sim_world_configure_next_open(
+            world.0,
+            state,
+            core::ptr::from_mut(&mut statement).cast(),
+        );
+        let session = zext_internal_sim_world_listening_driven(world.0);
+        let sender = End::of(kind, &world, session, 1);
+        let ends = [2, 3].map(|me| End::of(kind, &world, open(&world, false, c"on", 4), me));
+        for end in &ends {
+            ready(&world, &sender, end);
+        }
+        world.cap_sends(TURN_BYTES);
+        if unread != Unread::Never {
+            world.stop_reading(ends[1].session);
+        }
+        sender.send_to(whole, z_id_t { id: [0; 16] });
+        let mut turns = 0;
+        let mut told = Vec::new();
+        let mut came = [Came::default(), Came::default()];
+        world.turns_until(c"each receiver's message over", || {
+            turns += 1;
+            sender.drive();
+            told.extend(receiver_ends(&sender));
+            let reads = match unread {
+                Unread::Never => false,
+                Unread::Turns(unread) => turns == unread,
+                Unread::Told => !told.is_empty(),
+            };
+            if reads {
+                world.read_again();
+            }
+            // A node that reads is waited for, and one that does not is given up in time.
+            if unread == Unread::Told || !told.is_empty() {
+                world.advance_ms(50);
+            }
+            for (came, end) in came.iter_mut().zip(&ends) {
+                end.drive();
+                for (event, bytes) in end.events() {
+                    match event.kind {
+                        ZEXT_TRANSFER_EVENT_FAILED => {
+                            came.failed.push((event.failure, event.bytes))
+                        }
+                        ZEXT_TRANSFER_EVENT_RECEIVED => came.handed.push(bytes),
+                        _ => {}
+                    }
+                }
+            }
+            let over = |came: &Came| !came.handed.is_empty() || !came.failed.is_empty();
+            turns >= MOST_TURNS || (!told.is_empty() && came.iter().all(over))
+        });
+        sender.end(&world);
+        for end in ends {
+            end.end(&world);
+        }
+        (came, told)
+    }
+}
+
+/// How many bytes each receiver was handed as a message, of `whole` alone.
+fn lengths(came: &[Came; 2], whole: &[u8]) -> [Vec<usize>; 2] {
+    came.each_ref().map(|came| {
+        let whole = |handed: &Vec<u8>| handed == whole;
+        assert!(
+            came.handed.iter().all(whole),
+            "nothing but the whole message is handed on"
+        );
+        came.handed.iter().map(Vec::len).collect()
+    })
+}
+
+/// CONTROL of the tests below: with both links read, the message reaches both receivers whole, of
+/// either kind.
+#[test]
+fn a_message_put_to_the_key_reaches_both_receivers() {
+    for kind in [&STREAMED, &ARRIVED] {
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Never);
+            let each = [vec![whole.len()], vec![whole.len()]];
+            assert_eq!(lengths(&came, &whole), each, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
+        }
+    }
+}
+
+/// A piece put to the key that one of two links had no room for is put again to the node that
+/// missed it: both receivers have the message, whether its pieces say their place or not, and
+/// whether a program of the session may name a node or not. Turned red by a put some links took read
+/// as one all of them did, or, with the policy off, by `put_alone` asking it.
+#[test]
+fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
+    for kind in [&STREAMED, &ARRIVED] {
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Turns(8));
+            let each = [vec![whole.len()], vec![whole.len()]];
+            assert_eq!(lengths(&came, &whole), each, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
+        }
+    }
+}
+
+/// A node whose link has no room for a piece for the stall time is given up: it is handed nothing,
+/// though it reads again after, the other has the message, and the sender is told, whether a program
+/// of the session may name a node or not. Turned red by the pieces that follow put to it, or, with
+/// the policy off, by `put_alone` asking it.
+#[test]
+fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
+    for kind in [&STREAMED, &ARRIVED] {
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Told);
+            let first = [vec![whole.len()], vec![]];
+            assert_eq!(lengths(&came, &whole), first, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
+        }
+    }
+}
+
 /// A receiver on a link that never has room is given up as stalled once `stall_ms` passed with
 /// none of its puts taken, and not before. Turned red by a put refused for want of room read as
 /// one no link reaches.
@@ -607,8 +950,8 @@ fn a_bound_receiver_whose_link_never_has_room_ends_stalled() {
 fn a_put_is_settled_by_what_its_reports_say() {
     use super::port::came_of;
     use crate::publication::{
-        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REFUSED,
-        ZEXT_SEND_SENT,
+        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL,
+        ZEXT_SEND_REFUSED, ZEXT_SEND_SENT,
     };
     use wz_app_frame::transfer_endpoint::Outcome;
     for (outcome, linked, no_room, came) in [
@@ -616,6 +959,7 @@ fn a_put_is_settled_by_what_its_reports_say() {
         (ZEXT_SEND_SENT, true, true, Outcome::Sent),
         (ZEXT_SEND_SENT, false, false, Outcome::Unreachable),
         (ZEXT_SEND_HELD_BACK, true, false, Outcome::Sent),
+        (ZEXT_SEND_PARTIAL, true, true, Outcome::Sent),
         (ZEXT_SEND_DROPPED, false, false, Outcome::Later),
         (ZEXT_SEND_DROPPED, true, true, Outcome::Later),
         (ZEXT_SEND_REFUSED, true, true, Outcome::Later),
@@ -640,24 +984,11 @@ fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
     unsafe {
         let (sender, receiver) = streaming(&world);
         assert_eq!(world.close(receiver.session), Z_OK);
-        let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        let ready = READY.to_bytes();
-        assert_eq!(
-            z_view_keyexpr_from_substr(&mut view, ready.as_ptr().cast(), ready.len()),
-            Z_OK
-        );
         world.turns_until(c"the link lost", || {
-            let mut payload: z_owned_bytes_t = core::mem::zeroed();
-            assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
-            let code = z_put(
-                z_session_loan(sender.session),
-                z_view_keyexpr_loan(&view),
-                crate::bytes::z_bytes_move(&mut payload),
-                core::ptr::null(),
-            );
-            code != Z_OK
+            put_plain(z_session_loan(sender.session), READY) != Z_OK
         });
-        sender.send_to(&message(50), z_id_t { id: [0; 16] });
+        let whole = message(50);
+        sender.send_to(&whole, z_id_t { id: [0; 16] });
         sender.drive();
         assert_eq!(receiver_ends(&sender), [ZEXT_TRANSFER_END_GONE]);
         sender.end(&world);
@@ -670,12 +1001,7 @@ fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
 unsafe fn has_no_link(session: *const z_loaned_session_t) -> bool {
     use crate::link_report::zext_link_report_t;
     use crate::publication::{zext_put, zext_put_options_t};
-    let mut view: z_view_keyexpr_t = core::mem::zeroed();
-    let ready = READY.to_bytes();
-    assert_eq!(
-        z_view_keyexpr_from_substr(&mut view, ready.as_ptr().cast(), ready.len()),
-        Z_OK
-    );
+    let view = view_of(READY);
     let mut payload: z_owned_bytes_t = core::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
     let mut links: zext_link_report_t = core::mem::zeroed();
@@ -717,13 +1043,58 @@ fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
             world.turns_until(c"the link lost", || {
                 has_no_link(z_session_loan(sender.session))
             });
-            sender.send_to(&message(50), z_id_t { id: [0; 16] });
+            let whole = message(50);
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
             sender.drive();
             assert_eq!(
                 receiver_ends(&sender),
                 [ZEXT_TRANSFER_END_GONE],
                 "the sender listens: {sender_listens}"
             );
+            sender.end(&world);
+            receiver.end(&world);
+        }
+    }
+}
+
+/// What a bound endpoint sends is for other nodes: a subscriber the program has on the endpoint's
+/// key hears none of it, where its session hands the program's own puts to it before the endpoint
+/// is bound and after, and a receiver no link reaches is gone, whichever of the session's own
+/// subscribers could have taken the puts. Turned red by an endpoint's put stated for any
+/// destination, or judged by the subscribers that took it.
+#[cfg(feature = "locality-options-sub")]
+#[test]
+fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
+    for linked in [true, false] {
+        let world = Sim::new();
+        let count = AtomicUsize::new(0);
+        // SAFETY: every endpoint, subscriber and session is let go of before the world ends.
+        unsafe {
+            let from = open_as(&world, true, c"on", 4, true);
+            let to = open_as(&world, false, c"on", 4, true);
+            let own = z_session_loan(from);
+            let mut subscriber = counts(own, STREAM, &count);
+            assert_eq!(put_plain(own, STREAM), Z_OK);
+            assert_eq!(count.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+            let sender = End::of(&STREAMED, &world, from, 1);
+            let receiver = End::of(&STREAMED, &world, to, 2);
+            ready(&world, &sender, &receiver);
+            if !linked {
+                assert_eq!(world.close(receiver.session), Z_OK);
+                world.turns_until(c"the link lost", || has_no_link(own));
+            }
+            let whole = message(50);
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
+            sender.drive();
+            let end = match linked {
+                true => ZEXT_TRANSFER_END_SENT,
+                false => ZEXT_TRANSFER_END_GONE,
+            };
+            assert_eq!(receiver_ends(&sender), [end], "linked: {linked}");
+            assert_eq!(count.load(Ordering::SeqCst), 1, "linked: {linked}");
+            assert_eq!(put_plain(own, STREAM), Z_OK);
+            assert_eq!(count.load(Ordering::SeqCst), 2, "CONTROL: its own put");
+            z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
             sender.end(&world);
             receiver.end(&world);
         }

@@ -65,7 +65,7 @@ pub struct Quota(usize);
 type LimitWord = u32;
 
 /// The most a limit's word holds.
-const LIMIT_WORD_MOST: usize = LimitWord::MAX as usize;
+pub(crate) const LIMIT_WORD_MOST: usize = LimitWord::MAX as usize;
 
 // SAFETY: a `Quota` is one `usize`; zero is `at_most(0)`, which admits nothing and holds nothing.
 unsafe impl crate::bounded::ZeroEmpty for Quota {}

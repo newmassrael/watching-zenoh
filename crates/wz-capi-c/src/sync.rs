@@ -31,7 +31,7 @@
 //! cast because the key sits at offset 0 of the owned form too. The registry is a
 //! list of the live condvars under the host's lock, so it grows no table: an
 //! insertion is a link, not a reservation that could overflow. A dropped
-//! condvar's state is kept for the next one made ([`Registry`]), so the blocks
+//! condvar's state is kept for the next one made (`Registry`), so the blocks
 //! are as many as the condvars a program held at once.
 //!
 //! ## `wait` is a real condvar, and TWO mechanisms cover TWO different gaps

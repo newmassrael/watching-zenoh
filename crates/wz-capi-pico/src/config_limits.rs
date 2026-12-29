@@ -62,17 +62,17 @@ pub(crate) struct Stated {
 
 #[cfg(any(test, feature = "config-limits", feature = "device-requires"))]
 impl Stated {
-    /// `limits`, and the build's held values, before the key states any.
+    /// `limits`, and the held values an open asks that states none, before the key states any.
     pub(crate) const fn over(limits: SessionLimits) -> Self {
         Self {
             limits,
-            held: crate::process_pool::Held::BUILD,
+            held: crate::process_pool::Held::LEAST,
         }
     }
 
     /// What an open composes its config's statements over: the limits a session opens under
-    /// before its config states any (`crate::session::opening_limits`) and the build's held
-    /// values. A constant, so each door that composes a statement starts from a copy of it.
+    /// before its config states any (`crate::session::opening_limits`) and the held values it asks
+    /// then. A constant, so each door that composes a statement starts from a copy of it.
     pub(crate) const OPENING: Self = Self::over(crate::session::opening_limits());
 
     /// The two parts where this holds them, for a composition to write over.
@@ -267,7 +267,8 @@ mod tests {
         state_over(text, stated.at()).map(|()| stated)
     }
 
-    /// An open composes from the limits a session opens under and the build's held values.
+    /// An open composes from the limits a session opens under and the held values it asks that states
+    /// none.
     /// Turned red by a constant built over other limits than the open's.
     #[test]
     fn an_open_composes_from_the_opening_limits() {
@@ -647,21 +648,28 @@ mod tests {
         assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
-    /// A held value's count is stated beside the session's limits, and one past the build's value
-    /// is refused with the whole text. Turned red by a door that reads only the session's limits,
-    /// or one that holds a held value to no bound.
+    /// A held value's count is stated beside the session's limits, one no text states is what an open
+    /// asks then, and one past the build's value is refused with the whole text. Turned red by a door
+    /// that reads only the session's limits, one that holds a held value to no bound, or one that
+    /// asks the build's most of a value no text states.
     #[test]
     fn a_held_value_is_stated_up_to_the_builds_value() {
-        use wz_session_core::caps;
+        use crate::process_pool::{held_by_the_build, Held};
         let opening = opening();
-        let text = alloc::format!("HELD_SAMPLES={},HELD_PAYLOAD_BYTES=0", caps::HELD_SAMPLES);
+        assert_eq!(opening.held, Held::LEAST);
+        let samples = held_by_the_build("HELD_SAMPLES");
+        let text = alloc::format!("HELD_SAMPLES={samples},HELD_PAYLOAD_BYTES=0");
         let stated = state(Some(text.as_str())).expect("held values under their bounds");
-        let mut expected = crate::process_pool::Held::BUILD;
+        let mut expected = Held::LEAST;
+        assert_eq!(expected.select(b"HELD_SAMPLES", samples), Some(true));
         assert_eq!(expected.select(b"HELD_PAYLOAD_BYTES", 0), Some(true));
         assert_eq!(stated.held, expected);
         assert_eq!(stated.limits, opening.limits);
 
-        let past = alloc::format!("HELD_SAMPLES=1,HELD_REPLIES={}", caps::HELD_REPLIES + 1);
+        let past = alloc::format!(
+            "HELD_SAMPLES=1,HELD_REPLIES={}",
+            held_by_the_build("HELD_REPLIES") + 1
+        );
         assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
@@ -670,11 +678,14 @@ mod tests {
     /// a retired name read again, or the bytes held to no bound.
     #[test]
     fn the_payload_bytes_are_stated_up_to_the_builds_and_the_block_counts_are_refused() {
-        use wz_session_core::caps;
-        let up = alloc::format!("HELD_PAYLOAD_BYTES={}", caps::HELD_PAYLOAD_BYTES);
+        use crate::process_pool::{held_by_the_build, Held};
+        let bytes = held_by_the_build("HELD_PAYLOAD_BYTES");
+        let up = alloc::format!("HELD_PAYLOAD_BYTES={bytes}");
         let stated = state(Some(up.as_str())).expect("the build's bytes are stated");
-        assert_eq!(stated.held, crate::process_pool::Held::BUILD);
-        let past = alloc::format!("HELD_PAYLOAD_BYTES={}", caps::HELD_PAYLOAD_BYTES + 1);
+        let mut expected = Held::LEAST;
+        assert_eq!(expected.select(b"HELD_PAYLOAD_BYTES", bytes), Some(true));
+        assert_eq!(stated.held, expected);
+        let past = alloc::format!("HELD_PAYLOAD_BYTES={}", bytes + 1);
         assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
         for retired in [
             "HELD_SMALL_PAYLOAD_BLOCKS=0",

@@ -56,8 +56,7 @@ by the readers' own checks on the merged tree.
 `.gitattributes` names the driver `wz-row-table` for these tables; git config keeps a driver's
 command, so each clone registers it once
 with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
-declares: its command, then
-`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
+declares: its command, then the second half `merge_drivers.py` states.
 
 %L is the size of the conflict markers git asks the merge for. Where a history has two merge
 bases, git first merges the bases into one, and asks that inner merge for markers two longer than
@@ -66,8 +65,8 @@ a reader of the outer regions (`merge_keeps_parents_gate.py`) finds them closed 
 size. A text merge this driver leaves is written at that size.
 
 git runs the program of our side's tree, and one from before --merge or --marker-size existed
-refuses the argument with status 2 and writes nothing: the second half then gives that merge git's
-text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
+refuses the argument with status 2 and writes nothing: the second half then leaves git's text
+merge there with the path unmerged. --merge itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
 `[land.merge.row-table]` of bx.toml.
 
 ## Tables of one line a row
