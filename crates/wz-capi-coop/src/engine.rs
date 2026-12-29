@@ -14473,29 +14473,19 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// that comes up of the entities a session already holds. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
-    fn ask_group(
-        &mut self,
-        at: usize,
-        names: wz_session_core::wire_id::RequestNames,
-        push: &group::GroupTx<SinkOf<L>, C>,
-    ) where
+    fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
+    where
         C: Clone;
 
     /// Ask the members of the group at place `at`, through `push`, for all they declared, as what
-    /// one of them declared is owed (`GroupFace::ask_returned`), under an id turned to the
-    /// session's own on the group (`names`); or end the last ask, where no member owes it an answer
-    /// any more. An ask not ended is ended first. What the members declared is marked unheard as it
+    /// one of them declared is owed (`GroupFace::ask_returned`); or end the last ask, where no
+    /// member owes it an answer any more. An ask not ended is ended first. What the members declared is marked unheard as it
     /// is asked, so what a member's answer leaves marked is what it undeclared where this node did
     /// not hear. Nothing on a group the session asks nothing of
     /// (`GroupDeclarations::asks_for_liveliness`), whose upstream answers no member's Interest
     /// there. Whether it was asked.
     #[cfg(feature = "group")]
-    fn ask_returned(
-        &mut self,
-        at: usize,
-        names: wz_session_core::wire_id::RequestNames,
-        push: &group::GroupTx<SinkOf<L>, C>,
-    ) -> bool
+    fn ask_returned(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
     where
         C: Clone;
 
@@ -14716,16 +14706,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_group(
-        &mut self,
-        at: usize,
-        names: wz_session_core::wire_id::RequestNames,
-        push: &group::GroupTx<SinkOf<L>, C>,
-    ) where
+    fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
+    where
         C: Clone,
     {
         // All its members declared before this session joined, their keyexprs with it.
-        let asked = self.ask_returned(at, names, push);
+        let asked = self.ask_returned(at, push);
         let Some(group) = group_at(&self.faces, at) else {
             return;
         };
@@ -14743,12 +14729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_returned(
-        &mut self,
-        at: usize,
-        names: wz_session_core::wire_id::RequestNames,
-        push: &group::GroupTx<SinkOf<L>, C>,
-    ) -> bool
+    fn ask_returned(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>) -> bool
     where
         C: Clone,
     {
@@ -14764,7 +14745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Some(id) = tables_mut(&mut self.app).take_entity_id() else {
             return false;
         };
-        let asked = group.ask_returned(push, names.turned(id));
+        let asked = group.ask_returned(push, id);
         #[cfg(feature = "declare")]
         if asked {
             if let Some(place) = self.faces.get_mut(at) {
@@ -18248,6 +18229,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(config, policy, endpoints, &mut entropy)?;
+        // Where a session that joins a group counts its entities from: a zenoh-pico member keeps what
+        // every member declared in one table, by the id alone
+        // (`vendor/zenoh-pico/src/session/liveliness.c` @
+        // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`), so the
+        // members' ids are to be apart. A session of links alone counts from 1.
+        #[cfg(feature = "group")]
+        let entities_from = (!endpoints.groups.is_empty())
+            .then(|| wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice()));
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.
@@ -18515,6 +18504,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let seeded = tables_mut(&mut app).seed_generations(row.floor());
             debug_assert!(seeded, "the session declared nothing before its tables");
+        }
+        #[cfg(feature = "group")]
+        if entities_from.is_some() {
+            tables_mut(&mut app).entity_ids_from(entities_from);
         }
         // SAFETY: as the fields above.
         unsafe { addr_of_mut!((*at).app).write(app) };
@@ -25862,14 +25855,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .zip(place.as_mut().and_then(|place| place.tx()))
                             .filter(|_| owed)
                             .map_or(group::GroupAsked::Unwritten, |(group, tx)| {
-                                let id = wz_session_core::wire_id::RequestNames::on_group(
-                                    self.zid.as_slice(),
-                                )
-                                .turned(send.rid.get());
+                                let drawn = send.rid.get();
                                 match request {
                                     Some(request) => group.ask(
                                         tx,
-                                        id,
+                                        wz_session_core::wire_id::RequestNames::on_group(
+                                            self.zid.as_slice(),
+                                        )
+                                        .turned(drawn),
                                         keyexpr,
                                         sent,
                                         request,
@@ -25877,7 +25870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         shm,
                                     ),
                                     #[cfg(feature = "liveliness-get")]
-                                    None => group.ask_tokens(tx, id, keyexpr, sent),
+                                    None => group.ask_tokens(tx, drawn, keyexpr, sent),
                                     #[cfg(not(feature = "liveliness-get"))]
                                     None => group::GroupAsked::Unwritten,
                                 }
