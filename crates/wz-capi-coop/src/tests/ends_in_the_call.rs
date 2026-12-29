@@ -239,7 +239,10 @@ fn answered_through_a_loss(case: &Answers) {
                 if n == room_at {
                     room_again(STAND_IN_AT);
                 }
-                let payload = vec![0x5a; if n == 0 { lens.0 } else { lens.1 }];
+                // Each its own: one that went is read as the one refused made again where the two are
+                // alike (`FinalHolds::reply_went`).
+                let mut payload = vec![0x5a; if n == 0 { lens.0 } else { lens.1 }];
+                payload[0] = n as u8;
                 let answer = if errs {
                     let err = ErrParts::new(None, None, &payload);
                     engine.reply_query(row, query.keyexpr, &(&err).into(), ReplyFrom::default())

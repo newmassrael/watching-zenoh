@@ -16,12 +16,17 @@
 
 #include <psa/crypto.h>
 
+#if defined(WZ_TLS_PSK)
+#include <mbedtls/constant_time.h>
+#endif
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/platform.h>
 #if defined(WZ_TLS_RSA) || defined(WZ_TLS_ARENA)
 #include <mbedtls/asn1.h>
 #include <mbedtls/pem.h>
+#endif
+#if defined(WZ_TLS_RSA) || defined(WZ_TLS_ARENA) || defined(WZ_TLS_PSK)
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
@@ -928,10 +933,7 @@ static int result(struct wz_tls_session *s, int rc)
 static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 
 /* A session of a pre-shared key on TLS 1.2 alone, RFC 4279's exchange of the key and its one
- * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's. A server that has the key
- * configured requires the identity a client names to be
- * its own (`vendor/mbedtls/library/ssl_tls12_server.c` @
- * `static int ssl_parse_client_psk_identity(`). */
+ * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's. */
 static void conf_tls12_psk(struct wz_tls_session *s)
 {
 	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
@@ -1263,9 +1265,7 @@ static void conf_datagram_psk(struct wz_tls_session *s, const struct wz_tls_open
 /* A stream session of a pre-shared key: TLS 1.3 with the ephemeral exchange beside the
  * key (`psk_dhe_ke`) as its one mode, so a client offers no other and a server takes no other: a
  * hello of the key alone finds no mode and is refused before its binder is read, and no session
- * of a key falls back to a certificate's. A server that has the key configured requires the
- * identity a client names to be its own (`vendor/mbedtls/library/ssl_tls13_server.c` @
- * `static int ssl_tls13_offered_psks_check_identity_match(`).
+ * of a key falls back to a certificate's.
  *
  * A key that asks for TLS 1.2 too (`tls12`) offers and takes it beside TLS 1.3, on the library's
  * one suite of it. Two ends that speak TLS 1.3 never meet on TLS 1.2: a server takes the highest
@@ -1290,6 +1290,48 @@ static void conf_stream_psk(struct wz_tls_session *s, const struct wz_tls_psk *p
 						  MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
 }
 
+/* Whether the TLS 1.3 hello `ssl` is reading offers a key past the one whose identity ends at
+ * `next` less its ticket age. The offer is the hello's last extension (RFC 8446 section 4.2.11), so
+ * what follows its identities, the binders, ends the message, which no identity does. */
+static int offers_another(const mbedtls_ssl_context *ssl, const unsigned char *next)
+{
+	const unsigned char *end = ssl->MBEDTLS_PRIVATE(in_msg) + ssl->MBEDTLS_PRIVATE(in_hslen);
+
+	return end - next > 2 && end - (next + 2) != ((next[0] << 8) | next[1]);
+}
+
+/* The key of the identity a client names (`mbedtls_ssl_conf_psk_cb`): a server's own for its own
+ * name, and for any other one drawn here. The handshake of a name the server does not know then
+ * goes on to where one of another key ends and ends there the same way (RFC 4279 section 2; RFC 8446
+ * section 6.2, `decrypt_error` in place of `unknown_psk_identity`), after the same work: no answer
+ * tells a stranger which names there are. The library's own check tells it. Of the several keys a
+ * TLS 1.3 hello may offer the library asks for each in turn until one is known, so the last alone
+ * is answered so. */
+static int psk_named(void *ctx, mbedtls_ssl_context *ssl, const unsigned char *identity,
+		     size_t identity_len)
+{
+	const mbedtls_ssl_config *conf = ctx;
+	const unsigned char *key = conf->MBEDTLS_PRIVATE(psk);
+	size_t key_len = conf->MBEDTLS_PRIVATE(psk_len);
+	unsigned char drawn[MBEDTLS_PSK_MAX_LEN];
+	int known = identity_len == conf->MBEDTLS_PRIVATE(psk_identity_len) &&
+		    mbedtls_ct_memcmp(conf->MBEDTLS_PRIVATE(psk_identity), identity,
+				      identity_len) == 0;
+	int rc;
+
+	if (!known && mbedtls_ssl_get_version_number(ssl) == MBEDTLS_SSL_VERSION_TLS1_3 &&
+	    offers_another(ssl, identity + identity_len + 4)) {
+		return MBEDTLS_ERR_SSL_UNKNOWN_IDENTITY;
+	}
+	/* Drawn for a known name too, so that both cost the same. */
+	if (psa_generate_random(drawn, sizeof(drawn)) != PSA_SUCCESS) {
+		return MBEDTLS_ERR_SSL_HW_ACCEL_FAILED;
+	}
+	rc = mbedtls_ssl_set_hs_psk(ssl, known ? key : drawn, key_len);
+	mbedtls_platform_zeroize(drawn, sizeof(drawn));
+	return rc;
+}
+
 /* The configuration of a session that proves a pre-shared key: the key is the proof, so no
  * certificate is asked for or read. */
 static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
@@ -1302,9 +1344,11 @@ static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, 
 		conf_stream_psk(s, how->psk);
 	}
 #else
-	(void)endpoint;
 	conf_stream_psk(s, how->psk);
 #endif
+	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
+		mbedtls_ssl_conf_psk_cb(&s->conf, psk_named, &s->conf);
+	}
 	return mbedtls_ssl_conf_psk(&s->conf, how->psk->key, how->psk->key_len,
 				    how->psk->identity, how->psk->identity_len);
 }

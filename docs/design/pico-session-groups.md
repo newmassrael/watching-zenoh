@@ -230,6 +230,12 @@ CONTROL did not cross there. Microsoft states delivery by membership ("If two so
 same interface and port and are members of the same multicast group, data will be delivered to both
 sockets", *Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE*, learn.microsoft.com, Windows Sockets) and does
 not say a socket that did not join is handed nothing; the measurement is what says so for this setup.
+Measured again on Windows 11 (2026-12-29) with bare sockets, `SO_REUSEADDR`, each bound to its family's
+wildcard on one port, both sockets in one process and the sender on the same machine, in both orders of
+binding: one group joined on two interfaces, and two groups joined on one interface, each for IPv4 and
+for IPv6. Every socket read all 20 datagrams of its own group on its own interface and none of the
+other's. So a session there joins both of such a pair whether or not its build reads destinations
+(`MulticastSocket::HANDS_OWN_GROUPS` in `crates/wz-runtime-posix/src/group.rs`).
 So on neither host did the two-link test reach the check: Linux's guard and Windows' own delivery kept
 the other group out first. The check stays the guard all the same, since both are properties of a
 host and an option, not of the link: a host without the option, a socket whose membership another
@@ -304,8 +310,10 @@ dropped and counted as one for no group, so a program's mistake is visible in th
 
 **What the open refuses.** Only a session whose receive cannot tell its groups apart: two groups on
 one non-zero port, or one group and port on two interfaces, over a program's transport that does
-not hand destinations (or, for the second, interfaces), or over host sockets that cannot read them.
-Refused before any group is joined, by the later group's row: as main does today, with
+not hand destinations (or, for the second, interfaces), or over host sockets of a host that neither
+hands each its own groups alone (Linux, Android and Windows do) nor has them read. One group and port
+that no two named interfaces tell apart is refused over any links. Refused before any group is joined,
+by the later group's row: as main does today, with
 `Z_ERR_CONFIG_INVALID_VALUE` at the join in the pico ABI and `Z_EINVAL` in the zenoh-c ABI. The
 code of its own (`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN`, section 5) comes with the datagram facts. Port 0 rows are given distinct ports and are never refused. One rule in
 the port (`wz_capi_port::group`) reads both the groups and what the session's receive can read, and

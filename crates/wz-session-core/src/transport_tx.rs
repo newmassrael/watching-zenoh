@@ -1126,7 +1126,9 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// peer can hear. A frame of a class the link carries apart
     /// ([`BoxedLinkDriver::carries_apart`]) is not: the peer leases that carriage on its own, the
     /// driver reports its writes per class, and a mark would hold the link's own keepalive back
-    /// while its streams are silent.
+    /// while its streams are silent. Nor is one that shows no loss of the peer's declarations, where
+    /// the keep-alives tell of one (`FactWords::numbered_lane`): a line that speaks on another
+    /// lane alone would keep them quiet for as long.
     #[cfg(feature = "transport-keepalive")]
     #[inline]
     pub(crate) fn speaks(
@@ -1134,6 +1136,14 @@ impl<R: SessionRuntime> LinkTx<R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
     ) -> bool {
+        #[cfg(all(feature = "codec-frame", wz_data_send))]
+        if crate::sn::GAPS_ARE_REACTED_TO {
+            use crate::qos::Priority;
+            if let Some(lane) = self.facts().numbered_lane() {
+                return reliability == crate::reliability::Reliability::Reliable
+                    && (lane == Priority::DEFAULT || priority == Priority::Control);
+            }
+        }
         #[cfg(feature = "link-wire-reports")]
         {
             let facts = self.facts();
@@ -2714,13 +2724,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         parks: bool,
     ) -> Took {
-        let Some(record) = claim.take() else {
-            return Took::Lost;
-        };
         let link = self.own;
         // The compressed copy of a frame has no heap to be built on here: the frame is refused.
         #[cfg(feature = "transport-compression")]
         if link.compresses_batches() {
+            let Some(record) = claim.take() else {
+                return Took::Lost;
+            };
             crate::link::BoxedLinkDriver::ring_abort(driver, record);
             #[cfg(feature = "link-loss-count")]
             crate::runtime_cell::WordCell::fetch_add(
@@ -2731,12 +2741,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Took::Lost;
         }
+        // Ahead of the take, whose record this frame would keep across the clock's call.
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
-            if link.speaks(reliability, priority) {
+            if claim.is_some() && link.speaks(reliability, priority) {
                 link.stamp_sent(clock.call());
             }
         }
+        let Some(record) = claim.take() else {
+            return Took::Lost;
+        };
         #[cfg(not(wz_link_parks))]
         let _ = parks;
         #[cfg(wz_link_parks)]
@@ -5374,8 +5388,10 @@ impl<R: SessionRuntime> core::fmt::Debug for TxConduits<R> {
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unframed {
-    /// A KeepAlive of the carriage `.0`: it carries no sequence number and overtakes what the
-    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    /// A KeepAlive of the carriage `.0`: it takes no sequence number and overtakes what the
+    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)). One
+    /// that repeats a number overtakes nothing: it goes on a link whose frames leave in the order
+    /// they are handed over (`SessionLinkActions::send_repeated_number`).
     #[cfg(feature = "transport-keepalive")]
     KeepAlive(crate::reliability::Reliability),
     /// A Close, the link's last write

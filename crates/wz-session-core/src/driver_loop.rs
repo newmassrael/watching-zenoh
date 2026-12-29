@@ -562,14 +562,14 @@ pub enum IterationEvent<'a, 'f> {
     /// the slot. Ungated, like the other variants; only the producer is gated.
     /// `Copy`.
     InPlaceFragment(InPlaceFragment<'a>),
-    /// How the readers of a unicast link's records read an id of the build's key table that no
-    /// declaration names, as the handshake message the session just took left the link
+    /// How the readers of a unicast link's records read an id that no declaration names, as the
+    /// handshake message the session just took left the link
     /// ([`KeyTableReading`]): told by the receive after each message the session's machine
     /// took, before any record that follows it, so every table that reads the link's records
-    /// takes it alike ([`KeyTableReading::follow`]). Gated with the table, unlike the other
-    /// variants: a variant more moves the tables a match over the events compiles to, in every
-    /// build, and a build without the table tells nothing of it. `Copy`.
-    #[cfg(feature = "static-key-ids")]
+    /// takes it alike ([`KeyTableReading::follow`]). Gated with the lists of key ids, unlike the
+    /// other variants: a variant more moves the tables a match over the events compiles to, in
+    /// every build, and a build with no list tells nothing of it. `Copy`.
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     KeyTable(KeyTableReading),
     /// A message of a kind this build reads nothing of, passed over with the rest of its frame
     /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
@@ -586,30 +586,51 @@ pub enum IterationEvent<'a, 'f> {
     AnswerOverlong(crate::network_message::Answered),
 }
 
-/// How the readers of a link's records read an id of the build's key table that no declaration
-/// names (`static-key-ids`): in the table where the link's handshake agreed it, the two ends
-/// having announced the same table (`crate::extkeytable`), and as nothing otherwise. The session
-/// decides it (`SessionLinkActions::key_table_agreed`) and its receive tells it to the readers in
+/// How the readers of a link's records read an id that no declaration names: in a list of key ids
+/// the peer holds too, and as nothing otherwise, since a peer that numbers keys of its own calls
+/// another key by an id of ours. The build's key table (`static-key-ids`) is read where the link's
+/// handshake agreed it, the two ends having announced the same table (`crate::extkeytable`), and
+/// the dictionary the session was handed (`shared-key-ids`) where the link's peer holds it
+/// (`crate::shared_key_ids::LinkKeys::reads_by_ids`). The session decides both
+/// (`SessionLinkActions::key_table_reading`) and its receive tells them to the readers in
 /// `IterationEvent::KeyTable`; a reader holds one and takes each report by `Self::follow`, so
-/// no reader decides it apart. Holds nothing in a build without the table, which reads none.
+/// no reader decides it apart. Holds nothing in a build with neither list, which reads none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyTableReading {
     #[cfg(feature = "static-key-ids")]
     agreed: bool,
+    #[cfg(feature = "shared-key-ids")]
+    dictionary: bool,
 }
 
 impl KeyTableReading {
-    /// The table not read: a link before its handshake agreed it, and every link of a build
-    /// without one.
+    /// Neither list read: a link before its handshake, and every link of a build without one.
     pub const UNAGREED: Self = Self {
         #[cfg(feature = "static-key-ids")]
         agreed: false,
+        #[cfg(feature = "shared-key-ids")]
+        dictionary: false,
     };
 
-    /// The table read where `agreed`.
+    /// The table read where `agreed`, and no dictionary.
     #[cfg(feature = "static-key-ids")]
     pub const fn of_agreement(agreed: bool) -> Self {
-        Self { agreed }
+        let mut reading = Self::UNAGREED;
+        reading.agreed = agreed;
+        reading
+    }
+
+    /// The same, the session's dictionary read where `read`.
+    #[cfg(feature = "shared-key-ids")]
+    pub const fn with_dictionary(mut self, read: bool) -> Self {
+        self.dictionary = read;
+        self
+    }
+
+    /// Whether the session's dictionary is read.
+    #[cfg(feature = "shared-key-ids")]
+    pub const fn reads_dictionary(self) -> bool {
+        self.dictionary
     }
 
     /// Whether the table is read.
@@ -620,7 +641,7 @@ impl KeyTableReading {
 
     /// Take what `event` tells the link's readers where it is the receive's report of the
     /// reading ([`IterationEvent::KeyTable`]); any other event leaves the reading as it is.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     #[inline]
     pub fn follow(&mut self, event: IterationEvent<'_, '_>) {
         if let IterationEvent::KeyTable(reading) = event {

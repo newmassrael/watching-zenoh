@@ -72,6 +72,10 @@ const RELIABLE_APART: u64 = 1 << 3;
 #[cfg(feature = "link-wire-reports")]
 const BEST_EFFORT_APART: u64 = 1 << 4;
 const HAS_CREDENTIAL: u64 = 1 << 5;
+#[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+const NUMBERED_DEFAULT: u64 = 1 << 6;
+#[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+const NUMBERED_CONTROL: u64 = 1 << 7;
 /// Where the kind's byte lies in the link word: past the flags'.
 const KIND_SHIFT: u32 = 8;
 /// Where the high half of the link word lies: the receive bound's.
@@ -320,6 +324,33 @@ impl<W: WordCell> FactWords<W> {
             Reliability::Reliable => RELIABLE_PREFIXED,
             Reliability::BestEffort => BEST_EFFORT_PREFIXED,
         })
+    }
+
+    /// Note the lane whose last number the keep-alives of the link repeat, `None` where they say
+    /// none: as the link is established, before a frame is sent on it.
+    #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+    pub(crate) fn number_lane(&self, lane: Option<crate::qos::Priority>) {
+        let numbered = match lane {
+            None => 0,
+            Some(crate::qos::Priority::Control) => NUMBERED_CONTROL,
+            Some(_) => NUMBERED_DEFAULT,
+        };
+        let rest = self.link.load(Ordering::Acquire) & !(NUMBERED_DEFAULT | NUMBERED_CONTROL);
+        self.link.store(rest | numbered, Ordering::Release);
+    }
+
+    /// The lane whose last number the keep-alives of the link repeat ([`Self::number_lane`]).
+    #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+    #[inline]
+    pub(crate) fn numbered_lane(&self) -> Option<crate::qos::Priority> {
+        let word = self.link.load(Ordering::Acquire);
+        if word & (NUMBERED_DEFAULT | NUMBERED_CONTROL) == 0 {
+            None
+        } else if word & NUMBERED_CONTROL != 0 {
+            Some(crate::qos::Priority::Control)
+        } else {
+            Some(crate::qos::Priority::DEFAULT)
+        }
     }
 
     /// Whether the link reports when its writer put bytes on the wire

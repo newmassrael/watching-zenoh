@@ -181,6 +181,16 @@ impl World {
         held
     }
 
+    /// Step the session through `ms` of the clock: one that owes a full link a write does not rest.
+    #[cfg(wz_asks_again)]
+    fn stands_for(&self, ms: u64) {
+        let until_us = self.sim.clock().now_us() + ms * 1_000;
+        self.sim
+            .steps_with_time(&self.engine, 10, "the time to pass", || {
+                self.sim.clock().now_us() >= until_us
+            });
+    }
+
     /// One of the puts [`Self::stall`] fills the links with.
     fn fill(&self) -> Result<usize, FanoutError> {
         self.engine.publish_on_wire_all(
@@ -729,6 +739,167 @@ fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
                 let told = told.lock().unwrap();
                 assert!(told.ended, "{case}: its callback let go of");
                 assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+            }
+        }
+    });
+}
+
+#[cfg(wz_asks_again)]
+std::thread_local! {
+    /// How each get [`of_a_column`] asked on this thread's world ended, by its tag.
+    static ENDED: std::cell::RefCell<Vec<(u64, wz_capi_port::GetOutcome)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Ask, tagged `tag` and over in `timeout_ms`, a get a subscriber's column owns, as a machine that
+/// asks again does ([`GetsOwner::of_column`]).
+#[cfg(wz_asks_again)]
+fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Refusal> {
+    use wz_capi_port::{ListenerAsk, SubscriberSink};
+
+    unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
+        ENDED.with(|ended| ended.borrow_mut().push((tag, end)));
+    }
+    unsafe fn replies(_: *mut core::ffi::c_void, _: &ReplyRef<'_>) {}
+
+    let row = engine
+        .declare_entity_on_wire(
+            "demo/unasked/sub",
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
+        )
+        .expect("the session declares the subscriber")
+        .id;
+    let (column, (life, _)) = (
+        super::column::leaked_column(),
+        super::column::counted_life(),
+    );
+    // SAFETY: the machine and the let-go are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    // SAFETY: neither function reads the owner, the column's place, which is leaked.
+    let callback = unsafe { ReplyCallback::of_owner(replies, column.at().cast_mut(), tag, ends) };
+    let options = remote_get();
+    let mut query = options.ask();
+    query.parts.timeout_ms = timeout_ms;
+    query.owner = Some(GetsOwner::of_column(column.at()));
+    engine.issue_get(
+        &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(query)),
+        None,
+        callback,
+    )
+}
+
+/// How the get tagged `tag` ended, if it did.
+#[cfg(wz_asks_again)]
+fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
+    ENDED.with(|ended| {
+        let ended = ended.borrow();
+        let mut of_it = ended.iter().filter(|(of, _)| *of == tag);
+        let end = of_it.next().map(|(_, end)| *end);
+        assert!(of_it.next().is_none(), "one end a get");
+        end
+    })
+}
+
+/// A column's get stands while a peer's link has no room for its request, whether or not the other
+/// peer answered it, and ends as one a peer was not asked by once a full link has room: each peer left
+/// out is one the session came to since, by its identity, and the one asked is none. The CONTROL is
+/// the same get of links with room, which ends answered with no peer come since. Asked by the
+/// program's own call and by a session its program drives. Turned red by a leg taken back with its
+/// peer's name (`unasked::leave_unasked`), or by a look that ends with the first that finds no room.
+#[cfg(wz_asks_again)]
+#[test]
+fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
+    use wz_capi_port::{GetOutcome, NextNode};
+
+    each_seed(|seed| {
+        for driven in [false, true] {
+            if driven && cfg!(not(feature = "app-transport")) {
+                continue;
+            }
+            for stalled in [&[][..], &[0], &[0, 1]] {
+                let case = format!("seed {seed:#x}, driven {driven}, full {stalled:?}");
+                ENDED.with(|ended| ended.borrow_mut().clear());
+                let world = World::new(seed, true);
+                if !stalled.is_empty() {
+                    world.stall(stalled);
+                }
+                #[cfg(feature = "app-transport")]
+                if driven {
+                    world.engine.driven_by_program();
+                }
+                let since = world.engine.nodes_came();
+                // The peers asked, and one leg for those that were not.
+                let legs = 2 - stalled.len() + usize::from(!stalled.is_empty());
+                assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(legs), "{case}");
+                world.stands_for(1_000);
+                if stalled.is_empty() {
+                    assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
+                    let next = world.engine.node_after(since, true);
+                    assert_eq!(next, NextNode::Awaited, "CONTROL: {case}");
+                    continue;
+                }
+                assert_eq!(ended(1), None, "{case}: it stands");
+                for &n in stalled {
+                    world.sim.give_room(world.peers[n].1);
+                }
+                world
+                    .sim
+                    .steps_with_time(&world.engine, 1, "the get to end", || ended(1).is_some());
+                assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
+                let mut after = since;
+                let mut came = Vec::new();
+                while let NextNode::Came { count, node } = world.engine.node_after(after, true) {
+                    assert!(count > after, "{case}");
+                    after = count;
+                    came.push(node);
+                }
+                let mut left: Vec<_> = stalled
+                    .iter()
+                    .map(|&n| config_zid([0xc1, 0xc2][n]))
+                    .collect();
+                came.sort_by_key(|node| node.map(|zid| zid.to_padded()));
+                left.sort_by_key(|node| node.map(|zid| zid.to_padded()));
+                assert_eq!(came, left, "{case}");
+            }
+        }
+    });
+}
+
+/// A column's get whose peer's full link is lost ends so as well, that peer none the session reaches
+/// any more; and one whose link has no room to the end of its time ends out of time. Turned red by a
+/// loss that leaves the leg the get stands on (`EngineState::lose_face_link`), which ends it by its
+/// time alone, or by a leg with no deadline.
+#[cfg(wz_asks_again)]
+#[test]
+fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
+    use wz_capi_port::{GetOutcome, NextNode};
+
+    each_seed(|seed| {
+        for lost in [true, false] {
+            let case = format!("seed {seed:#x}, lost {lost}");
+            ENDED.with(|ended| ended.borrow_mut().clear());
+            let world = World::new(seed, true);
+            world.stall(&[0]);
+            let since = world.engine.nodes_came();
+            assert_eq!(of_a_column(&world.engine, 1, 1_000), Ok(2), "{case}");
+            world.stands_for(100);
+            assert_eq!(ended(1), None, "CONTROL: {case}: it stands");
+            if lost {
+                leave_stream_beside(world.peers[0].1, Leaves::Reset);
+                world
+                    .sim
+                    .steps_until(&world.engine, 0, "the get to end", || ended(1).is_some());
+                assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
+                let next = world.engine.node_after(since, true);
+                assert_eq!(next, NextNode::Awaited, "{case}");
+            } else {
+                world
+                    .sim
+                    .steps_with_time(&world.engine, 10, "the get to end", || ended(1).is_some());
+                assert_eq!(ended(1), Some(GetOutcome::TimedOut), "{case}");
             }
         }
     });

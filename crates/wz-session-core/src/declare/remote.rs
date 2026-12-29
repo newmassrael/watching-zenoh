@@ -2995,8 +2995,7 @@ mod tests {
     /// of them reaches (`UNHEARD`), or by the last token marked read as one taken back.
     #[test]
     fn a_mark_unheard_changes_nothing_a_row_states() {
-        let mut last = FilterMoves::default();
-        last.0 = FilterMoves::UNCOUNTED.0 - 1;
+        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
         let (nth, past) = (usize::from(u16::MAX >> 1) - 3, Meeting::SOME);
         assert_eq!(Meeting::alone(nth).nth(), Some(nth), "CONTROL: the last");
         assert_eq!(Meeting::alone(nth + 1), past, "no row keeps a later one");

@@ -286,11 +286,13 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
  *   "Reply lost" a reply was longer than the longest message the session
- *                rejoins; or it came while the closure ran for another, the
- *                session had no room to keep it till that call returned, and
- *                no link brought it whose read could stop before it: it is of
- *                a queryable or a token of the session itself, of a member
- *                of a group, or passed on by the session as a router. A
+ *                rejoins; or it named its key by an id the session holds no
+ *                key of, so none can say what it answers; or it came while the
+ *                closure ran for another, the session had no room to keep it
+ *                till that call returned, and no link brought it whose read
+ *                could stop before it: it is of a queryable or a token of the
+ *                session itself, of a member of a group, or passed on by the
+ *                session as a router. A
  *                reply a link brings is not lost for want of that room (A
  *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
  *                see A CHANNEL OF REPLIES;
@@ -358,7 +360,9 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * get. A channel dropped before is not told. Not told either: a reply a full
  * ring drops for a newer one, as zenoh-pico does.
  * @arm(single-threaded)
- * Nor a reply that finds a fifo full, which is dropped, as zenoh-pico does.
+ * A reply that finds a fifo full is dropped, as zenoh-pico does, and told as
+ * one that memory had no room for: make a fifo for as many replies as come
+ * between two receives.
  * @arm-end
  * Drop each reply before you receive the next, or, in a build
  * with the object-pool capability, reserve the replies and the payload bytes
@@ -819,9 +823,10 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * declared it, declares no key expression under one of its ids, and names a
  * key by one as its key-wire-form policy says (shared: the key's id, or the
  * id of the longest entry that ends at one of its slashes followed by the
- * rest, whichever is cheaper than the whole key). A count of 0 takes back a
- * dictionary handed before. Every node of the deployment must hand the same
- * dictionary; a peer without it cannot read a key named by one of its ids.
+ * rest, whichever is cheaper than the whole key). Two nodes tell each other in
+ * the handshake which dictionary they hold, and read and name keys by it only
+ * where it is the same: a link to any other peer is of the declared form. A
+ * count of 0 takes back a dictionary handed before.
  * The config's document may state the same as zext/key-ids
  * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's

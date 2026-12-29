@@ -1600,6 +1600,19 @@ impl Pools {
             || self.lies_in_payloads(place)
     }
 
+    /// Whether `place` lies in the pool of `kind`.
+    #[cfg(all(feature = "query", not(feature = "multi-thread")))]
+    fn lies_in_pool_of(&self, kind: Kind, place: NonNull<u8>) -> bool {
+        let pool = kind as usize;
+        let bytes = self
+            .table
+            .size(pool)
+            .saturating_mul(self.table.capacity(pool));
+        self.table.class_start(pool).is_some_and(|start| {
+            (place.as_ptr() as usize).wrapping_sub(start.as_ptr() as usize) < bytes
+        })
+    }
+
     /// Whether `place` lies in the payload arena.
     #[cfg(any(test, feature = "config-document"))]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
@@ -2019,7 +2032,12 @@ impl Reserved {
     }
 
     /// The pools of the context held, or `None`.
-    #[cfg(any(test, feature = "object-pool", feature = "config-document"))]
+    #[cfg(any(
+        test,
+        feature = "object-pool",
+        feature = "config-document",
+        all(feature = "query", not(feature = "multi-thread"))
+    ))]
     fn pools(&self) -> Option<&Pools> {
         let context = self.context?;
         // SAFETY: a context held is laid and lives until it is taken from here, and is reached
@@ -2942,6 +2960,16 @@ mod test_runner {
 #[cfg(any(test, feature = "config-document"))]
 pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| reserved.pools().is_some_and(|pools| pools.lies_in(place)))
+}
+
+/// Whether an object of `kind` lies at `place`: whether that is in the pool of the kind reserved now.
+#[cfg(all(feature = "query", not(feature = "multi-thread")))]
+pub(crate) fn holds_one_of(kind: Kind, place: NonNull<u8>) -> bool {
+    RESERVED.with(|reserved| {
+        reserved
+            .pools()
+            .is_some_and(|pools| pools.lies_in_pool_of(kind, place))
+    })
 }
 
 /// Whether `place` lies in the payload arena reserved now.
@@ -5548,14 +5576,14 @@ mod tests {
         let plan = BUILT.as_ref().expect("the build's counts make pools");
         let (mut reserved, _) = on_host_pages(plan);
         let pools = reserved.pools_mut().expect("laid");
-        for (at, kind) in [
-            (0, Some(Kind::Sample)),
+        let kinds: &[(usize, Kind)] = &[
+            (0, Kind::Sample),
             #[cfg(feature = "query")]
-            (1, Some(Kind::Reply)),
+            (1, Kind::Reply),
             #[cfg(feature = "queryable")]
-            (2, Some(Kind::Query)),
-        ] {
-            let kind = kind.expect("a kind");
+            (2, Kind::Query),
+        ];
+        for &(at, kind) in kinds {
             let size = pools.table.size(kind as usize);
             for held in 0..HELD_ROWS[at].build {
                 assert!(pools.take(kind, size).is_some(), "{kind:?} {held}");

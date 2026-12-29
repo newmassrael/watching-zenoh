@@ -70,13 +70,8 @@ impl WriteFailure {
 /// `bits` in the words of a thread.
 fn words_of(bits: u64) -> [usize; WORDS] {
     let mut words = [0; WORDS];
-    for (word, bytes) in words
-        .iter_mut()
-        .zip(bits.to_ne_bytes().chunks_exact(size_of::<usize>()))
-    {
-        let mut whole = [0; size_of::<usize>()];
-        whole.copy_from_slice(bytes);
-        *word = usize::from_ne_bytes(whole);
+    for (word, bytes) in words.iter_mut().zip(bits.to_ne_bytes().as_chunks().0) {
+        *word = usize::from_ne_bytes(*bytes);
     }
     words
 }
@@ -84,8 +79,8 @@ fn words_of(bits: u64) -> [usize; WORDS] {
 /// The bits [`words_of`] laid.
 fn bits_of(words: [usize; WORDS]) -> u64 {
     let mut bits = [0; size_of::<u64>()];
-    for (bytes, word) in bits.chunks_exact_mut(size_of::<usize>()).zip(words) {
-        bytes.copy_from_slice(&word.to_ne_bytes());
+    for (bytes, word) in bits.as_chunks_mut().0.iter_mut().zip(words) {
+        *bytes = word.to_ne_bytes();
     }
     u64::from_ne_bytes(bits)
 }
@@ -189,6 +184,13 @@ pub fn mark_noted() {
     ANY.store(true, Ordering::Relaxed);
 }
 
+/// Whether the calling thread's write noted a link that did not take it, which no door told yet.
+#[cold]
+#[inline(never)]
+pub fn noted() -> bool {
+    bits_of(FAILED.read()) != 0
+}
+
 /// What a thread's notes held as a callback of the program's began ([`set_aside`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Aside(u64);
@@ -258,8 +260,11 @@ mod tests {
         forget();
         assert_eq!(take(), None, "the write was answered as sent");
 
+        assert!(!noted());
         on_link(Some(0), ROOM);
+        assert!(noted());
         let before = set_aside();
+        assert!(!noted());
         assert_eq!(take(), None, "a callback starts with none");
         on_link(Some(9), RESET);
         put_back(before);
