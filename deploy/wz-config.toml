@@ -13680,7 +13680,8 @@ id = "keep-alive-pace"
 kind = "choice"
 kconfig = "WZ_POLICY_KEEP_ALIVE_PACE"
 choices = ["tick", "after-last-send"]
-default = "tick"
+default = "after-last-send"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29. A link is then silent for one interval at most, so its peer's lease of it holds whatever number of intervals it has."
 capability = "keep-alive-after-send"
 upstream = "zenoh's link writer restarts its keep-alive at each batch it writes and sends a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval. zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`)."
 scope = "session"
@@ -13704,11 +13705,12 @@ wait of nothing would keep no lease and only fail the send.
 A build without the keep-alive-after-send capability has only tick.
 '''
 
+[policy.basis]
+after-last-send = "upstream: zenoh's link writer, and so zenoh-c's, sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
+
 [policy.original_default]
-# zenoh's link writer and zenoh-c's, which is zenoh's, send a KeepAlive an interval after the last
-# batch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
-zenoh = "after-last-send"
-zenoh-c = "after-last-send"
+# zenoh-pico's keep-alive task marks what was sent since its last turn and stamps no send
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`).
 zenoh-pico = "tick"
 
 # zenoh writes a link's KeepAlive from the link's transmit task, apart from the receive task that
@@ -13853,7 +13855,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
@@ -13979,7 +13981,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"
