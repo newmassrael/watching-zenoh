@@ -539,7 +539,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     UntoldChange::Came(_) => FaceEventKind::Up,
                                     UntoldChange::Went(()) => FaceEventKind::Down,
                                 };
-                                let row = self.member_row(group.nth().row(), &facts);
+                                let row = self.member_row(group, &facts);
                                 break 'found (at, kind, Some(row), Said::default());
                             }
                         }
@@ -588,7 +588,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         let Some(rest) = left.checked_sub(1) else {
                             let at = RowAt::Member(at, row);
-                            let row = self.member_row(group.nth().row(), &facts);
+                            let row = self.member_row(group, &facts);
                             break 'found (at, FaceEventKind::Up, Some(row), Said::default());
                         };
                         left = rest;
@@ -808,7 +808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups,
             };
             group.members().map(move |(_, facts)| {
-                let row = self.member_row(group.nth().row(), &facts);
+                let row = self.member_row(group, &facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
                 if let Some(link) = LinkSnapshot::of_row(&row, &texts) {
                     face.links = wz_session_core::face::FaceLinks::one(link);

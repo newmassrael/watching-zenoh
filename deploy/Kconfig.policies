@@ -1916,11 +1916,14 @@ choice WZ_POLICY_KEY_WIRE_FORM
 	  no declaration first; a key with a wildcard goes by an id only when the
 	  dictionary holds that exact pattern, a peer that announced itself a router is
 	  sent the declared form, and a reply on the key of a query that came by an id
-	  of the dictionary names it by that id and rest, its mapping bit turned. A peer
-	  that does not hold the same dictionary cannot read what `shared` sends, so both
-	  ends of the link must hold it. Every node that holds the dictionary reads an id
-	  only the dictionary names, whatever its own value. The value is the session's,
-	  and an endpoint the configuration dials or listens on may be stated a value of
+	  of the dictionary names it by that id and rest, its mapping bit turned. A node
+	  tells its peer in the handshake which dictionary it holds, and only where the
+	  peer told of the same one does `shared` name a key by it: to a peer that told of
+	  another, which the link's log says, or of none, the link is of `declared`. An id
+	  its peer declared no key by is read in the dictionary on the same links, whatever
+	  the node's own value; on any other the peer numbers keys of its own, and such an
+	  id names nothing.
+	  The value is the session's, and an endpoint the configuration dials or listens on may be stated a value of
 	  its own (zext/key-ids/links, zext_config_set_key_wire_form), which every link
 	  to or from that endpoint takes. A session opened with `shared`, for itself or an
 	  endpoint, and no dictionary is refused, and so is one whose value is not
@@ -2310,9 +2313,10 @@ config WZ_POLICY_MULTICAST_DECLARATIONS
 	  write filter holds no write back from a group either way, where zenoh-pico's
 	  switch does: a member's declaration may be lost with nobody told, so none is no
 	  proof that no member wants the write. Under either, a session that joins a group
-	  asks its members once for the subscribers, queryables and tokens they declared
-	  before it, and asks again where it lost something a member said. A build without the
-	  multicast-declarations capability has only off.
+	  asks its members once for the subscribers and queryables they declared before
+	  it, and asks again where it lost something a member said, then for tokens as
+	  well, by the key of each liveliness subscriber that hears the group. A build
+	  without the multicast-declarations capability has only off.
 	  Upstream: zenoh-pico's default build sends a multicast group no Interest and
 	  no keyexpr declaration, and its write filter holds no write back for a group
 	  (`vendor/zenoh-pico/cmake/feature_config.cmake` @

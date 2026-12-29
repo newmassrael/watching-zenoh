@@ -2724,13 +2724,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         parks: bool,
     ) -> Took {
-        let Some(record) = claim.take() else {
-            return Took::Lost;
-        };
         let link = self.own;
         // The compressed copy of a frame has no heap to be built on here: the frame is refused.
         #[cfg(feature = "transport-compression")]
         if link.compresses_batches() {
+            let Some(record) = claim.take() else {
+                return Took::Lost;
+            };
             crate::link::BoxedLinkDriver::ring_abort(driver, record);
             #[cfg(feature = "link-loss-count")]
             crate::runtime_cell::WordCell::fetch_add(
@@ -2741,12 +2741,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Took::Lost;
         }
+        // Ahead of the take, whose record this frame would keep across the clock's call.
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
-            if link.speaks(reliability, priority) {
+            if claim.is_some() && link.speaks(reliability, priority) {
                 link.stamp_sent(clock.call());
             }
         }
+        let Some(record) = claim.take() else {
+            return Took::Lost;
+        };
         #[cfg(not(wz_link_parks))]
         let _ = parks;
         #[cfg(wz_link_parks)]

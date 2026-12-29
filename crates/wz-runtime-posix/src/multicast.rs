@@ -39,6 +39,8 @@ use core::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 #[cfg(feature = "host-multicast")]
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "host-multicast")]
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
 #[cfg(feature = "host-multicast")]
 use wz_runtime_coop::group_transport::{GroupRx, GroupSend, GroupTransport, ReadyRead, RxBytes};
@@ -1332,8 +1334,8 @@ pub struct HostGroupTransport<S: MulticastSocket, L: RxBytes = ByteBuf> {
 /// Whether a group's link still carries: the one state its send half and its receive half answer
 /// by, shared by the two wherever the receive half is held (`HostGroupTransport::halves`), so a
 /// send the socket refused for good ends the group for the reader that steps it. An interface that
-/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send
-/// (`ENODEV`, `ENETUNREACH`); upstream's link ends at a failed write as at a failed read
+/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send, by a code
+/// a route gone for a while is refused with too (`HostGroupTransport::left_the_host`); upstream's link ends at a failed write as at a failed read
 /// (`io/zenoh-transport/src/multicast/link.rs` @ `tracing::debug!("TX task failed: {}", e);`).
 #[cfg(feature = "host-multicast")]
 #[derive(Clone)]
@@ -1512,10 +1514,18 @@ fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
 #[cfg(feature = "host-multicast")]
 impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
     /// A refused send of its socket, read by the one table of refused datagram sends: one that
-    /// loses the datagram alone (no room, too long) leaves the group as it was, and any other ends
-    /// its link; `true` when it did.
+    /// loses the datagram alone (no room, too long, a route that is not there now) leaves the group
+    /// as it was, and one of a socket that has ended ends its link; `true` when it did. So does one
+    /// the host refused once the address the link sends from is on no interface: the membership went
+    /// with the interface, so the joined socket hears nothing even of one that comes back, and only
+    /// a join again does.
     fn refused(&self, error: &S::Error) -> bool {
-        let ends = !S::found_no_room(error) && S::lost_datagram(error).is_none();
+        let ends = !S::found_no_room(error)
+            && match S::lost_datagram(error) {
+                None => true,
+                Some(DatagramLoss::Refused) => self.left_the_host(),
+                Some(_) => false,
+            };
         if ends {
             wz_session_core::diag_warn!(
                 "group {}: its socket refused a send for good, which ends the link: {}",
@@ -1525,6 +1535,24 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
             self.carrier.fail();
         }
         ends
+    }
+
+    /// Whether no interface of the host holds the address the send socket is bound to. Not where it
+    /// is bound to the wildcard, which names no interface, nor where the host's table is unread.
+    // Out of line: read at a refused send alone.
+    #[inline(never)]
+    fn left_the_host(&self) -> bool {
+        self.write.as_ref().is_some_and(|socket| {
+            let address = socket.local().ip();
+            !address.is_unspecified()
+                && matches!(
+                    interfaces::interface_indices_of_address(address, &mut [0]),
+                    Ok(Kept {
+                        len: 0,
+                        more: false
+                    })
+                )
+        })
     }
 
     /// The group and port this transport sends to.

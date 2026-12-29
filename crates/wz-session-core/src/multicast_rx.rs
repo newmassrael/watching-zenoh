@@ -610,6 +610,10 @@ where
                         patch: crate::multicast_join::join_patch(&view),
                         now_ms,
                     };
+                    let unsaid = dispatcher.get(on_event.hold()).takes_unsaid(&zid, now_ms);
+                    if let Some(sender) = unsaid {
+                        on_event.event(IterationEvent::MulticastPeerUnsaid(sender));
+                    }
                     let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
                         heard,
                         &mut *on_evict,
@@ -634,9 +638,17 @@ where
                             whatami,
                         }));
                     }
+                    if met.outcome == JoinOutcome::Moved {
+                        let sender = dispatcher.get(on_event.hold()).sender_of(src);
+                        if let Some(sender) = sender {
+                            on_event.event(IterationEvent::MulticastPeerMoved(sender));
+                        }
+                    }
                     let table = dispatcher.get(on_event.hold());
-                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
-                        && (table.asks_returned() || table.ends_ask())
+                    if matches!(
+                        met.outcome,
+                        JoinOutcome::Admitted | JoinOutcome::Refreshed | JoinOutcome::Moved
+                    ) && (table.asks_returned() || table.ends_ask())
                     {
                         on_event.event(IterationEvent::MulticastPeerReturned);
                     }

@@ -23,8 +23,9 @@ use wz_test_panics as _;
 extern crate std;
 
 /// Why something failed, by its kind: one table for a link that ended, an endpoint that came to no
-/// link (up to 63, and `Other`) and a call that failed (64 to 127), so one number means one thing
-/// wherever it is told.
+/// link (up to 63, and `Other`) and a call that failed (64 to 127; an endpoint a call adds to a
+/// session that is closed or holds as many links as it may comes to no link for one of these), so
+/// one number means one thing wherever it is told.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinkCauseKind {
@@ -59,7 +60,8 @@ pub enum LinkCauseKind {
     BrokenState = 10,
     /// The host name stands for no address, or the build has no resolver.
     NameNotFound = 11,
-    /// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+    /// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
+    /// failed on a link that stood, its peer's certificate running out among such ends.
     Secure = 12,
     /// The peer closed the handshake, holding as many sessions or links as it may.
     PeerFull = 13,
@@ -69,7 +71,8 @@ pub enum LinkCauseKind {
     AnswerRefused = 15,
     /// The endpoint is none this build dials, listens on or joins.
     Endpoint = 16,
-    /// The host gave no socket, port or memory for the link, or another socket holds its port.
+    /// The host gave no socket, port or memory for the link, or another socket holds its port, or the
+    /// link of a group joined did not open.
     NoSocket = 17,
     /// This side ended a link that stood over what its peer sent: a message that does not read, one
     /// longer than its room, one or a priority the session did not agree to, or a number that leaves
@@ -326,9 +329,13 @@ impl core::fmt::Display for LinkCause {
 fn kind_of_os_error(code: i32) -> LinkCauseKind {
     match code {
         libc::ECONNREFUSED => LinkCauseKind::Refused,
-        libc::ECONNRESET | libc::ECONNABORTED | libc::EPIPE => LinkCauseKind::Reset,
+        libc::ECONNRESET | libc::ECONNABORTED | libc::EPIPE | libc::ENETRESET => {
+            LinkCauseKind::Reset
+        }
         libc::ETIMEDOUT => LinkCauseKind::Timeout,
-        libc::ENETUNREACH | libc::EHOSTUNREACH | libc::ENETDOWN => LinkCauseKind::Unreachable,
+        libc::ENETUNREACH | libc::EHOSTUNREACH | libc::ENETDOWN | libc::EHOSTDOWN => {
+            LinkCauseKind::Unreachable
+        }
         _ => LinkCauseKind::Other,
     }
 }
@@ -444,10 +451,12 @@ mod tests {
             (libc::ECONNRESET, LinkCauseKind::Reset),
             (libc::ECONNABORTED, LinkCauseKind::Reset),
             (libc::EPIPE, LinkCauseKind::Reset),
+            (libc::ENETRESET, LinkCauseKind::Reset),
             (libc::ETIMEDOUT, LinkCauseKind::Timeout),
             (libc::ENETUNREACH, LinkCauseKind::Unreachable),
             (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
             (libc::ENETDOWN, LinkCauseKind::Unreachable),
+            (libc::EHOSTDOWN, LinkCauseKind::Unreachable),
             (libc::EBADF, LinkCauseKind::Other),
         ] {
             assert_eq!(
