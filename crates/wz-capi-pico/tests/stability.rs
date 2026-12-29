@@ -20,8 +20,8 @@
 //!   it is made and when its drop runs, and the counts must meet once the sessions are gone (a get
 //!   still pending when its session closed included);
 //! * nothing grows: this process counts the allocations it holds (its own `#[global_allocator]`,
-//!   which is why the file is an executable of its own), and the count after the run is held to
-//!   the count before it;
+//!   which is why the file is an executable of its own, and each test that counts a process of
+//!   its own), and the count after the run is held to the count before it;
 //! * the sessions recover: with the faults off, a put and a get cross between the sessions the
 //!   storm left.
 //!
@@ -74,6 +74,7 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_host_test_support::{child_test, ran_alone};
 use wz_session_core::caps;
 
 #[path = "support/program_transports.rs"]
@@ -2473,12 +2474,22 @@ fn a_refusal_is_explained_by_its_cause_alone() {
 #[test]
 #[ignore = "stress run of the pico C ABI, seconds long; Layer S runs via --ignored"]
 fn calls_on_every_thread_over_a_stream_that_blocks_splits_and_cuts_neither_stall_nor_leak() {
+    if ran_alone(child_test(
+        "calls_on_every_thread_over_a_stream_that_blocks_splits_and_cuts_neither_stall_nor_leak",
+    )) {
+        return;
+    }
     storm_run(Shape::Stream);
 }
 
 #[test]
 #[ignore = "stress run of the pico C ABI, seconds long; Layer S runs via --ignored"]
 fn calls_on_every_thread_over_datagrams_that_are_lost_or_blocked_neither_stall_nor_leak() {
+    if ran_alone(child_test(
+        "calls_on_every_thread_over_datagrams_that_are_lost_or_blocked_neither_stall_nor_leak",
+    )) {
+        return;
+    }
     storm_run(Shape::Datagram);
 }
 
@@ -2490,6 +2501,11 @@ fn calls_on_every_thread_over_datagrams_that_are_lost_or_blocked_neither_stall_n
 #[test]
 #[ignore = "stress run of the pico C ABI, seconds long; Layer S runs via --ignored"]
 fn sessions_opened_and_closed_in_sequence_leave_no_allocation_behind() {
+    if ran_alone(child_test(
+        "sessions_opened_and_closed_in_sequence_leave_no_allocation_behind",
+    )) {
+        return;
+    }
     count_panics();
     let run = Run::from_env();
     eprintln!(
