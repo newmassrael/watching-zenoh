@@ -742,9 +742,11 @@ fn a_long_put_stands_for_the_turns_left_and_not_where_none_are_paced() {
                 assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
                 let took_us = world.sim.clock().now_us() - started;
                 let turns_us = interval_ms.map_or(0, |ms| (declared as u64 - 1) * ms * 1_000);
+                // The step that told the first turn was one of a millisecond.
+                let least_us = turns_us.saturating_sub(1_000);
                 let most_us = turns_us + interval_ms.map_or(0, |ms| ms * 1_000 + 2_000);
                 assert!(
-                    (turns_us..=most_us).contains(&took_us),
+                    (least_us..=most_us).contains(&took_us),
                     "{case}: {took_us} us for {turns_us} us of turns"
                 );
                 world.sim.rest(&world.engine);
