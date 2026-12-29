@@ -1119,6 +1119,10 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
         crate::decl_watch::ZEXT_DECLARATION_LOST
     );
     assert_eq!(
+        view::decl_watch::ZEXT_DECLARATION_PHASE_INITIAL,
+        crate::decl_watch::ZEXT_DECLARATION_PHASE_INITIAL
+    );
+    assert_eq!(
         view::decl_watch::ZEXT_ENTITY_QUERYABLE,
         crate::decl_watch::ZEXT_ENTITY_QUERYABLE
     );

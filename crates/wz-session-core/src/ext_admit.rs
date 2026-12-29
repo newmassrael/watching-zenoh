@@ -48,12 +48,30 @@
 //! reader refuses (`BodyRule`). A Reply's own chain is read so too, as zenoh's reader does;
 //! what zenoh-pico does with one is judged by the cell `z_get 0 scene-reply-with-an-extension`.
 //!
+//! It refuses one thing zenoh-pico's reader does not: an entry of the reserved encoding (below).
+//!
 //! The rules of a chain zenoh-pico's reader does not have are contract switch C33: the module
 //! `ext_body_rules`, behind the session core's `ext-body-rules`, which the zenoh-pico preset
-//! leaves off. They refuse the reserved encoding, read a timestamp stack, hold a zid to an id, a
-//! suffix to UTF-8 and a schema to 255 bytes, and refuse the bytes a body's fields leave over. This
-//! module asks each where the fact it judges is read (`AddedRules`), so a build without the
-//! switch carries none of them and admits what zenoh-pico's reader admits.
+//! leaves off. They read a timestamp stack, hold a zid to an id, a suffix to UTF-8 and a schema to
+//! 255 bytes, and refuse the bytes a body's fields leave over. This module asks each where the
+//! fact it judges is read (`AddedRules`), so a build without the switch carries none of them.
+//!
+//! ## The reserved encoding
+//!
+//! An entry whose encoding bits are `0b11` has no body shape, so nothing says where its body ends
+//! and what follows it cannot be read. zenoh 1.10.2's reader of an extension it does not declare
+//! answers it with `DidntRead` before it looks at the `M` bit
+//! (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`),
+//! and no declared extension has that encoding, so every chain reader refuses the whole message
+//! whatever the `M` bit says, and so does every build of wz. The chain decode reads such an entry
+//! as a unit (`sources/codecs/ext_entry.scxml`, the default arm), because the analyzer must still
+//! show it; the refusal is [`ExtAdmission::ReservedEncoding`], one layer up, like the mandatory
+//! one. zenoh-pico reads the same entry as a body-less one and reads the sender's bytes behind it
+//! as the next entry or the message's body
+//! (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`,
+//! its `default:` arm), which is a defect the preset does not follow.
+//!
+//! [`ExtAdmission::ReservedEncoding`]: crate::ext_admit::ExtAdmission::ReservedEncoding
 //!
 //! ## Why header bytes rather than decoded entries
 //!
@@ -118,7 +136,7 @@
 //! [`judge_ext_chain`]: crate::ext_admit::judge_ext_chain
 //! [`ExtAdmission::MalformedExt`]: crate::ext_admit::ExtAdmission::MalformedExt
 
-use crate::ext_header::{ext_eid, EXT_FLAG_M};
+use crate::ext_header::{ext_eid, EXT_ENC_MASK, EXT_FLAG_M};
 use wz_codecs::wire_const;
 
 /// What a conforming PARTICIPANT must do with a decoded extension chain.
@@ -232,7 +250,7 @@ impl ScoutingExtRule {
     /// admission rule judged `verdict`. Only an unknown mandatory entry is the rule's to read
     /// past: zenoh's reader of an unknown extension knows the unit, z64 and ZBuf shapes alone
     /// (`commons/zenoh-codec/src/common/extension.rs` @ `iext::ENC_ZBUF => {`) and refuses an
-    /// entry of the reserved encoding, so a build that judges the encoding refuses it under both.
+    /// entry of the reserved encoding, which is refused under both.
     pub const fn refuses(self, verdict: ExtAdmission) -> bool {
         match (self, verdict) {
             (Self::ReadPast, ExtAdmission::UnknownMandatory { .. }) => false,
@@ -312,15 +330,6 @@ impl ChainRules {
             Added::Pico => <PicoReader as AddedRules>::SCREENED,
             #[cfg(feature = "ext-body-rules")]
             Added::Body => <crate::ext_body_rules::BodyRules as AddedRules>::SCREENED,
-        }
-    }
-
-    /// [`AddedRules::header`] of these rules.
-    fn header(self, eid: u8) -> Option<ExtAdmission> {
-        match self.added {
-            Added::Pico => PicoReader::header(eid),
-            #[cfg(feature = "ext-body-rules")]
-            Added::Body => crate::ext_body_rules::BodyRules::header(eid),
         }
     }
 
@@ -636,10 +645,9 @@ fn reads_mandatory(carrier: ExtCarrier, declared: &[u8], eid: u8) -> bool {
 /// `skip_all` loop and pico's `_z_msg_ext_decode_iter` both abort at the first
 /// unknown mandatory extension rather than surveying the rest.
 ///
-/// A build with `ext-body-rules` judges an entry with the reserved encoding
-/// before its `M` bit, in zenoh's order: its reader fails on the encoding while
-/// it reads the body, and only a body that was read is asked whether it is
-/// mandatory.
+/// An entry with the reserved encoding is judged before its `M` bit, in
+/// zenoh's order: its reader fails on the encoding while it reads the body, and
+/// only a body that was read is asked whether it is mandatory.
 pub fn judge_ext_chain(
     rules: ChainRules,
     carrier: ExtCarrier,
@@ -654,18 +662,12 @@ pub fn judge_ext_chain(
 }
 
 /// The verdict on one entry's header, `None` for one a participant may read on past: the rule
-/// [`judge_entry`] applies to each entry before its body. A header rule `rules` add
-/// ([`AddedRules::header`]) is asked first, as zenoh's reader fails on an encoding before it
-/// asks whether the entry is mandatory.
-fn judge_header(
-    rules: ChainRules,
-    carrier: ExtCarrier,
-    declared: &[u8],
-    header: u8,
-) -> Option<ExtAdmission> {
+/// [`judge_entry`] applies to each entry before its body. The reserved encoding is asked first,
+/// as zenoh's reader fails on an encoding before it asks whether the entry is mandatory.
+fn judge_header(carrier: ExtCarrier, declared: &[u8], header: u8) -> Option<ExtAdmission> {
     let eid = ext_eid(header);
-    if let Some(refusal) = rules.header(eid) {
-        return Some(refusal);
+    if eid & EXT_ENC_MASK == EXT_ENC_MASK {
+        return Some(ExtAdmission::ReservedEncoding { eid });
     }
     if (eid & EXT_FLAG_M) != 0 && !reads_mandatory(carrier, declared, eid) {
         return Some(ExtAdmission::UnknownMandatory { eid });
@@ -784,8 +786,9 @@ pub(crate) fn judge_one_header(
 }
 
 /// The rule's screen: whether a rule can refuse the entry whose header is `header` on any carrier.
-/// The header rule refuses a mandatory extension, a body rule exists only for the identities of
-/// [`BODY_RULED`] and the rules `rules` add only for those of [`AddedRules::SCREENED`], so an
+/// The header rule refuses a mandatory extension and those of [`RESERVED`], a body rule exists only
+/// for the identities of [`BODY_RULED`] and the rules `rules` add only for those of
+/// [`AddedRules::SCREENED`], so an
 /// entry that is none of these is read past on every message this build names, and on one it
 /// cannot name the chain's verdict is unjudged whatever its entries are (`judge_end`).
 #[inline(always)]
@@ -856,7 +859,7 @@ fn judge_entry(
     let Some(declared) = declared_identities(carrier) else {
         return Some(ExtAdmission::Unjudged);
     };
-    if let Some(refusal) = judge_header(rules, carrier, declared, entry.header) {
+    if let Some(refusal) = judge_header(carrier, declared, entry.header) {
         return Some(refusal);
     }
     // A header judged alone, the transport chains' case, has no body to look a rule up for.
@@ -918,30 +921,6 @@ mod chain;
     )
 ))]
 pub(crate) use chain::ChainAdmission;
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        feature = "session-unicast",
-        all(
-            any(
-                all(feature = "codec-response-final", feature = "rx-response"),
-                feature = "rx-control"
-            ),
-            any(
-                all(
-                    test,
-                    feature = "alloc",
-                    any(
-                        all(feature = "codec-push", feature = "rx-push"),
-                        feature = "rx-control"
-                    )
-                ),
-                wz_group_frames
-            )
-        )
-    )
-))]
-pub(crate) use chain::ReadHook;
 
 /// The hook a participant's read of the transport message `mid` shows its chain to where the read
 /// takes nothing of the chain: a JOIN, whose terms the group's own rule judges, or a transport OAM.
@@ -971,10 +950,6 @@ pub(crate) trait AddedRules {
     /// it, one bit each ([`eid_bit`]): the screen ([`screens_in`]) hands the rule no other entry.
     const SCREENED: u128;
 
-    /// The refusal of the entry whose identity is `eid` by its header alone, before its `M` bit is
-    /// asked.
-    fn header(eid: u8) -> Option<ExtAdmission>;
-
     /// Whether `body` reads as the extension `eid` of the message `carrier` names, for an
     /// extension zenoh-pico's reader reads past unread and an added rule reads; `None` for any
     /// other.
@@ -999,12 +974,6 @@ enum PicoReader {}
 
 impl AddedRules for PicoReader {
     const SCREENED: u128 = 0;
-
-    /// An entry of the reserved encoding is read as one with no body
-    /// (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`).
-    fn header(_: u8) -> Option<ExtAdmission> {
-        None
-    }
 
     /// No reader of a network message has an arm for a timestamp stack, which is read past as an
     /// extension that is not mandatory (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`).
@@ -1126,11 +1095,15 @@ const BODY_RULED: u128 = eid_bit(TIMESTAMP_EID)
     | eid_bit(crate::ext_header::body_eid::SOURCE_INFO)
     | eid_bit(crate::ext_header::body_eid::QUERY_VALUE);
 
-/// Every identity a rule of `rules` may refuse an entry of that is not mandatory: the body
-/// rules' and the added rules'. What the screen ([`screens_in`]) reads.
+/// Every identity whose encoding bits are `0b11`, one bit each: the encoding is an identity's two
+/// high bits, so these are the identities `0x60` to `0x7F`.
+const RESERVED: u128 = u128::MAX << EXT_ENC_MASK;
+
+/// Every identity a rule of `rules` may refuse an entry of that is not mandatory: the reserved
+/// encoding's, the body rules' and the added rules'. What the screen ([`screens_in`]) reads.
 #[inline(always)]
 const fn screened(rules: ChainRules) -> u128 {
-    BODY_RULED | rules.added_screened()
+    RESERVED | BODY_RULED | rules.added_screened()
 }
 
 /// The bit of an identity, which is seven bits wide, in a set of identities.
@@ -1436,35 +1409,109 @@ mod tests {
         assert_the_length_is_the_extent, network_carriers, unit, zbuf, zint, Entry,
     };
     use super::*;
-    use crate::ext_header::EXT_ENC_MASK;
+
+    /// The reserved encoding is refused on every judged carrier, by every set of rules the build
+    /// holds, with the `M` bit clear as well as set, and before an unknown mandatory entry behind
+    /// it: zenoh's reader fails on the encoding while it reads the body. Turned red by a
+    /// `judge_header` that asks the `M` bit alone, or by a screen that passes the entry by.
+    #[test]
+    fn the_reserved_encoding_is_refused_whatever_the_mandatory_bit_says() {
+        let carriers = [
+            ExtCarrier::Transport(wire_const::T_MID_INIT),
+            ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
+            ExtCarrier::Transport(wire_const::T_MID_FRAME),
+            ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
+            ExtCarrier::Network(NetworkEnvelope::Push),
+            ExtCarrier::Declaration(DeclarationKind::Final),
+            ExtCarrier::Zenoh(ZenohBody::Put),
+            ExtCarrier::Zenoh(ZenohBody::Query),
+            ExtCarrier::Zenoh(ZenohBody::Reply),
+        ];
+        for rules in [ChainRules::PICO, ChainRules::BUILD] {
+            for carrier in carriers {
+                for id in 0u8..16 {
+                    for m in [0u8, EXT_FLAG_M] {
+                        let eid = id | m | EXT_ENC_MASK;
+                        let refused = ExtAdmission::ReservedEncoding { eid };
+                        for z in [0u8, crate::ext_header::EXT_FLAG_Z] {
+                            assert_eq!(
+                                judge_ext_chain(rules, carrier, [eid | z]),
+                                refused,
+                                "{rules:?} {carrier:?} {eid:#04x}"
+                            );
+                        }
+                        assert_eq!(
+                            judge_ext_entries(rules, carrier, [unit(eid)]),
+                            refused,
+                            "{rules:?} {carrier:?} {eid:#04x}"
+                        );
+                        assert!(refused.is_refusal());
+                    }
+                }
+            }
+            // Behind an admissible entry it is still the one reported, and before a mandatory one
+            // nothing defines.
+            for chain in [[0x81u8, 0x6F], [0xEF, 0x14]] {
+                assert_eq!(
+                    judge_ext_chain(rules, ExtCarrier::Transport(wire_const::T_MID_INIT), chain),
+                    ExtAdmission::ReservedEncoding { eid: 0x6F },
+                    "{rules:?} {chain:02x?}"
+                );
+            }
+            // The three encodings that have a body are not refused for it.
+            for enc in [0x00u8, 0x20, 0x40] {
+                assert_eq!(
+                    judge_ext_chain(
+                        rules,
+                        ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
+                        [0x0F | enc]
+                    ),
+                    ExtAdmission::Admissible,
+                    "{rules:?}"
+                );
+            }
+            // A carrier this build cannot name is still unjudged.
+            assert_eq!(
+                judge_ext_chain(rules, ExtCarrier::Transport(0x1F), [0x6F]),
+                ExtAdmission::Unjudged,
+                "{rules:?}"
+            );
+        }
+    }
+
+    /// `RESERVED` holds exactly the identities whose encoding bits are `0b11`. Turned red by a shift
+    /// that is not the encoding's.
+    #[test]
+    fn the_reserved_identities_are_the_encoding_whose_bits_are_both_set() {
+        for eid in 0u8..0x80 {
+            assert_eq!(
+                RESERVED & eid_bit(eid) != 0,
+                eid & EXT_ENC_MASK == EXT_ENC_MASK,
+                "{eid:#04x}"
+            );
+        }
+    }
 
     /// One build judges a chain by whichever set of rules its reader is handed: zenoh-pico's reads
-    /// past an entry of the reserved encoding that is not mandatory, and its screen passes it,
-    /// where C33's refuses it; a reader with no session takes the build's set. Turned red by a
-    /// judge or a screen that reads its rules off the build and not off `ChainRules`, or by a
-    /// `ChainRules::BUILD` that is not the build's switch.
+    /// past a timestamp stack no reader takes, and its screen passes it, where C33's refuses it; a
+    /// reader with no session takes the build's set. Turned red by a judge or a screen that reads
+    /// its rules off the build and not off `ChainRules`, or by a `ChainRules::BUILD` that is not
+    /// the build's switch.
     #[cfg(feature = "ext-body-rules")]
     #[test]
     fn a_chain_is_judged_by_the_rules_its_reader_is_handed() {
         assert!(ChainRules::BUILD.adds_body_rules());
         let push = ExtCarrier::Network(NetworkEnvelope::Push);
-        assert!(!screens_in(ChainRules::PICO, 0x6F));
-        assert!(screens_in(ChainRules::BODY, 0x6F));
+        assert!(!screens_in(ChainRules::PICO, 0x47));
+        assert!(screens_in(ChainRules::BODY, 0x47));
+        // A stack whose flags are zero.
         assert_eq!(
-            judge_ext_chain(ChainRules::PICO, push, [0x6F]),
+            judge_ext_entries(ChainRules::PICO, push, [zbuf(0x47, &[0x00, 0x00])]),
             ExtAdmission::Admissible
         );
         assert_eq!(
-            judge_ext_chain(ChainRules::BODY, push, [0x6F]),
-            ExtAdmission::ReservedEncoding { eid: 0x6F }
-        );
-        assert_eq!(
-            judge_ext_entries(ChainRules::PICO, push, [test_entries::zbuf(0x6F, &[])]),
-            ExtAdmission::Admissible
-        );
-        assert_eq!(
-            judge_ext_entries(ChainRules::BODY, push, [test_entries::zbuf(0x6F, &[])]),
-            ExtAdmission::ReservedEncoding { eid: 0x6F }
+            judge_ext_entries(ChainRules::BODY, push, [zbuf(0x47, &[0x00, 0x00])]),
+            ExtAdmission::MalformedExt { eid: 0x47 }
         );
     }
 
@@ -1741,9 +1788,8 @@ mod tests {
     }
 
     /// Every carrier admits EXACTLY the mandatory identities its reader
-    /// declares, and refuses every other header with the M bit set, the reserved
-    /// encoding included: as that encoding with `ext-body-rules`, and as an
-    /// unknown mandatory extension without it, as zenoh-pico refuses it. The admitted bytes are literals read from the
+    /// declares, and refuses every other header with the M bit set, one of the reserved
+    /// encoding as that encoding. The admitted bytes are literals read from the
     /// declarations, on purpose: the rule derives them from the naming table, and
     /// a test that derived them the same way would only prove the derivation
     /// agrees with itself.
@@ -1798,7 +1844,7 @@ mod tests {
         for (carrier, admitted) in cases {
             for eid in (0u8..0x80).filter(|h| h & EXT_FLAG_M != 0) {
                 let reserved = eid & EXT_ENC_MASK == EXT_ENC_MASK;
-                let want = if reserved && cfg!(feature = "ext-body-rules") {
+                let want = if reserved {
                     ExtAdmission::ReservedEncoding { eid }
                 } else if admitted.contains(&eid) {
                     ExtAdmission::Admissible
@@ -2422,58 +2468,27 @@ mod tests {
             body
         };
 
-        /// The screen passes to the rule no identity beyond the body rules' and the mandatory
-        /// ones, so an entry of the reserved encoding or a timestamp stack is read past with no
-        /// call. Turned red by a build that adds a rule's identities without the switch.
+        /// The screen passes to the rule no identity beyond the reserved ones, the body rules' and
+        /// the mandatory ones, so a timestamp stack is read past with no call. Turned red by a build
+        /// that adds a rule's identities without the switch.
         #[test]
-        fn the_screen_holds_the_body_rules_alone() {
-            assert_eq!(screened(ChainRules::BUILD), BODY_RULED);
-            assert!(
-                !screens_in(ChainRules::BUILD, 0x6F),
-                "the reserved encoding, not mandatory"
-            );
+        fn the_screen_holds_no_added_rule() {
+            assert_eq!(screened(ChainRules::BUILD), RESERVED | BODY_RULED);
             assert!(!screens_in(ChainRules::BUILD, 0x47), "a timestamp stack");
-            assert!(
-                screens_in(ChainRules::BUILD, 0x7F),
-                "the reserved encoding, mandatory"
-            );
         }
 
-        /// Each body zenoh-pico's reader reads, and zenoh's would refuse, is admitted: an entry of
-        /// the reserved encoding that is not mandatory on any chain, a timestamp whose id is zero or
-        /// has no byte, a malformed timestamp stack, a responder whose zid is zero, a suffix that is not
-        /// UTF-8, a schema of 256 bytes and a byte a timestamp's fields leave over. One of the
-        /// reserved encoding that is mandatory is refused as an unknown mandatory extension, as
-        /// zenoh-pico refuses it. Turned red by any rule of `ext_body_rules` compiled into a build
-        /// without the switch.
+        /// Each body zenoh-pico's reader reads, and zenoh's would refuse, is admitted: a timestamp
+        /// whose id is zero or has no byte, a malformed timestamp stack, a responder whose zid is
+        /// zero, a suffix that is not UTF-8, a schema of 256 bytes and a byte a timestamp's fields
+        /// leave over. Turned red by any rule of `ext_body_rules` compiled into a build without the
+        /// switch.
         #[test]
         fn a_build_without_the_switch_admits_what_zenoh_pico_admits() {
             use DeclarationKind as K;
             use NetworkEnvelope as N;
             use ZenohBody as Z;
-            for carrier in [
-                ExtCarrier::Transport(wire_const::T_MID_INIT),
-                ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
-                ExtCarrier::Transport(wire_const::T_MID_FRAME),
-                ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
-                ExtCarrier::Network(N::Push),
-                ExtCarrier::Declaration(K::Final),
-                ExtCarrier::Zenoh(Z::Put),
-                ExtCarrier::Zenoh(Z::Reply),
-            ] {
-                assert_eq!(
-                    judge_ext_chain(ChainRules::BUILD, carrier, [0x6F]),
-                    ExtAdmission::Admissible,
-                    "{carrier:?}"
-                );
-                assert_eq!(
-                    judge_ext_chain(ChainRules::BUILD, carrier, [0x7F]),
-                    ExtAdmission::UnknownMandatory { eid: 0x7F },
-                    "{carrier:?}"
-                );
-            }
             let push = ExtCarrier::Network(N::Push);
-            let cases: [(ExtCarrier, Entry); 9] = [
+            let cases: [(ExtCarrier, Entry); 8] = [
                 (push, zbuf(0x42, &[0x05, 0x01, 0x00])),
                 (push, zbuf(0x42, &[0x05, 0x00])),
                 (push, zbuf(0x42, &[0x05, 0x02, 0x01, 0x8E, 0x8E])),
@@ -2488,7 +2503,6 @@ mod tests {
                     zbuf(0x5F, &[0x01, 0x00, 0xFF]),
                 ),
                 (ExtCarrier::Zenoh(Z::Query), zbuf(0x43, &SCHEMA_256)),
-                (ExtCarrier::Zenoh(Z::Query), unit(0x6F)),
             ];
             for (carrier, entry) in cases {
                 let eid = ext_eid(entry.header);

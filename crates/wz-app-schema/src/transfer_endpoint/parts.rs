@@ -10,7 +10,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use super::{ListenerSlot, MessageSlot, PlaceSlot, ReceiverSlot, Storage};
+use super::{LastWord, ListenerSlot, MessageSlot, PlaceSlot, ReceiverSlot, Storage};
 use crate::json_doc::DocError;
 use crate::transfer_plan::{Class, To, TransferPlan};
 use crate::transfer_protocol::TransferProtocol;
@@ -25,6 +25,7 @@ pub struct Parts<'w> {
     pub protocol: TransferProtocol,
     messages: Vec<Option<MessageSlot<'w>>>,
     receivers: Vec<Option<ReceiverSlot>>,
+    last_words: Vec<Option<LastWord>>,
     listeners: Vec<ListenerSlot>,
     places: Vec<PlaceSlot>,
 }
@@ -43,6 +44,7 @@ impl<'w> Parts<'w> {
             protocol: TransferProtocol::NOTHING,
             messages: (0..messages).map(|_| None).collect(),
             receivers: (0..receivers).map(|_| None).collect(),
+            last_words: (0..receivers).map(|_| None).collect(),
             listeners: Vec::new(),
             places: (0..places).map(|_| PlaceSlot::default()).collect(),
         });
@@ -61,6 +63,7 @@ impl<'w> Parts<'w> {
         let storage = Storage {
             messages: &mut self.messages,
             receivers: &mut self.receivers,
+            last_words: &mut self.last_words,
             listeners: &mut self.listeners,
             places: &mut self.places,
             room,

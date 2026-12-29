@@ -750,11 +750,6 @@ impl<F: CellFlag> TxLanes<F> {
     pub(super) fn owes(&self) -> bool {
         self.with_book(|book| book.first().is_some())
     }
-
-    /// Drop every published record the reader can take: the link has ended.
-    pub(super) fn discard(&self) {
-        while self.write_first(<[u8]>::len) > 0 {}
-    }
 }
 
 /// The name of the record in the block at `at`.

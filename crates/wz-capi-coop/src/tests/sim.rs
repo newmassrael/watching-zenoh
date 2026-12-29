@@ -79,12 +79,6 @@ use std::task::{Wake, Waker};
 ))]
 use wz_capi_port::DrivenRun;
 use wz_capi_port::SessionDrive;
-#[cfg(any(
-    feature = "push",
-    feature = "listen",
-    wz_owes_answers,
-    wz_initial_final
-))]
 use wz_capi_port::StepRefused;
 use wz_capi_port::SubscriberSink;
 use wz_capi_port::WireKey;
@@ -502,8 +496,29 @@ struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
+    /// The most datagrams each end holds, one past them lost (`Sim::hold_at_most`).
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
+    rooms: BTreeMap<SocketAddr, usize>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
+    /// The times a socket began to receive each group (`Sim::joins_of_group`).
+    #[cfg(all(
+        feature = "group",
+        feature = "app-transport",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    joins_of_groups: BTreeMap<SocketAddr, usize>,
     /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
     #[cfg(feature = "group")]
     senders: BTreeMap<usize, GroupSends>,
@@ -648,6 +663,9 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    loses: Option<usize>,
     /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
     /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
     /// answer finds as its room, as a program's link that its report brings up.
@@ -660,9 +678,10 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
-    /// What the thread asleep on a wake alone is woken by, by the wake's handle.
+    /// What each thread asleep on a wake alone is woken by, with the wake's handle, in the order they
+    /// slept.
     #[cfg(wz_close_waits_place)]
-    bells: BTreeMap<usize, Arc<Bell>>,
+    bells: Vec<(usize, Arc<Bell>)>,
     /// The time the waits for a wake alone ran out, in microseconds, where no wake comes
     /// ([`Sim::no_wake_comes`]).
     #[cfg(wz_close_waits_place)]
@@ -1232,9 +1251,19 @@ impl NetState {
     }
 
     /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
-    /// queued there. A datagram for an end nobody bound is lost.
+    /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         if let Some(queue) = self.queues.get_mut(&to) {
+            #[cfg(all(
+                feature = "connectivity",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "udp-listen"
+            ))]
+            if self.rooms.get(&to).is_some_and(|room| queue.len() >= *room) {
+                return;
+            }
             let at = queue
                 .len()
                 .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
@@ -1680,6 +1709,14 @@ impl Net {
         if lost {
             return;
         }
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        {
+            let loses = state.loses;
+            state.loses = loses.and_then(|before| before.checked_sub(1));
+            if loses == Some(0) {
+                return;
+            }
+        }
         #[cfg(feature = "query")]
         let rewritten = state.rewritten(bytes);
         #[cfg(feature = "query")]
@@ -1761,8 +1798,17 @@ impl Net {
     /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
     /// room given on the clock to the peer of a stream end it waits on, where one falls within its
     /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
-    /// or at its bound. Whether such a room ended it.
+    /// or at its bound. Whether such a room ended it. Where the peer of one of them acts behind its
+    /// full stack, it does so beside the wait (`Self::wait_beside_its_peer`).
     fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            let mut of = on.iter().copied();
+            let beside = of.find(|on| self.state().peer_acts_behind_a_stack(*on));
+            if let Some(on) = beside {
+                return self.wait_beside_its_peer(on, us);
+            }
+        }
         let first = uncounted(|| {
             let state = self.state();
             let until = state.clock.now_us().saturating_add(us);
@@ -2522,6 +2568,23 @@ fn give_way_in_a_wait() {
     wz_host_sync::yield_now();
 }
 
+/// [`give_way_in_a_wait`] of a wait that sleeps `us`: for that long on the search's clock where the
+/// test has such waits sleep (`Sim::waits_sleep`).
+fn sleep_in_a_wait(us: u64) {
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "lease-beside-read",
+        feature = "model"
+    ))]
+    if us != u64::MAX && WORLD.with(|world| world.sleeps.get()) {
+        wz_host_sync::sleep_us(us);
+        return;
+    }
+    let _ = us;
+    give_way_in_a_wait();
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -2643,18 +2706,15 @@ impl LinkWaits for SimWaits {
                     return true;
                 }
             }
-            #[cfg(wz_owes_answers)]
-            if self.net.state().peer_acts_behind_a_stack(on) {
-                return self.net.wait_beside_its_peer(on, timeout_us);
-            }
             return self.net.spend_waiting(&[on], timeout_us);
         }
         room
     }
 
-    // The host's wait on one wake alone, which turns no world. No clock ends it: the thread sleeps
-    // until another wakes the session, or, where the test says none does, the time ran out at once,
-    // the world's clock left where it stands.
+    // The host's wait on one wake alone, which turns no world: the thread sleeps until another wakes
+    // the session, or the host's time passed `within_us`, or, where the test says none does, the time
+    // ran out at once, the world's clock left where it stands. A wake two threads sleep on ends the
+    // sleep of one, as a host's does whose first thread up reads the wake before the other looks.
     #[cfg(wz_close_waits_place)]
     fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
         let WaitOn::Wake(id) = wake else {
@@ -2676,21 +2736,24 @@ impl LinkWaits for SimWaits {
                 return None;
             }
             let bell = Arc::new(Bell::default());
-            state.bells.insert(id, Arc::clone(&bell));
+            state.bells.push((id, Arc::clone(&bell)));
             Some(Some(bell))
         });
         let Some(bell) = bell else {
             return false;
         };
-        if let Some(bell) = bell {
-            bell.sleep();
-            uncounted(move || {
-                let mut state = self.net.state();
-                state.bells.remove(&id);
+        let Some(bell) = bell else {
+            return true;
+        };
+        let rung = bell.sleep(within_us);
+        uncounted(move || {
+            let mut state = self.net.state();
+            state.bells.retain(|(_, other)| !Arc::ptr_eq(other, &bell));
+            if rung {
                 state.wakes.insert(id, false);
-            });
-        }
-        true
+            }
+        });
+        rung
     }
 
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
@@ -2847,7 +2910,10 @@ impl Wake for SimWake {
             if let Some(woken) = state.wakes.get_mut(&self.id) {
                 *woken = true;
             }
-            state.bells.get(&self.id).cloned()
+            let mut asleep = state.bells.iter().rev();
+            asleep
+                .find(|(id, _)| *id == self.id)
+                .map(|(_, bell)| Arc::clone(bell))
         };
         #[cfg(wz_close_waits_place)]
         if let Some(bell) = bell {
@@ -2885,11 +2951,17 @@ impl Bell {
         self.changed.notify_all();
     }
 
-    fn sleep(&self) {
+    /// Sleep until rung, for `within_us` of the host's time at most, which is read for none of it:
+    /// whether it was rung.
+    fn sleep(&self, within_us: u64) -> bool {
         let mut rung = self.rung.lock();
-        while !*rung {
-            rung = self.changed.wait(rung);
+        let mut ran_out = false;
+        while !*rung && !ran_out {
+            (rung, ran_out) = self
+                .changed
+                .wait_timeout_ms(rung, within_us.div_ceil(1_000));
         }
+        *rung
     }
 }
 
@@ -2898,7 +2970,7 @@ impl SimWaits {
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         WORLD.with(|world| world.asked(timeout_us, on.len()));
-        if !Self::room_alone(on)
+        if !Self::for_room(on)
             && WORLD.with(|world| world.live.get() && world.blocks.get() && !world.turning.get())
         {
             return self.ready_when_blocked(on, timeout_us);
@@ -2910,7 +2982,7 @@ impl SimWaits {
         let moved = turned && turn_world();
         let mut ready = self.found_ready(on);
         let mut spent = false;
-        if ready == 0 && Self::room_alone(on) {
+        if ready == 0 && Self::for_room(on) {
             // Nothing but the test gives room it withheld: the wait is a wait for room, which
             // spends its bound as one finding none does (`LinkWaits::wait_room`).
             if timeout_us > 0 {
@@ -2959,7 +3031,7 @@ impl SimWaits {
                 run();
                 continue;
             }
-            give_way_in_a_wait();
+            sleep_in_a_wait(timeout_us);
             let ready = self.found_ready(on);
             if ready > 0 {
                 WORLD.with(|world| world.waited(true));
@@ -2975,13 +3047,13 @@ impl SimWaits {
         panic!("a blocked wait's world neither rested nor brought it input within {STEPS} turns")
     }
 
-    /// Whether every entry of `on` waits for a stream's room alone (`LinkWait::room`), as a
-    /// closing link's drain waits: none of them ends on input the world's turn could bring.
-    fn room_alone(on: &[LinkWait]) -> bool {
+    /// Whether `on` is what a sender or a closing link's drain waits on: every entry a stream's
+    /// room, with its input or not, and none a face's, which a read waits on.
+    fn for_room(on: &[LinkWait]) -> bool {
         !on.is_empty()
-            && on
-                .iter()
-                .all(|wait| !wait.input && matches!(wait.on, WaitOn::Socket(_)))
+            && on.iter().all(|wait| {
+                (wait.room || !wait.input) && wait.face == 0 && matches!(wait.on, WaitOn::Socket(_))
+            })
     }
 
     /// Sort the ready waits of `on` to its front: how many are ready.
@@ -3383,6 +3455,18 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
         uncounted(|| {
             let mut state = self.net.state();
             state.members.entry(group).or_default().insert(self.local);
+            #[cfg(all(
+                feature = "app-transport",
+                feature = "push",
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "std",
+                feature = "threads"
+            ))]
+            {
+                *state.joins_of_groups.entry(group).or_default() += 1;
+            }
         });
     }
 
@@ -4175,6 +4259,14 @@ struct World {
     clock_moved: Cell<Option<u64>>,
     /// Whether a wait the test's thread makes blocks as a host's does (`Sim::waits_block`).
     blocks: Cell<bool>,
+    /// Whether such a wait sleeps its bound on the search's clock too (`Sim::waits_sleep`).
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "lease-beside-read",
+        feature = "model"
+    ))]
+    sleeps: Cell<bool>,
     /// How many datagrams the world's links lent (`Sim::lends`).
     lends: Cell<usize>,
     /// Whether a session holds a datagram of a link of the world now (`link_lends`).
@@ -4642,6 +4734,13 @@ impl Sim {
             #[cfg(all(feature = "push", feature = "listen"))]
             world.clock_moved.set(None);
             world.blocks.set(false);
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                feature = "lease-beside-read",
+                feature = "model"
+            ))]
+            world.sleeps.set(false);
             world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
@@ -4662,6 +4761,19 @@ impl Sim {
     /// A client's config that dials the stand-in's address and redials none.
     pub(super) fn config(&self) -> crate::tests::Stated {
         client_config().dial(vec![format!("udp/{STAND_IN_AT}")])
+    }
+
+    /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
+    /// message once, over which a peer that declared nothing and said so holds writes back.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_config(&self) -> crate::tests::Stated {
+        client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
+    }
+
+    /// The router stand-in [`Self::stream_config`] dials, which holds no subscriber.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_stand_in(&self) -> StandIn {
+        self.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None)
     }
 
     /// The session `config` opens on the simulated network, on the simulation's clock, its
@@ -4779,11 +4891,14 @@ impl Sim {
 
     /// [`Self::open_ip_begun`] on `host`, under `policy`: one node of a world of several, whose
     /// open waits for none of the others.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    #[cfg(any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ),
+        all(feature = "std", feature = "push", feature = "declare")
     ))]
     pub(super) fn open_ip_begun_on(
         &self,
@@ -5039,7 +5154,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
-    #[cfg(all(feature = "link-times", any(feature = "push", feature = "listen")))]
+    #[cfg(all(feature = "link-settings", any(feature = "push", feature = "listen")))]
     pub(super) fn open_ip_stating(
         &self,
         config: crate::tests::Stated,
@@ -5857,6 +5972,13 @@ impl Sim {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
     }
 
+    /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
+    /// by its sender's socket, and neither end told.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn lose_datagram(&self, before: usize) {
+        self.net.state().loses = Some(before);
+    }
+
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
     /// asserts a wake made after this reads (`Self::woken_wakes`).
     #[cfg(all(
@@ -5865,7 +5987,10 @@ impl Sim {
         any(
             all(
                 feature = "connectivity",
-                wz_joins_apart,
+                any(
+                    wz_joins_apart,
+                    all(wz_leaders, wz_close_waits_place, feature = "model")
+                ),
                 wz_face_places,
                 debug_assertions
             ),
@@ -5885,7 +6010,10 @@ impl Sim {
         any(
             all(
                 feature = "connectivity",
-                wz_joins_apart,
+                any(
+                    wz_joins_apart,
+                    all(wz_leaders, wz_close_waits_place, feature = "model")
+                ),
                 wz_face_places,
                 debug_assertions
             ),
@@ -6390,6 +6518,19 @@ impl Sim {
         self.net.state().refused.contains_key(&host)
     }
 
+    /// The end bound at `at` holds at most `datagrams` unread, and what comes past them is lost, as
+    /// a host's socket whose receive buffer is full loses it, its sender told nothing.
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
+    pub(super) fn hold_at_most(&self, at: SocketAddr, datagrams: usize) {
+        self.net.state().rooms.insert(at, datagrams);
+    }
+
     /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
     /// one whose send buffer is full.
     #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
@@ -6429,6 +6570,22 @@ impl Sim {
     pub(super) fn sent_to_group(&self, group: SocketAddr) -> usize {
         let state = self.net.state();
         state.sent_to_groups.get(&group).copied().unwrap_or(0)
+    }
+
+    /// The times a member began to receive `group`, its first join and each join again.
+    #[cfg(all(
+        feature = "group",
+        feature = "app-transport",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(super) fn joins_of_group(&self, group: SocketAddr) -> usize {
+        let state = self.net.state();
+        state.joins_of_groups.get(&group).copied().unwrap_or(0)
     }
 
     /// The sockets that receive what is sent to `group`.
@@ -6627,14 +6784,19 @@ impl Sim {
     #[cfg(all(
         feature = "admission-retry",
         feature = "listen",
-        feature = "threads",
         any(
-            all(feature = "push", feature = "model", not(wz_in_place)),
+            feature = "link-facts",
             all(
-                debug_assertions,
-                feature = "query",
-                feature = "queryable",
-                wz_face_places
+                feature = "threads",
+                any(
+                    all(feature = "push", feature = "model", not(wz_in_place)),
+                    all(
+                        debug_assertions,
+                        feature = "query",
+                        feature = "queryable",
+                        wz_face_places
+                    )
+                )
             )
         )
     ))]
@@ -6671,6 +6833,7 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
+            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
@@ -6699,6 +6862,7 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
+            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
@@ -6747,6 +6911,22 @@ impl Sim {
     /// each wait of a read on the test's thread is one a read task on a host makes.
     pub(super) fn waits_block(&self) {
         WORLD.with(|world| world.blocks.set(true));
+    }
+
+    /// [`Self::waits_block`], each such wait asleep for its bound on the search's clock before the
+    /// session's passes: that clock moves only once every other thread of the run sleeps, so a
+    /// thread the schedule took in the middle of a write ends it, as it does on a host whose read
+    /// sleeps. With a bare turn given up, a bound of the session's clock passes for each point
+    /// another thread goes on by, and a lease runs out while that thread holds a link's place.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "lease-beside-read",
+        feature = "model"
+    ))]
+    pub(super) fn waits_sleep(&self) {
+        self.waits_block();
+        WORLD.with(|world| world.sleeps.set(true));
     }
 
     /// Read `session` as its read task reads it (`Session::read_as_task`), on the test's thread,
@@ -8078,7 +8258,10 @@ impl StandIn {
 
     /// Whether the stand-in's session is open: the handshake it runs with the session under test is
     /// done at its end, so what it is told to send is sent.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(
+        feature = "push",
+        any(feature = "listen", all(feature = "std", feature = "declare"))
+    ))]
     pub(super) fn established(&self) -> bool {
         match &*self.inner.link.borrow() {
             StandInLink::Running(running) => running.session.actions.is_established(),

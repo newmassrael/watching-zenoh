@@ -27,6 +27,8 @@ std::thread_local! {
     static WAITS: Cell<usize> = const { Cell::new(0) };
     /// The thread's clock, in microseconds, which each wait moves by its whole length.
     static NOW_US: Cell<u64> = const { Cell::new(0) };
+    /// What of it the opening of a socket takes.
+    static OPEN_TAKES_US: Cell<u64> = const { Cell::new(0) };
     /// What arrives on the open socket, each once the clock reads its millisecond.
     static ARRIVING: RefCell<VecDeque<(u64, Vec<u8>)>> = const { RefCell::new(VecDeque::new()) };
     /// What the open socket has to read.
@@ -44,6 +46,7 @@ struct Held;
 
 impl LookupSockets for Held {
     fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Option<Self> {
+        NOW_US.with(|now| now.set(now.get() + OPEN_TAKES_US.with(Cell::get)));
         OPENS.with(Cell::get).then(|| {
             LIVE.with(|live| live.set(live.get() + 1));
             Self
@@ -112,6 +115,7 @@ fn reset() {
     SENT.with(|sent| sent.set(0));
     WAITS.with(|waits| waits.set(0));
     NOW_US.with(|now| now.set(0));
+    OPEN_TAKES_US.with(|takes| takes.set(0));
     ARRIVING.with(|arriving| arriving.borrow_mut().clear());
     INBOX.with(|inbox| inbox.borrow_mut().clear());
     LOST_AT_MS.with(|lost| lost.set(u64::MAX));
@@ -272,6 +276,21 @@ fn a_scout_whose_sockets_do_not_open_finds_nobody_at_once() {
         "CONTROL: a scout with a socket waits"
     );
     assert_eq!(LIVE.with(Cell::get), 0);
+}
+
+/// A scout's budget runs from its Scout: a node that answers within it is told of though the sockets
+/// took longer than the whole of it to open. The CONTROL is the answer past the budget, which is told
+/// to nobody. Turned red by a budget counted from before the sockets opened.
+#[test]
+fn a_scouts_budget_is_counted_from_its_scout() {
+    const OPENING_MS: u64 = 30;
+    for (after_ms, told) in [(18, 1), (24, 0)] {
+        reset();
+        OPEN_TAKES_US.with(|takes| takes.set(OPENING_MS * 1000));
+        answer_at(OPENING_MS + after_ms, 0x11);
+        assert_eq!(scout(20), told, "answered {after_ms} ms after the Scout");
+        assert_eq!(now_ms(), OPENING_MS + 20, "it ran its whole budget");
+    }
 }
 
 /// A scout whose sockets are lost ends at the read that finds them gone, before its budget, with

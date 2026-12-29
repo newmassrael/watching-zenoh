@@ -3718,6 +3718,77 @@ mod stalled_link {
         });
     }
 
+    /// A session at its bound of subscribers changes them all at once beside a peer that reads
+    /// nothing: as many as the table has slots idle are retracted and declared again before the peer
+    /// is told any of it, and once its link has room it is told the retractions and then the
+    /// declarations, each once. CONTROL: at the bound one more is refused, before the change and
+    /// after it. Turned red by a retracted row counted under the subscribers' bound until its
+    /// retraction is told (`SessionTables::crowded_room`): the first declared again is refused.
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_full_set_of_subscribers_is_changed_at_once_beside_a_peer_that_reads_nothing() {
+        use wz_session_core::{caps::MAX_SUBSCRIPTIONS, limits::SessionLimits};
+
+        // The slots of the one table a session at its bound of subscribers leaves idle: those of
+        // each other kind the build keeps rows of.
+        let rows = crate::arena::table_rows(&SessionLimits::BUILD).expect("the build's own");
+        let idle = rows.queryable_rows()
+            + rows.tokens
+            + rows.liveliness_subscribers
+            + rows.matching_listeners;
+        let changed = MAX_SUBSCRIPTIONS.min(idle);
+        assert_ne!(changed, 0, "CONTROL: the table has idle slots");
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc5);
+            let rows = told_subscribers(&sim, &sender, MAX_SUBSCRIPTIONS);
+            let full = |when: &str| {
+                assert_eq!(
+                    subscribe(&sender, "demo/stall/past").err(),
+                    Some(wz_capi_port::Refusal::TableFull),
+                    "CONTROL: one past the bound {when} (seed {seed:#x})"
+                );
+            };
+            full("before");
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscriber_changes.len());
+            for row in rows.into_iter().take(changed) {
+                assert_eq!(
+                    sender.undeclare_entity(row),
+                    wz_capi_port::Retraction::Retracted,
+                    "each is retracted with no room (seed {seed:#x})"
+                );
+            }
+            for n in 0..changed {
+                let again = subscribe(&sender, &format!("demo/stall/again/{n:02}"));
+                assert!(
+                    again.is_ok(),
+                    "subscriber {n} of {changed} is declared again: {again:?} (seed {seed:#x})"
+                );
+            }
+            full("after");
+            assert_eq!(
+                peer.seen(|seen| seen.subscriber_changes.len()),
+                before,
+                "CONTROL: the peer is told none of it yet (seed {seed:#x})"
+            );
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+            let told: Vec<bool> = peer.seen(|seen| {
+                seen.subscriber_changes[before..]
+                    .iter()
+                    .map(|(declared, _)| *declared)
+                    .collect()
+            });
+            let expected: Vec<bool> = [false, true]
+                .iter()
+                .flat_map(|declared| std::iter::repeat_n(*declared, changed))
+                .collect();
+            assert_eq!(told, expected, "each once, in order (seed {seed:#x})");
+        });
+    }
+
     /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
     /// made later on another thread: the room for one write that comes during the wait is the
     /// waiting publish's, and the peer hears every publish made before the later one. Both leave
@@ -4213,6 +4284,90 @@ mod stalled_link {
                      reaches no subscriber and the session stays open"
                 );
             }
+        });
+    }
+
+    /// The numbers of the frames and fragments of a client's reliable channel in `stream`, what it
+    /// wrote to its peer, in order, and how many of the fragments carry nothing.
+    #[cfg(feature = "listen")]
+    fn numbered(stream: &[u8]) -> (Vec<u64>, usize) {
+        use wz_session_core::frame_encode::{build_fragment_drop_wire, build_fragment_wire};
+        use wz_session_core::wire_const::{T_MID_FRAGMENT, T_MID_FRAME};
+
+        let (mut rest, mut numbers, mut empty) = (stream, Vec::new(), 0);
+        while let Some((&[low, high], tail)) = rest.split_first_chunk::<2>() {
+            let (unit, tail) = tail.split_at(usize::from(u16::from_le_bytes([low, high])));
+            rest = tail;
+            if !matches!(unit[0] & 0x1f, T_MID_FRAME | T_MID_FRAGMENT) {
+                continue;
+            }
+            let mut sn = 0;
+            for (at, byte) in unit[1..].iter().enumerate() {
+                sn |= u64::from(byte & 0x7f) << (7 * at);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            numbers.push(sn);
+            empty += usize::from(
+                unit == build_fragment_wire(sn, &[], true, true, true, false, None)
+                    || unit == build_fragment_drop_wire(sn, true, None),
+            );
+        }
+        (numbers, empty)
+    }
+
+    /// A chain cut on a full link ends for its peer once: with one fragment that carries nothing,
+    /// one number left out before it, and with no publish made after it. The link with room again,
+    /// the two publishes of a chain behind it are each answered as sent and rejoined whole, and no
+    /// other number is left out. Turned red by an end no step tells (`TxRoute::offer_kept`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_end_of_a_chain_cut_on_a_full_link_is_told_once() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            sim.record_writes_from(SESSION_HOST);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let lanes = TxQueueConf {
+                sizes: [2; wz_session_core::qos::Priority::NUM],
+                ..picos()
+            };
+            let publisher = stalling_publisher(&sim, 0xbd, lanes);
+            sim.rest(&publisher);
+            let written = || {
+                let streams = sim.recorded_writes();
+                assert_eq!(streams.len(), 1, "CONTROL: one link");
+                numbered(&streams[0])
+            };
+            let publish_chain = || {
+                publisher.publish_on_wire_all(
+                    "demo/chain",
+                    &WireKey::literal(),
+                    &DROPPABLE_CHAIN,
+                    &publish(CongestionControl::Drop),
+                )
+            };
+            sim.withhold_room(STAND_IN_AT);
+            assert_eq!(publish_chain(), Err(FanoutError::HeldConduit), "cut");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert_eq!(written().1, 1, "told with no publish behind it");
+            for _ in 0..2 {
+                assert_eq!(publish_chain(), Ok(0));
+                sim.rest(&publisher);
+            }
+            let (numbers, empty) = written();
+            assert_eq!(empty, 1, "told once");
+            let steps: Vec<u64> = numbers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert_eq!(steps.iter().filter(|&&step| step == 2).count(), 1);
+            assert!(steps.iter().all(|step| matches!(step, 1 | 2)), "{steps:?}");
+            let heard = peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(_, payload)| payload.as_slice() == DROPPABLE_CHAIN.as_slice())
+                    .count()
+            });
+            assert_eq!(heard, 2, "each chain behind the cut one is rejoined");
         });
     }
 
@@ -4928,8 +5083,10 @@ mod stalled_link {
         });
     }
 
-    /// A put that may be dropped, made while another put writes the link and so holds what the sends
-    /// share, reaches no link; whether the session's own subscriber is handed it is the session's
+    /// A put that may be dropped, made while another put holds the session's link, reaches no link: one
+    /// that writes it, where a put drops behind a write, and one that waits for the link's room where
+    /// each face has a send place of its own, whose turn a put waits for behind a write
+    /// (`Session::place_in_turn`). Whether the session's own subscriber is handed it is the session's
     /// `send-without-link`, whether the put is named by its caller or by its publisher's write
     /// filter. Under `accept` it is handed both and each is answered as sent, as zenoh's put
     /// collects the session's own subscribers before it sends and hands them the sample whatever
@@ -4998,10 +5155,7 @@ mod stalled_link {
                 let made = Rc::new(RefCell::new(None));
                 let (kept, beside) = (Rc::clone(&made), EngineHold::clone(&publisher));
                 let counted = Arc::clone(&heard);
-                sim.beside_stream_writes(move || {
-                    if kept.borrow().is_some() {
-                        return;
-                    }
+                let puts = move || {
                     let options =
                         PublishOptions::put().with_congestion_control(CongestionControl::Drop);
                     let named = beside.publish_on_wire_all(
@@ -5014,21 +5168,40 @@ mod stalled_link {
                     let (filtered, _) =
                         crate::tests::put_by_door(&*beside, filter, b"by its filter", &options);
                     *kept.borrow_mut() = Some((named, after_named, filtered, heard_now(&counted)));
-                });
-                publisher
-                    .publish_on_wire_all(
+                };
+                #[cfg(any(wz_send_lock, wz_put_marks))]
+                {
+                    let mut puts = Some(puts);
+                    sim.beside_stream_writes(move || {
+                        if let Some(puts) = puts.take() {
+                            puts();
+                        }
+                    });
+                }
+                #[cfg(not(any(wz_send_lock, wz_put_marks)))]
+                {
+                    sim.withhold_room(STAND_IN_AT);
+                    sim.beside_withheld_room(puts);
+                }
+                for _ in 0..FILL_AT_MOST {
+                    // The one that waits its room out is refused.
+                    let _ = publisher.publish_on_wire_all(
                         "demo/other",
                         &WireKey::literal(),
-                        b"the put that writes",
+                        b"the put that holds the link",
                         &publish(CongestionControl::Block),
-                    )
-                    .expect("the link has room");
+                    );
+                    if made.borrow().is_some() {
+                        break;
+                    }
+                }
+                #[cfg(any(wz_send_lock, wz_put_marks))]
                 sim.stop_beside_stream_writes();
 
                 let (named, after_named, filtered, after_filtered) = made
                     .borrow_mut()
                     .take()
-                    .expect("CONTROL: the puts were made inside the other's write");
+                    .expect("CONTROL: the puts were made while the other held the link");
                 if without_link == SendWithoutLink::Refuse {
                     assert_eq!(named, Err(FanoutError::HeldConduit));
                     assert_eq!(filtered, FilteredPut::Sent(Err(FanoutError::HeldConduit)));

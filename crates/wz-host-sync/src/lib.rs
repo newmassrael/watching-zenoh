@@ -1673,8 +1673,9 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     spawn_in_heap(body, start)
 }
 
-/// [`spawn_as`] on a stack of `stack_bytes`, the host's default for 0. The host reserves them and
-/// takes a page as the thread first touches it; none is given where the host refuses the size.
+/// [`spawn_as`] on a stack of `stack_bytes`, the host's default for 0. The host reserves them, and
+/// beside them what its C library takes of a stack for the program's thread-locals, and takes a page
+/// as the thread first touches it; none is given where the host refuses the size.
 #[cfg(all(any(unix, windows), feature = "thread-stacks"))]
 pub fn spawn_sized_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,

@@ -194,7 +194,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
  * to say so and each group of the set the filters do not ask; under off every
- * link of its set that is up. The *_unnamed
+ * link of its set that is up. The peer of a link that may lose a declaration
+ * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
  * entities are on no link: z_*_get_matching_status counts them. Sized: the
  * whole struct is its base. */
@@ -395,8 +396,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * sn_resolution is the width of the sequence numbers the link offers: in the
  * InitSyn it dials with, the InitAck it answers with (the smaller of its own
  * and the peer's, as zenoh's acceptor answers) and the Join of a group. The
- * handshake's rules are zenoh's: a dialler refuses an InitAck wider than its
- * InitSyn, and a group member refuses a Join of another width.
+ * handshake's rules are zenoh's: a dialler refuses an InitAck of a wider
+ * resolution than its InitSyn's and takes the smaller of the two batches, and a
+ * group member refuses a Join of another width or batch.
  * initial_sn, when initial_sn_stated is true, is the link's first sequence
  * number: the origin its OpenSyn or OpenAck announces, projected onto the
  * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
@@ -442,10 +444,13 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is
- * told an error before the final, though the program made that reply again. A
- * message sent on several links waits on each for that link's: one whose wait
- * is spent is settled as the session settles an expired wait, and the message
- * goes on waiting on the rest. A put to a set of nodes, all of them or none,
+ * told an error before the final, though the program made that reply again.
+ * Since revision @abi-revision(oversized-reply-told), so is whoever asked a
+ * query one of whose replies, its payload or its attachment, was longer than
+ * the session's bound on a reply. A message sent on several links waits on each
+ * for that link's: one whose wait is spent is settled as the session settles an
+ * expired wait, and the message goes on waiting on the rest. A put to a set of
+ * nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try
  * of the endpoint that failed, a dial, a listen or a join, in place of its own
  * pace; each next wait is twice the last up to retry_most_ms, and every wait is

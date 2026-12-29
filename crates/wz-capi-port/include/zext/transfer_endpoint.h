@@ -273,7 +273,17 @@ typedef struct zext_transfer_endpoint_options_t {
                             a failed one still named is not given away
                             again before then, the next told busy. So
                             since revision
-                            @abi-revision(transfer-endpoint-linger-names) */
+                            @abi-revision(transfer-endpoint-linger-names).
+                            A piece of a failed one still named is of no
+                            message: in "arrival" order, where none says
+                            its place, each from its node up to the one
+                            that says it is the last, where the protocol
+                            has one say so, and named for that long since
+                            it failed too. Its node is the one at the far
+                            end of the link a sample came over, where the
+                            program names it. That last one is told ZEXT_TRANSFER_EVENT_FAILED
+                            again, of 0 bytes: what it ended may have been
+                            the next message, sent again under the name */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
@@ -447,6 +457,10 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  * much at once as shape says, the messages it receives in the len bytes at
  * storage (NULL where the shape takes none), made as options says (NULL: the
  * defaults). this_ holds the null state on every error; refusal may be NULL.
+ *
+ * Where no piece says its place in the message, or that it is the last, and
+ * none gives the message a name of its own, nothing tells the rest of a
+ * message that failed from the next one.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or protocol_json, or a NULL storage
  * where the shape takes some; Z_EINVAL for text that is not UTF-8, a
@@ -718,7 +732,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
  * every sample it owes is put; one that finds no room on a link that is up is
  * put again at the next drive, until the receiver has taken none for stall_ms
  * (ZEXT_TRANSFER_END_STALLED), and a receiver no link reaches ends at once
- * (ZEXT_TRANSFER_END_GONE). A piece the protocol puts to the key that one
+ * (ZEXT_TRANSFER_END_GONE). A receiver that is given up is told so by the
+ * first drive that finds room for it, whose message is over by then, before
+ * it is offered the next one. A piece the protocol puts to the key that one
  * link had no room for is put again to the node there alone, and the pieces
  * after it wait for that; a node that takes none for stall_ms is put no more
  * of the message, the others are, and the receiver whose node it is ends
