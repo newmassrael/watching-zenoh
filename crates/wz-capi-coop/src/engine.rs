@@ -1515,9 +1515,9 @@ mod held {
     pub(super) const STARTING: u8 = 5;
     /// The session's steps: the first was made, and what an open waits for has not come.
     pub(super) const OPENING: u8 = 6;
-    /// Nothing, as [`NONE`]: the opening the session's steps made is over, and left a dial that was
-    /// never up and is tried again, which a get that has no link to ask is told of
-    /// (`Session::links_ahead`).
+    /// Nothing, as [`NONE`]: the opening the session's steps made is over, or an open that waited for
+    /// no link returned ([`OpenUntil::DialBegun`]), and left a dial that was never up and is tried
+    /// still, which a get that has no link to ask is told of (`Session::links_ahead`).
     #[cfg(any(feature = "query", feature = "session-state", test))]
     pub(super) const DIALS_ON: u8 = 7;
     /// The first step made of the session, whoever makes it, which begins them all. What waits for
@@ -19759,17 +19759,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a get made now under the hold `state` is told that the session's links are still to
-    /// be opened (`GetFate::Unlinked`), of a session whose steps open them and that tells a cut get
-    /// (`get-tells-cut-short`). While they do, where a link or a group is ahead of them: an open that
-    /// waited would have had each asked. Once the opening is over, only where the get has no link to
-    /// ask and a dial never up is tried again: beside a link that is up, a node not reached is one the
-    /// session goes on without, and a spare node left off would end every get with an error. Never of
-    /// a session whose links its open opened, nor of one with nothing but ports to open, which waits
-    /// for no node.
+    /// be opened (`GetFate::Unlinked`), of a session that tells a cut get (`get-tells-cut-short`) and
+    /// whose open waited for no link. While its steps open them, where a link or a group is ahead of
+    /// them: an open that waited would have had each asked. Once that opening is over, and in a
+    /// session whose open began its dial and left the handshake to its program
+    /// ([`OpenUntil::DialBegun`]), only where the get has no link to ask and a dial never up is tried
+    /// still: beside a link that is up, a node not reached is one the session goes on without, and a
+    /// spare node left off would end every get with an error. Never of a session whose open waited
+    /// for its links, nor of one with nothing but ports to open, which waits for no node.
     #[cfg(feature = "query")]
     #[inline(always)]
     fn tells_links_ahead(&self, state: &EngineState<L, C, Abi>) -> bool {
-        if !wz_session_core::session_tables::MAY_TELL_CUT || !held::RETURNS {
+        if !wz_session_core::session_tables::MAY_TELL_CUT {
             return false;
         }
         let hold = self.links_held.load(Ordering::Acquire);
@@ -19798,7 +19799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return ahead;
         }
-        if held::waits_for_start(hold) {
+        if !held::RETURNS || held::waits_for_start(hold) {
             return false;
         }
         let begun = hold == held::OPENING;
@@ -27687,17 +27688,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(());
         };
         let opened = self.open_links_until(until);
-        if held::DIALS_LATER {
-            // A start that leaves the dial to the first step held the session to it.
-            let _ = self.links_held.compare_exchange(
-                to,
-                held::NONE,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-        } else {
-            self.links_held.store(held::NONE, Ordering::Release);
-        }
+        // A start that leaves the dial to the first step held the session to it, and one that left
+        // it to the program's steps noted it (`held::DIALS_ON`).
+        let _ =
+            self.links_held
+                .compare_exchange(to, held::NONE, Ordering::AcqRel, Ordering::Acquire);
         opened.map_err(|refused| {
             self.close();
             StartRefused::Links(refused)
