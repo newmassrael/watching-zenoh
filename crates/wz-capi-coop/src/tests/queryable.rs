@@ -4423,7 +4423,8 @@ pub(super) fn reads_sleep_for(engine: &impl SessionDrive, clock: &SetClock) -> u
 /// waited for as a reply there is: the read sleeps, and the put's end has the router told at once.
 /// CONTROL: the link is owed the declaration, and the router told of none, while the put waits.
 /// Turned red by a declaration waited for as one refused for the link's room, at which every read
-/// ends at once and none sleeps (`Session::write_told_of`). Run under each seed of `SEEDS`.
+/// ends at once and none sleeps (`Session::write_told_of`, and `Session::write_told` where the faces
+/// share the send lock). Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -5663,6 +5664,9 @@ fn keeping_queries(
     EngineHold<super::sim::IpEngine>,
     Vec<QueryRow>,
 ) {
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::policy_binding::PolicyValue;
+
     let blocking = wz_session_core::sample::QosLevel::from_parts(
         wz_session_core::qos::Priority::Data,
         wz_session_core::qos::CongestionControl::Block,
@@ -5681,7 +5685,13 @@ fn keeping_queries(
                 whatami: wz_session_core::WhatAmI::Peer,
                 dial_set: crate::DialSet::Every,
                 lease_ms: 1_000,
-                keep_alive: wz_session_core::session_init_params::KeepAliveConf::new(2),
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::new(
+                    // Each pace leaves the half second by a count of its own.
+                    match <KeepAlivePace as PolicyValue>::DEFAULT {
+                        KeepAlivePace::Tick => 4,
+                        KeepAlivePace::AfterLastSend => 2,
+                    },
+                ),
                 ..config
             })
             .dial(peers.iter().map(|at| format!("tcp/{at}"))),

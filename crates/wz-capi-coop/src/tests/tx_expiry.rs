@@ -366,6 +366,78 @@ fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() 
     });
 }
 
+/// A peer that goes on speaking and reads nothing for three of its leases keeps its link: a frame
+/// its stream took in part, and each put that waited out a wait shorter than the lease behind it,
+/// ends no link, and once the peer reads again it hears every put answered as sent, whole and in
+/// order, on the link it had. CONTROLS: the cut took part of a frame, and a put behind it was
+/// refused. Turned red by a link that ends for the time its stream took nothing, which its lease
+/// alone says of it (`wz_session_core::drive::judge_lease`), or by a rest let go
+/// (`StreamFlow::write_owed`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_peer_that_speaks_and_reads_nothing_for_three_leases_keeps_its_link_and_hears_every_put() {
+    use super::sim::speak_beside;
+    const LEASE_MS: u64 = 2_000;
+    const WAIT_US: u64 = 500_000;
+    const STEP_MS: u32 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, LEASE_MS, CatchAll::Held);
+        let publisher = publisher(
+            &sim,
+            TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                ..keeping(None)
+            },
+        );
+        sim.rest(&publisher);
+        sim.cut_the_next_write(STAND_IN_AT, 5);
+        let put = |payload: &[u8]| {
+            publisher.publish_on_wire_all(KEY, &WireKey::literal(), payload, &blocking())
+        };
+        // One step of the session, its peer heard in it: the link it had stands.
+        let step = || {
+            speak_beside(STAND_IN_AT);
+            assert!(SessionDrive::step_once(&*publisher, STEP_MS).is_ok());
+            assert_eq!(publisher.faces_up(), 1, "the link stands (seed {seed:#x})");
+            sim.advance_ms(u64::from(STEP_MS));
+        };
+        let mut sent = Vec::new();
+        let mut refused = 0;
+        let clock = sim.clock();
+        let from = clock.now_us();
+        while clock.now_us() - from < 3 * LEASE_MS * 1_000 {
+            let payload = format!("stalled {}", sent.len() + refused).into_bytes();
+            match put(&payload) {
+                Ok(_) => sent.push(payload),
+                Err(_) => refused += 1,
+            }
+            step();
+        }
+        assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
+        assert!(
+            !sent.is_empty() && refused > 0,
+            "CONTROL: {refused} refused"
+        );
+        sim.give_room(STAND_IN_AT);
+        let from = clock.now_us();
+        while clock.now_us() - from < LEASE_MS * 1_000 {
+            step();
+        }
+        put(b"after").expect("a blocking put on a link with room is sent");
+        sent.push(b"after".to_vec());
+        sim.rest(&publisher);
+        let heard = peer.seen(|seen| {
+            seen.samples
+                .iter()
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(heard, sent, "every put answered as sent (seed {seed:#x})");
+        assert!(!peer.ended() && !SessionDrive::is_closed(&*publisher));
+    });
+}
+
 /// A blocking put lost as its wait for room ends is told once on the link target, with what becomes
 /// of its session: closed, with no Close written to the peer, which reads again before the session
 /// takes the close, as upstream deletes the transport and queues no frame

@@ -1145,7 +1145,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = wait;
             false
         };
-        if said || self.keeps_refused() {
+        if !said && !self.keeps_refused() {
+            self.count_given_up(refused);
+        }
+    }
+
+    /// Count lost once, on each link of `refused`, a message its last pass left with no room there,
+    /// whoever sent it: one whose own passes are over comes to no link again.
+    #[cfg(wz_counts_refused)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn count_given_up(&self, refused: &DroppedOn) {
+        if refused.is_empty() {
             return;
         }
         let Some(core) = self.live() else {
