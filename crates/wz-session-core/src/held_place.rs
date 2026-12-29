@@ -442,7 +442,8 @@ impl SparePlaces {
         unsafe {
             let (bytes, late) = self.place.span(self.place_at(index));
             let mut rows = late.read().rows;
-            if !rows.reach(bytes.cast(), self.place.layout.size() - self.place.span_at) {
+            let reached = self.place.layout.size().wrapping_sub(self.place.span_at);
+            if !rows.reach(bytes.cast(), reached) {
                 return None;
             }
         }
@@ -470,7 +471,7 @@ impl CacheTable {
             return;
         }
         // Past them the page the next place starts on may wait for it to be opened.
-        let ends = places.place.span_at + HOLD_BACK_BYTES;
+        let ends = places.place.span_at.wrapping_add(HOLD_BACK_BYTES);
         let control = (self.blocks.area().as_ptr() as usize)
             .wrapping_sub(self.blocks.base().as_ptr() as usize);
         // SAFETY: the arena's control lies past the places, the arena's blocks after it (`table_over`).
@@ -504,7 +505,7 @@ impl CacheTable {
     /// The bytes from where the blocks are counted to the arena's own.
     pub(crate) fn below_own(&self) -> usize {
         self.spans()
-            .map_or(0, |spans| spans.own() as usize * GRANULE)
+            .map_or(0, |spans| (spans.own() as usize).wrapping_mul(GRANULE))
     }
 
     /// How many blocks of nobody's lie between the arena's, one past each run of places it borrowed.
