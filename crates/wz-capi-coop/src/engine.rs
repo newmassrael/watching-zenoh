@@ -29950,7 +29950,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let apart = !attributes.is_host();
         #[cfg(not(feature = "task-attributes"))]
         let apart = false;
-        self.start_reader(apart, |body| {
+        let started = self.start_reader(apart, |body| {
             #[cfg(feature = "task-deadlines")]
             let start_by = body.start_by;
             let caller = wz_platform::caller_span::CallerSpan::current();
@@ -29968,7 +29968,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 os::spawn_as(&READ_TASK, run).map_err(start_refusal)
             }
-        })
+        });
+        if started == Err(ReadTaskStartRefused::NoThread) {
+            #[cfg(feature = "task-attributes")]
+            let stack_bytes = attributes.stack_bytes;
+            #[cfg(not(feature = "task-attributes"))]
+            let stack_bytes = 0;
+            wz_session_core::diag_warn!(
+                "the system gave no thread for the session's read task, whose stack is of \
+                 {stack_bytes} bytes (0: the system's own size)"
+            );
+        }
+        started
     }
 
     /// State the attributes of every thread the read task is started on from its next start: its
