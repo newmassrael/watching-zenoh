@@ -392,7 +392,7 @@ impl InCallback {
     #[inline(always)]
     pub(crate) fn run(#[allow(unused_mut)] mut call: impl FnMut()) {
         #[cfg(feature = "call-cause")]
-        let mut call = || wz_session_core::write_failure::in_callback(&mut call);
+        let call = || wz_session_core::write_failure::in_callback(&mut call);
         Self::mark(call);
     }
 
@@ -471,10 +471,10 @@ impl InCallback {
             // SAFETY: the caller's.
             return unsafe { Self::call_inside_write(call, argument, context) };
         }
-        let before = crate::call_cause::record_aside();
+        let before = wz_session_core::write_failure::record_aside();
         // SAFETY: the caller's, inside the mark.
         Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
-        crate::call_cause::record_back(before);
+        wz_session_core::write_failure::record_back(before);
     }
 
     /// [`Self::call_beside_failure`] inside a write that noted a link it failed on: the note lies in
