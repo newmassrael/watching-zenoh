@@ -602,9 +602,10 @@ impl KeySpace {
         self.store().longest.admits_peer_key(len)
     }
 
-    /// Whether the arena holds one more key of the longest it keeps, in the bytes no block of it has
-    /// reached: the room its keys left between them is not looked through. An arena with no bound on a
-    /// key holds not every one.
+    /// Whether the arena holds one more key of the longest [`Self::holds_key`] admits, in the bytes no
+    /// block of it has reached: the room its keys left between them is not looked through. An arena with
+    /// no bound on a key holds not every one. A peer's key of an id may be longer
+    /// ([`Self::holds_peer_key`]) and is not asked after: no row but the id's own keeps one.
     #[cfg(wz_owes_interest)]
     #[inline(never)]
     pub(crate) fn holds_any(&self) -> bool {
@@ -1843,6 +1844,29 @@ mod tests {
             assert!(keys.holds_any(), "the room its last key gave back");
         }
         assert!(!keys_of(0).holds_any(), "an arena of no bytes");
+    }
+
+    /// An arena with room for the longest key of the session's own and none for the longest of a peer's
+    /// says it holds any, and keeps the first: what reads the word keeps a key under the session's own
+    /// bound (`InterestSide::owe`). Turned red by an arena that asks room for a peer's longest key,
+    /// whose reader then stops before an Interest it has the room to keep.
+    #[cfg(wz_owes_interest)]
+    #[test]
+    fn an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own() {
+        use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+        let keys = keys_of(block_bytes(MAX_KEYEXPR_BYTES).expect("the longest of its own"));
+        let lent = LentKeys::from(keys);
+        assert!(KeyMaker::holds_any(&lent));
+        if PEER_KEYEXPR_BYTES > MAX_KEYEXPR_BYTES {
+            assert_eq!(
+                lent.peer_key(&"p".repeat(PEER_KEYEXPR_BYTES)).err(),
+                Some(KeyUnkept::NoRoom),
+                "CONTROL: no room for a peer's longest"
+            );
+        }
+        let held = lent.key(&"k".repeat(MAX_KEYEXPR_BYTES));
+        assert!(held.is_ok(), "it said it holds any");
+        assert!(!KeyMaker::holds_any(&lent), "full");
     }
 
     /// A key made of what a find of its text found is the block found, with the one holder the
