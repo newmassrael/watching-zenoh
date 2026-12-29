@@ -881,6 +881,9 @@ struct JoinDebt {
     owes: AtomicU8,
     /// The first instant a JOIN may leave for a member met ([`JOIN_APART_MS`]).
     from_ms: u64,
+    /// Until when a member that stood as this session joined answers the JOIN it opened with
+    /// ([`Self::answered_by`]), 0 before that left.
+    opening_ms: u64,
 }
 
 impl JoinDebt {
@@ -894,7 +897,18 @@ impl JoinDebt {
         Self {
             owes: AtomicU8::new(Self::NONE),
             from_ms: 0,
+            opening_ms: 0,
         }
+    }
+
+    /// Whether the JOIN of a member met at `now_ms`, whose next number is `next`, says that the member
+    /// heard the one this session opened with, and is owed none: it is met while those that stood
+    /// answer that one, and it sent before, so it is no JOIN a node opens with. Told of the nodes
+    /// that count from 0, as this crate's and zenoh-pico's do; zenoh's opens at any number, so one
+    /// past the few a node sends as it opens tells nothing.
+    fn answered_by(&self, next: u64, now_ms: u64) -> bool {
+        const AS_IT_OPENS: u64 = 1_024;
+        now_ms < self.opening_ms && (1..AS_IT_OPENS).contains(&next)
     }
 
     /// Owe one for a member met at `now_ms`. A node drops what it is sent by one whose JOIN it has
@@ -917,6 +931,10 @@ impl JoinDebt {
     fn paid(&mut self, now_ms: u64) {
         *self.owes.get_mut() = Self::NONE;
         self.from_ms = now_ms.saturating_add(JOIN_APART_MS);
+        if self.opening_ms == 0 {
+            // One that stood waits for the end of its own interval, and its JOIN takes a while more.
+            self.opening_ms = self.from_ms.saturating_add(JOIN_APART_MS);
+        }
     }
 }
 
@@ -2772,11 +2790,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // this crate does; zenoh from any number
                 // (`io/zenoh-transport/src/multicast/establishment.rs` @
                 // `reliable: prng.gen_range(0..=max),`), each priority's stated apart.
-                let missed = baseline.next_sn_reliable != 0
-                    || (cfg!(feature = "transport-qos")
-                        && qos_next_sns.is_some_and(|sns| {
-                            sns.iter().any(|next| sn::to_wire(next.reliable) != 0)
-                        }));
+                let by_priority = qos_next_sns
+                    .filter(|_| cfg!(feature = "transport-qos"))
+                    .and_then(|sns| sns.iter().map(|next| sn::to_wire(next.reliable)).max());
+                let next = by_priority.unwrap_or(0).max(baseline.next_sn_reliable);
+                let missed = next != 0;
                 let owes = match (returned, asks) {
                     (true, _) => Owes::Returned,
                     // What the node declared at its other address goes with that one.
@@ -2807,7 +2825,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
-                self.owes_join.owe(now_ms);
+                if returned || !self.owes_join.answered_by(next, now_ms) {
+                    self.owes_join.owe(now_ms);
+                }
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
             }
