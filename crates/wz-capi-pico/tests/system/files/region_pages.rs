@@ -1385,6 +1385,214 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     }
 }
 
+/// An advanced subscriber's declaration writes few pages of its session's block, however long the
+/// span it holds samples back in is, and one past the subscribers a session holds is refused for
+/// want of memory. Turned red by a declaration that writes the span it reserves, or by a session
+/// whose block has no room for the subscribers it counts.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "advanced"
+))]
+#[test]
+fn an_advanced_subscribers_declaration_writes_few_pages() {
+    use wz_capi_pico::advanced::{
+        ze_advanced_subscriber_options_default, ze_declare_advanced_subscriber,
+    };
+    use wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS;
+    /// More pages than one declaration writes, and far fewer than its span has.
+    const MOST: usize = 12;
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_advanced_subscribers_declaration_writes_few_pages),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    // SAFETY: the handles are this test's, made and used on this thread; a subscriber declared is
+    // left to its session, which ends it.
+    let declare = || unsafe {
+        let mut options = std::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.recovery.is_enabled = true;
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_sample(
+                &mut closure,
+                Some(on_sample),
+                None,
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        let mut subscriber = std::mem::zeroed();
+        ze_declare_advanced_subscriber(
+            wz_capi_pico::z_session_loan(&joined.listener.session),
+            &mut subscriber,
+            wz_capi_pico::z_view_keyexpr_loan(&view(c"probe/held")),
+            wz_capi_pico::z_closure_sample_move(&mut closure),
+            &mut options,
+        )
+    };
+    let mut held = vec![resident_pages(start, end)];
+    for _ in 0..MAX_ADVANCED_SUBSCRIBERS {
+        assert_eq!(declare(), Z_OK);
+        at_rest();
+        held.push(resident_pages(start, end));
+    }
+    let past = declare();
+    println!("region-pages: a listener of {held:?} pages, joined and after each declaration");
+    joined.close();
+    assert_eq!(past, wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    let mut grown = held.windows(2).map(|of| of[1].saturating_sub(of[0]));
+    assert!(
+        grown.all(|pages| pages <= MOST),
+        "{held:?}: a declaration writes at most {MOST}"
+    );
+}
+
+/// What the library's log told the sink of the process ([`tell_log`]).
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
+static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Hand the library's log to [`TOLD`] for the rest of the process.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
+fn tell_log() {
+    use wz_capi_pico::log_sink::{
+        zext_log_record_t, zext_log_set_callback, zext_log_set_level, zext_log_sink_t,
+        ZEXT_LOG_LEVEL_WARN,
+    };
+    unsafe extern "C" fn keep(_: *mut std::ffi::c_void, record: *const zext_log_record_t) {
+        // SAFETY: the record is the library's for the call, its message NUL-terminated.
+        let message = unsafe { std::ffi::CStr::from_ptr((*record).message) };
+        TOLD.lock()
+            .expect("no test panics with it held")
+            .push(message.to_string_lossy().into_owned());
+    }
+    let sink = zext_log_sink_t {
+        struct_size: std::mem::size_of::<zext_log_sink_t>(),
+        context: std::ptr::null_mut(),
+        write: Some(keep),
+        drop: None,
+    };
+    // SAFETY: the sink's function reads its record alone, and stands as long as the process.
+    assert_eq!(unsafe { zext_log_set_callback(&sink) }, Z_OK);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+}
+
+/// An open the process has no addresses left for is refused for want of memory and told of in the
+/// log by the bytes it asked for, the sessions open before it go on, and the addresses a close gives
+/// back open the next. The process is bounded to the addresses of one session more
+/// (`RLIMIT_AS`), as one of 32-bit addresses is by the width. Turned red by a refusal of another
+/// code or with no record, by one that keeps what it took, or by one that ends a session beside it.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn an_open_with_no_addresses_left_is_refused_and_the_sessions_before_it_go_on() {
+    use pipe_pair::{declare_subscriber, payload, sample_closure, Counts, DATA_KEY};
+    use std::sync::atomic::Ordering;
+    let _program = crate::programs::admit();
+    // A process of the test's own, which alone the bound is set for.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_open_with_no_addresses_left_is_refused_and_the_sessions_before_it_go_on),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    #[cfg(feature = "log-sink")]
+    tell_log();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    let block = end - start;
+    println!("region-pages: a session of {block} bytes of addresses");
+    let mapped: usize = std::fs::read_to_string("/proc/self/statm")
+        .expect("the process's sizes")
+        .split_whitespace()
+        .next()
+        .and_then(|pages| pages.parse().ok())
+        .expect("the pages it mapped");
+    let bound = mapped * PAGE + block + block / 2;
+    // SAFETY: the limits are this frame's, and lowering its own bound is the process's to do.
+    unsafe {
+        let mut limits = std::mem::zeroed::<libc::rlimit>();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut limits), 0);
+        limits.rlim_cur = bound as libc::rlim_t;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limits), 0);
+    }
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread;
+    // the subscriber is left to its session, which ends it.
+    let answered = |port: u16| unsafe {
+        let endpoint = format!("tcp/127.0.0.1:{port}");
+        let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+        (opened, session)
+    };
+    let (first, more) = answered(7450);
+    assert_eq!(first, Z_OK, "the addresses of one session are left");
+    let (past, _) = answered(7451);
+    assert_eq!(past, wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    #[cfg(feature = "log-sink")]
+    {
+        let told = TOLD.lock().expect("no sink panics with it held");
+        assert!(
+            told.iter()
+                .any(|said| said.starts_with("z_open: the system gave no ")),
+            "{told:?}"
+        );
+    }
+    let counts = std::sync::Arc::new(Counts::default());
+    unsafe {
+        let mut closure = sample_closure(&counts);
+        let mut subscriber = std::mem::zeroed();
+        assert_eq!(
+            declare_subscriber(
+                &joined.dialler.session,
+                DATA_KEY,
+                &mut closure,
+                &mut subscriber
+            ),
+            Z_OK
+        );
+        at_rest();
+        let mut bytes = payload();
+        assert_eq!(
+            wz_capi_pico::z_put(
+                wz_capi_pico::z_session_loan(&joined.listener.session),
+                wz_capi_pico::z_view_keyexpr_loan(&view(DATA_KEY)),
+                wz_capi_pico::z_bytes_move(&mut bytes),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        until("the put to be heard", || {
+            counts.heard.load(Ordering::SeqCst) == 1
+        });
+        close(more);
+        let (again, more) = answered(7452);
+        assert_eq!(again, Z_OK, "the refused open and the close gave all back");
+        close(more);
+    }
+    joined.close();
+}
+
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose
 /// tables are placed at its open.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 08b46b9e64a1b4eafc77db57dc22a65ccc1d3b566dc71ec0cbf496bea868aefe
+// source-hash: d0c4f860d6a6b47a6c82217cfbd00716c79185ebcb2c9fbbb0ed15bbab41c618
 // source: transport_keep_alive.scxml
 // SCE-MAP: transport_keep_alive.scxml:21 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x08b46b9e64a1b4ea;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xd0c4f860d6a6b47a;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -176,7 +176,7 @@ unsafe impl<S: TransportKeepAliveStated> ::sce_forge_runtime::table::TableType f
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x08b46b9e64a1b4ea,
+                document: 0xd0c4f860d6a6b47a,
                 codec: "transport_keep_alive",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -585,7 +585,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportKeepAlivePart
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x08b46b9e64a1b4ea,
+                document: 0xd0c4f860d6a6b47a,
                 codec: "transport_keep_alive",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -599,12 +599,12 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportKeepAlivePart
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -963,7 +963,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportKeepAliveView
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x08b46b9e64a1b4ea,
+                document: 0xd0c4f860d6a6b47a,
                 codec: "transport_keep_alive",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

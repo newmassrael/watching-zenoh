@@ -1490,6 +1490,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
+        if crate::sn::GAPS_ARE_REACTED_TO && matches!(event, IterationEvent::DeclarationsMissed) {
+            self.miss_declarations_among(peers, others);
+        }
         let _ = (cx, peers, requesters, others, taken, answers, replies);
         0
     }
@@ -2347,6 +2350,38 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         let _ = (&peers, others);
         dropped
+    }
+
+    /// The link of this session may have lost a declaration of its peer's
+    /// ([`IterationEvent::DeclarationsMissed`]): what the peer declared of subscribers and
+    /// queryables is read as missing one, so every entity that admits peers is reached, and the
+    /// matching watches are re-evaluated so, the peers of the session's other faces counting
+    /// through `others`. The tokens are left as they are: one is told alive or gone by its own
+    /// declaration alone, and none is known of here.
+    #[cold]
+    #[inline(never)]
+    pub fn miss_declarations_among<O: OtherPeers, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        others: &O,
+    ) {
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own_tables = &self.tables;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own = |criterion: &crate::declare::remote::Criterion| {
+            Self::own_half(own_tables, others, criterion)
+        };
+        #[cfg(feature = "declare-subscriber")]
+        self.remote_subscribers.miss_of_kind(
+            peers.remote_subscribers_mut(),
+            crate::declare::remote::LocalMatch::new(&own),
+        );
+        #[cfg(feature = "declare-queryable")]
+        self.remote_queryables.miss_of_kind(
+            peers.remote_queryables_mut(),
+            crate::declare::remote::LocalMatch::new(&own),
+        );
+        let _ = (peers, others);
     }
 
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
@@ -5063,6 +5098,44 @@ mod placed_tests {
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(observer.flush_declarations_on_link_loss(&mut peers), 0);
+    }
+
+    /// A declaration the link may have lost leaves the peer's subscribers and queryables read as
+    /// reaching every key, told once or again, until the link is gone. CONTROL: before it the peer
+    /// that declared nothing reaches none. Turned red by an event no plane reads, or a mark one of
+    /// the kinds is left without.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable"
+    ))]
+    #[test]
+    fn what_a_link_may_have_lost_reaches_every_entity_until_it_is_gone() {
+        const KEY: &str = "demo/any";
+        let mut observer = observer_with(2);
+        let mut peers = PeerTables::new();
+        let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
+        let reached = |peers: &PeerTables| {
+            (
+                peers.remote_subscribers().has_matching(KEY),
+                peers.remote_queryables().answers_query(KEY, false),
+            )
+        };
+        assert_eq!(reached(&peers), (false, false), "CONTROL");
+        for _ in 0..2 {
+            observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                IterationEvent::DeclarationsMissed,
+                &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
+            );
+            let reacts = crate::sn::GAPS_ARE_REACTED_TO;
+            assert_eq!(reached(&peers), (reacts, reacts));
+        }
+        observer.flush_declarations_on_link_loss(&mut peers);
+        assert_eq!(reached(&peers), (false, false), "the link is gone");
     }
 
     /// The peers of a session's faces compose every key their Declares name in the session's one

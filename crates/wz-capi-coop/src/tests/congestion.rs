@@ -348,10 +348,9 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 /// on that face: under zenoh's profile it asks that face alone for room and is dropped on it when
 /// it took none, a place no face holds naming no wait; under pico's it is dropped on the face at
 /// once, with no face asked. Turned red by `LinkRooms::for_held_place` reading the held place as
-/// a holder other than a send on its own face, or asking past the leg's face. A build whose faces
-/// share the session's lock as their one send place (`wz_one_send_place`) asks no held face place,
-/// nor does the one-lock form (`wz_one_lock`), whose sends are made under the session's lock.
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), wz_held_waits))]
+/// a holder other than a send on its own face, or asking past the leg's face. A build whose sends
+/// wait for no room with a face's place held asks no held face place (`wz_put_marks`).
+#[cfg(all(wz_put_marks, wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_held_face_place_answers_as_a_send_on_that_face() {
@@ -452,9 +451,9 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
 /// on that face at once under either profile, with no face asked for room, as zenoh-pico's try of
 /// a transport's transmit lock fails while another send holds it. Turned red by
 /// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
-/// a drop on the held face. A build whose faces share the session's lock as their one send place
-/// (`wz_one_send_place`) asks no held face place, nor does the one-lock form (`wz_one_lock`).
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), not(wz_held_waits)))]
+/// a drop on the held face. A build whose sends wait for no room with a face's place held asks no
+/// held face place (`wz_put_marks`).
+#[cfg(all(wz_put_marks, not(wz_held_waits)))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_a_held_face_place_drops_at_once() {
@@ -1282,7 +1281,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 }
 
 /// A droppable publish that finds the send place of the session's one face held by another holder
-/// is not held behind it: under the pico profile, which the tests' sessions open with, it is
+/// and has no wait for its turn there is not held behind it: under the pico profile, which the tests' sessions open with, it is
 /// dropped at once and its caller told, as pico's put fails when its try of the transmit lock
 /// finds it held. The place is held by the test's own thread, as a send holds it, and the publish
 /// is made inside that hold, so the one interleaving the test is about is the script's. A wait on
@@ -1291,8 +1290,8 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// The test runs where the bar is kept, a debug build on `std`'s thread-locals; a
 /// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
-/// Turned red by a droppable leg that waits for the place as a blocking one does
-/// (`Session::on_faces`). Run in the simulated world under each seed of its list.
+/// Turned red by a droppable leg that waits for the place past its own wait
+/// (`Session::place_in_turn`). Run in the simulated world under each seed of its list.
 #[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
@@ -1328,7 +1327,9 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let mut config = sim.config();
+        config.tx_queue.wait_before_drop_us = 0;
+        let engine = sim.open(config);
         assert!(
             publish(&engine).is_ok(),
             "CONTROL: with the place free the publish is sent"
@@ -1357,14 +1358,14 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 
 /// A droppable publish that finds the send place of the session's one face held by a hold of the
 /// session's own (a read's look or step, an operation), not a publish's, waits for the place,
-/// however long the hold, where behind a publish's send it is dropped at once
-/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once`). The place is
+/// however long the hold, within its own wait before a drop
+/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once` has none). The
+/// place is
 /// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
 /// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
 /// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
-/// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
-/// under each seed of its list.
+/// place (`Session::leg_place_of`). Run in the simulated world under each seed of its list.
 #[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {
@@ -3714,6 +3715,77 @@ mod stalled_link {
                 ids,
                 "each retraction is told, in the order made (seed {seed:#x})"
             );
+        });
+    }
+
+    /// A session at its bound of subscribers changes them all at once beside a peer that reads
+    /// nothing: as many as the table has slots idle are retracted and declared again before the peer
+    /// is told any of it, and once its link has room it is told the retractions and then the
+    /// declarations, each once. CONTROL: at the bound one more is refused, before the change and
+    /// after it. Turned red by a retracted row counted under the subscribers' bound until its
+    /// retraction is told (`SessionTables::crowded_room`): the first declared again is refused.
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_full_set_of_subscribers_is_changed_at_once_beside_a_peer_that_reads_nothing() {
+        use wz_session_core::{caps::MAX_SUBSCRIPTIONS, limits::SessionLimits};
+
+        // The slots of the one table a session at its bound of subscribers leaves idle: those of
+        // each other kind the build keeps rows of.
+        let rows = crate::arena::table_rows(&SessionLimits::BUILD).expect("the build's own");
+        let idle = rows.queryable_rows()
+            + rows.tokens
+            + rows.liveliness_subscribers
+            + rows.matching_listeners;
+        let changed = MAX_SUBSCRIPTIONS.min(idle);
+        assert_ne!(changed, 0, "CONTROL: the table has idle slots");
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc5);
+            let rows = told_subscribers(&sim, &sender, MAX_SUBSCRIPTIONS);
+            let full = |when: &str| {
+                assert_eq!(
+                    subscribe(&sender, "demo/stall/past").err(),
+                    Some(wz_capi_port::Refusal::TableFull),
+                    "CONTROL: one past the bound {when} (seed {seed:#x})"
+                );
+            };
+            full("before");
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscriber_changes.len());
+            for row in rows.into_iter().take(changed) {
+                assert_eq!(
+                    sender.undeclare_entity(row),
+                    wz_capi_port::Retraction::Retracted,
+                    "each is retracted with no room (seed {seed:#x})"
+                );
+            }
+            for n in 0..changed {
+                let again = subscribe(&sender, &format!("demo/stall/again/{n:02}"));
+                assert!(
+                    again.is_ok(),
+                    "subscriber {n} of {changed} is declared again: {again:?} (seed {seed:#x})"
+                );
+            }
+            full("after");
+            assert_eq!(
+                peer.seen(|seen| seen.subscriber_changes.len()),
+                before,
+                "CONTROL: the peer is told none of it yet (seed {seed:#x})"
+            );
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+            let told: Vec<bool> = peer.seen(|seen| {
+                seen.subscriber_changes[before..]
+                    .iter()
+                    .map(|(declared, _)| *declared)
+                    .collect()
+            });
+            let expected: Vec<bool> = [false, true]
+                .iter()
+                .flat_map(|declared| std::iter::repeat(*declared).take(changed))
+                .collect();
+            assert_eq!(told, expected, "each once, in order (seed {seed:#x})");
         });
     }
 

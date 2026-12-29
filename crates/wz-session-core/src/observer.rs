@@ -2859,7 +2859,7 @@ mod replying_dispatch_tests {
     use crate::limits::{MaxReplyPayloadBytes, SessionLimits};
     use crate::network_message::NetworkMessage;
     use crate::query_sink::{AnswerParts, ReplyError};
-    use crate::reply_stage::{ReplyParts, ReplyRefusals};
+    use crate::reply_stage::{PartsKind, ReplyParts, ReplyRefusals};
     use alloc::boxed::Box;
     use alloc::format;
     use alloc::string::String;
@@ -2908,7 +2908,12 @@ mod replying_dispatch_tests {
 
     impl ResponseSink for Written {
         fn send_reply_parts(&self, parts: &ReplyParts<'_>) {
-            self.0.borrow_mut().push(format!("reply {}", parts.rid));
+            let kind = match parts.kind {
+                #[cfg(feature = "query-reply-err")]
+                PartsKind::Err { .. } => "err",
+                PartsKind::Reply { .. } => "reply",
+            };
+            self.0.borrow_mut().push(format!("{kind} {}", parts.rid));
         }
 
         fn send_response_final(
@@ -3029,8 +3034,9 @@ mod replying_dispatch_tests {
     }
 
     /// A reply longer than the payload bound the session states is refused to the queryable and
-    /// counted, and never written; the reply within it, and the Final,
-    /// are. Turned red by a pass that writes past the bound, or a count that drops the refusal.
+    /// counted, and an Err is written in its place, so its requester does not take the rest for the
+    /// whole answer; the reply within it, and the Final, are written. Turned red by a pass that
+    /// writes past the bound or says nothing of what it refused, or a count that drops the refusal.
     #[test]
     fn a_reply_past_the_payload_bound_is_refused_counted_and_not_written() {
         let mut limits = SessionLimits::defaults();
@@ -3060,6 +3066,12 @@ mod replying_dispatch_tests {
                 &written,
             );
         });
+        #[cfg(feature = "query-reply-err")]
+        assert_eq!(
+            written.lines(),
+            ["begin", "err 42", "reply 42", "final 42", "end true"]
+        );
+        #[cfg(not(feature = "query-reply-err"))]
         assert_eq!(
             written.lines(),
             ["begin", "reply 42", "final 42", "end true"]

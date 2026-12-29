@@ -97,12 +97,15 @@ pub enum GetFate {
     /// A reply that came while a call of its callback ran had no room to wait for that call's end:
     /// its callback is owed that word after what it held, where nothing cut it before.
     Short = 8,
+    /// No leg is left to send a Final, and the session's links were still to be opened as it was
+    /// asked: its callback is owed the word that a node of theirs was not asked after what it held.
+    Unlinked = 9,
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
-/// Final ([`GetFate::Lost`], [`GetFate::Unasked`]), or that lost a reply ([`GetFate::Short`]): read as
-/// standing, so the get
-/// goes on for the others, and as that fate once none is left.
+/// Final ([`GetFate::Lost`], [`GetFate::Unasked`], [`GetFate::Unlinked`]), or that lost a reply
+/// ([`GetFate::Short`]): read as standing, so the get goes on for the others, and as that fate once
+/// none is left.
 const CUT: u8 = 0x10;
 
 /// Whether a get of this build may tell its caller that it ended short of a Final
@@ -125,6 +128,7 @@ impl GetFate {
             6 => Self::Lost,
             7 => Self::Unasked,
             8 => Self::Short,
+            9 => Self::Unlinked,
             _ => Self::Standing,
         }
     }
@@ -140,6 +144,7 @@ impl GetFate {
                 | Self::Lost
                 | Self::Unasked
                 | Self::Short
+                | Self::Unlinked
         )
     }
 
@@ -148,7 +153,7 @@ impl GetFate {
     pub const fn cut_short(self) -> bool {
         matches!(
             self,
-            Self::TimedOut | Self::Lost | Self::Unasked | Self::Short
+            Self::TimedOut | Self::Lost | Self::Unasked | Self::Short | Self::Unlinked
         )
     }
 
@@ -164,6 +169,7 @@ impl GetFate {
             | Self::Lost
             | Self::Unasked
             | Self::Short
+            | Self::Unlinked
             | Self::Closed => {
                 matches!(self, Self::Standing)
             }
@@ -557,6 +563,7 @@ mod tests {
             GetFate::Lost,
             GetFate::Unasked,
             GetFate::Short,
+            GetFate::Unlinked,
         ] {
             let row = row(None);
             assert!(row.give_fate(ended));
@@ -587,6 +594,7 @@ mod tests {
             GetFate::Lost,
             GetFate::Unasked,
             GetFate::Short,
+            GetFate::Unlinked,
         ] {
             assert_eq!(GetFate::of(fate as u8), fate);
             assert_eq!(GetFate::of(CUT | fate as u8), GetFate::Standing);
@@ -620,6 +628,7 @@ mod tests {
             (GetFate::Lost, GetFate::Unasked),
             (GetFate::Unasked, GetFate::Lost),
             (GetFate::Short, GetFate::Lost),
+            (GetFate::Unlinked, GetFate::Unasked),
         ] {
             let both = row(None);
             both.cut(first);

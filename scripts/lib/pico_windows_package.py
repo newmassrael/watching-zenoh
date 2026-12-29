@@ -1051,7 +1051,8 @@ APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "wcslen", "strchr", "strstr", "malloc", "free",
     "realloc", "fmod", "fmodf",
-    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
+    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "DllMain",
+    "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
@@ -4758,6 +4759,24 @@ def arm_header(decl: dict, features: list[str], env: dict[str, str], platform: s
     return header
 
 
+def width_statement(decl: dict, plan: dict, arch: str) -> dict:
+    """The conformance statement of the build `plan` resolves for the width `arch`: the plan's own,
+    which is a 64-bit library's, with each limit the build takes another default of on a target of
+    32-bit addresses (`[limit.narrow]`) as that library has it, so the statement a package carries
+    is the one its library answers (`wz_config.env_statement`)."""
+    try:
+        platform = wz_config.platform_of_triple(decl, ARCHES[arch][0])
+        width = wz_config.platform_width_env(decl, platform)
+        if not wz_config.narrow_addresses(width):
+            return plan["statement"]
+        # A preset's statement is of its own build, without what `--with` adds to it.
+        own = [feature for feature in plan["features"] if feature not in plan["with"]]
+        return wz_config.env_statement(decl, "pico", own, {**plan["env"], **width},
+                                       plan["statement"]["derived_from"])
+    except ValueError as err:
+        raise Refusal(f"the statement of the {arch} library: {err}") from err
+
+
 def package_header(decl: dict, features: list[str], env: dict[str, str], arch: str) -> str:
     """The `zenoh-pico/config.h` a package of `arch` carries: the arm's header (`arm_header`)
     rendered for the declared platform of that width, so a switch zenoh-pico's Windows port has not
@@ -6706,6 +6725,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     multi = THREAD_SWITCH in features
     header = package_header(decl, features, plan["env"], arch)
+    plan = {**plan, "statement": width_statement(decl, plan, arch)}
     env = product_env({**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances()),
                        **licensing_env(licensing)}, naming.product_version)
 
@@ -7827,7 +7847,7 @@ def build_libraries(reading_dir: pathlib.Path, only: list[str] | None = None) ->
     kept = reading_dir / SIZE_LIBRARIES
     shutil.rmtree(kept, ignore_errors=True)
     red: set[str] = set()
-    like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
+    like_limits = statement_limits(width_statement(decl, like_plan, arch), f"{LIKE_PROFILE}'s build statement")
     facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
              for library in libraries}
     differs = {library: reference_mismatch(plan, facts[library]) for library in libraries}
@@ -11772,6 +11792,27 @@ def selftest() -> int:
                and preset_plan["said"] == "the library's default build for the preset `zenoh-pico`"
                and preset_plan["statement"]["derived_from"] == {"kind": "presets",
                                                                 "inputs": ["zenoh-pico_defconfig"]})
+        # A package of the 32-bit width states the limits its library takes there, and its header says
+        # the same; what `--with` adds stays out of the statement in either width.
+        narrow = wz_config.narrow_defaults(decl["limits"])
+        wide_limits, narrow_limits = (statement_limits(width_statement(decl, preset_plan, arch), arch)
+                                      for arch in ("x64", "x86"))
+        expect("the x86 package's statement is the plan's with each limit's default for 32-bit addresses, "
+               "and the x64 one's the plan's own",
+               width_statement(decl, preset_plan, "x64") is preset_plan["statement"]
+               and narrow and narrow_limits == {**wide_limits, **narrow} != wide_limits)
+        expect("the header of either width states the limits of its statement",
+               all(f"#define {wz_config.ZEXT_LIMIT_PREFIX}{lid} {limits[lid]}\n"
+                   in package_header(decl, preset_plan["features"], preset_plan["env"], arch)
+                   for arch, limits in (("x64", wide_limits), ("x86", narrow_limits)) for lid in narrow))
+        with_udp = resolve_preset(decl, wz_config.PICO_BENCH_ORIGINAL, ("udp-listen",))
+        expect("a preset with a feature added states its own build in the x86 width too",
+               width_statement(decl, with_udp, "x86")["digest"]
+               == width_statement(decl, preset_plan, "x86")["digest"])
+        told = {**preset_plan, "env": {**preset_plan["env"], **{wz_config.TARGET_WIDTH_STATED_BY: "33"}}}
+        expect("the width of a package is its target's, whatever the environment says",
+               width_statement(decl, told, "x86")["digest"]
+               == width_statement(decl, preset_plan, "x86")["digest"])
     expect("no option measures every width, and --arch one",
            measure_selection([]) == list(ARCHES) and measure_selection(["--arch", "x86"]) == ["x86"])
     for options in (["--arch"], ["--arch", "arm64"], ["--form", "single"], ["--arch", "x64", "--arch", "x86"]):

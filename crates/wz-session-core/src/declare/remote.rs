@@ -738,8 +738,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map_or(0, |at| *self.unknown_undeclares.of(at))
     }
 
-    /// Whether the peer declared an entity of `kind` that the rows do not hold since the link came
-    /// up: the rows are then not all the peer holds, and are read as reaching every entity that
+    /// Whether the peer declared, or may have declared, an entity of `kind` that the rows do not
+    /// hold since the link came up, refused by them or lost by the link: the rows are then not all the peer holds, and are read as reaching every entity that
     /// admits peers ([`Self::reaches`]), so a write is sent and a matching listener told rather
     /// than the declaration lost unseen. zenoh-pico holds every declaration a peer makes, on its
     /// heap (`vendor/zenoh-pico/src/session/interest.c` @
@@ -929,6 +929,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
         // SAFETY: as `declared_ref`'s.
         unsafe {
             PeerIds::unbind_lent(self.declared.of_mut(kind), keys, PeerSlot::Declarations, id)
+        }
+    }
+
+    /// Have the row `id` of `kind` say `said`, if the rows hold one.
+    #[cfg(feature = "codec-declare")]
+    pub(super) fn say(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, said: RowSaid) {
+        use crate::id_map::IdMap;
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        if let Some(row) = rows.find_mut(id) {
+            row.said = said;
         }
     }
 
@@ -1676,6 +1688,23 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         came | DeclareCame::MOVED
     }
 
+    /// Read the peer's rows of `kind` as missing a declaration nothing was read of, as one the
+    /// link lost is: no row refused it, so none is counted. A kind that misses one already is read
+    /// so, and told of nothing.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn missed_unread<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        local_matching: LocalMatch<'_>,
+    ) {
+        if !peer.misses(kind) {
+            self.missed(kind, peer, keys, local_matching, DeclareCame::NOTHING);
+        }
+    }
+
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
     /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
     /// text, which the rows then miss), tell the observers once per entity, and flip-fire the
@@ -2106,6 +2135,17 @@ impl RowSaid {
     pub fn token(given: crate::wire_id::EntityId) -> Self {
         let [a, b, c, d] = given.to_ne_bytes();
         Self([u16::from_ne_bytes([a, b]), u16::from_ne_bytes([c, d])])
+    }
+
+    /// Of a token its node took back by its word over another link of it, which every row it reaches
+    /// was told then: this link's row says nothing more, and stands only until the same word, or the
+    /// link's end, lets go of it. Kept as a token bound after the last entity id there is, which
+    /// none is.
+    pub const TAKEN_BACK: Self = Self([u16::MAX; 2]);
+
+    /// Whether the token's node took it back over another link of it ([`Self::TAKEN_BACK`]).
+    pub fn taken_back(self) -> bool {
+        self == Self::TAKEN_BACK
     }
 
     /// Whether the peer declared the subscriber or the queryable `complete`.

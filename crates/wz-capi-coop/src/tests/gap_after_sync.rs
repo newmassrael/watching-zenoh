@@ -2,9 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A session that dials the stand-in under `reliable-gap-reconnect`'s `until-declarations-synced`:
-//! where the stand-in says it is a peer, a jump of the reliable channel ends the link while the
-//! stand-in has not ended its initial declarations, and is taken as it comes once it has; where it
-//! says it is a router, the link is settled from its start and no jump ends it. The cooperative
+//! a jump of the reliable channel of its datagram link ends the link neither before the stand-in
+//! ended its initial declarations nor after, whatever the stand-in says it is. The cooperative
 //! engine tells its session the peer's final of the initial interest as it hands the Declare
 //! (`SessionLinkActions::note_peer_final_in`), which the gate of the next frame reads. The stand-in
 //! runs over the host's links on a thread of its own, so the waits are of the wall clock, each for
@@ -14,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
 use wz_session_core::sink::SampleRef;
@@ -38,6 +38,16 @@ fn until_synced() -> SessionPolicy {
     policy
 }
 
+/// The limits of the build's defaults with a wait for the peer's declarations no run outlasts, so
+/// the sync of a peer that sent no end of it is not over by the host's clock.
+fn sync_awaited() -> SessionLimits {
+    let mut limits = SessionLimits::defaults();
+    limits
+        .select_declaration_sync_final_timeout_ms(u32::MAX as usize)
+        .expect("a test build's domain holds every wait");
+    limits
+}
+
 /// A stand-in that says it is `whatami`.
 fn stand_in(whatami: WhatAmI) -> Router {
     Router::start_announcing(router_port(), ROUTER_ZID, whatami, CatchAll::Held)
@@ -47,7 +57,7 @@ fn stand_in(whatami: WhatAmI) -> Router {
 /// subscriber heard: one push heard already, the CONTROL that the link carries the stand-in's
 /// frames to the subscriber.
 fn subscribed(router: &Router) -> (EngineHold<Engine>, Arc<AtomicUsize>) {
-    let engine = open_with_under(config(router), until_synced());
+    let engine = open_with_under(config(router).under(sync_awaited()), until_synced());
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     let declares = router.seen(|seen| seen.declares);
@@ -99,23 +109,21 @@ fn a_jump_after_a_peers_initial_declarations_keeps_the_link() {
     );
 }
 
-/// While a peer has not ended its initial declarations, a jump of its reliable channel ends the
-/// link, and the frame that showed it is dropped with it: the value's other half, and the CONTROL
-/// that the stand-in's skip is a jump the gate sees.
+/// While a peer that began its initial declarations has not ended them, a jump of a datagram
+/// link's reliable channel ends no link either: the push past it is heard. A link that brings each
+/// message once ends (`heard_to_end::a_jump_while_a_peer_declares_ends_a_streamed_link_alone`).
+/// Turned red by a jump judged by the sync alone (`sn::on_gap`).
 #[test]
-fn a_jump_before_a_peers_initial_declarations_ends_the_link() {
+fn a_jump_before_a_peers_initial_declarations_keeps_a_datagram_link() {
     let router = stand_in(WhatAmI::Peer);
     let (engine, heard) = subscribed(&router);
+    router.send(Command::DeclareSubscriber(1, "demo/other"));
     router.send(Command::SkipReliable);
     router.send(Command::Push(KEY, b"x"));
-    until(&engine, "the link to end at the jump", || {
-        engine.faces_up() == 0
+    until(&engine, "the push past the jump", || {
+        heard.load(Ordering::SeqCst) == 2
     });
-    assert_eq!(
-        heard.load(Ordering::SeqCst),
-        1,
-        "the push past the jump is dropped with the link"
-    );
+    assert_eq!(engine.faces_up(), 1, "a datagram link stays past a jump");
 }
 
 /// A link dialled to a router is settled from its start: a jump of the router's reliable channel,

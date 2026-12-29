@@ -305,11 +305,16 @@ impl GrownPlaces {
         let mut fresh = (NonNull::dangling(), 0);
         if lacking > 0 {
             let row = core::mem::size_of::<GrownRow>();
+            // The run's last bytes are the host's, which gives a run back as a library's image goes.
             let bytes = lacking
                 .checked_mul(row)?
+                .checked_add(wz_host_sync::pages::KEPT_NOTE)?
                 .checked_next_multiple_of(wz_host_sync::pages::ALIGN)?;
-            let past = bytes.checked_div(row)?.checked_sub(lacking)?;
-            let base = wz_host_sync::pages::reserve(bytes)?.cast::<GrownRow>();
+            let past = bytes
+                .checked_sub(wz_host_sync::pages::KEPT_NOTE)?
+                .checked_div(row)?
+                .checked_sub(lacking)?;
+            let base = wz_host_sync::pages::reserve_kept(bytes)?.cast::<GrownRow>();
             fresh = (base, lacking);
             rest = PagesLeft {
                 // SAFETY: the run holds `lacking` places and `past` more.

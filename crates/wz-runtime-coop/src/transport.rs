@@ -193,6 +193,7 @@ mod tests {
             HandshakeLoss::SizesRefused,
             HandshakeLoss::MessageRefused,
             HandshakeLoss::PatchRefused,
+            HandshakeLoss::OpenAckLost,
         ] {
             assert_eq!(
                 Refusal::from(HandshakeEnd::Ended(how)),

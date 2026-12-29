@@ -272,6 +272,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * unseen, and their receive waits with no bound or not at all. Present only in
  * a build with the placed-channels capability.
  *
+ * Before you undeclare a subscriber whose zenoh-pico fifo channel is full, drop
+ * the channel's handler or empty the channel: the undeclare waits for the
+ * callback, and the callback for a place in the channel.
+ *
  * THE STORAGE. zext_channel_K_storage_size answers, in out, the bytes a
  * channel of options takes (its state and capacity places of
  * sizeof(z_owned_K_t)), and zext_channel_K_new_in writes callback, a closure
@@ -724,6 +728,14 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  *
  * ENFORCED. true when the build also refuses past every row's count and
  * entry size, so that total_bytes is a bound the session cannot pass.
+ *
+ * THE KEYS. One row holds every key of the session, those its peers declare
+ * among them (KEY_ARENA_BYTES). It bounds how many subscribers, queryables and
+ * liveliness tokens of its peers a session knows beside the limits that count
+ * them (MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS): one whose key finds no
+ * room is not held, which the library's log tells and no callback does. Where
+ * the peers' keys fill it, a declaration of the program's own on another key is
+ * refused, ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
  *
  * What the library makes beside the tables (its threads, the closures'
  * captures) is sized by no limit and is outside the rows, as are the objects

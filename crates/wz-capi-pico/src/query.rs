@@ -377,6 +377,20 @@ struct Kept {
 }
 
 impl QueryMarshal {
+    /// The word a kept query holds another by while both wait in a line of their one owner's, who hands
+    /// neither to anybody: the declared row of its key, which a query that came by a link names none of
+    /// ([`z_loaned_keyexpr_t::borrowed`]). It is null again before the query is read.
+    ///
+    /// # Safety
+    /// `handle` is a kept query's.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) unsafe fn next_in_line(
+        handle: *mut c_void,
+    ) -> *mut Option<core::ptr::NonNull<c_void>> {
+        // SAFETY: the caller's; the two options are of pointers to sized types, laid out alike.
+        unsafe { core::ptr::addr_of_mut!((*handle.cast::<Self>()).loaned_keyexpr._handle).cast() }
+    }
+
     /// The marshal showing `view`, its bytes read where the view holds them, answered as `answered`
     /// says.
     /// Its encoding's view is UNBOUND: [`Self::bind`] runs once the value lies at its final address,
@@ -912,6 +926,7 @@ crate::abi::impl_boxed_element!(
     free_query_marshal,
     keep_query,
     query_holding,
+    crate::handlers::ChannelElement::Query,
     z_internal_query_null,
     z_internal_query_check,
     z_query_loan,
@@ -1582,9 +1597,11 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 /// room for is held for that link, the query's Final after it, and the queries the link sends
 /// until it left are read and kept, each handed once the link owes nothing. The session holds at
 /// most eight such replies, or `MAX_PENDING_REPLIES` where that is fewer, together the bytes of
-/// one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
-/// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
-/// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
+/// one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them waits in this call for as long as the peer
+/// takes what it is sent, and is answered `_Z_ERR_TRANSPORT_TX_FAILED`, not sent, once it took
+/// nothing for the time a send waits before it closes. Where the wait would leave another link of the
+/// session with no thread to read it, it is answered so at once: to answer more there, keep the query
+/// (`z_query_clone`) and reply outside the callback.
 ///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
 /// `source_info` are all honoured now. `congestion_control` / `priority` are
