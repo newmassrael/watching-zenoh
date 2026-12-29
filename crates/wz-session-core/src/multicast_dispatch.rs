@@ -641,8 +641,8 @@ impl MulticastPeerActions for PeerBinding {
 /// have been a declaration's. The host asks for it ([`MulticastDispatcher::asks_returned`]) until it
 /// heard the answer to its end with nothing of the member's reliable channel missing, each datagram
 /// of the ask and of the answer being one the group may lose. The member's JOINs are the beat, so no
-/// timer runs; a member that answers no Interest is asked at beats twice as far apart each time, and
-/// [`Self::LAST_ASK`] is the last.
+/// timer runs; a member that answers no Interest is asked at beats further apart each time, up to
+/// [`Self::LEASE_JOINS`] of them, and [`Self::LAST_ASK`] is the last.
 ///
 /// Words shared for writes, as the member's gates are: a frame's admission and the hand-out of its
 /// records hold the table shared.
@@ -671,8 +671,14 @@ impl Return {
     /// The bit of a member that stood before this session joined.
     const WHY_JOINED: u8 = 1 << 4;
     const WHY: u8 = Self::WHY_RETURNED | Self::WHY_JOINED;
-    /// The JOIN of the last ask: the sixth.
-    const LAST_ASK: u8 = (1 << 6) - 1;
+    /// How many JOINs a member sends in its lease, at zenoh-pico's interval of the one and its value
+    /// of the other: the longest wait between two asks.
+    const LEASE_JOINS: u8 = 4;
+    /// The JOIN of the last ask, the sixth: four of them made after the longest wait, as many as a
+    /// peer over a link is asked (`crate::reask::AT_THE_LEASE`).
+    const LAST_ASK: u8 = 3 + 4 * Self::LEASE_JOINS;
+    /// The JOIN at which the answer to the last ask is waited for no more.
+    const GIVEN_UP: u8 = Self::LAST_ASK + Self::LEASE_JOINS;
 
     const fn new(why: Owes) -> Self {
         let (state, joins) = match why {
@@ -715,30 +721,33 @@ impl Return {
         self.joins.load(Ordering::Relaxed)
     }
 
-    /// Whether the host is to ask at the JOIN heard last: the first, the third, the seventh and so
-    /// on, whose numbers are all ones. The second is passed over, being the one a member sends
-    /// ahead of its answer to the first ask.
+    /// Whether the host is to ask at the JOIN heard last: the first, the third, and each
+    /// [`Self::LEASE_JOINS`] after it up to the last. The second is passed over, being the one a
+    /// member sends ahead of its answer to the first ask.
     fn asks(&self) -> bool {
         let joins = self.joins();
-        self.owed() && joins <= Self::LAST_ASK && joins & (joins + 1) == 0
+        self.owed() && (joins == 1 || (joins <= Self::LAST_ASK && joins % Self::LEASE_JOINS == 3))
     }
 
     /// Whether an answer to an ask made is still waited for.
     fn waits(&self) -> bool {
-        self.owed() && self.joins() <= Self::LAST_ASK
+        self.owed() && self.joins() < Self::GIVEN_UP
     }
 
-    /// One JOIN more was heard of the member.
-    fn join(&self) {
+    /// One JOIN more was heard of the member: whether it is the one at which it is given up on.
+    fn join(&self) -> bool {
         match self.at() {
-            Self::OWED | Self::HOLED => self
-                .joins
-                .store(self.joins().saturating_add(1), Ordering::Relaxed),
+            Self::OWED | Self::HOLED if self.joins() < Self::GIVEN_UP => {
+                let joins = self.joins() + 1;
+                self.joins.store(joins, Ordering::Relaxed);
+                joins == Self::GIVEN_UP
+            }
             Self::LOST => {
                 self.step(Self::LOST, Self::HOLED);
                 self.joins.store(1, Ordering::Relaxed);
+                false
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -780,6 +789,16 @@ impl Return {
             self.state.store(to | self.why(), Ordering::Relaxed);
         }
     }
+}
+
+/// Say in the log that the member at `src` is asked no more for what it declares.
+#[cold]
+#[inline(never)]
+fn tell_given_up(src: SocketAddr) {
+    crate::diag_warn!(
+        "group member {src}: it did not say again what it declares: it is asked no more while it \
+         stands, and what it said where this node did not hear stays unknown"
+    );
 }
 
 /// The group was asked, and not told the end of it.
@@ -2499,7 +2518,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if peer.matches_zid(&zid) && peer.rx.gates().lost_before(sent) {
                     peer.back.lost();
                 }
-                peer.back.join();
+                if peer.back.join() {
+                    tell_given_up(src);
+                }
                 // Under zenoh's rule a member's JOIN of its admission's terms is a message heard
                 // from it, and seeds nothing.
                 if judges_rejoin {
@@ -6158,8 +6179,8 @@ mod tests {
         assert!(!returned(&d, SRC_B), "it had said that it goes");
     }
 
-    /// What a member that returned declared is asked for at its JOINs, each time twice as many
-    /// after the last, until its answer was heard to its end with nothing lost on its reliable
+    /// What a member that returned declared is asked for at its JOINs, each time further apart up to
+    /// a lease of them, until its answer was heard to its end with nothing lost on its reliable
     /// channel since the ask; a hole in the other channel holds no declaration. The CONTROL is the
     /// ask at the return. Turned red by an answer with a hole taken as whole (`admit_head_of`), by
     /// a hole of before the ask held against it (`note_asked`), or by an ask at each JOIN.
@@ -6186,7 +6207,7 @@ mod tests {
         let asked: alloc::vec::Vec<usize> = (2..=600).filter(|_| join(&mut d)).collect();
         assert_eq!(
             asked,
-            [3, 7, 15, 31, 63],
+            [3, 7, 11, 15, 19],
             "and no more of one that answers none"
         );
         assert!(d.ends_ask(), "no answer is waited for any more");
