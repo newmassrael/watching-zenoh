@@ -167,8 +167,8 @@ where
     /// Have the calling thread, the session's reader in a callback, wait with every link read meanwhile:
     /// by another owner, which takes the links of the one whose turn this is, or by the wait itself
     /// (`SendWait::reads_on`). `None` where neither would: the wait would hold the last of the receive
-    /// buffers the session's links share, so no other link could read; or a joined group, which no wait
-    /// reads, would go unread beside it.
+    /// buffers the session's links share, so no other link could read; or the build's links are read
+    /// nowhere but in their steps and another link or group would go unread beside it.
     #[cfg(wz_replies_wait)]
     fn leaves_reads(&self) -> Option<LeavesReads> {
         /// Whether a link is read into its buffer with nothing of it handed over.
@@ -185,7 +185,7 @@ where
         };
         #[cfg(not(wz_owners))]
         let alone = true;
-        if alone {
+        if alone && !READS_ON {
             let core = self.live()?;
             let placed = wz_runtime_coop::faces::FacePlaces::placed(&core.0.faces);
             let wired = placed
@@ -195,8 +195,7 @@ where
             let groups = super::groups_up(&core.0.faces);
             #[cfg(not(feature = "group"))]
             let groups = 0;
-            let unread = if READS_ON { groups != 0 } else { true };
-            if unread && links.saturating_add(groups) != 1 {
+            if links.saturating_add(groups) != 1 {
                 return None;
             }
         }

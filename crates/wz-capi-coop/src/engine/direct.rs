@@ -16241,7 +16241,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walk: &mut RowWalk,
         now_us: u64,
     ) -> bool {
+        #[cfg(wz_reads_on)]
+        let kept = (face.at(), face.words.gate.link());
         let Some(pump) = slot.rx().group().filter(|pump| pump.holds_session()) else {
+            // What was read of a session that ended is no later one's.
+            #[cfg(wz_reads_on)]
+            self.requests_kept.let_go_input(kept);
             return false;
         };
         // A burst read to its bound leaves the group's mark of input for the next read's
@@ -16256,7 +16261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         let single = false;
         let (most, deadline_us) = match walk.awaited_us {
-            Some(timeout_us) if pump.awaits_input() && !leaves => {
+            Some(timeout_us) if pump.awaits_input() && !leaves && !self.keeps_group_input(face) => {
                 walk.awaited_us = None;
                 // A receive that waits may take the group's input out of a wait over the
                 // session's links, which a read that makes such a wait puts back first.
@@ -16287,7 +16292,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(pump) = slot.rx().group() {
             self.arm_pump(face, pump.due_us());
         }
+        // What the step left of the datagrams kept is no wait's to find.
+        #[cfg(wz_reads_on)]
+        if self.keeps_group_input(face) {
+            self.arm_pump_earlier(face, 0);
+        }
         units != 0
+    }
+
+    /// Whether the session's store keeps datagrams of the group of the row `face`, which its next step
+    /// reads first.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    fn keeps_group_input(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        #[cfg(wz_reads_on)]
+        {
+            let of = (face.at(), face.words.gate.link());
+            self.requests_kept.any() && self.requests_kept.keeps_input_of(of)
+        }
+        #[cfg(not(wz_reads_on))]
+        {
+            let _ = face;
+            false
+        }
     }
 
     /// Go on with the rest of the answer a member of the group is owed, once `notes` say one is
@@ -16549,6 +16576,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "reassembly-router")]
                 router.as_mut(),
                 held,
+                #[cfg(wz_reads_on)]
+                super::parked::KeptDatagrams::of(
+                    &self.requests_kept,
+                    (face.at(), face.words.gate.link()),
+                ),
                 now_ms,
                 &mut hand,
             )
@@ -22499,13 +22531,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn read_links_on(&self, at: usize, left: impl Fn(usize) -> bool) {
         let mut moved = false;
         for face in self.direct.walked() {
-            #[cfg(any(feature = "listen", feature = "group"))]
-            if face.words.read.marks.kind() != RowKind::Face {
-                continue;
-            }
             let own = face.at() == at;
             if !(own || left(face.at())) {
                 continue;
+            }
+            #[cfg(any(feature = "listen", feature = "group"))]
+            match face.words.read.marks.kind() {
+                RowKind::Face => {}
+                // A group whose own walk makes the call is read by that walk alone.
+                #[cfg(feature = "group")]
+                RowKind::Group if !own => {
+                    self.read_group_on(face);
+                    continue;
+                }
+                _ => continue,
             }
             if self.read_face_on(face) {
                 moved = true;
@@ -22570,6 +22609,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.wake_face(face);
         }
         told || kept
+    }
+
+    /// Read the socket of the group of the row `face` ahead where the calling thread takes the row for
+    /// the look, into the session's store (`group::GroupPump::read_ahead`), whose datagrams the row's
+    /// next step reads first.
+    #[cfg(all(wz_reads_on, feature = "group"))]
+    fn read_group_on(&self, face: &DirectFace<L, C, Abi>) {
+        let of = (face.at(), face.words.gate.link());
+        let mut took = false;
+        let mut read = |slot: &mut RowRead<L, C, Abi>| {
+            let Some(pump) = slot.rx_mut().pump_mut() else {
+                return;
+            };
+            let live = |at, link| self.holds_link(at, link);
+            pump.read_ahead(&mut |least, read| {
+                self.requests_kept
+                    .keep_input(of, least, true, live, &mut |room| {
+                        let got = read(room);
+                        took |= got > 0;
+                        got
+                    })
+            });
+        };
+        #[cfg(wz_leaders)]
+        if !self.sole_reader {
+            if self.claim_room.claimed_here(face.at()) {
+                return;
+            }
+            let Some(mut slot) = face.try_slot() else {
+                return;
+            };
+            read(&mut slot.0);
+            drop(slot);
+            if took {
+                self.wake_face(face);
+            }
+            return;
+        }
+        #[cfg(feature = "threads")]
+        if !self.seat.sits_here() {
+            return;
+        }
+        read(&mut self.seat_slot(face).0);
+        if took {
+            self.wake_face(face);
+        }
     }
 
     /// Take the input the store keeps of the link of `face`, whose read the caller holds, back into the

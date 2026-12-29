@@ -3932,39 +3932,69 @@ fn with_chains<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCa
 type SessionStep = wz_session_core::group_step::GroupStep<LinkWord, GroupResume>;
 
 /// A group's transport as the session core's one step body uses it.
-struct StepLink<'a, T: ?Sized>(&'a mut T);
+struct StepLink<'a, T: ?Sized> {
+    transport: &'a mut T,
+    /// The datagrams a wait of the session's read off the socket, which the step reads first; none
+    /// from where they ran out.
+    #[cfg(wz_reads_on)]
+    kept: Option<super::parked::KeptDatagrams<'a>>,
+}
+
+impl<'a, T: ?Sized> StepLink<'a, T> {
+    /// `transport`, no datagram of it kept.
+    fn of(transport: &'a mut T) -> Self {
+        Self {
+            transport,
+            #[cfg(wz_reads_on)]
+            kept: None,
+        }
+    }
+}
 
 impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for StepLink<'_, T> {
     fn open(&mut self) -> bool {
-        self.0.open()
+        self.transport.open()
     }
 
     fn close(&mut self) {
-        self.0.close();
+        self.transport.close();
     }
 
     fn service(&self) {
-        self.0.service();
+        self.transport.service();
     }
 
     fn carrier_up(&self) -> bool {
-        self.0.carrier_up()
+        self.transport.carrier_up()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
-        self.0.send_to_group(datagram);
+        self.transport.send_to_group(datagram);
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        self.0.recv_with(f)
+        #[cfg(wz_reads_on)]
+        if let Some(kept) = &mut self.kept {
+            if let Some((datagram, source)) = kept.lend_next() {
+                f(datagram, source);
+                return true;
+            }
+            self.kept = None;
+        }
+        self.transport.recv_with(f)
     }
 
     fn keeps_input(&self) -> bool {
-        self.0.keeps_input()
+        self.transport.keeps_input()
     }
 
     fn keep(&mut self) {
-        self.0.keep();
+        #[cfg(wz_reads_on)]
+        if let Some(kept) = &mut self.kept {
+            kept.keep();
+            return;
+        }
+        self.transport.keep();
     }
 
     fn await_input(
@@ -3973,7 +4003,7 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
         since_us: u64,
         now_us: &mut dyn FnMut() -> u64,
     ) -> bool {
-        self.0.await_input(timeout_us, since_us, now_us)
+        self.transport.await_input(timeout_us, since_us, now_us)
     }
 }
 
@@ -4230,7 +4260,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         }
         let step = step.insert(SessionStep::opened(
             dispatcher,
-            &mut StepLink(transport),
+            &mut StepLink::of(transport),
             due,
         ));
         #[cfg(feature = "link-times")]
@@ -4288,7 +4318,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             step.ask_join();
         }
         let now_ms = clock.ms_at(now_us);
-        step.reading(now_ms, most, &StepLink(transport), run.cells.stop.get());
+        step.reading(now_ms, most, &StepLink::of(transport), run.cells.stop.get());
         step.waits_until(now_us, deadline_us);
         Some(now_ms)
     }
@@ -4298,14 +4328,16 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// the session's transport, `host`, which what the step sends of its own leaves through
     /// ([`RowSends`], told once those sends are made, before anything the step reads is handed
     /// out), the members' chains in `chains`, the group's counters and `clock`, which a run of
-    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`). The datagrams it read;
-    /// `None`, with nothing walked, where the place holds no session or its member table is gone.
+    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`), those `kept` holds first.
+    /// The datagrams it read; `None`, with nothing walked, where the place holds no session or its
+    /// member table is gone.
     fn walk<C: ClockSource + 'static, X, H, E>(
         &mut self,
         clock: GroupClock<'_, C>,
         host: &mut H,
         chains: &mut X,
         run: RunRow<'_>,
+        #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
         now_ms: u64,
         hand: &mut E,
     ) -> Option<usize>
@@ -4336,7 +4368,11 @@ impl<T: GroupTransport> GroupPlace<T> {
         );
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
-        let mut link = StepLink(transport);
+        let mut link = StepLink::of(transport);
+        #[cfg(wz_reads_on)]
+        {
+            link.kept = kept;
+        }
         let mut parts = StepParts {
             table: &mut dispatcher,
             link: &mut link,
@@ -4391,7 +4427,16 @@ impl<T: GroupTransport> GroupPlace<T> {
             return (true, 0);
         };
         let units = self
-            .walk(clock, host, chains, run, now_ms, hand)
+            .walk(
+                clock,
+                host,
+                chains,
+                run,
+                #[cfg(wz_reads_on)]
+                None,
+                now_ms,
+                hand,
+            )
             .unwrap_or(0);
         (self.walk_ends(chains, run), units)
     }
@@ -5195,6 +5240,52 @@ impl<
         )
     }
 
+    /// Read what the group's socket holds, handed to nobody: each datagram behind the bytes of its
+    /// source (`super::parked::source_bytes`), into the room `keep` lends for the bytes named or more
+    /// and for as long as it does. Nothing is read of a group whose walk stopped inside a datagram, which
+    /// its receive lends again first.
+    #[cfg(wz_reads_on)]
+    pub(super) fn read_ahead(
+        &mut self,
+        keep: &mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8]) -> usize) -> bool,
+    ) {
+        use super::parked::{source_bytes, SOURCE};
+        let batch = usize::from(self.row.slot.run().params.batch_size);
+        let least =
+            SOURCE.saturating_add(batch.min(usize::from(wz_session_core::link::UDP_MAX_MTU)));
+        // SAFETY: as `Self::place_mut`.
+        let place = unsafe { self.row.place.as_mut() };
+        if place.step.as_ref().is_none_or(SessionStep::resumes) {
+            return;
+        }
+        let Some(receive) = place.receive_mut() else {
+            return;
+        };
+        receive.service();
+        let mut took = true;
+        while took {
+            took = false;
+            let kept = keep(least, &mut |room| {
+                let mut wrote = 0;
+                let _ = receive.recv_with(&mut |datagram, source| {
+                    took = true;
+                    let Some((head, body)) = room.split_first_chunk_mut::<SOURCE>() else {
+                        return;
+                    };
+                    if let Some(body) = body.get_mut(..datagram.len()) {
+                        *head = source_bytes(source);
+                        body.copy_from_slice(datagram);
+                        wrote = SOURCE.saturating_add(datagram.len());
+                    }
+                });
+                wrote
+            });
+            if !kept {
+                return;
+            }
+        }
+    }
+
     /// Have the walk of the step [`Self::walk_begins`] began read none of the group's datagrams
     /// (`wz_session_core::group_step::GroupStep::leaves_input`).
     #[cfg(not(feature = "threads"))]
@@ -5215,6 +5306,7 @@ impl<
         &mut self,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         held: Option<H>,
+        #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
         now_ms: u64,
         hand: &mut E,
     ) -> Option<usize> {
@@ -5232,7 +5324,18 @@ impl<
             slot,
             #[cfg(feature = "reassembly-router")]
             reasm,
-            |chains| place.walk(clock, &mut host, chains, run, now_ms, hand),
+            |chains| {
+                place.walk(
+                    clock,
+                    &mut host,
+                    chains,
+                    run,
+                    #[cfg(wz_reads_on)]
+                    kept,
+                    now_ms,
+                    hand,
+                )
+            },
         )
     }
 

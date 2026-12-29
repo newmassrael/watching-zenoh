@@ -227,6 +227,104 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
     });
 }
 
+/// A reply that waits for its link's room in the callback of the thread that reads the session's group
+/// waits as beside another link: what the group's member sends meanwhile is taken off the group's socket
+/// and handed over once the callback returned, in the order it was sent, before what the socket holds
+/// then. A session of one reader and one whose reads lead and follow do so alike. The CONTROLS are that
+/// the callback waited and that the member's datagrams had come. Turned red by a reply refused beside a
+/// joined group, by one whose wait leaves the group's socket unread (`Session::read_group_on`), or by a
+/// step that reads the socket before what was kept of it (`parked::KeptDatagrams`).
+#[cfg(all(wz_reads_on, wz_keeps_between))]
+#[test]
+fn a_reply_waiting_in_a_callback_reads_the_group_on() {
+    use super::queryable::{declare, heard_of, reply_own};
+    use super::sim::{beside_the_next_withheld_room, datagrams_waiting_at, room_again};
+    use wz_session_core::policy::ConcurrentReads;
+    /// More than the link's batches and what the session holds of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    const RID: u32 = 21;
+    const PUTS: usize = 3;
+    let reads = [ConcurrentReads::Off, ConcurrentReads::On];
+    let carried = if cfg!(wz_leaders) { 2 } else { 1 };
+    for reads in reads.into_iter().take(carried) {
+        each_seed(|seed| {
+            let shape = format!("{reads:?} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let scene = Scene::made(&sim, (60_000, 600_000), |policy| {
+                read_alone(policy);
+                policy
+                    .select_concurrent_reads(reads)
+                    .expect("the build's domain holds it");
+            });
+            let heard = Arc::<std::sync::Mutex<Vec<Vec<u8>>>>::default();
+            let into = heard.clone();
+            scene
+                .own
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload.to_vec());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let told = Arc::<std::sync::Mutex<Vec<bool>>>::default();
+            let into = told.clone();
+            declare(&scene.own, ASKED, move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
+                    into.lock().unwrap().push(went);
+                }
+            });
+            sim.rest(&scene.own);
+            let peer_at = sim
+                .dialled_from(host(3), SocketAddr::new(SESSION_HOST, 7447))
+                .expect("CONTROL: the peer dialled the session");
+            sim.withhold_room(peer_at);
+            let send = |by: &MemberEngine, number: u8| {
+                let put = PublishOptions::put().with_locality(Locality::Remote);
+                by.publish_on_wire_all(KEY, &WireKey::literal(), &[number], &put)
+                    .expect("a put the group carries");
+            };
+            let found = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (finds, member, hears) = (found.clone(), scene.other.clone(), heard.clone());
+            sim.beside_withheld_room(move || {
+                for number in 0..PUTS {
+                    send(&member, number as u8);
+                }
+                let came = datagrams_waiting_at(SESSION_HOST);
+                beside_the_next_withheld_room(move || {
+                    let left = datagrams_waiting_at(SESSION_HOST);
+                    finds.set(Some((came, left, hears.lock().unwrap().len())));
+                    send(&member, PUTS as u8);
+                    room_again(peer_at);
+                });
+            });
+            scene.peer.send(super::Command::Query(RID, ASKED));
+            sim.reads_until(&scene.own, "the callback to return", || {
+                told.lock().unwrap().len() == REPLIES
+            });
+            assert!(told.lock().unwrap().iter().all(|went| *went), "{shape}");
+            let (came, left, inside) = found.get().expect("CONTROL: a wait was made");
+            assert!(came >= PUTS, "CONTROL: {came} came, {shape}");
+            assert_eq!((left, inside), (0, 0), "read, handed to nobody, {shape}");
+            sim.give_room(peer_at);
+            sim.reads_until(&scene.own, "every put and the get's end", || {
+                heard.lock().unwrap().len() > PUTS && heard_of(&scene.peer, RID).2 == 1
+            });
+            let sent: Vec<Vec<u8>> = (0..=PUTS).map(|number| vec![number as u8]).collect();
+            assert_eq!(*heard.lock().unwrap(), sent, "{shape}");
+            SessionDrive::close(&*scene.own);
+        });
+    }
+}
+
 /// The group's own sends made between two callbacks are those its step would have made: a group
 /// whose callbacks take no time sends as many JOINs and KeepAlives in the same stretch as one read
 /// with nothing to hear, neither fewer nor one twice. Turned red by a step that sends again what
