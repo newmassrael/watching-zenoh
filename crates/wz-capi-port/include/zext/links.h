@@ -503,7 +503,7 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * The library keeps some replies for a link with no room. Since revision
  * @abi-revision(callback-reply-waits), one past them made in its queryable's
  * callback waits there where the callback-reply-waits policy is on, until the
- * link has room or its peer acknowledged nothing for that wait, once for a peer
+ * link has room or its peer's host took no byte for that wait, once for a peer
  * that stopped: the next such replies to it are refused at once until it takes
  * more. The session's other links are read meanwhile, and what they brought is
  * handed to the callbacks after. That holds however many links the session has.

@@ -144,10 +144,12 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * unless their value is empty, and no value is ever written in the log. The waits
  * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
  * reads them (a negative one is no end), are the session's: a message that may
- * not be dropped is given up once a peer took nothing for
+ * not be dropped is given up once the peer's host took no byte for
  * block/wait_before_close, in place of a window the build states under
  * tx-no-progress-deadline and beside one the session states, the shorter
  * ending it; a link that states send_ms (zext/links.h) waits that instead. The
+ * host of a program that stopped reading may take a few bytes more, and the
+ * wait counts again from the last of them. The
  * wait is the peer's, not each message's: once one was given up so, those after
  * it are given up there at once while the peer has no room, until it took one
  * message more, and from then on one waits its whole wait again. That
