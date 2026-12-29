@@ -6131,8 +6131,7 @@ mod tests {
     /// given: given up where no wait fits in that time, or where it ends under a handshake. The
     /// endpoint after it has a time and waits of its own. A link no open waits for, one up before and
     /// a handshake past its time are dialled so never. Turned red by a dial anew given a time of its
-    /// own (`LinkData::deadline_from`), waits that do not grow or go on to the endpoint after
-    /// (`Anew`), or a dial made of a link that was up.
+    /// own (`LinkData::deadline_from`) and by waits that do not grow (`Anew::wait_us`).
     #[test]
     fn an_endpoint_whose_open_acks_are_lost_is_dialled_anew_in_its_time() {
         let mut slot = MaybeUninit::uninit();
