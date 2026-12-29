@@ -208,14 +208,14 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         max_sessions: Some(members),
         ..pico
     };
+    let grows = <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS;
+    let rows = crate::arena::GROUP_MEMBERS;
     let refused = || {
         crate::OpenError::Group(crate::EndpointRefusal::new(
             crate::EndpointAt::Group(0),
-            crate::Refusal::GroupCapBeyondTable,
+            crate::Refusal::GroupCapBeyondTable { rows: rows as u32 },
         ))
     };
-    let grows = <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS;
-    let rows = crate::arena::GROUP_MEMBERS;
     for members in [1_000, rows, rows + 1] {
         assert_eq!(
             open(capped(members), GroupDeclarations::Entities, defaults),
@@ -225,7 +225,7 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
                 Err(refused())
             },
             "a cap of {members} opens where the member table grows or has as many of its {rows} \
-             rows, and is refused by its name where it does not"
+             rows, and is refused by its name and the rows it has where it does not"
         );
     }
 }
