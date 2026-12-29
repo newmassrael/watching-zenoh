@@ -6551,8 +6551,8 @@ mod tests {
             link.end_when_unreached(),
             "a link waiting to dial again stands"
         );
-        link.input(LinkInput::Tick, 100 * MS);
-        let end = link.input(LinkInput::DialRefused, 100 * MS);
+        assert_eq!(link.input(LinkInput::Tick, 101 * MS).dial(), Some(0));
+        let end = link.input(LinkInput::DialRefused, 101 * MS);
         assert!(
             end.ends_session(),
             "told to end, the walk's end ends the session"
