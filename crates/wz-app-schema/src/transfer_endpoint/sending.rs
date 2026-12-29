@@ -996,13 +996,16 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// When what the receiver at `of` waits for is over, or it is given up for its puts not being
     /// taken. A busy one waits on while another has taken the message, which then moves without
-    /// it.
+    /// it, and to the end of that transfer whatever time it named: it is asked in the next one.
     pub(super) fn receiver_wakes(&self, of: usize) -> Option<u64> {
         let receiver = self.receivers.held(of)?;
-        let waits = receiver.peer.state() == PeerState::Waiting
-            && self
+        let waits = match receiver.peer.state() {
+            PeerState::Deferred => true,
+            PeerState::Waiting => self
                 .receivers_of(receiver.message)
-                .any(|(_, r)| r.takes_pieces());
+                .any(|(_, r)| r.takes_pieces()),
+            _ => false,
+        };
         let due = receiver.due.filter(|_| !waits);
         let stalls = receiver.stalls(self.options.stall_ms);
         match (due, stalls) {
