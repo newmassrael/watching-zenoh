@@ -514,6 +514,9 @@ struct Peers {
     aggregated: Cell<Option<bool>>,
     /// Whether one of them is still to say it told all it holds.
     untold: Cell<bool>,
+    /// Whether one of them is on a link that states no write is held back from it.
+    #[cfg(feature = "link-write-filter")]
+    unfiltered: Cell<bool>,
     written: Cell<u64>,
     asked: Cell<u32>,
 }
@@ -521,6 +524,11 @@ struct Peers {
 impl PeerDeclarations for Peers {
     fn untold(&self, _told_all: ToldAll, _links: RowLinks, _node: Option<&[u8]>) -> bool {
         self.untold.get()
+    }
+
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(&self, _links: RowLinks, _node: Option<&[u8]>) -> bool {
+        self.unfiltered.get()
     }
 
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
@@ -2923,6 +2931,106 @@ fn a_verdict_the_peers_moved_keeps_what_the_sessions_own_entities_answered() {
     // A build that delivers nothing to its own entities keeps no answer of theirs.
     let kept = if OWN_COUNTED { open } else { read };
     assert_eq!(judged(&tables, Some(before)), kept, "the peers' half alone");
+}
+
+/// A link that states no write is held back from it opens the filter's verdict, so the write is
+/// taken and that link sent it, and opens neither the filter's matching status nor the answer the
+/// links that state nothing are sent it by; a peer's declaration opens all three. Turned red by a
+/// verdict that reads no link's rule, a status that reads one
+/// (`SessionTables::write_filter_row_answer`), or the session's answer read with it
+/// (`SessionTables::session_lets_through`).
+#[cfg(feature = "link-write-filter")]
+#[test]
+fn a_link_that_states_no_filter_opens_the_verdict_for_itself_alone() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    let row = tables.write_filter(filter).expect("the filter stands");
+    let peers = Peers::default();
+    let judging = FilterJudging {
+        judged: true,
+        grouped: false,
+        own_subscribers: true,
+        own_queryables: false,
+    };
+    let read = |judging| {
+        (
+            !tables.judge_filter(row, judging, None, &peers).holds_back,
+            tables.write_filter_row_open(row, &peers),
+            tables.session_lets_through(row, judging, (true, true), &peers),
+        )
+    };
+    assert_eq!(read(judging), (false, false, false), "nothing declared");
+    peers.unfiltered.set(true);
+    assert_eq!(read(judging), (true, false, false), "the link's rule alone");
+    for (what, unjudged) in [
+        (
+            "not judged",
+            FilterJudging {
+                judged: false,
+                ..judging
+            },
+        ),
+        (
+            "beside a group",
+            FilterJudging {
+                grouped: true,
+                ..judging
+            },
+        ),
+    ] {
+        assert_eq!(read(unjudged), (true, false, true), "{what}");
+    }
+    peers.unfiltered.set(false);
+    peers.untold.set(true);
+    assert_eq!(read(judging), (true, false, true), "a peer still to tell");
+    peers.untold.set(false);
+    peers.declares.set(true);
+    peers.written.set(1);
+    assert_eq!(read(judging), (true, true, true), "a peer declared a match");
+    if WRITE_FILTERS_KEEP_PEERS {
+        assert!(
+            !tables.session_lets_through(row, judging, (true, false), &peers),
+            "a write that may go to no peer is let through by none"
+        );
+    }
+}
+
+/// Under `write-filter-scope = off` a filter asks its peers what they hold where a link states that
+/// its own peer's declarations hold writes back from it, and none where the links state nothing or
+/// state that nothing is held back. Turned red by a filter that reads the scope alone
+/// (`DeclareRules::filters_ask_none`), or a rule read as the other.
+#[cfg(all(feature = "alloc", feature = "link-write-filter"))]
+#[test]
+fn with_the_filter_off_a_link_that_states_one_has_its_peer_asked() {
+    use crate::link_settings::LinkWriteFilter;
+    let mut policy = upstream_policy();
+    policy
+        .select_write_filter_scope(crate::policy::WriteFilterScope::Off)
+        .expect("the test build's domain holds every value");
+    for (stated, asks) in [
+        (&[][..], false),
+        (&[LinkWriteFilter::Off][..], false),
+        (&[LinkWriteFilter::Off, LinkWriteFilter::On][..], true),
+    ] {
+        let mut tables = of_build::<Calls>();
+        tables.rule(&policy);
+        tables.read_link_filters(stated.iter().copied());
+        assert_eq!(tables.links_state_filters(), !stated.is_empty());
+        let filter = filter_to(Locality::Remote, None, false, own_key::Asking::Always);
+        let ask = Asked {
+            key: "k",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        };
+        let made =
+            declare_in(&mut tables, ask, Entity::Filter(filter)).expect("a filter with room");
+        let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+        let row = tables.write_filter(handle).expect("the filter stands");
+        assert_eq!(row.asks_peers(), asks, "{stated:?}");
+    }
 }
 
 /// Each row's read is handed the verdict its word was last written with, every bit as written,
