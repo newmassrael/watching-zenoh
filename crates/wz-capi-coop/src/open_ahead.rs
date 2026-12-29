@@ -263,13 +263,10 @@ mod tests {
         });
         let read = read_into(&mut ahead, |places| {
             let at = (places.limits.as_ptr(), places.config.as_ptr());
+            let lent = places.lent();
             // SAFETY: both were written by the read above, in a block that stands.
-            let (limits, config) = unsafe {
-                (
-                    places.limits.assume_init_ref(),
-                    places.config.assume_init_ref(),
-                )
-            };
+            let (limits, config) =
+                unsafe { (lent.limits.assume_init_ref(), lent.config.assume_init_ref()) };
             assert!(*limits == client_config().limits);
             assert_eq!((config.batch_size, config.lease_ms), (1024, 10_000));
             at

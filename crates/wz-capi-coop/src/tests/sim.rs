@@ -205,9 +205,8 @@ const LOSS_IN: u64 = 16;
 /// the seeds draw is the links' delivery, which the threads do not wait on. The sessions of each run
 /// give their faces to a pool of owners made for it ([`owned_in_the_search`]). They still take the
 /// process's own locks, which have no second one to give a run (the rows of the engines,
-/// `engine::reach`; the pool's reading of its variable at each open): a thread of a run that finds
-/// one held by a test beside the search sleeps where no thread of the run wakes it, and the model
-/// says the run deadlocked.
+/// `engine::reach`; the pool's reading of its variable at each open): one that a test beside the
+/// search holds is waited for on the host's time, which is no step of the schedule.
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     search_schedules(true, in_a_world(test));

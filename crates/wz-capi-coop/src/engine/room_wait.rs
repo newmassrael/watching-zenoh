@@ -529,8 +529,10 @@ impl SendWait {
         self.drops_past_its_wait()
     }
 
-    /// The message's one wait where it may be dropped, begun or not.
-    #[cfg(all(feature = "push", any(wz_face_writes, wz_dial_alone)))]
+    /// The message's one wait where it may be dropped, begun or not: asked by every walk that may find
+    /// another send's wait before it, whatever lock the faces share, and by each that waits for its
+    /// turn on a face's own place.
+    #[cfg(any(wz_behind_waiters, all(feature = "push", wz_face_places)))]
     pub(super) const fn began(&self) -> &DropWait {
         &self.began
     }
