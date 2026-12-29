@@ -102,7 +102,12 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     let pools: usize = if in_parts {
         rows.iter()
             .filter(|row| {
-                ["peer alias pool", "peer declaration pools"].contains(&row.part.as_str())
+                [
+                    "peer alias pool",
+                    "peer declaration pools",
+                    "peer interest pool",
+                ]
+                .contains(&row.part.as_str())
             })
             .map(|row| row.door.total_bytes)
             .sum()

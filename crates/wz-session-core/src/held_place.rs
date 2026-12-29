@@ -77,7 +77,12 @@ impl TableLate {
     /// # Safety
     /// As [`Self::reach`]'s; the table lends its places in order, and this one was just lent.
     #[inline(always)]
-    pub unsafe fn open(&mut self, first: NonNull<u8>, at: NonNull<u8>, place: &HeldPlace) -> bool {
+    pub unsafe fn open(
+        &mut self,
+        first: NonNull<u8>,
+        at: NonNull<u8>,
+        place: &HoldBackPlace,
+    ) -> bool {
         #[cfg(wz_rows_late)]
         {
             let stride = place.layout.size();
@@ -111,7 +116,7 @@ impl TableLate {
 /// The place of an object that holds samples back in bytes of its own ([`HOLD_BACK_BYTES`]): the object
 /// first, then those bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeldPlace {
+pub struct HoldBackPlace {
     /// Where the place keeps how far its bytes are committed, from one lending of it to the next.
     #[cfg(wz_rows_late)]
     late_at: usize,
@@ -119,7 +124,7 @@ pub struct HeldPlace {
     layout: Layout,
 }
 
-impl HeldPlace {
+impl HoldBackPlace {
     /// The place of an object of the layout `object`.
     pub const fn past(object: Layout) -> Self {
         const HEAD: Layout = Layout::new::<CacheLate>();
@@ -209,7 +214,7 @@ impl LateAt {
     /// How far the bytes are committed.
     ///
     /// # Safety
-    /// The place [`HeldPlace::span`] answered this of stands, reached by the caller alone.
+    /// The place [`HoldBackPlace::span`] answered this of stands, reached by the caller alone.
     #[inline(always)]
     pub unsafe fn read(&self) -> CacheLate {
         #[cfg(wz_rows_late)]
@@ -250,7 +255,7 @@ mod tests {
             Layout::from_size_align(13, 1).expect("a layout"),
             Layout::from_size_align(64, 32).expect("a layout"),
         ] {
-            let place = HeldPlace::past(object);
+            let place = HoldBackPlace::past(object);
             let layout = place.layout();
             assert!(place.span_at >= object.size() && place.span_at.is_multiple_of(ALIGN));
             assert!(place.span_at + HOLD_BACK_BYTES <= layout.size());
@@ -279,7 +284,7 @@ mod tests {
         const PLACES: usize = 3;
         // Off a page, so the first place's object lies past what the open commits.
         const AT: usize = PAGE - 64;
-        let place = HeldPlace::past(Layout::new::<[u64; 40]>());
+        let place = HoldBackPlace::past(Layout::new::<[u64; 40]>());
         let stride = place.layout().size();
         let pages = (AT + PLACES * stride).div_ceil(PAGE) + 1;
         let block = recorded::Block::of(pages);

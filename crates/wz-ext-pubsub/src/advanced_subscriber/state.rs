@@ -1001,7 +1001,7 @@ pub(crate) enum HoldFrom {
 
 #[cfg(feature = "engine-host")]
 impl HoldBack {
-    /// The bytes of the place its host keeps the subscriber in ([`HeldPlace::span`]), which gives up
+    /// The bytes of the place its host keeps the subscriber in ([`HoldBackPlace::span`]), which gives up
     /// the wait once it has no room: a subscriber lent too few for a block holds nothing back. How far
     /// they are committed is kept where `late` says as the subscriber goes, for the place's next one.
     ///
@@ -1010,7 +1010,7 @@ impl HoldBack {
     /// committed, and nothing but the subscriber it is handed to reaches either until that
     /// subscriber's core is given back (`LentCore::new`).
     ///
-    /// [`HeldPlace::span`]: wz_session_core::held_place::HeldPlace::span
+    /// [`HoldBackPlace::span`]: wz_session_core::held_place::HoldBackPlace::span
     pub unsafe fn in_place(span: NonNull<[u8]>, late: LateAt) -> Self {
         Self {
             from: HoldFrom::Lent(span, late),

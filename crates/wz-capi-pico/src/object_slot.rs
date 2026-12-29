@@ -457,8 +457,10 @@ pub(crate) unsafe fn give_back_orphan<T, K: KeptPast>(object: *mut T) {
 /// The place of an advanced subscriber's object, its lender with it, and the bytes it holds samples
 /// back in past them.
 #[cfg(feature = "advanced")]
-pub(crate) const SUBSCRIBER_PLACE: wz_session_core::held_place::HeldPlace =
-    wz_session_core::held_place::HeldPlace::past(InSession::<crate::advanced::AdvSubPlace>::LAYOUT);
+pub(crate) const SUBSCRIBER_PLACE: wz_session_core::held_place::HoldBackPlace =
+    wz_session_core::held_place::HoldBackPlace::past(
+        InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
+    );
 
 /// The layout of the place the object of an entity of `entity` takes, its lender with it: of no
 /// bytes for a kind whose object keeps none, whose handle is its engine and its row, or one the

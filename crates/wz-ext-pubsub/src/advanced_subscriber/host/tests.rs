@@ -4512,8 +4512,8 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
 /// unsaid.
 #[test]
 fn a_places_subscribers_hold_samples_back_in_the_bytes_it_ends_in() {
-    use wz_session_core::held_place::HeldPlace;
-    let place = HeldPlace::past(core::alloc::Layout::new::<[u64; 9]>());
+    use wz_session_core::held_place::HoldBackPlace;
+    let place = HoldBackPlace::past(core::alloc::Layout::new::<[u64; 9]>());
     let mut words = vec![0xA5A5_A5A5_A5A5_A5A5_u64; place.layout().size().div_ceil(8) + 2];
     let start = words.as_ptr() as usize;
     let skew = start.next_multiple_of(place.layout().align()) - start;
