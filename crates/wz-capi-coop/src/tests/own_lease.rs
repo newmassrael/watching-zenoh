@@ -644,6 +644,7 @@ fn the_lease_task_keeps_the_programs_time() {
 ))]
 #[test]
 fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() {
+    use wz_runtime_coop::ClockSource;
     use wz_session_core::policy::ConcurrentReads;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::session_init_params::TxQueueConf;
@@ -718,24 +719,27 @@ fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() 
         sim.turns_to_rest();
         assert_eq!(heard(), [b"first".to_vec()], "the frame is whole");
 
-        // Heard now, and silent from here on.
+        // Heard now, and silent from here on. A read of a link that owes its stream waits for its
+        // room too, so what passed is read off the clock.
+        let clock = sim.clock();
+        let heard_us = clock.now_us();
         super::sim::speak_beside(STAND_IN_AT);
         let _ = SessionDrive::read(&*engine, false);
         sim.cut_the_next_write(STAND_IN_AT, 5);
         put(b"second").expect("a frame begun is answered as sent");
         assert_eq!(sim.cut_writes().len(), 2, "CONTROL: a part went first");
         peer.freeze();
-        let mut passed_ms = 0;
-        while engine.faces_up() == 1 && passed_ms <= 2 * LEASE_MS {
+        let mut passed_us = 0;
+        while engine.faces_up() == 1 && passed_us <= 2 * LEASE_MS * 1_000 {
             sim.advance_ms(TICK_MS);
-            passed_ms += TICK_MS;
             for _ in 0..READS_A_TICK {
                 let _ = SessionDrive::read(&*engine, false);
             }
+            passed_us = clock.now_us() - heard_us;
         }
         assert!(
-            (LEASE_MS..=LEASE_MS + TICK_MS).contains(&passed_ms),
-            "let go {passed_ms} ms after its last word"
+            (LEASE_MS * 1_000..=(LEASE_MS + 2 * TICK_MS) * 1_000).contains(&passed_us),
+            "let go {passed_us} us after its last word"
         );
         SessionDrive::close(&*engine);
     });
