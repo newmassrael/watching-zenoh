@@ -160,7 +160,7 @@ fn replies_made_in_a_callback_wait_for_their_links_room() {
 /// A callback answering a peer that takes nothing is held up for one wait, not for one a reply: the
 /// reply that waited is refused with its wait spent, and each after it at once, until the link takes
 /// something again. The session stays, and the query ends with an Err before its Final. Turned red by a
-/// wait that has no end, or by one made for each reply (`Session::replies_stopped`).
+/// wait that has no end, or by one made for each reply (`Session::peer_rests`).
 #[test]
 fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
     each_seed(|seed| {
@@ -219,7 +219,7 @@ fn a_reply_waits_for_nothing_where_another_link_would_go_unread() {
 /// Replies whose peer reads slowly wait in their callback for as long as it reads, past the lease and
 /// past every wait for room: each is told sent, the link stays, and the peer has them whole. The
 /// CONTROL is the time the callback took. Turned red by a wait bounded by the clock and not by what the
-/// peer took (`Session::reply_left_us`), or by a lease that ends the link its own reader could not read
+/// peer took (`Session::progress_left_us`), or by a lease that ends the link its own reader could not read
 /// meanwhile.
 #[cfg(wz_runtime_link_owes)]
 #[test]
@@ -269,8 +269,8 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
 
 /// A reply the program makes outside a callback, its wait for room spent, is refused alone: those the
 /// session holds of the same answer, each told as sent, reach the router once the link has room, the
-/// Err that says the answer is short and its Final after them. The next reply waits as the first did,
-/// so none was lost before it. The CONTROLS are the replies held and the wait made. Turned red by a
+/// Err that says the answer is short and its Final after them. The next reply waits for nothing, as the
+/// peer took nothing since. The CONTROLS are the replies held and the wait made. Turned red by a
 /// last ask that spends what the link is owed with the reply (`Session::reply_behind_owed`), or by a form
 /// that writes no plan and refuses the reply at once (`Session::reply_waits`).
 #[test]
@@ -308,7 +308,11 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
             let spent = reply_kept(&engine, row, "demo/held/a", &[0xa5; LONG]);
             assert_eq!(spent, Err(ReplyError::NoRoom), "seed {seed:#x}");
             let waited = sim.clock().now_us() - began;
-            assert!(waited >= WAIT_US / 2, "CONTROL: {waited} us, reply {made}");
+            assert_eq!(
+                waited >= WAIT_US / 2,
+                made == 1,
+                "{waited} us, reply {made}"
+            );
         }
         assert_eq!(engine.answers_expired(), 0, "seed {seed:#x}");
         sim.give_room(STAND_IN_AT);
@@ -323,7 +327,7 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
 /// past every wait for room: each is told sent, the link stays, and the peer has them whole. Where the
 /// thread that waits is the build's one, the session's other link hears its KeepAlives meanwhile. The
 /// CONTROL is the time the replies took. Turned red by a reply refused at once, by a wait bounded by the
-/// clock (`Session::reply_left_us`), or by one that leaves the other link silent
+/// clock (`Session::progress_left_us`), or by one that leaves the other link silent
 /// (`Session::keep_links`).
 #[cfg(wz_runtime_link_owes)]
 #[test]
@@ -371,18 +375,9 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
         assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
         #[cfg(all(feature = "listen", not(feature = "threads")))]
         {
-            /// A `KeepAlive` as a stream carries it, behind its length.
-            const KEEP_ALIVE: [u8; 3] = [1, 0, 0x04];
-            let streams = sim.recorded_writes();
-            let alive = |stream: &Vec<u8>| {
-                let batches = stream.windows(KEEP_ALIVE.len());
-                batches.filter(|batch| *batch == KEEP_ALIVE).count() as u64
-            };
-            let told = streams.last().map_or(0, alive);
-            assert!(
-                told * super::ROUTER_LEASE_MS > took_ms,
-                "the other link heard {told} in {took_ms} ms, seed {seed:#x}"
-            );
+            let streams = sim.recorded_writes().len();
+            assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
         }
         engine.release_query(row);
         sim.read_full_stack_at(Some(1));

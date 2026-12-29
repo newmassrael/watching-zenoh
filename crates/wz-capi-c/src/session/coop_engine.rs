@@ -1676,6 +1676,7 @@ fn open_planned(
                         .as_ref()
                         .map_or_else(|| tls.clone(), |material| material.tls.clone().into_owned()),
                     endpoints: own_tls,
+                    ..Default::default()
                 },
                 #[cfg(feature = "transport_tls")]
                 accept_ms: config.timeouts.accepting_inactivity_ms,

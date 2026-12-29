@@ -302,9 +302,10 @@ fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
     (sum, each.join(","))
 }
 
-/// The held pages of `present` past the session's body, which lies first in its block: the body is
-/// the held pages from the first on, to the last before two in a row that are not. A single page not
-/// held inside it is a field as long as a page that nothing wrote.
+/// Where the session's body ends in `present`, the held pages of a block whose first `state` bytes
+/// are the session's state: at the first two pages in a row that are not held, from the state's last
+/// page on. A build whose state has a longer part nothing wrote holds pages on both sides of it, and
+/// those past it are the body's too. A single page not held is a field as long as a page.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -313,12 +314,46 @@ fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
     feature = "queryable",
     not(feature = "gossip")
 ))]
-fn pages_apart(present: &[bool]) -> usize {
-    let end = present
+fn body_end(present: &[bool], state: usize) -> usize {
+    let last = state.saturating_sub(1) / PAGE;
+    present
+        .windows(2)
+        .skip(last)
+        .position(|pair| pair == [false, false])
+        .map_or(present.len(), |past| last + past)
+}
+
+/// The held pages of `present` past the session's body ([`body_end`]).
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+fn pages_apart(present: &[bool], state: usize) -> usize {
+    present[body_end(present, state)..]
+        .iter()
+        .filter(|held| **held)
+        .count()
+}
+
+/// The held pages of the body of `present` ([`body_end`]) before a part of it nothing wrote, two
+/// pages long or longer: none where the body has no such part, whose pages are its size's.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+fn pages_ahead(present: &[bool], state: usize) -> usize {
+    present[..body_end(present, state)]
         .windows(2)
         .position(|pair| pair == [false, false])
-        .unwrap_or(present.len());
-    present[end..].iter().filter(|held| **held).count()
+        .map_or(0, |gap| present[..gap].iter().filter(|held| **held).count())
 }
 
 /// The runs of held pages of `present`, each `first-last` by page index (`first` alone for a
@@ -668,6 +703,38 @@ fn stated(
             .collect();
         (held, rows)
     }
+}
+
+/// The bytes of `session`'s state, which leads its block.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-memory",
+    not(feature = "gossip")
+))]
+fn state_bytes(session: &z_owned_session_t) -> usize {
+    let (_, rows) = stated(session);
+    let (part, _, row) = rows.first().expect("the library states a row");
+    assert_eq!(part, "session state", "the state leads the rows");
+    row.total_bytes
+}
+
+/// The same in a build that does not answer it: none, so the body ends at the first two pages in a
+/// row that are not held.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "session-memory"),
+    not(feature = "gossip")
+))]
+fn state_bytes(_session: &z_owned_session_t) -> usize {
+    0
 }
 
 /// Print each part of what `session` reserves, as the library states it.
@@ -1232,14 +1299,15 @@ impl Joined {
     }
 
     /// The pages the process holds of the listener's block and of the dialler's apart from the
-    /// session's body.
+    /// session's body, and those of the body before a part of it nothing wrote.
     #[cfg(not(feature = "gossip"))]
-    fn held(&self) -> [usize; 2] {
-        [
-            self.listener.reservation.expect("the listener's block"),
-            self.dialler.reservation.expect("the dialler's block"),
-        ]
-        .map(|(start, end)| pages_apart(&present_pages(start, end)))
+    fn held(&self) -> [[usize; 2]; 2] {
+        let read = [&self.listener, &self.dialler].map(|opened| {
+            let (start, end) = opened.reservation.expect("the session's block");
+            let (present, state) = (present_pages(start, end), state_bytes(&opened.session));
+            (pages_apart(&present, state), pages_ahead(&present, state))
+        });
+        [read.map(|(apart, _)| apart), read.map(|(_, ahead)| ahead)]
     }
 
     /// End both sessions and what they were opened over.
@@ -1273,11 +1341,26 @@ impl Joined {
 ))]
 const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
 
+/// The most pages a session's body holds before a part of it nothing wrote ([`pages_ahead`]): what
+/// an open writes there fits one, unless a part as long as the build's limits make it, which the
+/// open leaves unwritten, lies ahead of it and moves it onto the next.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+const MOST_PAGES_AHEAD: usize = 1;
+
 /// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
 /// put twice (the second as the first prepared it) and asked once: what was written is read off
 /// the process's page map, so neither the time a step took nor where a block lies is judged.
-/// Turned red by a table whose first row an open or a first call writes on a page of its own.
+/// Turned red by a table whose first row an open or a first call writes on a page of its own, and
+/// by a part of the state the limits size lying ahead of what an open writes
+/// ([`MOST_PAGES_AHEAD`]).
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1377,10 +1460,15 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     joined.report("running");
     held.push(joined.held());
     joined.close();
-    for ((point, most), held) in MOST_PAGES_APART.iter().zip(&held) {
+    for ((point, most), [apart, ahead]) in MOST_PAGES_APART.iter().zip(&held) {
         assert!(
-            held.iter().zip(most).all(|(held, most)| held <= most),
-            "{point}: [listener, dialler] hold {held:?} pages apart from the body, at most {most:?}"
+            apart.iter().zip(most).all(|(held, most)| held <= most),
+            "{point}: [listener, dialler] hold {apart:?} pages apart from the body, at most {most:?}"
+        );
+        assert!(
+            ahead.iter().all(|held| *held <= MOST_PAGES_AHEAD),
+            "{point}: [listener, dialler] hold {ahead:?} pages of the body before what nothing \
+             wrote of it, at most {MOST_PAGES_AHEAD}"
         );
     }
 }
@@ -1721,9 +1809,10 @@ fn held_pages_are_read_as_runs() {
     assert_eq!(held_runs(&[false, false]), "");
 }
 
-/// The held pages past the first run are counted, and a single page left unwritten inside that run
-/// does not end it. Turned red by a count that takes the run's own pages, that ends it at the first
-/// page not held, or that carries it over two.
+/// The held pages past the body are counted, and a single page left unwritten inside it does not end
+/// it, nor does a longer part before the state's last page: the pages before that part are counted
+/// apart. Turned red by a count that takes the body's own pages, that ends it at the first page not
+/// held or inside the state, or that carries it over two past the state.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1735,13 +1824,14 @@ fn held_pages_are_read_as_runs() {
 #[test]
 fn the_pages_held_apart_from_the_first_run_are_counted() {
     let _program = crate::programs::admit();
-    let held = |pages: &[usize]| {
+    let read = |pages: &[usize], state: usize| {
         let mut present = [false; 16];
         for &page in pages {
             present[page] = true;
         }
-        pages_apart(&present)
+        (pages_apart(&present, state), pages_ahead(&present, state))
     };
+    let held = |pages: &[usize]| read(pages, 0).0;
     assert_eq!(held(&[]), 0);
     assert_eq!(held(&[0, 1, 2]), 0);
     assert_eq!(
@@ -1751,6 +1841,23 @@ fn the_pages_held_apart_from_the_first_run_are_counted() {
     );
     assert_eq!(held(&[0, 1, 4]), 1, "two are its end");
     assert_eq!(held(&[0, 1, 4, 5, 9]), 3, "each page past it is one");
+    let state = 5 * PAGE;
+    assert_eq!(
+        read(&[0, 1, 4, 5, 9], state),
+        (1, 2),
+        "the state's last page is the body's, and two pages lie before what nothing wrote"
+    );
+    assert_eq!(read(&[0, 4, 5, 9], state), (1, 1));
+    assert_eq!(
+        read(&[0, 1, 3, 4, 7], state),
+        (1, 0),
+        "a body of no such part holds none before one"
+    );
+    assert_eq!(
+        read(&[0, 1, 4, 5, 9], state + 1),
+        (1, 2),
+        "a state one byte longer ends on the next page, held here"
+    );
 }
 
 /// A range behind a mapping that grants no access is a stack, and one behind any other mapping or

@@ -120,9 +120,11 @@ use wz_session_core::response_sink::DeclareReplySink;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside, RoomAsk};
+#[cfg(any(wz_told_at_once, test))]
+use wz_session_core::session_tables::told::ToldOn;
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::session_tables::told::ToldPasses;
-use wz_session_core::session_tables::told::{MadeSays, Telling, ToldOn};
+use wz_session_core::session_tables::told::{MadeSays, Telling};
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
@@ -1080,8 +1082,21 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn hears_declarations(&self) -> bool;
 
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
+    ///
+    /// Each of them is held as told it, whatever room it had, as a face is (`RowTold`): the row's going
+    /// is owed to it from then on (`tell_group_ends`).
     #[cfg(not(wz_told_at_once))]
-    fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+    fn tell_groups_declared(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+
+    /// Hold each group `links` reach as told the declaration `declared` names.
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn note_on_groups(&mut self, declared: DeclaredRow, links: RowLinks);
+
+    /// Hold the group whose face lies at `at`, `group` of the session's, as told every declaration that
+    /// stands and reaches it, as its members come to be able to hear the session: one older than the
+    /// join is told by no announcement, but a member that asks is answered it, and is owed its end.
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn hold_on_group(&mut self, at: usize, group: super::group::NthGroup);
 
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
     /// up its links admit, which the one writer of what a face is owed writes it to. Refused for a
@@ -1128,12 +1143,13 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Result<(), wz_capi_port::RedeclareRefusal>;
 
-    /// The declaration `row` named was removed: tell `gone`, its retraction when there is one, to
-    /// each group the links of `on` (the declaration's, read while it stood) reach, through `legs`. The
-    /// faces told it are told its retraction with what the operation declares ([`Self::hand_gone`]),
-    /// but in a build that keeps nothing of what its face was told (`at_once`), which tells the face
-    /// here. Call it once, after the row went: a send then
+    /// The declaration `row` named was removed: tell `gone`, its retraction when there is one, to the
+    /// face and to each group the links of `on` (the declaration's, read while it stood) reach,
+    /// through `legs`, in a build that keeps nothing of what its peers were told (`at_once`). In every
+    /// other the row that went owes it to each it was told to ([`Self::hand_gone`],
+    /// `Session::tell_groups_ends`). Call it once, after the row went: a send then
     /// finds none of the session's tables borrowed.
+    #[cfg(wz_told_at_once)]
     fn retract(
         &mut self,
         row: DeclaredRow,
@@ -1915,8 +1931,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn note_on_groups(&mut self, declared: DeclaredRow, links: RowLinks) {
+        let tables = super::tables_mut(&mut self.app);
+        let groups = crate::engine::groups_of(&self.faces).joins();
+        for group in groups.filter(|group| link_sets::reaches_group(links, group.nth())) {
+            tables.settle_owed(group.at(), Owed::Declared(declared));
+        }
+    }
+
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn hold_on_group(&mut self, at: usize, group: super::group::NthGroup) {
+        let reach = AnswerReach::Group(group);
+        let tables = super::tables_mut(&mut self.app);
+        let mut from = 0;
+        loop {
+            let mut said: Option<Delta<'_>> = None;
+            let Some(row) = tables.next_declared(
+                &mut from,
+                ToldPasses::EVERY,
+                |on| reach.reaches(on.links()),
+                Telling::AsMade,
+                |_, _| true,
+                &mut said,
+            ) else {
+                return;
+            };
+            if said.is_some_and(|change| groups_hold(&change)) {
+                tables.settle_owed(at, Owed::Declared(row));
+            }
+        }
+    }
+
     #[cfg(not(wz_told_at_once))]
-    fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
+    fn tell_groups_declared(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
             // The row is read for a group's words alone: a session that joined none reads it not,
@@ -1930,6 +1978,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(test)]
                 assert_said(super::tables(&self.app), declared, on, &delta);
                 self.tell_groups(&delta, on.links(), legs);
+                if groups_hold(&delta) {
+                    self.note_on_groups(declared, on.links());
+                }
                 return;
             }
             #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
@@ -1939,6 +1990,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // An entity declared on a set is told to the groups its links admit alone.
                 let links = tables.links_of(declared);
                 self.tell_groups(&delta, links, legs);
+                if groups_hold(&delta) {
+                    self.note_on_groups(declared, links);
+                }
             }
         }
         #[cfg(not(feature = "group"))]
@@ -2054,6 +2108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told
     }
 
+    #[cfg(wz_told_at_once)]
     fn retract(
         &mut self,
         row: DeclaredRow,
@@ -2061,20 +2116,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         on: ToldOn,
         legs: &mut Legs<'_, C, L, Abi>,
     ) {
+        let Some(gone) = &gone else {
+            return;
+        };
         #[cfg(feature = "group")]
-        if let Some(gone) = &gone {
-            self.tell_groups(gone, on.links(), legs);
-        }
-        #[cfg(wz_told_at_once)]
-        if let Some(gone) = &gone {
-            // The row went: a retraction a link refuses is told by none, and one a client's one
-            // link did not take answers the undeclaration as zenoh-pico's whose send failed.
-            legs.unsent |= at_once::tell(self, row, on, gone, legs);
-        }
-        #[cfg(not(any(feature = "group", wz_told_at_once)))]
-        let _ = (&gone, on, &legs);
-        #[cfg(not(wz_told_at_once))]
-        let _ = row;
+        self.tell_groups(gone, on.links(), legs);
+        // The row went: a retraction a link refuses is told by none, and one a client's one
+        // link did not take answers the undeclaration as zenoh-pico's whose send failed.
+        legs.unsent |= at_once::tell(self, row, on, gone, legs);
     }
 
     // Out of line: each change a group is told inlined the walk of the groups and their words.
@@ -2084,6 +2133,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut entry = None;
         let groups = crate::engine::groups_of(&self.faces).joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.nth())) {
+            // A key declared again while the group is owed the end of the row before it is told
+            // behind that end: a member told it first hears the key end as it stands. A key
+            // expression is told at once, as what follows may name it by its id, which no other had.
+            #[cfg(not(wz_told_at_once))]
+            if !matches!(change, Delta::Keyexpr(..))
+                && super::tables(&self.app)
+                    .next_retraction(group.at(), &mut None::<Delta<'_>>)
+                    .is_some()
+                && group.owe_behind_ends()
+            {
+                continue;
+            }
             legs.tell_group(group, change, &mut entry);
         }
     }
@@ -2881,7 +2942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !waits {
                     owing.set(at);
                 }
-            } else if routed || place.is_none() {
+            } else if routed || place.is_none() || group_owed_none(self, at) {
                 // A face placed here later is marked as its link comes up (`start_replay`); once
                 // the router speaks for the session, none is told by it again.
                 super::tables_mut(&mut self.app).owes_nothing(at);
@@ -3294,6 +3355,7 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// declaration and retraction names it: `None` for a table whose rows are not entities a link
 /// is told by kind (the key expressions, the write filters' and the liveliness subscribers'
 /// Interests) and for one the build keeps no rows of.
+#[cfg(any(wz_told_at_once, test))]
 pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
     match table {
         #[cfg(feature = "declare")]
@@ -3556,6 +3618,73 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
         if said.is_some_and(|change| !tell(&change)) {
             return Some(here);
         }
+    }
+}
+
+/// Tell the group whose face lies at `at`, through `tell`, which answers whether it had room for one,
+/// the end of each row it was told that went, in the order the rows went: whether it is owed none
+/// after it. The row of each it took is let go of, and the first it did not stays in its slot, told
+/// to nobody else for it (`SessionTables::next_retraction`, as a face's writer reads what a face is
+/// owed). Marked as owing while any is left, so an entity withdrawn while its row stands is not
+/// taken as told everywhere (`ToldState::owe_faces`).
+#[cfg(all(feature = "group", not(wz_told_at_once)))]
+#[inline(never)]
+pub(super) fn tell_group_ends<Abi: EngineCallbacks>(
+    tables: &mut super::CoopTables<Abi>,
+    at: usize,
+    tell: &mut dyn FnMut(&Delta<'_>) -> bool,
+) -> bool {
+    loop {
+        let mut said: Option<Delta<'_>> = None;
+        let Some(row) = tables.next_retraction(at, &mut said) else {
+            tables.owes_nothing(at);
+            return true;
+        };
+        // A group is told the end of what it was asked alone, a write filter's or a liveliness
+        // subscriber's, which the row's table says.
+        if let Some(Delta::InterestEnds { groups, .. }) = &mut said {
+            *groups = Some(if row.table == DeclaredTable::Interests {
+                super::group::Asked::Filter
+            } else {
+                super::group::Asked::Liveliness
+            });
+        }
+        if said.is_some_and(|end| !tell(&end)) {
+            tables.owe_face(at);
+            return false;
+        }
+        tables.settle_owed(at, Owed::Retraction(row));
+    }
+}
+
+/// Whether the face at `at` is a group's, which is owed no end of a row it was told: a group's face
+/// is marked as owing for those alone ([`tell_group_ends`]).
+#[cfg(not(wz_told_at_once))]
+fn group_owed_none<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+) -> bool {
+    #[cfg(feature = "group")]
+    {
+        crate::engine::group_at(&core.faces, at).is_some()
+            && super::tables(&core.app)
+                .next_retraction(at, &mut None::<Delta<'_>>)
+                .is_none()
+    }
+    #[cfg(not(feature = "group"))]
+    {
+        let _ = (core, at);
+        false
+    }
+}
+
+/// Whether a group told `change`, the declaration of a row, may hold it: one it is told nothing of
+/// is owed no end.
+#[cfg(all(feature = "group", not(wz_told_at_once)))]
+fn groups_hold(change: &Delta<'_>) -> bool {
+    match change {
+        Delta::Entity { origin, .. } => origin.allows_remote(),
+        change => change.tells_groups(),
     }
 }
 
