@@ -3639,6 +3639,20 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 std" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 threads" = ""
 
+# A put beside a reader that holds answers, whose thread is the model's.
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb" = "wz-capi-coop|hook|tests::held_puts::answers::a_put_beside_the_reader|"
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb -default" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb listen" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb model" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb push" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb query" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb queryable" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb replay-cache" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
+
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
 # history makes while it answers, compiled with `listen`, which dials the links beside the first.
@@ -5597,18 +5611,19 @@
 
 # The same values where several threads read the session (`concurrent-reads`), so that a callback
 # of the one way may run beside the other's.
-"wz-capi-coop:tests::two_ways:::54cf85bb" = "wz-capi-coop|hook|tests::two_ways::|"
-"wz-capi-coop:tests::two_ways:::54cf85bb app-transport" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb concurrent-reads" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb declare" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb face-send-places" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb group" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb group-link-once" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb link-sets" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb listen" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb push" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb query" = ""
-"wz-capi-coop:tests::two_ways:::54cf85bb queryable" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a" = "wz-capi-coop|hook|tests::two_ways::|"
+"wz-capi-coop:tests::two_ways:::a9b3f59a app-transport" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a concurrent-reads" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a declare" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a face-send-places" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a group" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a group-link-once" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a link-sets" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a listen" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a model" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a push" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a query" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a queryable" = ""
 
 # A value a session says both on a link and through a group (`group-link-once`), handed once by the
 # policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
