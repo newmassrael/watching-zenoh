@@ -953,7 +953,7 @@ fn publisher_of(
     for (at, stated) in links {
         if let Some(stated) = stated {
             statements
-                .state(&format!("tcp/{at}"), stated.clone())
+                .state(&format!("tcp/{at}"), *stated)
                 .expect("a time of at least a millisecond");
         }
     }
