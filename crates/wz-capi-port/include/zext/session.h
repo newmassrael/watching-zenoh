@@ -246,11 +246,12 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                (zext/links.h), one made again as another. One that may
  *                not be dropped (Z_CONGESTION_CONTROL_BLOCK) is refused
  *                with ZEXT_ERR_TRANSPORT_TX_FAILED where any link had no
- *                room for it, and is not counted. A put whose fragments
- *                the ring does not hold at once stops at the first
- *                fragment it has no room for, the ones before it sent;
- *                refused, the same put made again after a step goes on
- *                from that fragment, so a sample past the ring is sent
+ *                room for it: each such link counts it where another took
+ *                it, and none does where no link did. A put whose
+ *                fragments the ring does not hold at once stops at the
+ *                first fragment it has no room for, the ones before it
+ *                sent; refused, the same put made again after a step goes
+ *                on from that fragment, so a sample past the ring is sent
  *                whole once over the steps it takes. Any other message of
  *                the session the ring has room for lets the cut one go; one
  *                it has no room for leaves the cut one to go on. The close

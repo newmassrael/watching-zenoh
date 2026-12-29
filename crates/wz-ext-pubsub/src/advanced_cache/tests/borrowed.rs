@@ -313,6 +313,38 @@ fn a_put_the_rest_has_no_room_for_gives_way_to_a_subscriber() {
     }
 }
 
+/// What a subscriber's declaration does under the memory's lock is as much as its place has samples,
+/// however many the caches keep beyond it, and so with samples of many lengths. Turned red by a walk of a
+/// cache's samples, or of the arena's blocks, for the ones that lie in a place.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "tens of thousands of puts; the random test reads the same bodies"
+)]
+fn a_declaration_touches_no_more_samples_than_its_place_has() {
+    let touched = |places: usize, sizes: &[usize]| {
+        let session = Session::of(places, 4 * HOLD_BACK_BYTES);
+        let cache = session.declare(1_000_000);
+        let least = sizes.iter().min().expect("a size");
+        let puts = (places + 4) * HOLD_BACK_BYTES / least;
+        for sn in 0..puts {
+            put(&cache, sn as u32, sizes[sn % sizes.len()]);
+        }
+        let mut most = 0;
+        for index in 0..places / 2 {
+            let before = records::tests::TOUCHED.get();
+            session.hold(index);
+            most = most.max(records::tests::TOUCHED.get() - before);
+            put(&cache, 0, *least);
+        }
+        most
+    };
+    for sizes in [&[2_000][..], &[2_000, 5_000, 12_000]] {
+        let (few, many) = (touched(4, sizes), touched(24, sizes));
+        assert!(many <= few + few / 2, "{sizes:?}: {few} {many}");
+    }
+}
+
 /// Subscribers declared where the caches lie each have every byte of their place, the caches keeping
 /// what the rest has room for: one within its share loses nothing, the one furthest past it its oldest
 /// and no more than its room asks; and what the subscribers give back is borrowed again. Turned red by a
