@@ -125,15 +125,22 @@ impl Authority {
         loopback: bool,
         window: Option<(i32, i32)>,
     ) -> End {
-        self.issue_as(usage, dns, loopback, window, None)
+        self.issue_as(usage, dns, loopback, window, None, None)
+    }
+
+    /// As [`Authority::issue`], its certificate longer by an extension of `pad` bytes no reader
+    /// knows, and none has to.
+    pub fn issue_padded(&self, usage: ExtendedKeyUsagePurpose, pad: usize) -> End {
+        self.issue_as(usage, &["localhost"], true, None, None, Some(pad))
     }
 
     /// As [`Authority::issue`], its subject's common name `name`.
     pub fn issue_named(&self, usage: ExtendedKeyUsagePurpose, name: &str) -> End {
-        self.issue_as(usage, &["localhost"], true, None, Some(name))
+        self.issue_as(usage, &["localhost"], true, None, Some(name), None)
     }
 
-    /// As [`Authority::issue_for`], its subject's common name `name` when given, else rcgen's.
+    /// As [`Authority::issue_for`], its subject's common name `name` when given, else rcgen's, and
+    /// with an extension of `pad` bytes when given.
     fn issue_as(
         &self,
         usage: ExtendedKeyUsagePurpose,
@@ -141,6 +148,7 @@ impl Authority {
         loopback: bool,
         window: Option<(i32, i32)>,
         name: Option<&str>,
+        pad: Option<usize>,
     ) -> End {
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let mut params =
@@ -157,6 +165,14 @@ impl Authority {
                 .push(SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
         }
         params.extended_key_usages = vec![usage];
+        if let Some(pad) = pad {
+            params
+                .custom_extensions
+                .push(rcgen::CustomExtension::from_oid_content(
+                    &[1, 3, 6, 1, 4, 1, 32473, 1],
+                    vec![0; pad],
+                ));
+        }
         if let Some((from, to)) = window {
             params.not_before = rcgen::date_time_ymd(from, 1, 1);
             params.not_after = rcgen::date_time_ymd(to, 1, 1);
