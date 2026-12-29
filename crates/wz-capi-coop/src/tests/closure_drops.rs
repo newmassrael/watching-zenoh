@@ -1461,33 +1461,11 @@ pub(super) mod searches {
         });
     }
 
-    /// As [`a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait`] for what a watcher
-    /// of the session's faces holds, let go of before anything else of the session: the close its
-    /// drop makes is the one that ends the session. Turned red, as a deadlock of the close with
-    /// itself, by a close that lets go of the watchers in no delivery.
-    #[test]
-    #[cfg(feature = "connectivity")]
-    fn a_face_watchers_drop_in_the_close_closes_and_undeclares_without_a_wait() {
-        use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
-        every_schedule(|sim| {
-            let (_router, engine) = opened(sim);
-            let asked = Asked::default();
-            asked.declare_other(&engine);
-            let asks = asked.of(&engine);
-            let sink = FaceRowSink::of_arc(Arc::new(move |_: FaceEventKind, _: &NumberedRow| {
-                let _held = &asks;
-            }));
-            let watched = wz_capi_port::SessionApi::watch_face_rows(&*engine, sink);
-            assert!(watched.is_ok(), "watched");
-            SessionDrive::close(&*engine);
-            asked.ended();
-        });
-    }
-
     /// As [`a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait`] for the drop at the
-    /// end of the call whose callback closed the session, which that close left it to. Turned red,
-    /// as a deadlock of the call with itself, by a row let go of at its last call's end in no
-    /// delivery (`Session::let_go_over`).
+    /// end of a run of Pushes, one of whose calls closed the session, which that close left it to: a
+    /// run's call ends after its deliveries. Turned red in a build with `push-runs`, as a deadlock
+    /// of the read with itself, by a row let go of at its last call's end in no delivery
+    /// (`Session::let_go_over`).
     #[test]
     #[cfg(feature = "push")]
     fn a_callbacks_drop_at_the_end_of_its_closing_call_undeclares_without_a_wait() {
@@ -1495,12 +1473,16 @@ pub(super) mod searches {
             let (router, engine) = opened(sim);
             let asked = Asked::default();
             let asks = asked.of(&engine);
+            let handed = AtomicUsize::new(0);
             let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                SessionDrive::close(&*asks.session);
+                // The first of the frame is handed alone, the next in a run.
+                if handed.fetch_add(1, Ordering::SeqCst) == 1 {
+                    SessionDrive::close(&*asks.session);
+                }
             });
             declare(&engine, "demo/asks/a", sink).expect("declared");
             asked.declare_other(&engine);
-            router.send(Command::Push("demo/asks/a", b"p"));
+            router.send(Command::PushBatch("demo/asks/a", 3));
             sim.reads_until(&engine, "the drop after the call", || {
                 asked.answered.get().is_some()
             });

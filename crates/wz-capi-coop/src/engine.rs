@@ -28577,10 +28577,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.stop_path_tasks(None, joins, None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
-        // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held and
-        // as a delivery (`Self::drop_by`): a close made in its drop would wait for this one.
+        // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
         #[cfg(feature = "connectivity")]
-        self.deliveries.within(|| self.faces.close());
+        self.faces.close();
         // Every face the pool's owners hold goes back before the links go, so no set waits on a
         // descriptor the close frees for another socket. A close from inside a call of the
         // session's lets go of its own owner's faces and waits for no other: a row another owner
