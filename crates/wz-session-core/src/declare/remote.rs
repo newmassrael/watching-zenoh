@@ -738,8 +738,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map_or(0, |at| *self.unknown_undeclares.of(at))
     }
 
-    /// Whether the peer declared an entity of `kind` that the rows do not hold since the link came
-    /// up: the rows are then not all the peer holds, and are read as reaching every entity that
+    /// Whether the peer declared, or may have declared, an entity of `kind` that the rows do not
+    /// hold since the link came up, refused by them or lost by the link: the rows are then not all the peer holds, and are read as reaching every entity that
     /// admits peers ([`Self::reaches`]), so a write is sent and a matching listener told rather
     /// than the declaration lost unseen. zenoh-pico holds every declaration a peer makes, on its
     /// heap (`vendor/zenoh-pico/src/session/interest.c` @
@@ -1674,6 +1674,23 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         #[cfg(not(feature = "session-matching"))]
         let _ = (keys, local_matching);
         came | DeclareCame::MOVED
+    }
+
+    /// Read the peer's rows of `kind` as missing a declaration nothing was read of, as one the
+    /// link lost is: no row refused it, so none is counted. A kind that misses one already is read
+    /// so, and told of nothing.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn missed_unread<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        local_matching: LocalMatch<'_>,
+    ) {
+        if !peer.misses(kind) {
+            self.missed(kind, peer, keys, local_matching, DeclareCame::NOTHING);
+        }
     }
 
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried

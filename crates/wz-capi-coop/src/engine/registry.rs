@@ -2703,7 +2703,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
 
     /// One iteration's event of face `face` that is no record: no plane reads one, since every
     /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
-    /// watches are told what the face's last records declared and nothing else is done.
+    /// watches are told what the face's last records declared, and what the peer declared is read
+    /// as missing one where the link may have lost it.
     pub(super) fn dispatch_event(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
         // A record is no event: every sink hands it by its kind (`Self::dispatch_record`).
         debug_assert!(
@@ -2712,6 +2713,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         );
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&self.state.faces, face);
+        if wz_session_core::sn::GAPS_ARE_REACTED_TO
+            && matches!(event, IterationEvent::DeclarationsMissed)
+        {
+            self.control()
+                .with_face(face, true, |app, _, set, _, others| {
+                    app.miss_declarations_among(&mut set.peer, &others);
+                });
+        }
         self.control().tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]

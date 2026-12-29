@@ -621,24 +621,43 @@ pub(crate) fn last_before(mask: Sn, sn: Sn, missing: u32) -> Sn {
     decrement(mask, sn.wrapping_sub(from_wire(u64::from(missing))))
 }
 
-/// Whether a forward gap on the reliable channel ends the link under `mode` (the
-/// `reliable-gap-reconnect` policy), the peer's initial declarations being `synced` or not
+/// What a forward jump of a link's reliable channel comes to ([`on_gap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapEnd {
+    /// The link stays, and what the peer declared is read as before.
+    Passes,
+    /// The link stays, and a declaration of the peer's may be among what the jump skipped: its
+    /// rows are read as missing one ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]).
+    MissesDeclarations,
+    /// The link ends as lost.
+    EndsLink,
+}
+
+/// What a forward gap on the reliable channel does under `mode` (the `reliable-gap-reconnect`
+/// policy), the peer's initial declarations being `synced` or not
 /// (`SessionLinkActions::peer_synced`). On a link that does not bring each message once
 /// (`brings_each_once`) a jump is the host's or the network's, whose cause a new link does not
-/// mend, so the values that wait for the declarations end none of those. A pure decision: the
-/// caller has already established that the frame is a reliable-channel gap.
-pub const fn reacts_to_gap(
+/// mend, so under the values that wait for the declarations none ends it: what it may have taken
+/// of them, first ones or later changes, is held as missed instead. A pure decision: the caller has
+/// already established that the frame is a reliable-channel gap.
+pub const fn on_gap(
     mode: crate::policy::ReliableGapReconnect,
     synced: bool,
     brings_each_once: bool,
-) -> bool {
+) -> GapEnd {
     use crate::policy::ReliableGapReconnect as Mode;
     match mode {
-        Mode::Off => false,
+        Mode::Off => GapEnd::Passes,
         Mode::UntilDeclarationsSynced | Mode::UntilDeclarationsSyncedWhenBegun => {
-            brings_each_once && !synced
+            if !brings_each_once {
+                GapEnd::MissesDeclarations
+            } else if synced {
+                GapEnd::Passes
+            } else {
+                GapEnd::EndsLink
+            }
         }
-        Mode::Always => true,
+        Mode::Always => GapEnd::EndsLink,
     }
 }
 
@@ -2010,26 +2029,27 @@ mod tests {
     }
 
     /// Every cell of the decision: `off` never reacts, `always` always does, and
-    /// `until-declarations-synced` reacts on a link that brings each message once until the
-    /// peer's initial declarations are over, and on no other.
+    /// `until-declarations-synced` ends a link that brings each message once until the peer's
+    /// initial declarations are over, and ends no other, whose jump is a declaration missed.
     #[test]
     fn a_reliable_gap_reacts_by_mode_and_peer_final() {
         use crate::policy::ReliableGapReconnect as Mode;
+        use GapEnd::{EndsLink, MissesDeclarations, Passes};
         for (synced, once, until) in [
-            (false, true, true),
-            (true, true, false),
-            (false, false, false),
-            (true, false, false),
+            (false, true, EndsLink),
+            (true, true, Passes),
+            (false, false, MissesDeclarations),
+            (true, false, MissesDeclarations),
         ] {
-            for (mode, reacts) in [
-                (Mode::Off, false),
+            for (mode, end) in [
+                (Mode::Off, Passes),
                 (Mode::UntilDeclarationsSynced, until),
                 (Mode::UntilDeclarationsSyncedWhenBegun, until),
-                (Mode::Always, true),
+                (Mode::Always, EndsLink),
             ] {
                 assert_eq!(
-                    reacts_to_gap(mode, synced, once),
-                    reacts,
+                    on_gap(mode, synced, once),
+                    end,
                     "{mode:?}, synced: {synced}, a link that brings each once: {once}"
                 );
             }

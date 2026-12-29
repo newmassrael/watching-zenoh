@@ -640,7 +640,7 @@ fn what_two_peers_said_during_a_long_callback_is_handed() {
 /// `until-declarations-synced` every link stands, a client's and a peer's, before its initial
 /// declarations, among them and once they are over, and what came after the loss is heard there.
 /// The CONTROL is `always`, under which every link ends. Turned red by a jump of a datagram link
-/// judged as one of a link that brings each message once (`sn::reacts_to_gap`).
+/// judged as one of a link that brings each message once (`sn::on_gap`).
 #[cfg(feature = "udp-listen")]
 #[test]
 fn what_a_port_had_no_room_for_ends_no_link_whose_peers_sync_is_over() {

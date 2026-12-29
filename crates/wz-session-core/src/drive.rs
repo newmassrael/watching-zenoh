@@ -1088,10 +1088,12 @@ fn admit_head_in_place<
 ///
 /// A stale, duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
 /// jumped forward on the RELIABLE channel passes, as upstream's does, unless the
-/// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::reacts_to_gap`]): then the frames
+/// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::on_gap`]): then the frames
 /// the jump skipped are lost for good on a channel that promises them, so the link ends as lost
 /// (as [`crate::link::LostCause::UnknownPriority`] does) and a supervisor that reopens the
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
+/// A jump that ends no link and may have taken a declaration of the peer's is told before the frame
+/// is read ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]).
 ///
 /// The peer's first `Frame` on a streamed link since its Open, numbered past the Open's
 /// `initial_sn`, passes before the end of its declarations
@@ -1119,7 +1121,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> HeadAdmission {
     use crate::policy::ReliableGapReconnect as Mode;
-    use crate::sn::RxAdmit;
+    use crate::sn::{GapEnd, RxAdmit};
     let cause = match verdict {
         Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
         Some(RxAdmit::Stale) => {
@@ -1145,16 +1147,14 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
             let mode = actions.params.policy.reliable_gap_reconnect();
-            let reacts = head.reliable
-                && !matches!(mode, Mode::Off)
-                && crate::sn::reacts_to_gap(
-                    mode,
-                    actions.peer_synced(),
-                    actions.link.brings_each_once(),
-                );
-            // A gap that ends no link is told where the build writes lines, and judged no further
-            // where it writes none.
-            if !(reacts || head.reliable && cfg!(feature = "log")) {
+            let end = if head.reliable && !matches!(mode, Mode::Off) {
+                crate::sn::on_gap(mode, actions.peer_synced(), actions.link.brings_each_once())
+            } else {
+                GapEnd::Passes
+            };
+            // A gap that does nothing to the link is told where the build writes lines, and judged
+            // no further where it writes none.
+            if end == GapEnd::Passes && !(head.reliable && cfg!(feature = "log")) {
                 return HeadAdmission::Admitted { missing };
             }
             // Whether the sender left the numbers out itself, and nothing was lost.
@@ -1168,10 +1168,13 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 #[cfg(feature = "reassembly")]
                 HeadOf::BareFragment => missing == 1,
             };
-            if left_out || !reacts {
+            if left_out || end != GapEnd::EndsLink {
                 #[cfg(feature = "log")]
                 if !left_out {
                     actions.tell_missing(missing);
+                }
+                if !left_out && end == GapEnd::MissesDeclarations {
+                    on_event.event(crate::driver_loop::IterationEvent::DeclarationsMissed);
                 }
                 return HeadAdmission::Admitted { missing };
             }

@@ -1490,6 +1490,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             #[cfg(not(wz_lent_records))]
             let _ = record;
         }
+        if crate::sn::GAPS_ARE_REACTED_TO && matches!(event, IterationEvent::DeclarationsMissed) {
+            self.miss_declarations_among(peers, others);
+        }
         let _ = (cx, peers, requesters, others, taken, answers, replies);
         0
     }
@@ -2347,6 +2350,38 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         let _ = (&peers, others);
         dropped
+    }
+
+    /// The link of this session may have lost a declaration of its peer's
+    /// ([`IterationEvent::DeclarationsMissed`]): what the peer declared of subscribers and
+    /// queryables is read as missing one, so every entity that admits peers is reached, and the
+    /// matching watches are re-evaluated so, the peers of the session's other faces counting
+    /// through `others`. The tokens are left as they are: one is told alive or gone by its own
+    /// declaration alone, and none is known of here.
+    #[cold]
+    #[inline(never)]
+    pub fn miss_declarations_among<O: OtherPeers, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        others: &O,
+    ) {
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own_tables = &self.tables;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own = |criterion: &crate::declare::remote::Criterion| {
+            Self::own_half(own_tables, others, criterion)
+        };
+        #[cfg(feature = "declare-subscriber")]
+        self.remote_subscribers.miss_of_kind(
+            peers.remote_subscribers_mut(),
+            crate::declare::remote::LocalMatch::new(&own),
+        );
+        #[cfg(feature = "declare-queryable")]
+        self.remote_queryables.miss_of_kind(
+            peers.remote_queryables_mut(),
+            crate::declare::remote::LocalMatch::new(&own),
+        );
+        let _ = (peers, others);
     }
 
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
