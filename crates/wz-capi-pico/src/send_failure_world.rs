@@ -1462,14 +1462,14 @@ unsafe extern "C" fn count_end(context: *mut c_void) {
     (*context.cast::<Told>())[1].fetch_add(1, Ordering::SeqCst);
 }
 
-/// A querier's get made before the link first comes up is told so as a session's get is, by one
+/// A querier's get made before the steps opened the links is told so as a session's get is, by one
 /// error reply before its closure is dropped in the call, whether `send-without-link` refuses a
 /// write with no link or accepts it, as a session that accepts judges its filters with no peer.
 /// The CONTROL is the session's get, told alike under both. Turned red by a querier's get its filter
 /// ends with nothing said while a node is ahead (`Session::write_filter_holds_back`).
 #[cfg(feature = "config-policy")]
 #[test]
-fn a_querier_get_before_the_link_first_comes_up_is_told_as_a_get_is() {
+fn a_querier_get_before_the_steps_opened_the_links_is_told_as_a_get_is() {
     let told = |write: Write, value: &'static core::ffi::CStr| {
         let world = World::new();
         let heard = Told::default();
@@ -1479,12 +1479,17 @@ fn a_querier_get_before_the_link_first_comes_up_is_told_as_a_get_is() {
         unsafe {
             let listening = world.listening();
             world.configure_next_open(move |config| {
-                let stated = crate::config_policy::zext_config_set_policy(
-                    config,
-                    c"send-without-link".as_ptr(),
-                    value.as_ptr(),
-                );
-                assert_eq!(stated, Z_OK, "a test build's domain holds both");
+                for (policy, value) in [
+                    (c"link-activation", c"at-first-run"),
+                    (c"send-without-link", value),
+                ] {
+                    let stated = crate::config_policy::zext_config_set_policy(
+                        config,
+                        policy.as_ptr(),
+                        value.as_ptr(),
+                    );
+                    assert_eq!(stated, Z_OK, "{policy:?}: a test build holds each value");
+                }
             });
             let driven = world.driven();
             let zs = z_session_loan(driven.place());
