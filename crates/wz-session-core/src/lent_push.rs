@@ -252,15 +252,17 @@ pub fn plain_put_len(
 /// writer refuses, as [`plain_put_len`] counts a refused Put. `None` where a field rides, whose
 /// length is the writer's to count.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-pub fn publication_len(
+pub fn publication_len<'m>(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     kind: crate::sample::SampleKind,
     value: &crate::byte_run::RunRef<'_>,
-    meta: &crate::metadata::PushMetadata,
+    meta: impl Into<crate::metadata::SentMeta<'m>>,
 ) -> Option<usize> {
     let put = kind == crate::sample::SampleKind::Put;
-    let body = BodyParts::of(put, meta);
+    let sent = meta.into();
+    let meta = sent.whole();
+    let body = BodyParts::of(put, sent);
     if !body.is_plain() || body.has_stack() {
         return None;
     }
@@ -376,7 +378,7 @@ struct BodyParts<'m> {
     /// The metadata whose timestamp stack and number ride the outer chain after the QoS, read where
     /// they lie; `None` for a write that gives neither.
     #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
-    outer: Option<&'m crate::metadata::PushMetadata<'m>>,
+    outer: Option<crate::metadata::SentMeta<'m>>,
 }
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
@@ -446,10 +448,11 @@ impl<'m> BodyParts<'m> {
     }
 
     /// The fields of a publication's metadata, with the timestamp stack it starts and its number.
-    fn of(put: bool, meta: &'m crate::metadata::PushMetadata<'m>) -> Self {
+    fn of(put: bool, sent: crate::metadata::SentMeta<'m>) -> Self {
+        let meta = sent.whole();
         Self {
             #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
-            outer: Some(meta),
+            outer: Some(sent),
             ..Self::read(
                 put,
                 meta.timestamp,
@@ -492,13 +495,13 @@ impl<'m> BodyParts<'m> {
     /// The timestamp stack the publication starts, on the outer chain after the QoS.
     #[cfg(feature = "pubsub-ts-stack")]
     fn stack(&self) -> Option<&'m crate::ts_stack::TsStack> {
-        self.outer.and_then(|meta| meta.ts_stack.as_ref())
+        self.outer.and_then(|sent| sent.whole().ts_stack.as_ref())
     }
 
     /// The number of a publication sent both on a link and to a group, last on the outer chain.
     #[cfg(feature = "group-link-once")]
     fn number(&self) -> Option<u32> {
-        self.outer.and_then(|meta| meta.way_number)
+        self.outer.and_then(crate::metadata::SentMeta::way_number)
     }
 
     /// Whether a timestamp stack rides the outer chain.
@@ -525,16 +528,30 @@ impl<'m> BodyParts<'m> {
 /// a key past the protocol's `u16` length, a Put's payload past its `u32` length, and a field
 /// past its bound. The timestamp stack a publication starts rides after the QoS.
 ///
-/// Out of line for the reason [`write_plain_put`] is.
+/// Its number rides unless the way it is written for leaves it out ([`crate::metadata::SentMeta`]).
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-#[inline(never)]
-pub fn write_publication(
+#[inline(always)]
+pub fn write_publication<'m>(
     out: &mut Layout<'_>,
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     kind: crate::sample::SampleKind,
     value: &crate::byte_run::RunRef<'_>,
-    meta: &crate::metadata::PushMetadata,
+    meta: impl Into<crate::metadata::SentMeta<'m>>,
+) -> Result<(), CodecError> {
+    write_sent(out, mapping_id, suffix, kind, value, meta.into())
+}
+
+/// The one body of [`write_publication`]. Out of line for the reason [`write_plain_put`] is.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[inline(never)]
+fn write_sent(
+    out: &mut Layout<'_>,
+    mapping_id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+    kind: crate::sample::SampleKind,
+    value: &crate::byte_run::RunRef<'_>,
+    sent: crate::metadata::SentMeta<'_>,
 ) -> Result<(), CodecError> {
     let put = kind == crate::sample::SampleKind::Put;
     lay_push(
@@ -543,13 +560,13 @@ pub fn write_publication(
         suffix,
         put,
         value,
-        meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
-        &BodyParts::of(put, meta),
+        sent.whole().qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
+        &BodyParts::of(put, sent),
     )
 }
 
 /// `meta` as a publication of these parts is sent with it on a way whose frames hold `mtu` bytes:
-/// without its number, kept in `bare`, where the number would cost the way a frame
+/// without its number, where the number would cost the way a frame
 /// ([`crate::frame_encode::costs_a_frame`]). A way that leaves the number out has its copy told as
 /// one of a session that gives none is, so each way judges its own copy alone.
 #[cfg(all(
@@ -565,10 +582,9 @@ pub fn numbered_within<'p>(
     value: &crate::byte_run::RunRef<'_>,
     meta: &'p crate::metadata::PushMetadata<'p>,
     mtu: usize,
-    bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
-) -> &'p crate::metadata::PushMetadata<'p> {
+) -> crate::metadata::SentMeta<'p> {
     let Some(number) = meta.way_number else {
-        return meta;
+        return meta.into();
     };
     let len = publication_len(mapping_id, suffix, kind, value, meta).unwrap_or_else(|| {
         crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&|out: &mut Layout<'_>| {
@@ -577,12 +593,9 @@ pub fn numbered_within<'p>(
     });
     let more = vle_len(u64::from(number)).saturating_add(1);
     if crate::frame_encode::costs_a_frame(len, more, mtu) {
-        bare.insert(crate::metadata::PushMetadata {
-            way_number: None,
-            ..meta.clone()
-        })
+        crate::metadata::SentMeta::unnumbered(meta)
     } else {
-        meta
+        meta.into()
     }
 }
 

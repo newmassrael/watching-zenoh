@@ -97,11 +97,15 @@ impl PushMetadata<'_> {
     /// an encoding, a source info or an attachment takes the owned builder, which carries
     /// them.
     pub fn is_plain_apart_from_qos(&self) -> bool {
+        self.has_no_body_field() && self.outer_chain_is_qos_alone()
+    }
+
+    /// `true` when no slot the body carries is set.
+    fn has_no_body_field(&self) -> bool {
         self.timestamp.is_none()
             && self.encoding.is_none()
             && self.source_info.is_none()
             && self.attachment.is_none()
-            && self.outer_chain_is_qos_alone()
     }
 
     /// `true` when the QoS layer requests express delivery (the
@@ -118,6 +122,57 @@ impl PushMetadata<'_> {
     /// feature.
     pub fn is_express(&self) -> bool {
         self.qos.as_ref().is_some_and(QosLevel::is_express)
+    }
+}
+
+/// A publication's metadata as one of its ways is sent it: whole, or without the number of one sent
+/// both ways ([`crate::way_number`]). The way's own word lies beside the metadata, which its sender
+/// lends every way, so a way that leaves the number out copies nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct SentMeta<'m> {
+    meta: &'m PushMetadata<'m>,
+    #[cfg(feature = "group-link-once")]
+    numbered: bool,
+}
+
+impl<'m> SentMeta<'m> {
+    /// `meta` without its number.
+    #[cfg(feature = "group-link-once")]
+    pub const fn unnumbered(meta: &'m PushMetadata<'m>) -> Self {
+        Self {
+            meta,
+            numbered: false,
+        }
+    }
+
+    /// What the publisher gave, whose number is this way's only as [`Self::way_number`] says.
+    pub const fn whole(self) -> &'m PushMetadata<'m> {
+        self.meta
+    }
+
+    /// The number the way sends with it.
+    #[cfg(feature = "group-link-once")]
+    pub fn way_number(self) -> Option<u32> {
+        self.meta.way_number.filter(|_| self.numbered)
+    }
+
+    /// [`PushMetadata::is_plain_apart_from_qos`] of what the way sends.
+    pub fn is_plain_apart_from_qos(self) -> bool {
+        #[cfg(feature = "group-link-once")]
+        if self.way_number().is_some() {
+            return false;
+        }
+        self.meta.has_no_body_field() && self.meta.carries_no_ts_stack()
+    }
+}
+
+impl<'m> From<&'m PushMetadata<'m>> for SentMeta<'m> {
+    fn from(meta: &'m PushMetadata<'m>) -> Self {
+        Self {
+            meta,
+            #[cfg(feature = "group-link-once")]
+            numbered: true,
+        }
     }
 }
 
