@@ -4365,6 +4365,9 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
+    /// The turns of a close's drain that left it waiting for a link's room (`Session::drain_links`).
+    #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
+    pub(crate) drain_waits: core::sync::atomic::AtomicUsize,
     /// The rounds a thread that let go of the links of a closed session waited for their peers in
     /// (`Session::let_go_links`): a driver's turn waits in none (`Session::driven_close`).
     #[cfg(feature = "std")]
@@ -30846,7 +30849,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.transport.links.close_turn(
                     &core.faces,
                     now,
-                    on,
+                    // The room of a session its program drives comes of the program's own calls
+                    // after this one: its close offers each link what it holds once.
+                    (!self.program_drives()).then_some(on),
                     #[cfg(wz_reads_out_beside)]
                     &LeftToSteps(&self.reading_out),
                     #[cfg(not(wz_reads_out_beside))]
@@ -30854,6 +30859,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             };
             if matches!(turn, wz_runtime_coop::faces::DrainTurn::Owes { .. }) {
+                #[cfg(all(test, feature = "std"))]
+                self.takes.drain_waits.fetch_add(1, Ordering::Relaxed);
                 self.read_out_beside_the_drain(now);
             }
             turn
@@ -31979,6 +31986,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             dispatch_lost: self.dispatch_lost(),
             ..counts
         };
+        counts
+    }
+
+    /// What the faces' links count, read of a session that closed as well
+    /// (`Takes::close_window`).
+    #[cfg(all(test, feature = "link-facts", feature = "app-transport"))]
+    pub(crate) fn link_counts_as_closed(&self) -> wz_capi_port::SessionLinkCounts {
+        let mut counts = wz_capi_port::SessionLinkCounts::default();
+        self.lock_called().0.count_faces(&self.direct, &mut counts);
         counts
     }
 
