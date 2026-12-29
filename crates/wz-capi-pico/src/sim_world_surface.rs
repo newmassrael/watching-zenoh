@@ -325,10 +325,12 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_close(
     world: *const zext_internal_sim_world_t,
     session: *mut z_owned_session_t,
 ) -> ZResult {
-    // SAFETY: the place the world handed out, which stays the caller's: not let go of here.
-    let mut node = ManuallyDrop::new(unsafe { Node::from_place(session) });
-    // SAFETY: as the caller promises.
-    unsafe { world_of(world) }.close(&mut node)
+    crate::ffi::guarded(|| {
+        // SAFETY: the place the world handed out, which stays the caller's: not let go of here.
+        let mut node = ManuallyDrop::new(unsafe { Node::from_place(session) });
+        // SAFETY: as the caller promises.
+        unsafe { world_of(world) }.close(&mut node)
+    })
 }
 
 /// Let go of `count` sessions at `sessions`, in order, then of the world's transports and time

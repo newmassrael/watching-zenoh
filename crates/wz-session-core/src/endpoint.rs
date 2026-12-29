@@ -335,7 +335,7 @@ impl EndpointView<'_> {
                 );
                 return false;
             }
-            self.tell_passed_over(pair);
+            self.tell_passed_over(key_of(pair));
         }
         true
     }
@@ -350,14 +350,15 @@ impl EndpointView<'_> {
         }
         for pair in split_byte(self.metadata, PAIR_SEPARATOR) {
             if !pair.is_empty() {
-                self.tell_passed_over(pair);
+                self.tell_passed_over(key_of(pair));
             }
         }
     }
 
-    /// Name in the log the key of `pair`, which the endpoint states and no reader reads.
-    fn tell_passed_over(&self, pair: &str) {
-        let (locator, key) = (self.locator, key_of(pair));
+    /// Name in the log `key`, which the endpoint states, or its session for its link, and which no
+    /// reader reads: the key alone, as its value may be a secret.
+    pub fn tell_passed_over(&self, key: &str) {
+        let locator = self.locator;
         crate::diag_warn!("the endpoint {locator}: the key `{key}` is passed over, unread");
     }
 }

@@ -2647,6 +2647,8 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     fn unsealed_cause_of(error: &Self::Error) -> LostCause {
         match error {
             PortPeerError::Socket(error) => S::unsealed_cause_of(error),
+            // The cause the link's receive names for the same end ([`Self::lost_cause_of`]).
+            PortPeerError::Replaced => LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)),
             PortPeerError::Unbound => LostCause::OsError(0),
         }
     }
@@ -5970,7 +5972,7 @@ mod tests {
         queue(b"stranger's", SocketAddr::from(([192, 0, 2, 77], 7)));
         queue(&[0x5a; 65], PEER);
         queue(b"second", PEER);
-        assert_eq!(link.read_ahead(ReadBy::Reader(Some(&store))), Some(true));
+        assert_eq!(link.read_ahead(ReadBy::Reader(&store)), Some(true));
         assert!(link.looped().inbound.borrow().is_empty(), "all of it read");
         assert_eq!(store.units.borrow().len(), 2);
         queue(b"later", PEER);

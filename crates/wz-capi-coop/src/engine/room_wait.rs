@@ -1359,7 +1359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (&mut no_room, &mut ended.faces),
             ) else {
                 #[cfg(wz_waits_find_lost)]
-                self.lost_in_wait(wait);
+                self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
             #[cfg(wz_drop_marks)]
@@ -1427,7 +1427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (&mut no_room, &mut ended.faces),
             ) else {
                 #[cfg(wz_waits_find_lost)]
-                self.lost_in_wait(wait);
+                self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
             let spent = left_us == 0;
@@ -1589,10 +1589,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_lost_waiting(unmet, asked);
             }
         }
-        #[cfg(not(feature = "link-facts"))]
-        let _ = asked;
         if wait.left_by(no_room) && !(last && wait.ends_in_a_drop()) {
-            self.lost_in_wait(wait);
+            // The one link it waited on is the one that went.
+            let alone = asked
+                .next_from(0)
+                .filter(|at| asked.next_from(at.saturating_add(1)).is_none());
+            self.lost_in_wait(wait, alone);
         }
     }
 
@@ -1633,17 +1635,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link the message of `wait` waited on is gone, or the session with it: the message is one
     /// that link failed, where the session answers such a write (`Session::answers_unsent`),
-    /// whether or not another link took it (`SendWait::answer`).
+    /// whether or not another link took it (`SendWait::answer`). `went` is the place of that link
+    /// where the message waited on it alone, `None` where which of several went is not known.
     #[cfg(wz_waits_find_lost)]
     #[cold]
-    pub(super) fn lost_in_wait(&self, wait: &SendWait) {
+    pub(super) fn lost_in_wait(&self, wait: &SendWait, went: Option<usize>) {
         let fails = self.answers_unsent();
-        // Which of the links it waited on went is not told here.
-        #[cfg(feature = "call-cause")]
+        #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
             use wz_session_core::link::{LinkCause, LinkCauseKind};
-            wz_session_core::write_failure::on_link(None, LinkCause::new(LinkCauseKind::Other, 0));
+            match went {
+                Some(at) => self.note_unsent_at(at, FanoutError::LinkLost),
+                None => wz_session_core::write_failure::on_link(
+                    None,
+                    LinkCause::new(LinkCauseKind::Other, 0),
+                ),
+            }
         }
+        #[cfg(not(all(feature = "push", feature = "call-cause")))]
+        let _ = went;
         wait.lost.set(Some(fails));
     }
 

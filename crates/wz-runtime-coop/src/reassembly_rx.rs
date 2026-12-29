@@ -400,16 +400,22 @@ pub type SessionMemberRejoin<S = SessionChains<Cell<bool>, PEER_CHANNELS>> =
 
 /// A row of a group's member table whose member's gates are kept in `W`, which holds its
 /// member's own buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in,
-/// and whose told column is `T` (`wz_session_core::member_row::MemberTold`).
+/// whose told column is `T` (`wz_session_core::member_row::MemberTold`), and which a member met at
+/// another address keeps where `TAKES_OVER` (`wz_session_core::member_row::MemberRow`).
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRow<W, S = SessionChains<Cell<bool>, PEER_CHANNELS>, T = ()> =
-    wz_session_core::member_row::RowWithChains<
-        W,
-        wz_session_core::face_rejoin::PeerRejoin<
-            <S as ChainStaging<PEER_CHANNELS, SESSION_CHAIN_CAP>>::Chain,
-        >,
-        T,
-    >;
+pub type SessionMemberRow<
+    W,
+    S = SessionChains<Cell<bool>, PEER_CHANNELS>,
+    T = (),
+    const TAKES_OVER: bool = false,
+> = wz_session_core::member_row::RowWithChains<
+    W,
+    wz_session_core::face_rejoin::PeerRejoin<
+        <S as ChainStaging<PEER_CHANNELS, SESSION_CHAIN_CAP>>::Chain,
+    >,
+    T,
+    TAKES_OVER,
+>;
 
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
