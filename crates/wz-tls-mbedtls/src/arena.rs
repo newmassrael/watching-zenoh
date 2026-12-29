@@ -32,12 +32,16 @@ struct Shared {
 pub(crate) struct Head {
     shared: Shared,
     blocks: Blocks,
+    /// How many bytes from the blocks' start may hold what an earlier block left: as far as the
+    /// blocks ever reached, which a block given back into the untouched tail does not take back,
+    /// or every byte of an arena not said to be zero.
+    written: usize,
 }
 
 /// Lay the head at the start of `arena` and the allocator over the bytes after it, its control on
 /// their first granule as the cache's table lays it (`table_over`): `None` where they hold no
-/// control and block.
-pub(crate) fn lay(arena: &'static mut [u8]) -> Option<NonNull<Head>> {
+/// control and block. `zeroed` says the arena's bytes are all zero as they are handed here.
+pub(crate) fn lay(arena: &'static mut [u8], zeroed: bool) -> Option<NonNull<Head>> {
     let start = arena.as_mut_ptr();
     let skip = start.align_offset(align_of::<Head>());
     let after = skip.checked_add(size_of::<Head>())?;
@@ -61,14 +65,17 @@ pub(crate) fn lay(arena: &'static mut [u8]) -> Option<NonNull<Head>> {
                 peak_blocks: 0,
             },
             blocks,
+            written: if zeroed { 0 } else { usize::MAX },
         })
     };
     NonNull::new(head)
 }
 
-/// Mbed TLS's `calloc`: `count` items of `size` bytes, zeroed, after the head of a block of the
-/// arena, counted; null for no bytes, for more than the address space holds, or where no free
-/// block holds them, as the allocator Mbed TLS ships answers.
+/// Mbed TLS's `calloc`: `count` items of `size` bytes, zero, after the head of a block of the
+/// arena, counted. The bytes a block may have written before are written zero, and no other, so a
+/// page of a buffer the library does not fill is not resident on a host with paging. Null for no
+/// bytes, for more than the address space holds, or where no free block holds them, as the
+/// allocator Mbed TLS ships answers.
 ///
 /// # Safety
 /// `shared` is the head [`lay`] laid, reached by no other call while this one runs.
@@ -88,10 +95,13 @@ unsafe extern "C" fn take(shared: *mut Shared, count: usize, size: usize) -> *mu
     // the bytes asked for `give` to count back; the bytes after the head are the caller's.
     let place = unsafe {
         block.cast::<usize>().write(bytes);
-        let place = block.add(GRANULE);
-        place.write_bytes(0, bytes);
-        place
+        block.add(GRANULE)
     };
+    let past = (place.as_ptr() as usize).wrapping_sub(head.blocks.area().as_ptr() as usize);
+    let dirty = head.written.saturating_sub(past).min(bytes);
+    // SAFETY: at most the `bytes` bytes above.
+    unsafe { place.write_bytes(0, dirty) };
+    head.written = head.written.max(head.blocks.reached_bytes());
     let counts = &mut head.shared;
     counts.used = counts.used.saturating_add(bytes);
     counts.blocks = counts.blocks.saturating_add(1);
@@ -164,9 +174,9 @@ mod tests {
     /// that writes a head where no allocator fits.
     #[test]
     fn an_arena_with_no_room_for_a_block_is_refused() {
-        assert!(lay(arena(size_of::<Head>(), 0)).is_none());
-        assert!(lay(arena(0, 0)).is_none());
-        assert!(lay(arena(4096, 0)).is_some());
+        assert!(lay(arena(size_of::<Head>(), 0), true).is_none());
+        assert!(lay(arena(0, 0), true).is_none());
+        assert!(lay(arena(4096, 0), true).is_some());
     }
 
     /// A take is zeroed, aligned to a granule and counted, a give counts it back, and the peak
@@ -174,7 +184,7 @@ mod tests {
     /// that a give does not take back (`give`'s `counts.used` line).
     #[test]
     fn a_take_is_zeroed_and_counted_and_a_give_counts_it_back() {
-        let head = lay(arena(8192, 0xa5)).expect("room");
+        let head = lay(arena(8192, 0xa5), false).expect("room");
         let first = calloc(head, 3, 8);
         assert!(!first.is_null());
         assert!((first as usize).is_multiple_of(GRANULE));
@@ -191,11 +201,78 @@ mod tests {
         assert_eq!(counts(head), (0, 0, 124, 2));
     }
 
+    /// The bytes of a take, as the test reads them.
+    fn read(place: *mut u8, bytes: usize) -> std::vec::Vec<u8> {
+        assert!(!place.is_null());
+        // SAFETY: `bytes` bytes a take handed out, all of the arena's memory, which is written.
+        unsafe { core::slice::from_raw_parts(place, bytes) }.to_vec()
+    }
+
+    /// A take of an arena said to be zero writes no byte no take had before. The arena here holds
+    /// another byte, which a take that wrote its bytes would have cleared: what is read is what the
+    /// arena was handed with. Turned red by a take that writes every byte it hands out.
+    #[test]
+    fn a_take_of_zero_memory_writes_no_byte_no_block_had() {
+        let head = lay(arena(8192, 0xa5), true).expect("room");
+        let first = calloc(head, 1, 1000);
+        assert_eq!(read(first, 1000), std::vec![0xa5; 1000]);
+        let second = calloc(head, 1, 1000);
+        assert_eq!(read(second, 1000), std::vec![0xa5; 1000]);
+    }
+
+    /// Every take is zero whatever the blocks before it held, of a zero arena and of one of which
+    /// nothing is said: blocks of many sizes are taken, filled and given back in an order that puts
+    /// them back into the untouched tail, joins them and splits them. Turned red by a take that
+    /// trusts a byte an earlier block had, as one that reads how far the blocks reach now, which a
+    /// give takes back, in place of how far they ever did.
+    #[test]
+    fn a_take_is_zero_after_what_blocks_before_it_held() {
+        const BYTES: usize = 1 << 16;
+        for (zeroed, fill) in [(true, 0), (false, 0x5a)] {
+            let head = lay(arena(BYTES, fill), zeroed).expect("room");
+            let mut held = std::vec::Vec::new();
+            let mut draw = 0x2545_f491_u32;
+            let mut next = |under: usize| {
+                draw ^= draw << 13;
+                draw ^= draw >> 17;
+                draw ^= draw << 5;
+                draw as usize % under
+            };
+            let (mut taken, mut emptied) = (0, 0);
+            for step in 0..4000 {
+                let bytes = 1 + next(3000);
+                // Every so often a run of gives alone, which leaves the arena one untouched tail.
+                let place = if step % 500 < 400 && next(5) < 3 {
+                    calloc(head, 1, bytes)
+                } else {
+                    ptr::null_mut()
+                };
+                if !place.is_null() {
+                    assert!(
+                        read(place, bytes).iter().all(|&byte| byte == 0),
+                        "take {taken} of {bytes} bytes, the arena said zero: {zeroed}"
+                    );
+                    // SAFETY: the bytes the take handed out.
+                    unsafe { place.write_bytes(0xff, bytes) };
+                    held.push(place);
+                    taken += 1;
+                } else if !held.is_empty() {
+                    free(head, held.swap_remove(next(held.len())));
+                    emptied += usize::from(held.is_empty());
+                }
+            }
+            assert!(
+                taken > 1000 && emptied > 0,
+                "{taken} takes, {emptied} emptied"
+            );
+        }
+    }
+
     /// No bytes, bytes past the address space, and bytes no free block holds are null and
     /// counted as nothing. Turned red by a take of no bytes that hands out a block.
     #[test]
     fn a_take_of_no_bytes_or_past_the_arena_is_null() {
-        let head = lay(arena(4096, 0)).expect("room");
+        let head = lay(arena(4096, 0), true).expect("room");
         assert!(calloc(head, 0, 8).is_null());
         assert!(calloc(head, 8, 0).is_null());
         assert!(calloc(head, usize::MAX, 2).is_null());
@@ -207,7 +284,7 @@ mod tests {
     /// nothing. Turned red by a give that counts back what the allocator refused.
     #[test]
     fn a_give_of_what_no_take_holds_changes_nothing() {
-        let head = lay(arena(4096, 0)).expect("room");
+        let head = lay(arena(4096, 0), true).expect("room");
         let held = calloc(head, 1, 40);
         assert!(!held.is_null());
         free(head, ptr::null_mut());

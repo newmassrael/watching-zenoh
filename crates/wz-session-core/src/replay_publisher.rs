@@ -61,9 +61,6 @@
 //! instance and by sequence, which a statechart cannot hold; they are this sans-I/O host, and the
 //! machine says only when sends are held and when they are released.
 
-#[cfg(feature = "alloc")]
-use alloc::collections::VecDeque;
-
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
@@ -1379,7 +1376,6 @@ impl<'a> ReplayPublisher<'a> {
 }
 
 /// What a cache has for a query that asks to be answered.
-#[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerPlace {
     /// This place, taken for it ([`ReplayPublisher::take_place`]).
@@ -1392,7 +1388,6 @@ pub enum AnswerPlace {
 
 /// How far into its next frame an answer stopped: `pieces` of it went under the number `transfer`,
 /// 0 where none did.
-#[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Within {
     pub transfer: u64,
@@ -1400,7 +1395,6 @@ pub struct Within {
 }
 
 /// An answer under way.
-#[cfg(feature = "alloc")]
 enum Row<Q> {
     /// The thread that sends the answers has it, or it is none.
     Sent,
@@ -1415,24 +1409,32 @@ enum Row<Q> {
     },
 }
 
+/// A kept query that can hold another while neither is read, so that the queries that wait for a place
+/// are a line with no room of its own.
+pub trait Waits: Sized {
+    /// Wait behind the queries whose last is `last`, where any waits, and be their last.
+    fn behind(self, last: Option<Self>) -> Self;
+
+    /// The query that waits longest of those whose last is `last`, and the last of the others.
+    fn first_of(last: Self) -> (Self, Option<Self>);
+}
+
 /// The answers under way of a cache whose queries are kept as `Q`, each at its place
 /// ([`Answer::index`]). One thread at a time sends them, each as far as its link takes it, so an
 /// answer whose link has no room holds up none on another link.
 ///
 /// A query that finds no place waits here behind those that came before it, as one that has not come
-/// yet: nothing is counted or held for it until it begins. The room for such queries is taken as they
-/// come and given back once none waits, so a cache that is asked less has none.
-#[cfg(feature = "alloc")]
+/// yet: nothing is counted or held for it until it begins. Each holds the next ([`Waits`]), so as many
+/// wait as can be kept.
 pub struct AnswerLine<Q> {
     rows: [Row<Q>; MOST_ANSWERS],
-    /// The queries that wait for a place, in the order they came.
-    waiting: VecDeque<Q>,
+    /// The query that came last of those that wait for a place.
+    waiting: Option<Q>,
     /// A thread sends them.
     sending: bool,
 }
 
 /// What becomes of a query as it comes ([`AnswerLine::arrives`]).
-#[cfg(feature = "alloc")]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Arrives<T> {
     /// Its answer begins at this place.
@@ -1444,7 +1446,6 @@ pub enum Arrives<T> {
 }
 
 /// What the thread that sends the answers does next ([`AnswerLine::next_ready`]).
-#[cfg(feature = "alloc")]
 #[derive(Debug, PartialEq, Eq)]
 pub enum NextAnswer<Q> {
     /// This answer goes on from where it stopped.
@@ -1456,7 +1457,6 @@ pub enum NextAnswer<Q> {
 }
 
 /// Where the answer to a query that came stands ([`AnswerLine::line_up`]).
-#[cfg(feature = "alloc")]
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinedUp<T> {
     /// Its caller sends it, and every one that is ready behind it.
@@ -1467,20 +1467,18 @@ pub enum LinedUp<T> {
     Refused,
 }
 
-#[cfg(feature = "alloc")]
-impl<Q> Default for AnswerLine<Q> {
+impl<Q: Waits> Default for AnswerLine<Q> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<Q> AnswerLine<Q> {
+impl<Q: Waits> AnswerLine<Q> {
     /// No answer, and no thread that sends any.
     pub const fn new() -> Self {
         Self {
             rows: [const { Row::Sent }; MOST_ANSWERS],
-            waiting: VecDeque::new(),
+            waiting: None,
             sending: false,
         }
     }
@@ -1504,27 +1502,24 @@ impl<Q> AnswerLine<Q> {
         place: impl FnOnce() -> AnswerPlace,
         keep: impl FnOnce() -> Option<(Q, T)>,
     ) -> Arrives<T> {
-        if self.waiting.is_empty() {
+        if self.waiting.is_none() {
             match place() {
                 AnswerPlace::Free(answer) => return Arrives::Begins(answer),
                 AnswerPlace::Taken => {}
                 AnswerPlace::Gone => return Arrives::Refused,
             }
         }
-        if self.waiting.try_reserve(1).is_err() {
-            return Arrives::Refused;
-        }
         let Some((query, kept)) = keep() else {
             return Arrives::Refused;
         };
-        self.waiting.push_back(query);
+        self.waiting = Some(query.behind(self.waiting.take()));
         Arrives::Waits(kept)
     }
 
     /// An answer left its place, or there is no cache any more, outside the turn of the thread that
     /// sends the answers. Whether the caller sends them, for the queries that wait.
     pub fn place_came(&mut self) -> bool {
-        let turn = !self.waiting.is_empty() && !self.sending;
+        let turn = self.waiting.is_some() && !self.sending;
         self.sending |= turn;
         turn
     }
@@ -1575,18 +1570,17 @@ impl<Q> AnswerLine<Q> {
 
     /// The query that waits longest, where `place` has one for it or never will.
     fn leaves_the_queue(&mut self, place: impl FnOnce() -> AnswerPlace) -> Option<NextAnswer<Q>> {
-        if self.waiting.is_empty() {
-            return None;
-        }
+        let last = self.waiting.take()?;
         let at = match place() {
             AnswerPlace::Free(answer) => Some(answer),
-            AnswerPlace::Taken => return None,
+            AnswerPlace::Taken => {
+                self.waiting = Some(last);
+                return None;
+            }
             AnswerPlace::Gone => None,
         };
-        let query = self.waiting.pop_front()?;
-        if self.waiting.is_empty() {
-            self.waiting = VecDeque::new();
-        }
+        let (query, others) = Q::first_of(last);
+        self.waiting = others;
         Some(match at {
             Some(answer) => NextAnswer::Begins(answer, query),
             None => NextAnswer::Never(query),
@@ -1654,6 +1648,19 @@ mod tests {
     use super::*;
     use std::vec;
     use std::vec::Vec;
+
+    /// Queries of a digit each: a line of them is a number, the digit that came first its highest.
+    impl Waits for u32 {
+        fn behind(self, last: Option<Self>) -> Self {
+            last.unwrap_or(0) * 10 + self
+        }
+
+        fn first_of(last: Self) -> (Self, Option<Self>) {
+            let high = 10u32.pow(last.ilog10());
+            let others = last % high;
+            (last / high, (others != 0).then_some(others))
+        }
+    }
 
     /// The `REPLAY_DEPTH_MAX` a session made with nothing stated holds.
     const DEPTH_MAX: crate::limit_binding::Quota =
@@ -1969,16 +1976,15 @@ mod tests {
     /// answer behind it goes on, the room of any link readies every one that waits, each from where it
     /// stopped, and the turn is free once none is ready. Turned red by a turn held for an answer that
     /// waits, one given twice or never given back, or a place another answer goes on from.
-    #[cfg(feature = "alloc")]
     #[test]
     fn an_answer_that_waits_for_room_leaves_the_turn_to_the_next() {
         let goes_on = |answer, query, at| Some(NextAnswer::GoesOn(answer, query, at));
         let none = || -> AnswerPlace { unreachable!("no query waits for a place") };
         let [first, second, third] = [0, 1, MOST_ANSWERS - 1].map(|at| Answer::at(at).unwrap());
-        let mut line = AnswerLine::<u8>::new();
+        let mut line = AnswerLine::<u32>::new();
         assert_eq!(line.line_up(first, || Some((1, ()))), LinedUp::Turn);
         assert_eq!(line.line_up(second, || Some((2, 'b'))), LinedUp::Ready('b'));
-        assert_eq!(line.line_up(third, || None::<(u8, ())>), LinedUp::Refused);
+        assert_eq!(line.line_up(third, || None::<(u32, ())>), LinedUp::Refused);
         let begun = Within::default();
         let at = Within {
             transfer: u64::MAX,
@@ -2004,14 +2010,13 @@ mod tests {
     /// query is refused where it cannot be kept, and where there is no cache, whose waiting ones are each
     /// handed back with no place. Turned red by a query that overtakes one that waits, by a place that
     /// nobody is told to fill, or by a query left behind as the cache goes.
-    #[cfg(feature = "alloc")]
     #[test]
     fn a_query_with_no_place_waits_for_its_turn() {
         let [first, second] = [0, 1].map(|at| Answer::at(at).unwrap());
         let taken = || AnswerPlace::Taken;
         let gone = || AnswerPlace::Gone;
-        let mut line = AnswerLine::<u8>::new();
-        let unkept = || None::<(u8, ())>;
+        let mut line = AnswerLine::<u32>::new();
+        let unkept = || None::<(u32, ())>;
         let begins = line.arrives(|| AnswerPlace::Free(first), unkept);
         assert_eq!(begins, Arrives::Begins(first), "with nothing kept");
         assert_eq!(line.arrives(taken, unkept), Arrives::Refused);
@@ -2036,7 +2041,6 @@ mod tests {
         assert!(line.place_came(), "the turn was given back");
         assert_eq!(line.next_ready(gone), Some(NextAnswer::Never(2)));
         assert_eq!(line.next_ready(gone), Some(NextAnswer::Never(3)));
-        assert_eq!(line.waiting.capacity(), 0, "its room is given back");
         assert_eq!(line.next_ready(asked), None);
         assert!(!line.place_came(), "none waits");
     }

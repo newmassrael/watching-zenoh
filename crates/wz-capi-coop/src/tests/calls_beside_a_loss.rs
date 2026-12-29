@@ -305,6 +305,64 @@ fn a_publishers_put_waits_for_the_read_that_drops_the_lost_link() {
     }
 }
 
+/// Make `call` on a thread of its own beside the read that finds the peer's Close, in every schedule
+/// of the two: `judge` is handed what each answered, and whether it was handed to its link. The
+/// CONTROL is that some schedules hand it to the link and some to none.
+#[cfg(any(wz_send_lock, wz_write_reports))]
+fn beside_the_read<T: Send>(
+    call: impl Fn(&IpEngine, Declared) -> T + Sync + Send + 'static,
+    judge: impl Fn(T, bool) + Sync + Send + 'static,
+) {
+    // The schedules whose put no link was handed, and those whose put one was.
+    let seen = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let counts = seen.clone();
+    every_schedule(move |sim| {
+        let (router, engine, declared) = session_of(sim, SendWithoutLink::Refuse);
+        let handed = || engine.takes.face_marks.load(Ordering::SeqCst);
+        let before = handed();
+        router.send(Command::Close);
+        drop(router);
+        let answer = scope(|threads| {
+            let calling = threads.spawn(|| call(&engine, declared));
+            sim.reads_until(&engine, "the read to let the lost link go", || {
+                engine.faces_up() == 0
+            });
+            calling.join()
+        });
+        let handed = handed() != before;
+        judge(answer, handed);
+        counts[usize::from(handed)].fetch_add(1, Ordering::SeqCst);
+    });
+    for (count, how) in seen.iter().zip(["to none", "to its link"]) {
+        assert!(
+            count.load(Ordering::SeqCst) > 0,
+            "CONTROL: no put handed {how}"
+        );
+    }
+}
+
+/// The report of a put its session's read may lose the link beside at any point names that link by
+/// its end or as one that took the put, and never by a want of room: the put waited for none. Turned
+/// red by an entry left as the take noted it where the link went before the put's one pass
+/// (`direct::FaceLeg::no_link`).
+#[cfg(wz_write_reports)]
+#[test]
+fn a_report_of_a_put_beside_the_loss_names_no_want_of_room() {
+    use wz_session_core::link_report::LinkOutcome;
+    beside_the_read(
+        |session, _| {
+            let report = crate::tests::Reported::with_room(1);
+            let options = blocking().with_link_report(&report);
+            let _ = session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &options);
+            report.entries()
+        },
+        |noted, handed| {
+            let wrong = noted.iter().any(|entry| entry.2 == LinkOutcome::Dropped);
+            assert!(!wrong, "handed to the link: {handed}: {noted:?}");
+        },
+    );
+}
+
 /// A put its session's read may lose the link beside at any point is answered as one decided after
 /// the loss where no link was handed it, whether or not the session had decided it by then: no lock
 /// is held from the decision to the send, so the read can take the link apart between the two. The
@@ -321,35 +379,12 @@ fn a_put_handed_to_no_link_beside_the_loss_is_answered_as_one_after() {
             other => panic!("the put's filter lets it through: {other:?}"),
         };
     for call in [whole, publishers] {
-        // The schedules whose put no link was handed, and those whose put one was.
-        let seen = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
-        let counts = seen.clone();
-        every_schedule(move |sim| {
-            let (router, engine, declared) = session_of(sim, SendWithoutLink::Refuse);
-            let handed = || engine.takes.face_marks.load(Ordering::SeqCst);
-            let before = handed();
-            router.send(Command::Close);
-            drop(router);
-            let answer = scope(|threads| {
-                let calling = threads.spawn(|| call(&engine, declared));
-                sim.reads_until(&engine, "the read to let the lost link go", || {
-                    engine.faces_up() == 0
-                });
-                calling.join()
-            });
-            let handed = handed() != before;
+        beside_the_read(call, |answer, handed| {
             assert!(
                 handed || answer == Err(FanoutError::LinkLost),
                 "handed to no link, and answered {answer:?}"
             );
-            counts[usize::from(handed)].fetch_add(1, Ordering::SeqCst);
         });
-        for (count, how) in seen.iter().zip(["to none", "to its link"]) {
-            assert!(
-                count.load(Ordering::SeqCst) > 0,
-                "CONTROL: no put handed {how}"
-            );
-        }
     }
 }
 

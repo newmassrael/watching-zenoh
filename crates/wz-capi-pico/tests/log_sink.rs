@@ -535,6 +535,72 @@ fn an_advanced_entity_past_the_sessions_limit_is_told_of_by_the_limits_name() {
     unset();
 }
 
+/// An open of an endpoint whose metadata asks for what no link of the build gives names each of its
+/// keys in the library's log, no value of them, and goes on to dial it; a group's endpoint is told
+/// of the same. CONTROL: the key of its config, told as before. Turned red by a metadata passed
+/// over with no word (`EndpointView::tell_unread_metadata`).
+#[cfg(all(
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn an_endpoint_whose_metadata_no_link_reads_is_told_of_by_its_keys() {
+    use streams::Streams;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
+    let opened = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                c"tcp/192.0.2.1:7447?rel=1;prio=hidden#none=lo".as_ptr()
+            ),
+            Z_OK
+        );
+        streams.carry(&mut cfg);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+    };
+    assert_ne!(opened, Z_OK, "nobody listens at the locator");
+    let told = |at: &str| -> Vec<String> {
+        kept.messages("session")
+            .into_iter()
+            .filter(|(level, said)| *level == ZEXT_LOG_LEVEL_WARN && said.contains(at))
+            .map(|(_, said)| said)
+            .filter(|said| said.contains("passed over"))
+            .collect()
+    };
+    let of =
+        |at: &str, key: &str| format!("the endpoint {at}: the key `{key}` is passed over, unread");
+    let at = "tcp/192.0.2.1:7447";
+    assert_eq!(told(at), ["rel", "prio", "none"].map(|key| of(at, key)));
+    assert!(
+        kept.of("link")
+            .iter()
+            .any(|seen| seen.message.starts_with("dial 0: ")),
+        "the endpoint was dialled"
+    );
+    let group = "udp/224.0.0.224:7446";
+    wz_session_core::group_locator::tell_unread_keys("udp/224.0.0.224:7446?rel=1#iface=lo");
+    wz_session_core::diag::flush();
+    assert_eq!(told(group), [of(group, "rel")]);
+    unset();
+}
+
 /// An open whose certificate chain no handshake could present says so in the library's log by its
 /// return, where its code is the one of every TLS material that makes no channel. Turned red by a
 /// refusal of the material kept with no record.
