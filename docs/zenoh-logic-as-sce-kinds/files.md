@@ -509,6 +509,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group/stock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/program_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |

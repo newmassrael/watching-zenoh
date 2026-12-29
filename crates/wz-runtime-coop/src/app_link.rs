@@ -1176,35 +1176,31 @@ impl Held {
         whole(datagram, self.send_once(datagram)?)
     }
 
-    /// [`Self::send_whole`], made again each time the program has room until it takes the datagram.
-    /// Ended while it waits, the link answers the next offer with its end. Behind another thread's
-    /// call out on the link it waits its turn too, for up to `turn_us`.
-    fn send_held(&self, datagram: &[u8], turn_us: u32) -> Result<(), AppLinkError> {
-        loop {
-            let mut sent = self.offer_datagram(datagram, None);
-            if sent == Sent::Behind {
-                sent = self.send_in_turn(datagram, turn_us);
-            }
-            if sent != Sent::NotNow {
-                return whole(datagram, self.taken(sent)?);
-            }
-            self.wait_for(DATAGRAM_ROOM_WAIT_MS, Awaited::Writable);
+    /// [`Self::send_whole`] by a sender that waits, for up to `wait_us` in all: until the program
+    /// has room for the datagram, and for its turn behind another thread's call out on the link.
+    /// Dropped once the time ran out. Ended while it waits, the link answers the next offer with its
+    /// end.
+    fn send_held(&self, datagram: &[u8], wait_us: u32) -> Result<(), AppLinkError> {
+        let mut sent = self.offer_datagram(datagram, None);
+        if Turn::may_come(sent) {
+            sent = self.send_in_turn(datagram, wait_us);
         }
+        whole(datagram, self.taken(sent)?)
     }
 
-    /// Offer `datagram` again as each call another thread has out on the link returns, for up to
-    /// `turn_us` in all: what the last offer came to, [`Sent::Behind`] where the time ran out. The
-    /// time is bounded because two threads, each inside a call on the link the other sends on,
-    /// would wait for one another for ever.
+    /// Offer `datagram` again as each call another thread has out on the link returns and as the
+    /// program has room, for up to `wait_us` in all: what the last offer came to. The time is
+    /// bounded because a program may never say that it has room, and because two threads, each
+    /// inside a call on the link the other sends on, would wait for one another for ever.
     #[cold]
     #[inline(never)]
-    fn send_in_turn(&self, datagram: &[u8], turn_us: u32) -> Sent {
+    fn send_in_turn(&self, datagram: &[u8], wait_us: u32) -> Sent {
         let mut turn = Turn {
             held: self,
             datagram,
             sent: Sent::Behind,
         };
-        let wait_ms = u64::from(turn_us).div_ceil(1_000);
+        let wait_ms = u64::from(wait_us).div_ceil(1_000);
         self.waits
             .wait_while(looked(&self.transport, self.handle, wait_ms), &mut turn);
         turn.sent
@@ -1277,8 +1273,8 @@ fn whole(datagram: &[u8], taken: usize) -> Result<(), AppLinkError> {
     }
 }
 
-/// A datagram offered each time it may be its sender's turn on the link
-/// ([`Held::send_in_turn`]).
+/// A datagram offered each time it may be its sender's turn on the link, or the program may have
+/// room for it ([`Held::send_in_turn`]).
 struct Turn<'a> {
     held: &'a Held,
     datagram: &'a [u8],
@@ -1286,10 +1282,17 @@ struct Turn<'a> {
     sent: Sent,
 }
 
+impl Turn<'_> {
+    /// Whether an offer that came to `sent` may be taken as it is made again.
+    fn may_come(sent: Sent) -> bool {
+        matches!(sent, Sent::Behind | Sent::NotNow)
+    }
+}
+
 impl Look for Turn<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
         self.sent = self.held.offer_datagram(self.datagram, waker);
-        self.sent == Sent::Behind
+        Self::may_come(self.sent)
     }
 }
 
@@ -2214,9 +2217,9 @@ pub struct AppGroupSocket {
     /// The program drives the session, so the socket waits for no room ([`looked`]).
     looks: bool,
     /// How long the next send may wait, in microseconds, as its sender said when it asked for
-    /// room: behind another thread's call on the link for that long at most, and then until the
-    /// program takes its datagram, as zenoh-pico's group send blocks on its socket. 0 for one that
-    /// waits for neither, as a send nobody asked room for (a JOIN, a keep-alive) does not.
+    /// room: behind another thread's call on the link and for the program to take its datagram, both
+    /// in that one time. 0 for one that waits for neither, as a send nobody asked room for (a JOIN, a
+    /// keep-alive) does not.
     waits_us: AtomicU32,
 }
 
@@ -2245,10 +2248,6 @@ impl AppGroupSocket {
         wait_us != 0
     }
 }
-
-/// How long one wait of a blocking send of a datagram for the program's room lasts before it is made
-/// again.
-const DATAGRAM_ROOM_WAIT_MS: u64 = 1_000;
 
 impl DatagramSocket for AppGroupSocket {
     type Error = AppLinkError;
@@ -2296,11 +2295,6 @@ impl DatagramSocket for AppGroupSocket {
             0 => self.held.send_whole(bytes),
             wait_us => self.held.send_held(bytes, wait_us),
         }
-    }
-
-    #[cfg(wz_room_promises)]
-    fn hold_next_send(&self) {
-        self.next_waits(DATAGRAM_ROOM_WAIT_MS.saturating_mul(1_000));
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -3988,9 +3982,10 @@ mod tests {
 
     /// The socket a group's link sends by refuses at once a datagram the program has no room for
     /// where its sender asked for no wait, or asked for one before the send before it. One whose
-    /// link keeps what is refused waits in the ask alone, for as long as it was given. Turned red by
-    /// a send that waits for a sender who may not, or a wait asked once that holds for the send
-    /// after it. The wait itself is
+    /// link keeps what is refused waits in the ask alone, for as long as it was given. One whose
+    /// sender waits is refused once the time it was given ran out, the program silent. Turned red by
+    /// a send that waits for a sender who may not, a wait asked once that holds for the send
+    /// after it, or a send that goes on with its wait past the time (`Held::send_held`). The wait itself is
     /// `searches::a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram`.
     #[test]
     fn a_groups_socket_refuses_at_once_a_sender_that_may_not_wait() {
@@ -4017,6 +4012,16 @@ mod tests {
         assert_eq!(
             socket.send_to(UNNAMED, b"at once"),
             Err(AppLinkError::WouldBlock)
+        );
+        assert_eq!(
+            socket.wait_to_send(2_000),
+            (true, 0),
+            "the send is the wait"
+        );
+        assert_eq!(
+            socket.send_to(UNNAMED, b"spent"),
+            Err(AppLinkError::WouldBlock),
+            "its wait ran out"
         );
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
 
