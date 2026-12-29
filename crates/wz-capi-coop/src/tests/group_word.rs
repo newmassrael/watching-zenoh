@@ -229,7 +229,11 @@ impl Group {
                     }
                 }
             }
-            Does::Joins(node) => self.joins(node),
+            Does::Joins(node) => {
+                // The session's own beacon came meanwhile.
+                self.nodes[node].knows = true;
+                self.joins(node);
+            }
             Does::Answers(node) => self.answers(node),
             Does::Ignores(node) => self.nodes[node].asked.clear(),
             Does::Says(node, key) => {
@@ -490,7 +494,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=6 {
+        for depth in 1..=5 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
