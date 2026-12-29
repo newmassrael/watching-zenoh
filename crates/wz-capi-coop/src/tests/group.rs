@@ -3726,6 +3726,21 @@ mod asked {
         token: Option<wz_capi_port::cancellation::TokenRef>,
         seen: &SeenByLegs,
     ) -> Result<usize, Refusal> {
+        let of = wz_capi_port::GetOf::Query(opts.ask());
+        ask_of(engine, keyexpr, of, token, seen)
+    }
+
+    /// [`ask_into`] of what `of` asks for.
+    fn ask_of<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
+        keyexpr: &str,
+        of: wz_capi_port::GetOf<'_>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        seen: &SeenByLegs,
+    ) -> Result<usize, Refusal> {
         let into = Arc::clone(seen);
         into.lock().unwrap().open += 1;
         let ends = Ends(into);
@@ -3737,11 +3752,7 @@ mod asked {
             ));
         });
         engine.issue_get(
-            &wz_capi_port::GetOrder::plain(
-                keyexpr,
-                &WireKey::literal(),
-                wz_capi_port::GetOf::Query(opts.ask()),
-            ),
+            &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
             token,
             callback,
         )
@@ -3817,8 +3828,7 @@ mod asked {
         });
     }
 
-    /// A node that joins a group where nodes keep joining has the get it asks two turns later
-    /// answered: the member that serves the key says its JOIN to each as it comes, so the node knows
+    /// A node that joins a group where nodes keep joining has the get it asks a turn later answered: the member that serves the key says its JOIN to each as it comes, so the node knows
     /// whom it asks, while the ones before it, a few turns apart, were answered as lately. Eight join
     /// so, five times over. Turned red by an answer that waits for `multicast_dispatch::JOIN_APART_MS`
     /// past the last to a member never met before (`JoinDebt::owe`). Run under each seed of `SEEDS`.
@@ -3843,10 +3853,10 @@ mod asked {
                 let asked: Vec<_> = (0..NODES)
                     .map(|nth| {
                         let node = open(2 + round * NODES + nth);
-                        turns.for_ms(10);
+                        turns.turn();
                         let (issued, seen) = ask(&node, "demo/q/0");
                         assert!(issued.is_ok(), "{issued:?}");
-                        turns.for_ms(5);
+                        turns.for_ms(10);
                         (node, seen)
                     })
                     .collect();
@@ -3862,6 +3872,68 @@ mod asked {
                     SessionDrive::close(&**node);
                 }
                 turns.for_ms(50);
+            }
+            SessionDrive::close(&*server);
+        });
+    }
+
+    /// A node alone to join has the get and the liveliness get it asks a turn later answered however
+    /// lately the member that serves them said its beacon, which holds back no answer. Turned red by a
+    /// beacon held for an answer (`multicast_dispatch::JoinDebt::left`). Run under each seed of
+    /// `SEEDS`.
+    #[test]
+    fn a_node_that_joins_right_behind_a_beacon_has_its_first_get_answered() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = 1_000;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            };
+            let server = open(1);
+            serve(&server, "demo/q/0", b"served");
+            #[cfg(feature = "liveliness")]
+            server
+                .declare_entity_on_wire(
+                    "demo/q/0",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            for (nth, after_ms) in [0, 5, 20, 60, 100, 200].into_iter().enumerate() {
+                let beats = network.beacons_of(1);
+                turns.until("a beacon of the member that serves", || {
+                    network.beacons_of(1) > beats
+                });
+                turns.for_ms(after_ms);
+                let node = open(2 + u8::try_from(nth).unwrap());
+                turns.turn();
+                let (issued, seen) = ask(&node, "demo/q/0");
+                assert_eq!(issued, Ok(1), "{after_ms} ms behind it");
+                turns.until("the get to end", || seen.lock().unwrap().ended);
+                assert_eq!(seen.lock().unwrap().replies.len(), 1, "{after_ms} ms");
+                SessionDrive::close(&*node);
+
+                #[cfg(feature = "liveliness")]
+                {
+                    let beats = network.beacons_of(1);
+                    turns.until("the next beacon", || network.beacons_of(1) > beats);
+                    turns.for_ms(after_ms);
+                    let node = open(20 + u8::try_from(nth).unwrap());
+                    turns.turn();
+                    let seen = SeenByLegs::default();
+                    let tokens = wz_capi_port::GetOf::tokens(3_000);
+                    let issued = ask_of(&*node, "demo/q/0", tokens, None, &seen);
+                    assert_eq!(issued, Ok(1), "{after_ms} ms behind it");
+                    turns.until("the get to end", || seen.lock().unwrap().ended);
+                    let told = seen.lock().unwrap().replies.len();
+                    assert_eq!(told, 1, "the token, {after_ms} ms");
+                    SessionDrive::close(&*node);
+                }
             }
             SessionDrive::close(&*server);
         });
