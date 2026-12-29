@@ -29,6 +29,50 @@
 extern "C" {
 #endif
 
+/* ================================ endpoints of a pre-shared key */
+
+/* A tls/ or a dtls/ endpoint whose two ends prove one pre-shared key in place
+ * of certificates states it in its own locator, after the '#', as key=value
+ * pairs parted by ';', and nowhere else:
+ *   psk              the key, 16 to 32 bytes as hexadecimal digits
+ *   psk_identity     the name both ends know the key by, 1 to 128 bytes. It
+ *                    crosses the network unencrypted and is no secret
+ *   transport        of a tls/ endpoint: tls, a stream over TCP (the default),
+ *                    or dtls, datagrams over UDP
+ *   min_tls_version  of a tls/ stream: 1.3 (the default), or 1.2 to take a peer
+ *                    that speaks no TLS 1.3 as well
+ *
+ * dtls/HOST:PORT#... and tls/HOST:PORT#...;transport=dtls name the same link,
+ * which reads back as dtls/HOST:PORT. Prefer dtls/: what it runs over shows
+ * in the locator. A dtls/ link is DTLS 1.2.
+ *
+ * min_tls_version=1.2 never lowers a link both of whose ends speak TLS 1.3:
+ * they run 1.3 whatever either states. A link met on TLS 1.2, a dtls/ one
+ * among them, has no forward secrecy: who learns the key later can read what
+ * was recorded before. Such an endpoint still offers TLS 1.3, so its key is
+ * used with both versions, which RFC 8446 (Appendix E.7) neither forbids nor
+ * finds analysed enough and answers by not reusing a key between them: give an
+ * endpoint of min_tls_version=1.2 a key no other endpoint has. A key is for one
+ * pair of nodes, one that dials and one that listens (RFC 9257, section 6), and
+ * is made of at least 128 bits of randomness, never of a password.
+ *
+ * z_open answers _Z_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
+ * psk_identity without the other; for either beside a certificate, a private
+ * key or enable_mtls of the same locator; for a dtls/ endpoint with no key; for
+ * a value outside the ones above; and for min_tls_version without a key, of a
+ * dtls/ link, or of 1.2 in a library without link-tls-psk-legacy-suite. A
+ * transport of dtls in a library without link-dtls is
+ * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
+ *
+ * A peer of another key, or of another identity, is refused at once by a tls/
+ * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
+ * peer that is not there, until the open's own timeout.
+ *
+ * zp_config_get hands back an endpoint as the program wrote it, its psk
+ * included. No log line, report or locator told to a peer holds the key.
+ * Requires: link-tls-psk; a dtls link: link-dtls; min_tls_version=1.2:
+ * link-tls-psk-legacy-suite. */
+
 /* ================================================ constants */
 
 /* The width of the sequence numbers a link offers (zext_link_settings_t). The
@@ -159,28 +203,34 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
 /* ================================================ how an entity's set is read
  *
  * The link_rule member of the options of zext_declare_subscriber,
- * zext_declare_queryable, zext_declare_querier and zext_declare_publisher
- * says how the entity's set is read; zero, the member's default and what a
- * struct_size ending before it states, reads it as before: a face is on the
- * set where the link it came through, or the slot a table of peers
- * (zext_config_set_peer_slots) gives the node at its end, is named.
+ * zext_declare_queryable, zext_declare_querier, zext_declare_publisher and
+ * zext_liveliness_declare_token says how the entity's set is read; zero, the
+ * member's default and what a struct_size ending before it states, reads it
+ * as before: a face is on the set where the link it came through, or the slot
+ * a table of peers (zext_config_set_peer_slots) gives the node at its end, is
+ * named.
  * PATH_AND_PEERS makes them two conditions that must both hold: the link of
  * the set, and a peer the table names on the set's links or one it does not
  * name at all. REGISTERED_ONLY, with PATH_AND_PEERS alone, admits only the
  * peers the table names. HEAR_ALL, a subscriber's alone, declares it to the
  * links of its set but hears a sample from every link. The rule is fixed at
- * the declaration, against the table as it stands then.
+ * the declaration, against the table as it stands then. EVERY_LINK, and a
+ * token's link_rule, are there since revision @abi-revision(every-link).
  *
  * A bit no rule names, and any rule in a build without entity-link-rules, is
- * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, and HEAR_ALL
- * of an entity other than a subscriber, are Z_EINVAL; both before the session
- * is read. A rule is then admitted as a set is (ZEXT_ERR_NULL,
- * ZEXT_ERR_POLICY_OFF), whatever set it reads. A reserved_rule byte that is
- * not zero is ZEXT_ERR_UNSUPPORTED.
+ * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, HEAR_ALL of
+ * an entity other than a subscriber, and EVERY_LINK with a slot or another
+ * rule are Z_EINVAL; both before the session is read. A rule is then admitted
+ * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
+ * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED.
  * Requires: entity-link-rules. Experimental. */
 #define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
+/* EVERY_LINK: the entity is on every link, those that come up later and
+ * those no slot names among them, whatever set the config's key set names
+ * for it. With a slot in links, or with another rule, it is Z_EINVAL. */
+#define ZEXT_LINK_RULE_EVERY_LINK ((uint8_t)8u)
 
 /* ================================================ a write filter answered link by link
  *
@@ -437,12 +487,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * keeps some for a link with no room and refuses the next at once, so a program
  * with more to answer keeps the query with z_query_clone and answers from a
  * thread of its own. A reply such a thread makes to a query a link brought waits
- * for as long as the peer goes on acknowledging what it is sent, however long
- * that takes. It is refused between one and two of its waits after the last byte
+ * for as long as the peer's host tells of more it took within each wait. It is
+ * refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states
  * none, 5 seconds whatever the lease, so 5 to 10 seconds after that byte; under
  * the tx-no-progress-deadline policy it is the policy's window where that is
- * shorter. Until such a peer acknowledges more, each later reply to it waits as
+ * shorter. A host whose receive buffer filled tells of room again only once
+ * about all of it was read, so a peer that reads slowly without a stop is silent
+ * for as long as that takes: of 128 KiB, 5 seconds at 26,000 bytes a second. For
+ * a peer that reads more slowly, and for a put, a get or a declaration, whose
+ * wait is the session's (wait_before_close, zext/config.h), state a wait longer
+ * than the peer's receive buffer divided by the rate it reads at. Until such a peer acknowledges more, each later reply to it waits as
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is

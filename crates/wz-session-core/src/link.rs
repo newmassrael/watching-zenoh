@@ -4185,6 +4185,11 @@ pub enum LostCause {
     /// or a send on it failed, told with the kind of the event. The statement ends the link on that
     /// stack, which takes no more bytes over it.
     Stated(LinkCause),
+    /// The secure channel over the link's stream failed, with its own number
+    /// ([`Self::of_channel`]): a certificate one end does not take, an alert, a record that does not
+    /// open. The stream below still takes bytes, as it does past any read that failed.
+    #[cfg(feature = "call-cause")]
+    Channel(i32),
     /// What THIS side found of the link's end that no other cause here says, by its kind: a stream
     /// that ended inside a unit ([`Self::inside`]), or what [`Self::found`] is told of. The link
     /// still takes bytes, as one that ended for the cause this one stands in place of does.
@@ -4217,6 +4222,21 @@ impl UnitPart {
 }
 
 impl LostCause {
+    /// A failure of the secure channel over the link's stream, `code` being the channel's own
+    /// number: [`Self::OsError`] with no number, as it is of no host's, in a build that tells no
+    /// program why (`call-cause` off).
+    pub const fn of_channel(code: i32) -> Self {
+        #[cfg(feature = "call-cause")]
+        {
+            Self::Channel(code)
+        }
+        #[cfg(not(feature = "call-cause"))]
+        {
+            let _ = code;
+            Self::OsError(0)
+        }
+    }
+
     /// This side found `kind` of the link's end, told as `otherwise` in a build that names no such
     /// kind (no `call-cause`).
     #[inline(always)]
@@ -4281,6 +4301,8 @@ impl LostCause {
             // zenoh-pico's read task fails on such a unit as on any read that fails, so the
             // policy decides for it as it decides for those.
             Self::Unreadable => true,
+            #[cfg(feature = "call-cause")]
+            Self::Channel(_) => true,
             // As the cause each stands in place of (`Self::found`).
             #[cfg(feature = "call-cause")]
             Self::Found(_) => true,
@@ -4312,6 +4334,8 @@ impl LostCause {
             | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
             #[cfg(feature = "call-cause")]
+            Self::Channel(code) => LinkCause::new(LinkCauseKind::Secure, code),
+            #[cfg(feature = "call-cause")]
             Self::Found(kind) => LinkCause::new(kind, 0),
         }
     }
@@ -4320,6 +4344,16 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A secure channel's failure is told as such, with the channel's number, and lets the peer be
+    /// told a Close as a failed read does. Turned red by one told as another failure of the host's.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_channels_failure_is_told_with_its_own_number() {
+        let lost = LostCause::of_channel(-7);
+        assert_eq!(lost.link_cause(), LinkCause::new(LinkCauseKind::Secure, -7));
+        assert!(lost.may_tell_peer());
+    }
 
     /// A wait is asked whole of links that wait for room, and as none of links that answer at
     /// once, the message's kind kept either way: a droppable message is still asked as one.

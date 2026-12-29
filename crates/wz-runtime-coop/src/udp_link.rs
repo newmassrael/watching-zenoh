@@ -690,6 +690,16 @@ pub fn bind_refused<S: DatagramSocket>(
     }
 }
 
+/// [`bind_refused`] of the socket a dial binds and connects, told with the stack's own number: a
+/// network with no way to the peer is met here, there being no answer of a peer to wait for.
+pub fn dial_refused<S: DatagramSocket>(
+    error: S::Error,
+) -> wz_session_core::transport_refusal::LinkOpenError {
+    use wz_session_core::link::LinkCause;
+    let told = S::error_code(&error).map_or(LinkCause::UNSTATED, LinkCause::of_os_error);
+    bind_refused::<S>(error).told_by(|| told)
+}
+
 /// The datagram socket of a stack that carries none: an image whose links are all streams names it
 /// for the `U` of `IpStack`, and every `udp/` dial is `LinkOpenError::Unsupported`. There is no
 /// value of it, as there is none of `NoStream`.
@@ -916,14 +926,14 @@ pub fn dial_socket<S: DatagramSocket>(
         }
         _ => S::bind(net, at),
     }
-    .map_err(bind_refused::<S>)?;
+    .map_err(dial_refused::<S>)?;
     if let (Some(iface), true) = (iface, by_device) {
-        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+        socket.bind_to_device(iface).map_err(dial_refused::<S>)?;
     }
     size_socket(&socket, endpoint)?;
     mark_socket(&socket, &place, peer)?;
     if S::CONNECTS {
-        socket.connect(peer).map_err(bind_refused::<S>)?;
+        socket.connect(peer).map_err(dial_refused::<S>)?;
     }
     Ok(socket)
 }
@@ -2668,7 +2678,9 @@ mod tests {
     use wz_session_core::datagram_peer::ForeignCounts;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::link::UDP_LINK_MTU;
-    use wz_session_core::link::{LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome};
+    use wz_session_core::link::{
+        LinkCause, LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome,
+    };
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::StreamBuffers;
     use wz_session_core::qos::Priority;
@@ -4053,7 +4065,7 @@ mod tests {
                 UdpInterfaceBind::Address
             )
             .err(),
-            Some(LinkOpenError::Exhausted)
+            Some(LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED))
         );
         assert_eq!(
             dial_socket::<Lending>(
@@ -4100,7 +4112,7 @@ mod tests {
         assert_eq!(on_lo.local(), LOCAL, "bound as a dial that names none");
         assert_eq!(
             dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447#iface=eth9", device).err(),
-            Some(LinkOpenError::Exhausted)
+            Some(LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED))
         );
         assert!(
             dial_socket::<Lending>(&(), node, peer, "udp/10.0.0.1:7447#iface=lo", device).is_ok(),
