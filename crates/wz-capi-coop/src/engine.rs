@@ -2400,7 +2400,7 @@ fn outer_layer_of(
             },
             pace: policy.keep_alive_pace(),
             #[cfg(feature = "link-capacity")]
-            max_links: None,
+            session_links: None,
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
@@ -2409,7 +2409,7 @@ fn outer_layer_of(
             max_members: None,
             pace: policy.keep_alive_pace(),
             #[cfg(feature = "link-capacity")]
-            max_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
+            session_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
         },
     }
 }

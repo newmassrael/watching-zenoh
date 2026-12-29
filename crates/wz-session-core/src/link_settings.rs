@@ -385,7 +385,7 @@ pub struct OuterLayer {
     /// How many links the session holds at once, which bounds the count stated for an endpoint it
     /// listens on; `None` for one it takes no link on, which states no count.
     #[cfg(feature = "link-capacity")]
-    pub max_links: Option<usize>,
+    pub session_links: Option<usize>,
 }
 
 /// Why a statement of a link was refused.
@@ -795,7 +795,7 @@ impl LinkSettings {
         })?;
         self.judge_origin(self.width(outer.sn_resolution))?;
         #[cfg(feature = "link-capacity")]
-        if outer.max_links.is_none() && self.max_links().is_some() {
+        if outer.session_links.is_none() && self.max_links().is_some() {
             return Err(LinkSettingsRefused::NotOfItsKind(LinkMember::MaxLinks));
         }
         for (member, most) in [
@@ -807,7 +807,7 @@ impl LinkSettings {
             #[cfg(feature = "link-capacity")]
             (
                 LinkMember::MaxLinks,
-                outer.max_links.map(|links| links as u64),
+                outer.session_links.map(|links| links as u64),
             ),
         ] {
             if let Some((stated, outer)) = self
@@ -1621,7 +1621,7 @@ mod tests {
             max_members: None,
             pace: KeepAlivePace::Tick,
             #[cfg(feature = "link-capacity")]
-            max_links: None,
+            session_links: None,
         }
     }
 
@@ -2544,7 +2544,7 @@ mod tests {
         let counting = |most| LinkSettings::default().with_max_links(Some(most));
         let dialled = link_under(SnResolution::Bits32);
         let listened = OuterLayer {
-            max_links: Some(4),
+            session_links: Some(4),
             ..dialled
         };
         assert_eq!(counting(4).max_links(), Some(4));
