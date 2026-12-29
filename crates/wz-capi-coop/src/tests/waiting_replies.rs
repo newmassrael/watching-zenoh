@@ -1177,11 +1177,12 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
                 refused.iter().all(|(_, at)| *at == refused[0].1),
                 "{told:?}, {of}"
             );
-            let refused = refused.len();
+            #[cfg(feature = "link-facts")]
+            let refused = refused.len() as u64;
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             #[cfg(feature = "link-facts")]
-            assert_eq!(lost_on_links(&engine), refused as u64, "{of}");
+            assert_eq!(lost_on_links(&engine), refused, "{of}");
             assert_eq!(*heard.lock().unwrap(), [0], "{of}");
             let (_, errs, finals) = heard_of(&stops, RID);
             assert_eq!((errs, finals), (1, 1), "{of}");
