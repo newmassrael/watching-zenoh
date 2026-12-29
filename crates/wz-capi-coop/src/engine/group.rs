@@ -43,6 +43,8 @@ use wz_session_core::face_table::{PlaceStore, Strided};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
+#[cfg(wz_group_beside)]
+use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{
     interest_exact, interest_final, LentDeclaration, NamedKeyexpr,
@@ -466,7 +468,11 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
             // places hold the part; it is written with no holder of the part reading it
             // (`GroupRow::begin`).
             row: unsafe { InRow::at(core::ptr::NonNull::from(self.row())) },
-            wake,
+            steps: RowSteps {
+                wake,
+                #[cfg(wz_group_beside)]
+                dues: Cell::new(KeptDues::NONE_YET),
+            },
         }
     }
 
@@ -1090,6 +1096,9 @@ pub(super) struct RowCells {
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
     /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
     owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
+    /// The id of the last Interest in what the members declared, asked as a member that was lost
+    /// returned (`GroupNotes::note_asked`): `0`, which no Interest has, before the first.
+    asked_returned: Cell<wz_session_core::wire_id::InterestId>,
     /// Whether the frame the group's read reads put off an answer its end writes
     /// (`GroupNotes::put_off_member`).
     put_off: Cell<super::replay::PutOff>,
@@ -1128,6 +1137,7 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
+            asked_returned: Cell::new(0),
             put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             told: core::sync::atomic::AtomicUsize::new(0),
@@ -2695,9 +2705,43 @@ impl<
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
     pub(super) fn ask_keyexprs(&self, push: &GroupTx<K, C>, interest_id: u64) {
+        self.ask_held(push, interest_id, InterestKinds::KEYEXPRS);
+    }
+
+    /// Ask the group by `interest_id` for all its members declared and hold now, as a member that
+    /// was lost returned: every kind a loss takes back, the keyexprs where the members declare
+    /// them, which they answer ahead of what is named by them. One Interest, so one datagram.
+    /// Whether it was asked: not where the session's egress rules refuse it.
+    pub(super) fn ask_returned(&self, push: &GroupTx<K, C>, interest_id: u64) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: true,
+                future: false,
+                tokens: true,
+            },
+            None,
+        ) {
+            return false;
+        }
+        let entities =
+            InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+        let kinds = if self.declarations().declares_keyexprs() {
+            entities | InterestKinds::KEYEXPRS
+        } else {
+            entities
+        };
+        self.ask_held(push, interest_id, kinds);
+        true
+    }
+
+    /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
+    /// ones held now.
+    fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds) {
         if let Ok(interest) = interest_exact(
             interest_id,
-            InterestKinds::KEYEXPRS,
+            kinds,
             /*current=*/ true,
             /*future=*/ false,
             None,
@@ -2717,10 +2761,51 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource> {
     /// A handle that counts nothing on the link in the parts the part lies in, let go of before it.
     actions: super::LinkHandle<C, K>,
     row: InRow<GroupRow>,
-    /// What the part holds of its row to leave the row due where a send through it leaves the
-    /// group work (`Self::join_now`), as a link's parts are lent their row's due word and the
-    /// reader's waker as they are placed.
+    steps: RowSteps,
+}
+
+/// What a group's send part and the steps of its row tell each other.
+struct RowSteps {
+    /// What leaves the row due where a send through the part leaves the group work
+    /// (`GroupTx::join_now`), as a link's parts are lent their row's due word and the reader's
+    /// waker as they are placed.
     wake: super::direct::RowWake,
+    /// When the group's own sends are due next, as the last of them left it: whichever makes them,
+    /// a step of the group or a sender beside it ([`GroupTx::keep_beside`]), reads them here under
+    /// the row's send place, so each is made once.
+    #[cfg(wz_group_beside)]
+    dues: Cell<KeptDues>,
+}
+
+/// When a group's own sends are due next, kept with what sends them ([`GroupTx::keep_beside`]).
+#[cfg(wz_group_beside)]
+#[derive(Clone, Copy)]
+struct KeptDues {
+    /// Both 0 before the group's first step made any, and never once its Close left.
+    next: OwnDues,
+    /// How long its keep-alive tick lasts.
+    interval_ms: u64,
+}
+
+#[cfg(wz_group_beside)]
+impl KeptDues {
+    /// What a group none of whose steps sent anything yet owes.
+    const NONE_YET: Self = Self {
+        next: OwnDues {
+            join_ms: 0,
+            alive_ms: 0,
+        },
+        interval_ms: 0,
+    };
+
+    /// What a group that left owes: nothing leaves behind its Close.
+    const LEFT: Self = Self {
+        next: OwnDues {
+            join_ms: u64::MAX,
+            alive_ms: u64::MAX,
+        },
+        interval_ms: 0,
+    };
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
@@ -2815,7 +2900,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// The row due at once and the session's reader woken, once the part was placed.
     fn arm_row(&self) {
-        self.wake.arm();
+        self.steps.wake.arm();
     }
 
     /// Whether a message sent through the part leaves its frame open for the messages after it,
@@ -2827,7 +2912,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_tx_coalesce)]
     fn coalesces(&self) -> bool {
         self.row.params().policy.group_tx_coalesce()
-            && (self.cells().owes_drive() || self.wake.reader_waits())
+            && (self.cells().owes_drive() || self.steps.wake.reader_waits())
     }
 
     /// Count one send of an operation that reached the part through the row's send place.
@@ -3203,7 +3288,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
         if join {
-            let _ = self.join_at_once();
+            let _ = self.join_or_owe();
         }
         if let Some(end) = end_tick {
             *end.next_ms = wz_session_core::drive::end_group_tick(
@@ -3213,6 +3298,54 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 *end.next_ms,
             );
         }
+    }
+
+    /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
+    /// own sends, through the row's send place its caller holds. None is owed after it.
+    fn drive_held(&self) {
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+        self.actions.pace_link();
+        #[cfg(wz_tx_coalesce)]
+        if self.cells().owes_drive() {
+            self.actions.end_auto_batching();
+            self.cells().drove();
+        }
+    }
+
+    /// Make the group's own sends due by `now_ms` as its step would, while a callback of the
+    /// program's keeps the step that reads its members: its JOIN, whose numbers are the next to be
+    /// sent as the row's send place, which the caller holds, lets no send between, then the end of
+    /// its keep-alive tick. When the first of them is due next, `u64::MAX` for a group that owes
+    /// none.
+    #[cfg(wz_group_beside)]
+    pub(super) fn keep_beside(&self, now_ms: u64) -> u64 {
+        use wz_session_core::dues::next_due;
+        let mut kept = self.steps.dues.get();
+        // The first JOIN, which begins the group, is its step's.
+        if kept.next.join_ms == 0 {
+            return u64::MAX;
+        }
+        if now_ms >= kept.next.join_ms.min(kept.next.alive_ms) {
+            self.drive_held();
+            let join = now_ms >= kept.next.join_ms;
+            if join {
+                let interval_ms = self.row.params().join_interval_ms;
+                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, interval_ms);
+            }
+            let mut alive_ms = kept.next.alive_ms;
+            let end_tick = (now_ms >= alive_ms).then(|| {
+                alive_ms = next_due(alive_ms, now_ms, kept.interval_ms);
+                TickEnd {
+                    now_ms,
+                    interval_ms: kept.interval_ms,
+                    next_ms: &mut alive_ms,
+                }
+            });
+            self.own_sends(join, end_tick);
+            kept.next.alive_ms = alive_ms;
+            self.steps.dues.set(kept);
+        }
+        kept.next.join_ms.min(kept.next.alive_ms)
     }
 
     /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
@@ -3774,15 +3907,7 @@ impl<H: HeldRow> RowSends<'_, H> {
     /// The group's send part, while the place is held.
     fn tx(&mut self) -> Option<&GroupTx<H::Sink, H::Clock>> {
         let tx = self.held.as_mut()?.tx()?;
-        // What the link keeps that came due leaves ahead of what the step sends.
-        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
-        tx.actions.pace_link();
-        // Each reach sends a frame left open first, with the place held: none is owed after it.
-        #[cfg(wz_tx_coalesce)]
-        if self.shared.owes_drive() {
-            tx.actions.end_auto_batching();
-            self.shared.drove();
-        }
+        tx.drive_held();
         Some(tx)
     }
 }
@@ -3825,6 +3950,34 @@ where
         false
     }
 
+    // What a sender beside the steps sent meanwhile is not sent again. A JOIN owed at once is owed
+    // whatever it sent: a member met since heard none.
+    #[cfg(wz_group_beside)]
+    fn dues_beside(&mut self, dues: OwnDues) -> OwnDues {
+        let Some(tx) = self.held.as_mut().and_then(H::tx) else {
+            return dues;
+        };
+        let kept = tx.steps.dues.get().next;
+        OwnDues {
+            join_ms: match dues.join_ms {
+                0 => 0,
+                join_ms => join_ms.max(kept.join_ms),
+            },
+            alive_ms: dues.alive_ms.max(kept.alive_ms),
+        }
+    }
+
+    #[cfg(wz_group_beside)]
+    fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
+        if let Some(tx) = self.held.as_mut().and_then(H::tx) {
+            let interval_ms = interval_ms.unwrap_or_else(|| tx.steps.dues.get().interval_ms);
+            tx.steps.dues.set(KeptDues {
+                next: dues,
+                interval_ms,
+            });
+        }
+    }
+
     // The Close is the link's last send, behind what it and a batch window's open frames hold.
     fn end_link<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
@@ -3834,6 +3987,8 @@ where
     ) {
         if let Some(tx) = self.tx() {
             tx.actions.end_behind(close);
+            #[cfg(wz_group_beside)]
+            tx.steps.dues.set(KeptDues::LEFT);
         }
     }
 
@@ -4134,6 +4289,12 @@ impl<T: GroupTransport> GroupPlace<T> {
     }
 }
 
+/// The row of the member whose records are handed under the tag `sender`
+/// (`MulticastDispatcher`'s, the row counted from one); `None` for the tag of no member.
+fn member_row(sender: u64) -> Option<usize> {
+    usize::try_from(sender).ok()?.checked_sub(1)
+}
+
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 pub(super) struct GroupNotes<
@@ -4208,15 +4369,64 @@ impl<
                 }
             }
             IterationEvent::MulticastPeerLost(lost) => {
-                let row = usize::try_from(lost.sender)
-                    .ok()
-                    .and_then(|tag| tag.checked_sub(1));
+                let row = member_row(lost.sender);
                 if let Some((row, changes)) = row.and_then(|row| Some((row, table.told_at(row)?))) {
                     changes.went(reports, super::told::RowAt::Member(at, row).seat());
                 }
             }
             _ => {}
         }
+    }
+
+    /// Whether the member whose records are handed under the tag `sender` had been let go of while
+    /// it stood, and was met again (`MulticastDispatcher::returned_at`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn returned(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.returned_at(row))
+    }
+
+    /// Whether the group is owed a JOIN for a member met (`MulticastDispatcher::take_owed_join`),
+    /// which the caller sends. Under the session's lock.
+    pub(super) fn take_owed_join(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::take_owed_join)
+    }
+
+    /// The JOIN of [`Self::take_owed_join`] did not leave: the group's next step sends it, due at
+    /// once. Under the session's lock.
+    pub(super) fn owe_join(&self) {
+        if let Some(table) = self.member_table() {
+            table.owe_join();
+        }
+    }
+
+    /// The group was asked by `id` for what its members declared, as one that was lost returned
+    /// (`GroupFace::ask_returned`). Under the session's lock.
+    pub(super) fn note_asked(&self, id: wz_session_core::wire_id::InterestId) {
+        self.cells().asked_returned.set(id);
+        if let Some(table) = self.member_table() {
+            table.note_asked();
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` ended its answer to the Interest
+    /// `id`: the last ask of `Self::note_asked`, or another's, which ends nothing. Under the
+    /// session's lock.
+    pub(super) fn note_answered(&self, sender: u64, id: u64) {
+        if id != u64::from(self.cells().asked_returned.get()) {
+            return;
+        }
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_answered(row);
+        }
+    }
+
+    /// The group's member table, where a join seated one.
+    fn member_table(&self) -> Option<&MemberTable> {
+        // SAFETY: as `Self::tell_member`'s: under the session's lock, and nothing but words shared
+        // for writes is written through it.
+        unsafe { self.slot.members().read() }
     }
 
     /// The member the record being handed came from, by the id its JOIN gave, as the read named it

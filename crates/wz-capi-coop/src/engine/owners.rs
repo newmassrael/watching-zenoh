@@ -1746,13 +1746,16 @@ impl OwnerPool {
         true
     }
 
-    /// The first session in the list owed a call (`Self::owe`) that no owner took, taken by the
-    /// owner `me`, with a hold of it.
-    fn take_owed(&'static self, me: usize) -> Option<(usize, Reach)> {
+    /// The first session in the list, past the `past` first of it, owed a call (`Self::owe`) that no
+    /// owner took, taken by the owner `me`, with a hold of it; `past` counts it too.
+    fn take_owed(&'static self, me: usize, past: &mut usize) -> Option<(usize, Reach)> {
         let mut state = self.lock()?;
-        let (session, reach) = seated(&state)
-            .find(|(_, seat)| seat.owed)
-            .map(|(reach, seat)| (seat.session, reach.clone()))?;
+        let (at, session, reach) = seated(&state)
+            .enumerate()
+            .skip(*past)
+            .find(|(_, (_, seat))| seat.owed)
+            .map(|(at, (reach, seat))| (at, seat.session, reach.clone()))?;
+        *past = at.saturating_add(1);
         let seat = reach.owners().seat_mut(&mut state);
         seat.owed = false;
         if let Some(making) = seat.making.get_mut(me) {
@@ -2017,8 +2020,10 @@ impl OwnerPool {
         }
         // The calls a seat left owed come before the faces' turns, each made in a turn of its
         // session's own, which a callback in it marks blocked (`Self::block_here`) and a watcher
-        // sees stuck as it sees a face's.
-        while let Some((session, reach)) = self.take_owed(me) {
+        // sees stuck as it sees a face's. Each session's once: what its calls leave owed again, as
+        // they may many times (`Session::hand_what_waited`), waits for a turn of the faces.
+        let mut past = 0;
+        while let Some((session, reach)) = self.take_owed(me, &mut past) {
             self.turn_begins(me);
             if let Some(turning) = self.place(me).map(|place| &place.turning) {
                 turning.store(session, Ordering::Release);
@@ -2080,6 +2085,10 @@ impl OwnerPool {
             &mut owner.entries,
         ) {
             // The faces taken are turned at once.
+            return Some(0);
+        }
+        if past != 0 {
+            // More may be owed, with the wake for it spent.
             return Some(0);
         }
         // An owner holding faces waits for them alone, so a stuck turn costs its waits

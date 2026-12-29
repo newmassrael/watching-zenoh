@@ -1176,6 +1176,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = &live.0;
             lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
         }
+        #[cfg(all(wz_group_beside, feature = "lease-beside-read"))]
+        if path == EVERY_LINK {
+            lease.groups_due(self.keep_groups(lease.now_ms()));
+        }
         #[cfg(test)]
         self.takes
             .keep_alives
