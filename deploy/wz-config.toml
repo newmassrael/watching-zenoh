@@ -7958,6 +7958,78 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh querier refuses no query for the number in flight, which a value of 0 keeps."
 
 [[limit]]
+id = "WAIT_BEFORE_DROP_US"
+kconfig = "WZ_LIMIT_WAIT_BEFORE_DROP_US"
+kind = "parameter"
+range = [0, 4294967295]
+default = 1000
+# A session's document states its own over it (`transport/link/tx/queue/congestion_control`), and a
+# link a shorter one over both, so the build's value is a constant where neither states one.
+storage = "build-constant"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "timing"
+help = '''
+How long, in microseconds, a message that may be dropped waits in all for room
+on the links of its peers before it is dropped on those that have none, where
+the session's document states no
+transport/link/tx/queue/congestion_control/drop/wait_before_drop; a link that
+states its own wait is waited for as long as that. 0 waits for nothing, another
+thread's send that is writing to the same peer among them, so a message is
+dropped behind it though the peer has room: a program whose threads send beside
+one another and that does not want this states a short wait. As built it is
+zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
+interface alone.
+'''
+
+[limit.layers_owed]
+reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
+
+[limit.pico_preset]
+value = 100000
+reason = "A judgement of this library's: long beside a round trip of a network whose peer reads, and short beside what a caller may be held for one that does not, where zenoh-pico's put stands in the socket for as long as the peer takes nothing (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`)."
+
+[limit.upstream]
+zenoh = "transport/link/tx/queue/congestion_control/drop/wait_before_drop"
+cite = ["`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`"]
+
+[[limit]]
+id = "WAIT_BEFORE_CLOSE_US"
+kconfig = "WZ_LIMIT_WAIT_BEFORE_CLOSE_US"
+kind = "parameter"
+range = [0, 4294967295]
+default = 5000000
+# As WAIT_BEFORE_DROP_US.
+storage = "build-constant"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "timing"
+help = '''
+How long, in microseconds, a message that may not be dropped (a blocking put, a
+get, a declaration, an answer) waits for a peer that takes nothing before it is
+given up on that link, where the session's document states no
+transport/link/tx/queue/congestion_control/block/wait_before_close; a link that
+states its own wait is waited for as long as that, and none longer than the
+session's lease leaves. 0 waits for nothing: such a message is given up at once
+on a link with no room. The window of tx-no-progress-deadline is within it: a
+window no shorter than this wait ends with it. As built it is zenoh's 5
+seconds.
+'''
+
+[limit.layers_owed]
+reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no bound on a blocking write: it waits on its socket."
+
+[limit.upstream]
+zenoh = "transport/link/tx/queue/congestion_control/block/wait_before_close"
+cite = ["`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`"]
+
+[[limit]]
 id = "TX_NO_PROGRESS_WINDOW_US"
 kconfig = "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"
 kind = "parameter"
@@ -11769,7 +11841,7 @@ kconfig = "WZ_POLICY_TX_HELD_WAIT"
 default = "on"
 owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29."
 capability = "tx-held-wait"
-upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it."
+upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it, in a client and on a group. A peer's put takes the lock of its peers first and waits for that with no bound (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_peer_mutex_lock(ztc);`), so there it waits for the put ahead."
 scope = "session"
 binding = "open"
 mutability = "fixed"

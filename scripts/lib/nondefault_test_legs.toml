@@ -4431,8 +4431,10 @@
 
 # A droppable put beside a send of another thread, on a form whose sends wait for room with no
 # place held (`reader-never-waits`), under each schedule the model checker searches (`model`).
-# Scope `lane`: the searches took 183 s.
+# Scope `lane`: the searches took 183 s, and the two of a wait for room or for two turns
+# (`link-facts`, which counts what is lost) 430 s on a host under load.
 "wz-capi-coop:tests::place_turn:::ff708fc7" = "wz-capi-coop|lane|tests::place_turn::|"
+"wz-capi-coop:tests::place_turn:::ff708fc7 link-facts" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 listen" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 local-queryable" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 model" = ""
@@ -6295,6 +6297,25 @@
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 time-base" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-receiver" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-sender" = ""
+
+# The waits of a write to a peer that reads nothing, in a build that states both of its limits: the
+# build's where the config states none, and the document's over it.
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d" = "wz-capi-pico|hook|a_stopped_peer_ends_at_the_|"
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=500000" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=10000" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d app-transport" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-document" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-drive" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-limits" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-policy" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d connectivity" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d link-facts" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d peer" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d replay-cache" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d segment-sender" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d session-step" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d time-base" = ""
+"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d transfer-sender" = ""
 "wz-capi-pico:additional::tests:::43e412fe" = "wz-capi-pico|hook|additional::tests::|"
 "wz-capi-pico:additional::tests:::43e412fe message-catalog" = ""
 
@@ -12295,6 +12316,11 @@
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 tx-lend-only" = ""
+
+# The waits of a session's queue and of a link's write, in a build that states both of their limits.
+"wz-session-core:session_init_params::no_progress_tests::every_queue_of_a_build_waits_as_its_limits_say:638dbd64" = "wz-session-core|hook|session_init_params::no_progress_tests::every_queue_of_a_build_waits_as_its_limits_say|"
+"wz-session-core:session_init_params::no_progress_tests::every_queue_of_a_build_waits_as_its_limits_say:638dbd64 @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=500000" = ""
+"wz-session-core:session_init_params::no_progress_tests::every_queue_of_a_build_waits_as_its_limits_say:638dbd64 @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=10000" = ""
 
 # A row's fact that a change of a standing entity writes while a reader of the row reads it
 # (`entity-change`): an atomic byte, read as written.
