@@ -230,11 +230,13 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
 /// Values a member puts while the callbacks run leave the session no longer silent in its group than
 /// the interval of its KeepAlives and one callback: a KeepAlive that came due in a callback leaves
 /// before the next begins, whether the next value came with the last one, waits in the group's
-/// socket or comes as the callback ends. The session sends two KeepAlives in a lease, each paced after its last
-/// send, and hears a value each `gap_ms`, the first at any place in the interval. CONTROL: the
-/// values wait behind one another where they come faster than their callbacks run, and the group
-/// hears the session speak. Turned red by a callback begun with no look at the group's KeepAlive
-/// (`Session::keep_groups`).
+/// socket or comes as the callback ends, and whether the read takes what the socket holds or waits
+/// in the group's receive before each datagram (`Read::Run`). The session sends two KeepAlives in a
+/// lease, each paced after its last send, and hears a value each `gap_ms`, the first at any place in
+/// the interval. CONTROL: the values wait behind one another where they come faster than their
+/// callbacks run, and the group hears the session speak. Turned red by a callback begun with no look
+/// at the group's KeepAlive (`Session::keep_groups`), or by a run that reads on past a wait untold
+/// (`wz_session_core::group_step::StepReads::take_run`).
 #[cfg(all(wz_keeps_between, feature = "keep-alive-after-send"))]
 #[test]
 fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
@@ -255,6 +257,9 @@ fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
         Step,
         All,
         One,
+        /// One run of waits in the group's receive, as a host's read waits there.
+        #[cfg(all(feature = "threads", feature = "app-transport"))]
+        Run,
     }
 
     /// The other member, which puts the values as their time comes, and what the group heard of
@@ -383,6 +388,14 @@ fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
                     Read::Step => drop(SessionDrive::step_once(&*own, 0)),
                     Read::All => drop(SessionDrive::read(&*own, false)),
                     Read::One => drop(SessionDrive::read(&*own, true)),
+                    #[cfg(all(feature = "threads", feature = "app-transport"))]
+                    Read::Run => {
+                        let (watched, called) = (watched.clone(), called.clone());
+                        own.reading_a_group_run(move || {
+                            watched.lock().unwrap().puts() > called.load(Ordering::SeqCst)
+                        })
+                        .expect("the member's group holds its session");
+                    }
                 }
                 // What the read sent, it sent by now.
                 watched.lock().unwrap().notes_speech();
@@ -402,7 +415,13 @@ fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
                 (400, 400),
             ] {
                 for first_ms in [0, 100, 200, 300, 400] {
-                    for by in [Read::Step, Read::All, Read::One] {
+                    for by in [
+                        Read::Step,
+                        Read::All,
+                        Read::One,
+                        #[cfg(all(feature = "threads", feature = "app-transport"))]
+                        Read::Run,
+                    ] {
                         let scene = (first_ms, callback_ms, gap_ms, by);
                         let (spoke, silent_us, waited) = spoken(seed, several, scene);
                         let shape = format!(
