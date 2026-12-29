@@ -25,8 +25,8 @@
 //! cache's put takes that room before the sample is kept.
 //!
 //! The samples of several caches lie between each other, so the bytes free may be enough and in no
-//! one block. The samples are moved together ([`gather`]) where a cache would otherwise lose one
-//! within its share, or a put be refused.
+//! one block. Those that lie between are moved together ([`draw_in`]), no more of them for one put than
+//! its own length asks ([`Effort`]), so its thread waits for as much however many are kept.
 //!
 //! The arena borrows the bytes of its session's subscribers' places while no subscriber holds them.
 //! What lies in one is moved out before a subscriber is declared there, the blocks of puts under way
@@ -42,7 +42,7 @@ use wz_heap::tlsf::word_of;
 use wz_heap::tlsf::{bytes_in, GRANULE, LEAST_BLOCK, SIZE_WORD_AT};
 use wz_session_core::bounded::ZeroEmpty;
 pub(crate) use wz_session_core::cache_arena::CacheTable;
-use wz_session_core::cache_arena::{CacheLate, ALIGN};
+use wz_session_core::cache_arena::{CacheLate, ALIGN, HOLD_BACK_BYTES};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
@@ -101,22 +101,17 @@ const QUEUE: u32 = 1 << 13;
 const LINK_PEER: u32 = 1 << 14;
 /// The node of the sample's link is its source, and lies there alone.
 const SOURCE_LINK_PEER: u32 = 1 << 15;
-/// In a queue's shape: its cache put past its share and let its own oldest go for it.
-const LETS_GO: u32 = 1 << 14;
-/// In the shape of a record while the samples are gathered: it will move, and its `rest` holds the
-/// block whose link names it, that link holding its `rest` ([`gather`]).
-const MOVES: u32 = 1 << 30;
-const NAMED: u32 = 1 << 31;
 /// The shape of a block that is neither a queue's nor a record's, zero for an admitted put's or an
 /// answer owed: one held for nobody while a place is cleared ([`clear`]), and one of an admitted put
-/// whose first block lay in such a place, which holds where that was and its bytes past its head: as long
-/// a block, or a least one where the arena had none so long and the put has no room any more.
+/// whose first block lay in such a place, which holds where that was, its bytes and the next such put's
+/// block ([`MovedPut`]) past its head: as long a block, or a least one where the arena had none so long
+/// and the put has no room any more.
 const ASIDE: u32 = 1;
 const PUT_MOVED: u32 = 1 << 1;
 const PUT_UNKEPT: u32 = 1 << 2;
 const QOS_AT: u32 = 16;
 const STAMP_LEN_AT: u32 = 24;
-const _: () = assert!(ZID_BYTES < (MOVES >> STAMP_LEN_AT) as usize);
+const _: () = assert!(ZID_BYTES < 1 << (u32::BITS - STAMP_LEN_AT));
 
 /// The low bits of a record's `rest` that count the bytes its block has past it, the others the record
 /// before it by its id. A block of the record's own length leaves fewer than [`FAR`]; one that leaves as
@@ -710,120 +705,158 @@ pub(crate) fn take(table: &mut CacheTable, bytes: usize) -> Option<(NonZeroU32, 
     Some((id_of(table.area(), block), bytes))
 }
 
-/// The word of the held block at `block`, a queue or a kept record, that names the record after it:
-/// a queue's first, a record's next; zero for none.
-///
-/// # Safety
-/// `shape` is the block's, which says it is one of the two.
-unsafe fn link_in(block: NonNull<u8>, shape: u32) -> *mut u32 {
-    // SAFETY: the caller's; an id or none is one word, zero for none.
-    unsafe {
-        if shape & QUEUE != 0 {
-            addr_of_mut!((*queue_in(block)).chain.first).cast()
-        } else {
-            addr_of_mut!((*block.cast::<Record>().as_ptr()).next)
-        }
-    }
+/// What the search of room for one sample may still do under the arena's lock, by the bytes it needs: a
+/// put, or a subscriber's declaration, waits for no more, however many samples the arena keeps.
+struct Effort {
+    /// The samples it may move, and the bytes of their blocks.
+    moves: usize,
+    bytes: usize,
+    /// The blocks it may read on its way to a free one.
+    reads: usize,
+    /// The samples it may let go of.
+    goes: usize,
 }
 
-/// Name the record at `block` by `id` in the one link that names it, which it was told
-/// ([`NAMED`]), and take its own word back from there.
-///
-/// # Safety
-/// The record says it was told, and the block it was told of lies where it did then.
-unsafe fn name(area: NonNull<u8>, block: NonNull<u8>, id: NonZeroU32) {
-    // SAFETY: the caller's: both blocks are of the arena, whose one holder is here.
-    unsafe {
-        let rest = addr_of_mut!((*block.cast::<Record>().as_ptr()).rest);
-        let Some(by) = NonZeroU32::new(rest.read()) else {
-            return;
-        };
-        let by = at(area, by).cast();
-        let link = link_in(by, shape_at(by).read());
-        rest.write(link.read());
-        link.write(id.get());
-        shape_at(block).write(shape_at(block).read() & !NAMED);
-    }
-}
+impl Effort {
+    /// The most samples moved for one, and the least it may move: as many as short samples lie between
+    /// two holes.
+    const MOST: usize = 1024;
+    const LEAST: usize = 128;
 
-/// Move the samples the queues of `table` keep together, so the bytes free between the blocks that
-/// stay (a queue, a block an admitted put took) lie in one block; whether any moved.
-///
-/// Every block is read a fixed number of times however many move: one link names each record, so a
-/// record that moves holds that link's block in a word of its own until it lies where it goes, and
-/// the word is kept in the link meanwhile (Jonkers, "A fast garbage compaction algorithm", 1979).
-// Out of line: an admission seldom gathers, and its own body is read at every put.
-#[inline(never)]
-pub(crate) fn gather(table: &mut CacheTable) -> bool {
-    let area = table.area();
-    let mut hole = 0;
-    // SAFETY: here and below, a block's shape is read under the arena's one holder, as here, and one
-    // that says it is kept is a record on a queue's chain: no reference to it stands past a step of
-    // the arena's, no pointer lies in it, and the ids that name it are its queue's and its
-    // neighbour's, all written here.
-    table.each_block(&mut |block, len, free| unsafe {
-        if free {
-            hole += len;
-            return;
-        }
-        let mut shape = shape_at(block).read();
-        if shape & KEPT != 0 {
-            if shape & NAMED != 0 {
-                // Named by a block before it, which moves first: by where it will lie.
-                let to = id_of(area, block.sub(hole));
-                name(area, block, to);
-                shape &= !NAMED;
-            }
-            if hole != 0 {
-                shape |= MOVES;
-                shape_at(block).write(shape);
-            }
+    const fn of(need: usize) -> Self {
+        let blocks = need / LEAST_BLOCK;
+        let moves = if blocks > Self::MOST {
+            Self::MOST
+        } else if blocks < Self::LEAST {
+            Self::LEAST
         } else {
-            hole = 0;
-        }
-        if shape & (KEPT | QUEUE) == 0 {
-            return;
-        }
-        let link = link_in(block, shape);
-        let Some(next) = NonZeroU32::new(link.read()) else {
-            return;
+            blocks
         };
-        let named = at(area, next);
-        let of_next = shape_at(named.cast());
-        if named.cast() > block || of_next.read() & MOVES != 0 {
-            let rest = addr_of_mut!((*named.as_ptr()).rest);
-            link.write(rest.read());
-            rest.write(id_of(area, block).get());
-            of_next.write(of_next.read() | NAMED);
-        }
-    });
-    // SAFETY: as above; a record moves down, so the block that names one still told lies after it, or
-    // is a queue's, and neither has moved.
-    let moved = unsafe {
-        table.gather(
-            |block| shape_at(block).read() & KEPT != 0,
-            |_, _, to| {
-                if shape_at(to).read() & NAMED != 0 {
-                    name(area, to, id_of(area, to));
-                }
-                shape_at(to).write(shape_at(to).read() & !MOVES);
+        Self {
+            moves,
+            // Four copies of its own, or of a short one's neighbours.
+            bytes: if need > Self::LEAST * LEAST_BLOCK {
+                need.saturating_mul(4)
+            } else {
+                4 * Self::LEAST * LEAST_BLOCK
             },
-        )
-    };
-    if moved {
-        for queue in RecordQueue::all(table) {
-            // SAFETY: as above; the last of a chain, and which record is before each, are read
-            // off it where they lie now.
-            let chain = unsafe { &mut (*queue.at(table)).chain };
-            let (mut before, mut next) = (None, chain.first);
-            while let Some(id) = next {
-                set_back(area, id, before);
-                (before, next) = (next, Chain::next(area, id));
-            }
-            chain.last = before;
+            reads: Self::LEAST,
+            goes: blocks + Self::LEAST,
         }
     }
-    moved
+}
+
+/// Move the samples that lie past the free block at `hole` down over it, one after another, so what is
+/// free further on joins it, until it has `need` bytes or lies before the block at `until`, one that
+/// stays (a queue, a block an admitted put took) or one `effort` has no more for; `hole` is where it
+/// lies then. Whether any moved.
+// Out of line: an admission seldom moves a sample, and its own body is read at every put.
+#[inline(never)]
+fn draw_in(
+    table: &mut CacheTable,
+    hole: &mut NonNull<u8>,
+    need: usize,
+    until: Option<NonNull<u8>>,
+    effort: &mut Effort,
+) -> bool {
+    let area = table.area();
+    let mut moved = false;
+    loop {
+        // SAFETY: here and below, the blocks lie one after another, a held one past a free one; a held
+        // block's shape is read under the arena's one holder, as here, and one that says it is kept is a
+        // record on a queue's chain: no reference to it stands past a step of the arena's, no pointer to
+        // itself lies in it, and the ids that name it are written here.
+        let (block, len) = unsafe {
+            let Some((free, true)) = table.block_at(*hole) else {
+                return moved;
+            };
+            let block = hole.add(free);
+            if free >= need || Some(block) == until {
+                return moved;
+            }
+            let Some((len, _)) = table.block_at(block) else {
+                return moved;
+            };
+            if shape_at(block).read() & KEPT == 0 || effort.moves == 0 || len > effort.bytes {
+                return moved;
+            }
+            (block, len)
+        };
+        if !moved {
+            RecordQueue::tell_all(table);
+        }
+        effort.moves -= 1;
+        effort.bytes -= len;
+        let (id, to) = (id_of(area, block), id_of(area, *hole));
+        let next = Chain::next(area, id);
+        // SAFETY: as above; the word that leads to the record lies in another block, which stays.
+        unsafe {
+            let Some(link) = link_to(table, id) else {
+                return moved;
+            };
+            table.slide(*hole);
+            link.write(to.get());
+            *hole = hole.add(len);
+        }
+        match next {
+            Some(next) => set_back(area, next, Some(to)),
+            None => RecordQueue::ends_at(table, id, to),
+        }
+        moved = true;
+    }
+}
+
+/// The word that leads to the kept record `id`: the queue's whose oldest it is, or of the record before
+/// it. Every queue's oldest was told it is one ([`RecordQueue::tell_all`]).
+fn link_to(table: &CacheTable, id: NonZeroU32) -> Option<*mut u32> {
+    let area = table.area();
+    // SAFETY: a kept record's word, or a queue's; an id or none is one word, zero for none.
+    unsafe {
+        Some(match back_of(area, id) {
+            Some(before) => addr_of_mut!((*at(area, before).as_ptr()).next),
+            None => {
+                let queue = RecordQueue::with_end(table, id, false)?;
+                addr_of_mut!((*queue.at(table)).chain.first).cast()
+            }
+        })
+    }
+}
+
+/// Join the bytes free that lie apart for a block of `need`, no sample let go of: those past one of the
+/// longest free blocks where that is half of it, else those that lie first, and those past the longest
+/// where none lies there. What this has no more `effort` for goes on from there for the next. Whether a
+/// sample moved.
+#[inline(never)]
+fn join_free(table: &mut CacheTable, need: usize, effort: &mut Effort) -> bool {
+    let long = table.long_free();
+    // SAFETY: a free block starts there.
+    let half = long.filter(|&hole| unsafe { table.bytes_of(hole) } >= need / 2);
+    if half.is_some_and(|mut hole| draw_in(table, &mut hole, need, None, effort)) {
+        return true;
+    }
+    let mut moved = false;
+    let mut block = table.first_block();
+    while effort.reads != 0 {
+        // SAFETY: the blocks lie one after another.
+        let Some((_, free)) = (unsafe { table.block_at(block) }) else {
+            break;
+        };
+        if free {
+            moved |= draw_in(table, &mut block, need, None, effort);
+        }
+        // SAFETY: as above; a free block that was the last may have joined the untouched tail.
+        let Some((len, free)) = (unsafe { table.block_at(block) }) else {
+            break;
+        };
+        if free && len >= need {
+            return true;
+        }
+        effort.reads -= 1;
+        // SAFETY: as above.
+        block = unsafe { block.add(len) };
+    }
+    // Where nothing moved, what was free there is still.
+    moved || long.is_some_and(|mut hole| draw_in(table, &mut hole, need, None, effort))
 }
 
 /// Give back the block `id` names, what it held let go of.
@@ -849,6 +882,7 @@ pub(crate) unsafe fn give(table: &mut CacheTable, id: NonZeroU32) {
 pub(crate) fn clear(table: &mut CacheTable, at: NonNull<u8>) -> Option<(NonNull<u8>, NonNull<u8>)> {
     // No cache may let one go: what finds no room keeps nothing, once.
     let mut last = false;
+    let mut effort = Effort::of(HOLD_BACK_BYTES);
     let (from, to) = loop {
         // A sample let go of may have reached into the place, and the bytes free before it with it.
         // SAFETY: the place's blocks, each held for nobody from here.
@@ -874,7 +908,7 @@ pub(crate) fn clear(table: &mut CacheTable, at: NonNull<u8>) -> Option<(NonNull<
             continue;
         }
         let shares = Shares::of(table, Asks::GivenUp(stay));
-        if apart && !shares.may_give && gather(table) {
+        if apart && !shares.may_give && join_free(table, short, &mut effort) {
             continue;
         }
         let Some((queue, past)) = shares.giver else {
@@ -937,11 +971,7 @@ fn move_out(
         }
     }
     let area = table.area();
-    let mut next = RecordQueue::first_of(table);
-    while let Some(queue) = next {
-        queue.tell_oldest(table);
-        next = queue.after(table);
-    }
+    RecordQueue::tell_all(table);
     let mut block = from;
     while block < to {
         // SAFETY: the blocks lie one after another, each held.
@@ -955,13 +985,7 @@ fn move_out(
         // SAFETY: a kept sample's block, and the word that leads to it: the queue's whose oldest it is,
         // or of the record before it.
         let moved = unsafe {
-            let link = match back_of(area, id) {
-                Some(before) => addr_of_mut!((*at(area, before).as_ptr()).next),
-                None => {
-                    let queue = RecordQueue::with_end(table, id, false).ok_or(len)?;
-                    addr_of_mut!((*queue.at(table)).chain.first).cast()
-                }
-            };
+            let link = link_to(table, id).ok_or(len)?;
             move_block(table, link, id, stay.is_none())
         };
         let (to, bytes) = match moved {
@@ -993,11 +1017,7 @@ fn move_out(
                     last = after;
                 }
             }
-            None => {
-                let queue = RecordQueue::with_end(table, id, true).ok_or(len)?;
-                // SAFETY: `RecordQueue::at`'s; written for this line alone.
-                unsafe { (*queue.at(table)).chain.last = Some(to) };
-            }
+            None => RecordQueue::ends_at(table, id, to),
         }
         RecordQueue::with_end(table, last, true)
             .ok_or(len)?
@@ -1097,13 +1117,19 @@ fn move_puts(
                     None => return Err(len),
                 };
                 let put = at(area, id).cast::<u8>();
-                let was = put.add(GRANULE).cast::<[u32; 2]>();
+                let mut moved = MovedPut {
+                    was: id_of(area, block).get(),
+                    bytes: len as u32,
+                    next: table.moved_put(),
+                };
+                let mut before = None;
                 if shape & (PUT_MOVED | PUT_UNKEPT) != 0 {
-                    was.write(block.add(GRANULE).cast::<[u32; 2]>().read());
-                } else {
-                    was.write([id_of(area, block).get(), len as u32]);
-                    table.set_puts_moved(table.puts_moved() + 1);
+                    moved = moved_in(block).read();
+                    let here = id_of(area, block);
+                    before = find_moved(table, |id, _| id == here).and_then(|(before, _)| before);
                 }
+                moved_in(put).write(moved);
+                lead_to_moved(table, before, Some(id));
                 shape_at(put).write(now);
                 shape_at(block).write(ASIDE);
             }
@@ -1113,12 +1139,63 @@ fn move_puts(
     Ok(())
 }
 
+/// What the block of an admitted put moved out of a place holds past its head: the block it was admitted
+/// to and its bytes, and the block of the next put so moved. A put under way has one block, so there are
+/// no more of these than of those.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct MovedPut {
+    was: u32,
+    bytes: u32,
+    next: Option<NonZeroU32>,
+}
+
+const _: () = assert!(GRANULE + size_of::<MovedPut>() <= LEAST_BLOCK);
+
+/// Where the block at `block` holds it.
+///
+/// # Safety
+/// A held block starts there.
+unsafe fn moved_in(block: NonNull<u8>) -> *mut MovedPut {
+    // SAFETY: the caller's; a least block holds it past its head.
+    unsafe { block.add(GRANULE) }.cast().as_ptr()
+}
+
+/// The moved put `is` answers for, by its block and what that holds, and the one before it.
+fn find_moved(
+    table: &CacheTable,
+    is: impl Fn(NonZeroU32, &MovedPut) -> bool,
+) -> Option<(Option<NonZeroU32>, NonZeroU32)> {
+    let mut before = None;
+    let mut next = table.moved_put();
+    while let Some(id) = next {
+        // SAFETY: a block [`move_puts`] wrote, one of the arena's till its put is done.
+        let moved = unsafe { moved_in(at(table.area(), id).cast()).read() };
+        if is(id, &moved) {
+            return Some((before, id));
+        }
+        (before, next) = (Some(id), moved.next);
+    }
+    None
+}
+
+/// Have the moved put `before`, or the arena where none is, lead to `next`.
+fn lead_to_moved(table: &mut CacheTable, before: Option<NonZeroU32>, next: Option<NonZeroU32>) {
+    match before {
+        // SAFETY: as in [`find_moved`].
+        Some(before) => unsafe {
+            (*moved_in(at(table.area(), before).cast())).next = next;
+        },
+        None => table.set_moved_put(next),
+    }
+}
+
 /// The block of the put `reserved` was handed to, wherever it was moved since; `None` where it lost its
 /// room ([`move_puts`]). Two puts may hold one name, the block having gone to another after the first was
 /// moved; where they are as long too what either finds serves either.
 #[inline(always)]
 fn block_of_put(table: &mut CacheTable, reserved: &Reserved) -> Option<NonZeroU32> {
-    if table.puts_moved() == 0 {
+    if table.moved_put().is_none() {
         return Some(reserved.record);
     }
     moved_put(table, reserved)
@@ -1128,32 +1205,35 @@ fn block_of_put(table: &mut CacheTable, reserved: &Reserved) -> Option<NonZeroU3
 #[cold]
 #[inline(never)]
 fn moved_put(table: &mut CacheTable, reserved: &Reserved) -> Option<NonZeroU32> {
-    let area = table.area();
-    let held = [reserved.record.get(), reserved.bytes as u32];
-    let mut found = None;
-    // SAFETY: the shape of a held block, and what [`move_puts`] wrote in one of its shapes, which no
-    // record's or queue's is.
-    table.each_block(&mut |block, _, free| unsafe {
-        if !free
-            && matches!(shape_at(block).read(), PUT_MOVED | PUT_UNKEPT)
-            && block.add(GRANULE).cast::<[u32; 2]>().read() == held
-        {
-            found = Some(block);
-        }
+    let found = find_moved(table, |_, moved| {
+        moved.was == reserved.record.get() && moved.bytes == reserved.bytes as u32
     });
-    let Some(block) = found else {
+    let Some((before, id)) = found else {
         return Some(reserved.record);
     };
-    table.set_puts_moved(table.puts_moved() - 1);
-    // SAFETY: as above; a block that says a put keeps nothing is read no more.
+    let block = at(table.area(), id).cast();
+    // SAFETY: as in [`find_moved`]; a block that says a put keeps nothing is read no more.
     unsafe {
+        let next = (*moved_in(block)).next;
+        lead_to_moved(table, before, next);
         if shape_at(block).read() == PUT_UNKEPT {
             table.give(block);
             return None;
         }
         shape_at(block).write(0);
     }
-    Some(id_of(area, block))
+    Some(id)
+}
+
+/// How many admitted puts were moved out of a place and are not done.
+#[cfg(test)]
+pub(crate) fn puts_moved(table: &CacheTable) -> u32 {
+    let count = core::cell::Cell::new(0);
+    find_moved(table, |_, _| {
+        count.set(count.get() + 1);
+        false
+    });
+    count.get()
 }
 
 /// Move the shortest sample that lies in the bytes of `table`'s own to a place it borrowed, so a block
@@ -1432,10 +1512,8 @@ impl Shares {
         };
         let mut whole = table.free_bytes();
         let mut caches = usize::from(matches!(asks, Asks::Declare));
-        // The most a cache that keeps any holds, and the cache; and what the putting one does.
+        // The most a cache that keeps any holds, and the cache.
         let mut most: (usize, Option<RecordQueue>) = (0, None);
-        let mut own = 0;
-        let mut lets_go = false;
         for queue in RecordQueue::all(table) {
             caches += 1;
             let mut held = queue.bytes(table);
@@ -1444,9 +1522,6 @@ impl Shares {
             let puts = putting.is_some_and(|putting| putting.queue == queue.queue);
             if puts {
                 held += need;
-                own = held;
-                // SAFETY: the head of the queue's block, the arena's one holder's here.
-                lets_go = unsafe { queue.shape(table).read() } & LETS_GO != 0;
             }
             if keeps && (held > most.0 || puts && held == most.0) {
                 most = (held, Some(queue));
@@ -1461,11 +1536,6 @@ impl Shares {
             }
             // Nobody else's samples lie between its own.
             Some(putting) if caches == 1 => Some((*putting, usize::MAX)),
-            // A cache that lives off its share as it is makes do with the holes its own leave,
-            // where the samples would be moved for a few puts at most.
-            Some(putting) if past == 0 && lets_go && own + Self::slack(share, need) > share => {
-                Some((*putting, 1))
-            }
             // Every one may be within its share, and the bytes free lie where no sample fits.
             None if gone != 0 => most.1.map(|queue| (queue, past.max(1))),
             _ => most.1.filter(|_| past != 0).map(|queue| (queue, past)),
@@ -1475,12 +1545,6 @@ impl Shares {
             giver: giver.filter(|(queue, _)| queue.len(table) != 0),
             may_give: caches == 1 || most.0 + share / 8 >= share,
         }
-    }
-
-    /// The bytes free past a put's own that moving samples for it is to leave: the room of as many
-    /// more of its length as an eighth of a share holds, so many puts go by before the next move.
-    fn slack(share: usize, need: usize) -> usize {
-        share / 8 / need.max(1) * need
     }
 }
 
@@ -1637,8 +1701,9 @@ impl RecordQueue {
     /// nothing go: under [`Overflow::RefuseNew`] when the queue keeps its depth with what it
     /// admitted or the arena has too few bytes free; under [`Overflow::EvictOldest`] when it would
     /// have too few with every sample of the queue let go of and every other's past its share.
-    /// Otherwise the oldest samples of the cache [`Shares`] names go until the block is free, the
-    /// arena's samples gathered first where the bytes free are enough and that cache is another.
+    /// Otherwise the oldest samples of the cache [`Shares`] names go until the block is free, those
+    /// between them moved together. Refused too once it did all a sample so long may ([`Effort`]): what
+    /// it made free lies together for the next.
     // Out of line: a put's admission and a keep of a room that reserved nothing admit through this
     // one body.
     #[inline(never)]
@@ -1659,16 +1724,16 @@ impl RecordQueue {
         }
         let mut asked = false;
         let mut giver = (*self, 0);
-        let mut slack = 0;
+        let mut effort = Effort::of(need);
+        let mut freed = 0;
         let (record, bytes) = loop {
             if let Some(taken) = take(table, need) {
                 break taken;
             }
             if keeps {
-                if asked || !self.could_have(table, need, None) || !gather(table) {
+                if table.free_bytes() < need || !join_free(table, need, &mut effort) {
                     return Err(refused);
                 }
-                asked = true;
                 continue;
             }
             if giver.1 == 0 {
@@ -1678,38 +1743,47 @@ impl RecordQueue {
                     && !shares
                         .giver
                         .is_some_and(|(queue, _)| queue.oldest_bytes(table) >= need)
-                    && !self.could_have(table, need, Some(shares.share))
+                    && !self.could_have(table, need, shares.share)
                 {
                     return Err(refused);
                 }
                 asked = true;
-                slack = Shares::slack(shares.share, need);
                 giver = match shares.giver {
                     Some(giver) => giver,
-                    None if gather(table) => continue,
+                    None if join_free(table, need, &mut effort) => continue,
                     None if self.len(table) == 0 => return Err(refused),
                     None => (*self, 1),
                 };
             }
+            if effort.goes == 0 {
+                return Err(refused);
+            }
+            effort.goes -= 1;
             let (queue, past) = giver;
-            let own = queue.queue == self.queue;
-            if !own && table.free_bytes() >= need + slack && gather(table) {
-                giver.1 = 0;
-                continue;
-            }
             // One let go of below the depth is a sample its publisher asked to keep.
-            let early = !(own && self.is_at_depth(table));
+            let early = !(queue.queue == self.queue && self.is_at_depth(table));
             let free = table.free_bytes();
-            if !queue.evict_oldest(table) {
+            let Some(oldest) = queue.oldest(table) else {
                 giver.1 = 0;
                 continue;
-            }
+            };
+            // SAFETY: a kept sample's block starts there.
+            let mut hole = unsafe { table.free_before(oldest) };
+            queue.evict_oldest(table);
             giver.1 = past.saturating_sub(table.free_bytes() - free);
-            if own && early {
-                self.lets_go(table);
-            }
             if early {
                 tell_lost(table);
+            }
+            freed += table.free_bytes() - free;
+            // Its next goes at once where it lies no further on than its own bytes, with what lies
+            // between moved; where that is far, or behind, once more than enough went apart, or it has
+            // none and another's would go.
+            let next = queue.oldest(table);
+            let until = next.filter(|&next| {
+                next > hole && next.as_ptr() as usize - hole.as_ptr() as usize <= 2 * need
+            });
+            if until.is_some() || next.is_none() || freed >= 2 * need {
+                draw_in(table, &mut hole, need, until, &mut effort);
             }
         };
         // SAFETY: `Self::at`'s.
@@ -1733,13 +1807,6 @@ impl RecordQueue {
     /// Whether the queue holds its depth, so its next put lets its oldest go.
     fn is_at_depth(&self, table: &CacheTable) -> bool {
         self.held(table) >= self.max_samples as usize
-    }
-
-    /// The queue let its oldest go for a put of its own ([`LETS_GO`]).
-    fn lets_go(&self, table: &mut CacheTable) {
-        let shape = self.shape(table);
-        // SAFETY: `Self::at`'s: the head of the queue's block.
-        unsafe { shape.write(shape.read() | LETS_GO) };
     }
 
     /// The bytes of `table` that are the queue's share ([`Shares`]).
@@ -1811,6 +1878,19 @@ impl RecordQueue {
         })
     }
 
+    /// The queue whose newest sample is the record `id` has it at `to`.
+    fn ends_at(table: &CacheTable, id: NonZeroU32, to: NonZeroU32) {
+        if let Some(queue) = Self::with_end(table, id, true) {
+            // SAFETY: `Self::at`'s; written for this line alone.
+            unsafe { (*queue.at(table)).chain.last = Some(to) };
+        }
+    }
+
+    /// [`Self::tell_oldest`] of every queue of `table`.
+    fn tell_all(table: &CacheTable) {
+        Self::all(table).for_each(|queue| queue.tell_oldest(table));
+    }
+
     /// Tell the queue's oldest sample that none is before it.
     fn tell_oldest(&self, table: &CacheTable) {
         // SAFETY: `Self::at`'s; read whole, for this line alone.
@@ -1819,32 +1899,41 @@ impl RecordQueue {
         }
     }
 
-    /// The bytes of the block of the queue's oldest sample; zero where it keeps none.
-    fn oldest_bytes(&self, table: &CacheTable) -> usize {
+    /// The block of the queue's oldest sample.
+    fn oldest(&self, table: &CacheTable) -> Option<NonNull<u8>> {
         // SAFETY: `Self::at`'s; read whole, for this line alone.
-        let first = unsafe { (*self.at(table)).chain }.first();
-        // SAFETY: a kept sample's block starts there.
-        first.map_or(0, |id| unsafe {
-            table.bytes_of(at(table.area(), id).cast())
-        })
+        let first = unsafe { (*self.at(table)).chain }.first()?;
+        Some(at(table.area(), first).cast())
     }
 
-    /// Whether the arena would have a block of `need` bytes free with the samples gathered and, for a
-    /// `share`, every sample of the queue let go of and every other queue's past it.
-    fn could_have(&self, table: &CacheTable, need: usize, share: Option<usize>) -> bool {
-        let past = |queue: &Self| match share {
-            Some(_) if queue.queue == self.queue => queue.bytes(table),
-            Some(share) => queue.bytes(table).saturating_sub(share),
-            None => 0,
+    /// The bytes of the block of the queue's oldest sample; zero where it keeps none.
+    fn oldest_bytes(&self, table: &CacheTable) -> usize {
+        // SAFETY: a kept sample's block starts there.
+        self.oldest(table)
+            .map_or(0, |block| unsafe { table.bytes_of(block) })
+    }
+
+    /// Whether the arena would have a block of `need` bytes free with the samples gathered, every sample
+    /// of the queue let go of and every other queue's past `share`. Where it keeps more samples than one
+    /// put may read, whether it would have the bytes.
+    fn could_have(&self, table: &CacheTable, need: usize, share: usize) -> bool {
+        let past = |queue: &Self| {
+            let kept = queue.bytes(table);
+            if queue.queue == self.queue {
+                kept
+            } else {
+                kept.saturating_sub(share)
+            }
         };
         // The bytes that would be free lie in no more blocks than there are others between them.
-        let (mut loose, mut kept) = (table.free_bytes(), 0);
+        let (mut loose, mut kept, mut samples) = (table.free_bytes(), 0, 0);
         for queue in Self::all(table) {
             loose += past(&queue);
             kept += queue.bytes(table);
+            samples += queue.len(table);
         }
-        if loose / (table.most_apart(kept) + 1) >= need {
-            return true;
+        if loose < need || loose / (table.most_apart(kept) + 1) >= need || samples > Effort::LEAST {
+            return loose >= need;
         }
         for queue in Self::all(table) {
             let mut past = past(&queue);

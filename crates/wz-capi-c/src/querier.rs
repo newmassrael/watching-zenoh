@@ -617,7 +617,7 @@ unsafe fn querier_get_with_selector(
                 (
                     crate::bytes::take_query_value((*options).payload),
                     crate::bytes::take_payload((*options).attachment),
-                    crate::encoding::take_moved_encoding((*options).encoding),
+                    crate::encoding::take_stated_encoding(&mut (*options).encoding),
                     querier_get_source_info(options),
                     querier_get_token(options),
                 )

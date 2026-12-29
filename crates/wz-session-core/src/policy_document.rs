@@ -4248,6 +4248,26 @@ mod tests {
         assert_eq!(resolved.limits.session, SessionLimits::defaults());
     }
 
+    /// A build that watches no peer's initial declarations reads
+    /// `DECLARATION_SYNC_RX_NO_PROGRESS_MS` nowhere, and refuses a statement of it by name, its
+    /// own value among them. Turned red by the declaration's `read_by_feature` of the limit
+    /// dropped, which takes the statement and waits no such time.
+    #[cfg(not(feature = "declaration-sync-watch"))]
+    #[test]
+    fn a_build_without_the_declaration_watch_refuses_its_window() {
+        let limit = "DECLARATION_SYNC_RX_NO_PROGRESS_MS";
+        for window_ms in [0, 3_000] {
+            let stated = [LimitStatement::new(limit, LimitValue::Integer(window_ms))];
+            let refusals =
+                resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
+            assert_eq!(
+                only(&refusals).reason,
+                Reason::LimitNotRead { limit },
+                "{window_ms}"
+            );
+        }
+    }
+
     /// A build that counts no run of expiries has no `TX_EXPIRY_CLOSE_AFTER`, and refuses a
     /// statement of it by name, whatever its value: its sessions keep themselves through every
     /// expiry, as zenoh-pico's do. Turned red by the limit in this build's table: the
