@@ -145,12 +145,36 @@ enum ArenaState {
 /// before the first start, or the heap's block.
 struct Arena {
     state: Mutex<ArenaState>,
+    /// The heap's block a start took, null for none: given back as the library's image is unloaded
+    /// ([`Self::let_go`]), which only Windows tells a library.
+    #[cfg(any(windows, test))]
+    heap: core::sync::atomic::AtomicPtr<u8>,
 }
 
 impl Arena {
     const fn new() -> Self {
         Self {
             state: Mutex::new(ArenaState::Heap),
+            #[cfg(any(windows, test))]
+            heap: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
+        }
+    }
+
+    /// Give back the heap's block the library started on. Memory a program placed or provides
+    /// functions for stays with the library: a region is the program's own already, and its
+    /// functions are not called while an image is unloaded, under the loader's lock.
+    ///
+    /// # Safety
+    /// The library is not called after, nor is anything it made read.
+    #[cfg(any(windows, test))]
+    unsafe fn let_go(&self) {
+        let block = self
+            .heap
+            .swap(core::ptr::null_mut(), core::sync::atomic::Ordering::AcqRel);
+        if !block.is_null() {
+            // SAFETY: the vector of these bytes `started` leaked, whose length was its capacity,
+            // taken back once; nothing reads it after (the caller's contract).
+            drop(unsafe { Vec::from_raw_parts(block, HOST_ARENA, HOST_ARENA) });
         }
     }
 
@@ -242,7 +266,13 @@ impl Arena {
                 // given back only where the library did not take them.
                 unsafe { core::slice::from_raw_parts_mut(block.as_ptr(), ASKED.size()) }
             }
-            None => vec![0u8; HOST_ARENA].leak(),
+            None => {
+                let block = vec![0u8; HOST_ARENA].leak();
+                #[cfg(any(windows, test))]
+                self.heap
+                    .store(block.as_mut_ptr(), core::sync::atomic::Ordering::Release);
+                block
+            }
         };
         let started = start(arena);
         if let (Err(TlsError::State), Some((memory, block))) = (started, asked) {
@@ -262,6 +292,34 @@ impl Arena {
 }
 
 static ARENA: Arena = Arena::new();
+
+/// A set of roots made, beside the PEM it was made of: a box leaked for as long as the library runs.
+type RootsMade = (Vec<u8>, Kept<NonNull<Trust>>);
+
+/// The roots made, one entry for each distinct bundle. None until the first, so the library's file
+/// holds none of its bytes.
+#[allow(
+    clippy::box_collection,
+    reason = "an absent box is zero, and an empty or absent vector is not"
+)]
+static ROOTS: Mutex<Option<Box<Vec<RootsMade>>>> = Mutex::new(None);
+
+/// Give back the roots made and the heap's block the library started on, as the library's image is
+/// unloaded.
+///
+/// # Safety
+/// The image is being unloaded, and no session is open.
+#[cfg(windows)]
+pub(crate) unsafe fn let_go_at_unload() {
+    let made = ROOTS.lock().take();
+    for (_, roots) in made.into_iter().flat_map(|made| *made) {
+        // SAFETY: the box `MbedTls::roots` leaked, dropped once, before the arena its values lie
+        // in goes; no session reads it (the caller's contract).
+        drop(unsafe { Box::from_raw(roots.0.as_ptr()) });
+    }
+    // SAFETY: the caller's contract, and the roots are dropped.
+    unsafe { ARENA.let_go() };
+}
 
 /// Hand the library the `len` bytes at `base` for its arena: the first start of the process
 /// takes them in place of [`HOST_ARENA`] bytes of the heap, and holds them for the process.
@@ -398,24 +456,26 @@ impl HostChannel for MbedTls {
 
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
     fn roots(roots: &[u8]) -> Result<&'static Trust, Refused> {
-        type Entry = (Vec<u8>, &'static Kept<Trust>);
-        // None until the first, so the library's file holds none of its bytes.
-        #[allow(
-            clippy::box_collection,
-            reason = "an absent box is zero, and an empty or absent vector is not"
-        )]
-        static MADE: Mutex<Option<Box<Vec<Entry>>>> = Mutex::new(None);
-        let mut made = MADE.lock();
+        let mut made = ROOTS.lock();
         let made = made.get_or_insert_default();
-        if let Some((_, kept)) = made.iter().find(|(r, _)| r == roots) {
-            return Ok(&kept.0);
-        }
-        let text = c_string(roots)?;
-        let made_now =
-            Trust::roots(&text, unix_now()).map_err(|refused| unread_or(refused, &text, true))?;
-        let kept: &'static Kept<Trust> = Box::leak(Box::new(Kept(made_now)));
-        made.push((roots.to_vec(), kept));
-        Ok(&kept.0)
+        let held = made
+            .iter()
+            .find(|(r, _)| r == roots)
+            .map(|(_, kept)| kept.0);
+        let kept = match held {
+            Some(kept) => kept,
+            None => {
+                let text = c_string(roots)?;
+                let made_now = Trust::roots(&text, unix_now())
+                    .map_err(|refused| unread_or(refused, &text, true))?;
+                let kept = NonNull::from(Box::leak(Box::new(made_now)));
+                made.push((roots.to_vec(), Kept(kept)));
+                kept
+            }
+        };
+        // SAFETY: a box leaked above, which goes only as the library's image does, with no code of
+        // it left to run (`let_go_at_unload`).
+        Ok(unsafe { kept.as_ref() })
     }
 
     /// None: a host's Mbed TLS dial trusts only the roots its config names.
@@ -673,6 +733,28 @@ mod tests {
             "the library started on the heap's block"
         );
         assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
+    }
+
+    /// The heap's block a library started on is given back once as its image goes, and memory a
+    /// program placed is not the library's to give. Turned red by a start that keeps no word of the
+    /// block, or a give-back of the program's.
+    #[test]
+    fn the_heaps_block_is_given_back_as_the_library_goes() {
+        let held = |arena: &Arena| !arena.heap.load(Ordering::Relaxed).is_null();
+        use core::sync::atomic::Ordering;
+        let on_heap = Arena::new();
+        assert_eq!(on_heap.started(recording(&Cell::new(None), Ok(()))), Ok(()));
+        assert!(held(&on_heap), "CONTROL: the start took the heap's block");
+        // SAFETY: the start was the test's own, which made nothing on the block.
+        unsafe { on_heap.let_go() };
+        assert!(!held(&on_heap), "given back");
+        let on_placed = Arena::new();
+        assert_eq!(on_placed.place(placed(64)), Ok(()));
+        assert_eq!(
+            on_placed.started(recording(&Cell::new(None), Ok(()))),
+            Ok(())
+        );
+        assert!(!held(&on_placed), "a program's memory is the program's");
     }
 
     /// A library the program started itself leaves placed memory unused, which one release gives

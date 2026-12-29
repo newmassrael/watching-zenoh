@@ -41,6 +41,8 @@ use wz_session_core::transport_refusal::LinkOpenError;
 pub mod dtls;
 #[cfg(feature = "tls-mbedtls")]
 mod mbedtls;
+#[cfg(all(windows, feature = "tls-mbedtls"))]
+pub(crate) use mbedtls::let_go_at_unload;
 #[cfg(feature = "tls-mbedtls")]
 pub use mbedtls::{
     place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, UnreadMaterial,
