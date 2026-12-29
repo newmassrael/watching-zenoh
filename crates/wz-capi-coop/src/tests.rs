@@ -9343,13 +9343,9 @@ mod local;
 mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;
-// Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`).
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
-))]
+// Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`), of
+// sessions the world steps, in a build of one thread too.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
 mod crossing_links;
 // A dial role that reaches a node the session holds a link to closes it in its handshake and
 // stands by, whatever the session's policies (`link-admission` carries the handshake's question),

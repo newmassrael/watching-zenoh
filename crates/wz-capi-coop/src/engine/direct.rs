@@ -2331,6 +2331,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(declare) = record.lent_declare() else {
             return false;
         };
+        // What a member says of an entity ahead of its end keeps a zenoh-pico member's group up and
+        // tells this session nothing: the end names the key it is told by, held here or not.
+        #[cfg(feature = "group")]
+        if self.group.is_some()
+            && declare.view().interest_id.as_option().copied()
+                == Some(wz_session_core::extbound::UNASKED_INTEREST_ID)
+        {
+            return false;
+        }
         let quiet = self.begins_quiet();
         // Used in the place it is taken to: a hold moved is written again and asked again whether
         // it is one, for each Declare of a peer's run.
@@ -25264,8 +25273,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `put` on the dial role's face, the one face of a session one thread runs, under a hold of
-    /// the face's send place, run once: what it answered, and whether the link refused its send
-    /// for want of room. Nothing runs beside the send, so its link waits for its room in place
+    /// the face's send place, run once: what it answered, and whether the link refused one asked
+    /// once for want of room. Nothing runs beside the send, so its link waits for its room in place
     /// within the put's deadline (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), asked as one that waits
     /// (`RoomAsk::Waits`), and the session settles the put's congestion once that wait is spent: a
     /// chain goes on within it fragment by fragment, nothing kept for the sender to come back for.
@@ -25330,7 +25339,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             actions.set_chain_sender(sender);
             actions.set_drops_for_room(drops);
         }
-        let refused = cfg!(not(wz_in_place)) && actions.take_room_refused();
+        // One verdict: what the send that waited came to is its answer, an expiry its session keeps
+        // among it, which is noted as no room too (`SessionLinkActions::take_room_refused`).
+        let refused = tries && actions.take_room_refused();
         // The refused put has no later pass to count it on its link.
         #[cfg(all(feature = "link-facts", not(wz_in_place)))]
         if refused && !self.keeps_refused(droppable) {
