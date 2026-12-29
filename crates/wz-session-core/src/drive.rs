@@ -823,8 +823,7 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
     }
     // The reason of a Close that ends the handshake, which the machine's event does not carry, is
-    // kept for the owner of the dial, which goes on past one that ends a try alone, and for the
-    // program that asks why the endpoint is no link.
+    // kept for the owner of the dial and for the program that asks why the endpoint is no link.
     #[cfg(feature = "codec-close")]
     if let crate::inbound::ControlFacts::Close { reason, .. } = facts {
         if !read_for.actions.is_established() {
@@ -1028,6 +1027,9 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     let policy = actions.params.policy.handshake_stray_message();
     let got = Message::of_header(unit.first().copied());
     let verdict = judge(step, got, policy);
+    if matches!(step, LinkStep::Awaits(_)) && got != Message::Close {
+        actions.forget_close_of_one_try();
+    }
     // The Init the step took, which the network brought twice, or whose answer it lost: no message
     // out of its step, so no value of the policy judges it.
     let repeated = matches!(step, LinkStep::Awaits(_))
@@ -2455,6 +2457,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     usize,
 ) {
+    use crate::link_step::Message;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // Judged where the read wrote it: the message's facts are borrowed out of it.
     let mut message = crate::inbound::ControlRead::UNREAD;
@@ -2486,7 +2489,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
-    let got = crate::link_step::Message::of_header(unit.first().copied());
+    let got = Message::of_header(unit.first().copied());
     let policy = read_for.actions.params.policy.handshake_stray_message();
     // Off an open session the step's verdict took the message before it was read
     // ([`step_verdict`]), so only an open session passes one over here, by its row of the step's
@@ -2520,6 +2523,17 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
             DriverLoopOutcome::SideEffectOnly
         };
         return (outcome, None, used);
+    }
+    // A Close of this try alone ends nothing of a dial, which hears its peer until its turn is over.
+    #[cfg(feature = "codec-close")]
+    if let (
+        crate::link_step::LinkStep::Awaits(Message::InitAck | Message::OpenAck),
+        crate::inbound::ControlFacts::Close { reason, .. },
+    ) = (at, facts)
+    {
+        if read_for.actions.hears_past_close(*reason) {
+            return (DriverLoopOutcome::HandshakeStrayIgnored, None, used);
+        }
     }
     let mut decided = None;
     let outcome = match crate::inbound::control_event(facts) {

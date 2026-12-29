@@ -2577,7 +2577,7 @@ const HANDSHAKE_LOSS_SHIFT: u32 = 40;
 /// The bits of an end cause word the loss is held in.
 const HANDSHAKE_LOSS_MASK: u64 = 0b111 << HANDSHAKE_LOSS_SHIFT;
 /// The bit of the same word, above the loss, of a Close by which the peer ended one try of the
-/// handshake and refused no link (`SessionLinkActions::note_peer_close`).
+/// handshake and refused no link (`SessionLinkActions::hears_past_close`).
 #[cfg(feature = "codec-frame")]
 const ENDED_ONE_TRY: u64 = 1 << (HANDSHAKE_LOSS_SHIFT + 3);
 /// Where the same word holds the reason the peer's Close of the handshake named, above the loss:
@@ -12388,6 +12388,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The peer closed the handshake for `reason`, as its Close named it: the end the machine is
     /// told of next, noted here with the reason, which its event does not carry.
+    #[cfg(all(feature = "codec-close", wz_frame_admission))]
+    pub(crate) fn note_peer_close(&self, reason: u8) {
+        use crate::link::{LinkCause, LinkCauseKind};
+        self.note_end_word(
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            Self::closed_for(reason),
+        );
+    }
+
+    /// Whether the peer's Close of the handshake for `reason` ends one try of it and no link, so that
+    /// this end, which dialled, hears it out: the peer may answer that very try behind the Close, as a
+    /// node does that ends by it the try before, from the same address. Kept as what the try came to
+    /// until its peer says more (`Self::forget_close_of_one_try`).
     ///
     /// `INVALID` over a link that may bring a message twice, or late, refuses that message and not the
     /// link: a node that waits for an OpenSyn closes on a second InitSyn so
@@ -12395,20 +12408,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `"Received invalid message instead of an OpenSyn on {}: {:?}",`). Nor does `EXPIRED` there refuse
     /// it: the time of the place the peer held for this try is over, and another is given its own.
     #[cfg(all(feature = "codec-close", wz_frame_admission))]
-    pub(crate) fn note_peer_close(&self, reason: u8) {
+    pub(crate) fn hears_past_close(&self, reason: u8) -> bool {
         use crate::link::{LinkCause, LinkCauseKind};
-        let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer;
-        let mut beside = u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT;
         const INVALID: u8 = CloseReason::Invalid as u8;
         const EXPIRED: u8 = CloseReason::Expired as u8;
-        if matches!(reason, INVALID | EXPIRED) && !self.link.brings_each_once() {
-            beside |= ENDED_ONE_TRY;
+        let one_try = matches!(reason, INVALID | EXPIRED) && !self.link.brings_each_once();
+        if one_try {
+            self.keep_end_word(
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0).to_bits()
+                    | Self::closed_for(reason)
+                    | ENDED_ONE_TRY,
+            );
         }
+        one_try
+    }
+
+    /// The peer says more after a Close this end heard past (`Self::hears_past_close`): that Close is
+    /// what the try came to no longer. Any other end told is kept.
+    #[cfg(feature = "codec-frame")]
+    pub(crate) fn forget_close_of_one_try(&self) {
+        let word = self.end_cause.load(Ordering::Acquire);
+        if word & ENDED_ONE_TRY != 0 {
+            let _ = self
+                .end_cause
+                .compare_exchange(word, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// What the end cause word holds above the cause of a handshake the peer closed for `reason`.
+    #[cfg(all(feature = "codec-close", wz_frame_admission))]
+    #[cfg_attr(not(feature = "call-cause"), allow(unused_variables))]
+    const fn closed_for(reason: u8) -> u64 {
+        let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer as u64;
+        let loss = how << HANDSHAKE_LOSS_SHIFT;
         #[cfg(feature = "call-cause")]
-        {
-            beside |= (u64::from(reason) << PEER_CLOSE_SHIFT) | PEER_CLOSE_HELD;
-        }
-        self.note_end_word(LinkCause::new(LinkCauseKind::ClosedByPeer, 0), beside);
+        let loss = loss | ((reason as u64) << PEER_CLOSE_SHIFT) | PEER_CLOSE_HELD;
+        loss
     }
 
     /// What the session's link was told of the end of its handshake: why it ended, and the reason
@@ -12504,7 +12539,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ended (`HandshakeLoss::answers_anew`): so too where it let the link go with no word, over one
     /// that may lose what either end sends. A node that refuses a dial says so there
     /// (`Self::refuse_link`), and one that heard nothing more within its own time says nothing:
-    /// its answer was lost. And so too where its Close ended one try alone (`Self::note_peer_close`).
+    /// its answer was lost. And so too where the link went with a Close that ended one try alone
+    /// (`Self::hears_past_close`).
     #[cfg(feature = "codec-frame")]
     pub fn answers_anew(&self) -> bool {
         use crate::link::LinkCauseKind;
