@@ -205,6 +205,90 @@ fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
     });
 }
 
+/// A node that keeps another link to a node in place of one hands the program what the one still
+/// holds, in the order it was sent, and holds the kept one alone once the peer read its end. The
+/// CONTROL is the same under `keep-each`, which ends neither. Turned red by a link closed as the
+/// other is judged the one to keep (`LinkSupervisor::read_node`), which throws away what its stack
+/// held.
+#[cfg(feature = "push")]
+#[test]
+fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
+    use super::CatchAll;
+    use wz_capi_port::{ListenerAsk, SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/crossed";
+    /// More than several passes take.
+    const HELD: usize = 200;
+    static VALUES: [u8; HELD] = {
+        let mut values = [0; HELD];
+        let mut at = 0;
+        while at < HELD {
+            values[at] = at as u8;
+            at += 1;
+        }
+        values
+    };
+    const PEER: u8 = 0x99;
+    let at = |last: u8| SocketAddr::new(host(last), 7447);
+    each_seed(|seed| {
+        for (crosses, kept) in [(CrossingLinks::KeepEach, 2), (CrossingLinks::TieByZid, 1)] {
+            let sim = Sim::new(seed);
+            let (engine, _) = world_listener_under(
+                &sim,
+                host(3),
+                |config| {
+                    config.zid = config_zid(0x11);
+                    config.set_listen(vec![port_of(3)]);
+                },
+                |_| crossing(crosses),
+            );
+            let reached = sim.tcp_stand_in_announcing(at(4), PEER, WhatAmI::Peer, CatchAll::None);
+            let old = sim.tcp_stand_in_dialling(host(4), at(3), PEER, WhatAmI::Peer);
+            sim.reads_until(&engine, "the peer's link", || {
+                engine.faces_up() == 1 && old.established()
+            });
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload[0]);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            SessionApi::attach_face(&*engine, &port_of(4)).expect("the node dials its peer");
+            for value in 0..HELD {
+                old.push(KEY, &VALUES[value..=value]);
+                old.turn_alone();
+            }
+            let mut unread = 0;
+            for _ in 0..4 * HELD {
+                if unread == 0 && reached.established() {
+                    unread = HELD - heard.lock().unwrap().len();
+                }
+                let _ = SessionDrive::read(&*engine, false);
+                super::sim::turn_beside();
+            }
+            let said =
+                format!("{crosses:?}, {unread} unread as the other link stood (seed {seed:#x})");
+            assert_ne!(unread, 0, "CONTROL: {said}");
+            assert_eq!(*heard.lock().unwrap(), VALUES, "{said}");
+            assert_eq!(engine.faces_up(), kept, "{said}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// Under `keep-each` a peer whose dial role crossed the node it dialled and lost it does not dial
 /// that node again where its session redials nothing (`redial_ms` none): its dial role never
 /// stood by, so no other face freeing the node dials it, and its own lost link rests. The CONTROL
