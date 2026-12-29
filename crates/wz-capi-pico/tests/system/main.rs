@@ -29,6 +29,7 @@ mod files;
             feature = "session-step",
             feature = "config-drive"
         ),
+        all(feature = "peer", feature = "link-tcp", feature = "call-cause"),
         feature = "link-dtls",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
@@ -51,6 +52,7 @@ mod links;
             feature = "session-step",
             feature = "config-drive"
         ),
+        all(feature = "peer", feature = "link-tcp", feature = "call-cause"),
         feature = "link-dtls",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
@@ -73,6 +75,7 @@ use links::programs;
             feature = "session-step",
             feature = "config-drive"
         ),
+        all(feature = "peer", feature = "link-tcp", feature = "call-cause"),
         feature = "link-dtls",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
