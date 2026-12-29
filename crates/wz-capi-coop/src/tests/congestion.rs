@@ -1730,12 +1730,15 @@ mod stalled_link {
         }
     }
 
-    /// pico's queue profile, read as the session is opened.
+    /// pico's queue profile under zenoh-pico's own `tx-held-wait`, read as the session is opened.
     fn picos() -> TxQueueConf {
-        TxQueueConf::pico_of_snapshot(
-            &SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        )
+        TxQueueConf {
+            held_drop: HeldDrop::DropAtOnce,
+            ..TxQueueConf::pico_of_snapshot(
+                &SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::BUILD,
+            )
+        }
     }
 
     /// A publish that states a bounded retry (policy `publisher-admission-retry`), carried out
