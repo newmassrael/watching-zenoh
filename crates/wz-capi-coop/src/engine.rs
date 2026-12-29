@@ -97,6 +97,23 @@ const PREPARED_SPAN: usize = {
         None => 0,
     }
 };
+/// The bytes at the end of those slots the first put kept is written in, which lie on a page with the
+/// first link's queue ([`ArenaPlan::place_first_queue`]): the last slot, and what fills the span past
+/// it. None where the slots lie in the puts, or no put is kept.
+#[cfg(wz_queues_parted)]
+const FIRST_PREPARED: usize = {
+    #[cfg(all(wz_prepared_puts, wz_rows_apart))]
+    let bytes = {
+        type Slots = wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>;
+        let slots = core::mem::size_of::<Slots>();
+        let last = slots / wz_session_core::session_tables::FILTER_ROWS + (PREPARED_SPAN - slots);
+        wz_session_core::bounded::Arena::span(last)
+            .expect("the slots, a part of which this is, were spanned")
+    };
+    #[cfg(not(all(wz_prepared_puts, wz_rows_apart)))]
+    let bytes = 0;
+    bytes
+};
 use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
@@ -12463,8 +12480,9 @@ pub(crate) struct OpenHolds {
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
     /// How far into the session's block its arena starts, past the state and the engine
-    /// (`crate::image::arena_at`): what the links' buffers are placed in a page by.
-    #[cfg(wz_links_lent)]
+    /// (`crate::image::arena_at`): what the links' buffers and the first one's queue are placed in a
+    /// page by.
+    #[cfg(any(wz_links_lent, wz_queues_parted))]
     pub(crate) arena_at: usize,
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
@@ -12645,7 +12663,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // The program's queues are the arena's last rows, whose end the open may leave unreserved
     // (`ArenaPlan::reserved_over`).
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues();
+    plan.lay_program_queues(FIRST_PREPARED);
     #[cfg(all(feature = "app-transport", not(wz_queues_parted)))]
     if let Some(links) = program_links {
         plan.lay_program_rows(links);
@@ -12653,6 +12671,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(wz_links_lent)]
     plan.place_link_buffers(holds.arena_at);
+    #[cfg(wz_queues_parted)]
+    plan.place_first_queue(holds.arena_at, FIRST_PREPARED);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -16630,7 +16650,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
-            #[cfg(wz_links_lent)]
+            #[cfg(any(wz_links_lent, wz_queues_parted))]
             arena_at: Self::arena_at(),
             runtime,
             #[cfg(feature = "link-admission")]
@@ -18825,7 +18845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How far into the session's block its arena starts, past the state and the engine.
-    #[cfg(wz_links_lent)]
+    #[cfg(any(wz_links_lent, wz_queues_parted))]
     pub(crate) const fn arena_at() -> usize {
         crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
     }

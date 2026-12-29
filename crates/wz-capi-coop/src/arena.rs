@@ -554,6 +554,10 @@ pub enum ArenaPart {
     /// The queue of the first of those links (`ArenaPlan::lay_program_queues`).
     #[cfg(wz_queues_parted)]
     FirstLinkQueue,
+    /// What a plan leaves past that queue, to say where in a page it starts
+    /// (`ArenaPlan::place_first_queue`).
+    #[cfg(wz_queues_parted)]
+    FirstQueueRoom,
     /// The queues of the links past the first, which an open of a memory that gives each its own
     /// does not reserve ([`LaidPlan::reserved_over`]).
     #[cfg(wz_queues_parted)]
@@ -636,6 +640,8 @@ impl ArenaPart {
             }
             #[cfg(wz_queues_parted)]
             Self::FirstLinkQueue => ArenaRun::Front,
+            #[cfg(wz_queues_parted)]
+            Self::FirstQueueRoom => ArenaRun::Kept,
             #[cfg(wz_queues_parted)]
             Self::FurtherLinkQueues => ArenaRun::Kept,
         }
@@ -727,6 +733,8 @@ impl ArenaPart {
             ),
             #[cfg(wz_queues_parted)]
             Self::FirstLinkQueue => (c"first program link queue", c"APP_LINK_QUEUE_BYTES"),
+            #[cfg(wz_queues_parted)]
+            Self::FirstQueueRoom => (c"places beside first link queue", c""),
             #[cfg(wz_queues_parted)]
             Self::FurtherLinkQueues => (
                 c"program link queues",
@@ -961,9 +969,10 @@ const ENGINE_TABLE_ROWS: usize = cfg!(wz_rows_apart) as usize;
 const ENTROPY_ROWS: usize = 1;
 /// The rows of the links over a program's transport and their queues
 /// (`ArenaPlan::lay_program_rows`), one span or, where a memory may give a link its queue, the rows,
-/// the first queue and the others': a build without such a transport lays none out.
-const PROGRAM_QUEUE_ROWS: usize =
-    cfg!(feature = "app-transport") as usize + 2 * cfg!(wz_queues_parted) as usize;
+/// the first queue and the others', and in the build whose block is the system's pages the room
+/// beside the first ([`ArenaPart::FirstQueueRoom`]): a build without such a transport lays none out.
+const PROGRAM_QUEUE_ROWS: usize = cfg!(feature = "app-transport") as usize
+    + (2 + cfg!(feature = "host-pages") as usize) * cfg!(wz_queues_parted) as usize;
 /// The one wake the session's links park on (`ArenaPlan::lay_links_wake`): a build without a
 /// program's transport, whose links make no wake of their own, lays none out.
 const LINKS_WAKE_ROWS: usize = cfg!(feature = "app-transport") as usize;
@@ -975,9 +984,9 @@ const LINKS_WAKE_ROWS: usize = cfg!(feature = "app-transport") as usize;
 /// than the longest beside it leaves its places past its own bound unused.
 pub(crate) const ROWS_BESIDE: bool = cfg!(feature = "host-pages");
 
-/// The page the links' buffers of a session are placed in: the host's where its block is the
-/// system's pages, and one span, which is no choice, in every other build.
-#[cfg(wz_links_lent)]
+/// The page the links' buffers and the first link's queue of a session are placed in: the host's
+/// where its block is the system's pages, and one span, which is no choice, in every other build.
+#[cfg(any(wz_links_lent, wz_queues_parted))]
 const LINK_PAGE: usize = {
     #[cfg(feature = "host-pages")]
     let page = wz_host_sync::pages::ALIGN;
@@ -3827,21 +3836,78 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// first link's, the session's own from its open whichever memory its block is of, so that
     /// link never finds a memory with none to give, and then the others'. An open of a memory that
     /// gives each of those its own ([`ArenaMemory::link_queues`]) takes the arena's end off
-    /// ([`Self::reserved_over`]), and every row before it stands.
+    /// ([`Self::reserved_over`]), and every row before it stands. The last `beside` bytes of the row
+    /// before them are placed on a page with the first ([`Self::place_first_queue`]).
     #[cfg(wz_queues_parted)]
-    pub(crate) const fn lay_program_queues(&mut self) {
+    pub(crate) const fn lay_program_queues(&mut self, beside: usize) {
         if let Some(QueueRows {
             rows: 1.., queue, ..
         }) = self.laid.places.program_links.links()
         {
             self.laid.places.program_links.first_at =
                 self.put(ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue));
+            if ROWS_BESIDE {
+                let room = Self::queue_front(queue, beside).saturating_sub(ARENA_ALIGN);
+                self.put(ArenaPart::FirstQueueRoom, 1, room);
+            }
         }
         let (links, bytes) = self.laid.places.program_links.further();
         if links > 0 {
             self.laid.places.program_links.further_at =
                 self.put(ArenaPart::FurtherLinkQueues, links, bytes);
         }
+    }
+
+    /// The bytes that lie in one page where a session places its first link's row of a `queue`
+    /// ([`Self::place_first_queue`]), of the `beside` bytes before it and the row: the two whole, or a
+    /// page of a longer row's.
+    #[cfg(wz_queues_parted)]
+    const fn queue_front(queue: Quota, beside: usize) -> usize {
+        match Arena::span(LentQueues::row_bytes(queue).saturating_add(beside)) {
+            Some(front) if front < LINK_PAGE => front,
+            _ => LINK_PAGE,
+        }
+    }
+
+    /// Place the first link's queue of a session whose arena starts `arena_at` bytes into its block,
+    /// once every row of the head is laid out, in the room the plan left past it
+    /// ([`ArenaPart::FirstQueueRoom`]): where it follows the rows before it, if its front and the last
+    /// `beside` bytes of the engine's rows ([`Self::queue_front`]) lie on one page there, and moved
+    /// with those rows to where the two start a page otherwise. So the row the open writes, the
+    /// messages that pass the queue and the first put kept prepared write one page, whatever the
+    /// rows before them take.
+    #[cfg(wz_queues_parted)]
+    pub(crate) const fn place_first_queue(&mut self, arena_at: usize, beside: usize) {
+        if !ROWS_BESIDE || self.refused.is_some() {
+            return;
+        }
+        let Some(QueueRows {
+            rows: 1.., queue, ..
+        }) = self.laid.places.program_links.links()
+        else {
+            return;
+        };
+        let first = self.laid.places.program_links.first_at;
+        let into =
+            self.page_offset(arena_at, first).wrapping_sub(beside) & LINK_PAGE.saturating_sub(1);
+        if into.saturating_add(Self::queue_front(queue, beside)) > LINK_PAGE {
+            let left = LINK_PAGE.saturating_sub(into);
+            self.laid.places.program_links.first_at = first.past(left);
+            #[cfg(wz_rows_apart)]
+            {
+                self.laid.places.engine_rows_at = self.laid.places.engine_rows_at.past(left);
+            }
+        }
+    }
+
+    /// How far into its page the row of the body at `at` starts, of an arena that starts `arena_at`
+    /// bytes into its block, every row of the head laid out.
+    #[cfg(any(wz_links_lent, wz_queues_parted))]
+    const fn page_offset(&self, arena_at: usize, at: At) -> usize {
+        arena_at
+            .saturating_add(self.laid.head as usize)
+            .saturating_add(at.offset())
+            & LINK_PAGE.saturating_sub(1)
     }
 
     /// Lay out the span of `bytes` the session's runtime is placed in
@@ -3951,10 +4017,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             return;
         }
         let (rx, tx) = (self.laid.transport.rx_at, self.laid.transport.tx_at);
-        let into = arena_at
-            .saturating_add(self.laid.head as usize)
-            .saturating_add(rx.offset())
-            & LINK_PAGE.saturating_sub(1);
+        let into = self.page_offset(arena_at, rx);
         #[cfg(wz_face_spans)]
         if self.laid.session.face_sets.get() > 1 {
             let front = self.laid.transport.first_receive_front();
@@ -7198,7 +7261,16 @@ mod tests {
         plan.lay_program_rows(links);
         #[cfg(wz_queues_parted)]
         {
-            plan.lay_program_queues();
+            plan.lay_program_queues(0);
+        }
+    }
+
+    /// The bytes `lay_program_links` leaves past the first link's `queue` to place it in a page.
+    #[cfg(wz_queues_parted)]
+    fn first_queue_room(queue: Quota) -> usize {
+        match ROWS_BESIDE {
+            true => <ArenaPlan>::queue_front(queue, 0) - ARENA_ALIGN,
+            false => 0,
         }
     }
 
@@ -7250,6 +7322,8 @@ mod tests {
                     LentQueues::parted_bytes(QueueRows::of(3, 1, queue)).expect("a span")
                 ),
                 (ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue)),
+                #[cfg(feature = "host-pages")]
+                (ArenaPart::FirstQueueRoom, 1, first_queue_room(queue)),
                 (
                     ArenaPart::FurtherLinkQueues,
                     2,
@@ -7276,10 +7350,57 @@ mod tests {
                 .rows()
                 .filter(|row| row.name != ArenaPart::ProgramLinkRows)
                 .count(),
-            cfg!(wz_queues_parted) as usize,
+            cfg!(wz_queues_parted) as usize * (1 + ROWS_BESIDE as usize),
             "a session of one link lays no further queue"
         );
         assert!(lent_program_links(&alone, AnyMemory::of(&AllocatorMemory)).is_some());
+    }
+
+    /// The row of the first link's queue and the last bytes of the engine's rows before it lie on one
+    /// page wherever in its page the arena starts, and start a page where the two are longer than
+    /// one: where the plan put them if they do there, and moved as one into the room the plan left
+    /// past the queue otherwise, before the others' queues. Turned red by a start of the arena left
+    /// out, a room too short, or a queue moved without the rows before it.
+    #[cfg(all(feature = "host-pages", wz_queues_parted))]
+    #[test]
+    fn the_first_links_queue_lies_on_one_page_with_the_rows_end_before_it() {
+        const BESIDE: usize = 4 * ARENA_ALIGN;
+        for queue in [2050, 3 * LINK_PAGE].map(Quota::at_most) {
+            let mut laid = empty_plan();
+            laid.lay_program_rows(QueueRows::of(3, 1, queue));
+            #[cfg(wz_rows_apart)]
+            laid.lay_engine_rows(6400);
+            laid.lay_program_queues(BESIDE);
+            let row = LentQueues::row_bytes(queue);
+            let first = laid.places.program_links.first_at;
+            let further = laid.places.program_links.further_at;
+            let (mut stayed, mut moved) = (0, 0);
+            for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
+                let mut plan = laid.clone();
+                plan.place_first_queue(arena_at, BESIDE);
+                let at = plan.places.program_links.first_at;
+                match at == first {
+                    true => stayed += 1,
+                    false => moved += 1,
+                }
+                let start = arena_at + plan.head_bytes() + at.offset() - BESIDE;
+                assert!(
+                    start % LINK_PAGE + BESIDE + row <= LINK_PAGE
+                        || start.is_multiple_of(LINK_PAGE),
+                    "on one page, or from a page's start"
+                );
+                assert!(at.offset() >= first.offset(), "in the room past it");
+                assert!(at.offset() + row <= further.offset(), "before the others'");
+                assert_eq!(plan.places.program_links.further_at, further);
+                #[cfg(wz_rows_apart)]
+                assert_eq!(
+                    plan.places.engine_rows_at.offset() - laid.places.engine_rows_at.offset(),
+                    at.offset() - first.offset(),
+                    "the engine's rows move with it"
+                );
+            }
+            assert!(stayed > 0 && moved > 0, "CONTROL: both are read");
+        }
     }
 
     /// The plan of a session that listens at the build's limits, the links of whose stack keep
@@ -7302,7 +7423,8 @@ mod tests {
     }
 
     /// A session that listens at the build's limits over the program's transport reserves at its
-    /// open, of a host's pages, the rows of its links' table and the first link's queue, and none for
+    /// open, of a host's pages, the rows of its links' table and the first link's queue with the room
+    /// it is placed in, and none for
     /// a further link it has not opened or accepted: what the open reserves does not grow by a queue
     /// for each face and handshake the limits admit. Turned red by a host's pages that lend no
     /// link its queue (`HostPages::link_queues`), or an open that reserves the queues the plan lays
@@ -7327,7 +7449,7 @@ mod tests {
             kept.reserved_over(apart)
                 .zip(none.reserved_over(apart))
                 .map(|(kept, none)| kept - none),
-            Some(table + first),
+            Some(table + first + first_queue_room(rows.queue)),
             "{links:?}"
         );
     }
@@ -7355,7 +7477,7 @@ mod tests {
     }
 
     /// Where the memory gives each further link its queue, the arena reserved holds the rows and the
-    /// first link's queue, and the table is lent of it. Turned red by a lend that reads a further
+    /// first link's queue with the room it is placed in, and the table is lent of it. Turned red by a lend that reads a further
     /// queue's place in an arena reserved without them.
     #[cfg(wz_queues_parted)]
     #[test]
@@ -7370,7 +7492,7 @@ mod tests {
             LentQueues::parted_bytes(QueueRows::of(3, 1, queue))
                 .and_then(Arena::span)
                 .zip(Arena::span(LentQueues::row_bytes(queue)))
-                .map(|(rows, first)| rows + first)
+                .map(|(rows, first)| rows + first + first_queue_room(queue))
         );
     }
 

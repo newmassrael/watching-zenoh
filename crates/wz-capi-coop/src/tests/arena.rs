@@ -230,7 +230,7 @@ pub(super) fn plan_into<
 
 /// The open lays the queues of the program's links past the first out as its last row: a memory that
 /// gives each of them its own takes the arena's end off (`ArenaPlan::reserved_over`), and the first
-/// link's queue and the wake stand inside what the open reserves. Turned red by a row laid out after
+/// link's queue, the room it is placed in and the wake stand inside what the open reserves. Turned red by a row laid out after
 /// those queues.
 #[cfg(wz_queues_parted)]
 #[test]
@@ -261,16 +261,15 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
         "the wake is a row"
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
+    let mut queues = vec![crate::arena::ArenaPart::FirstLinkQueue];
+    if crate::arena::ROWS_BESIDE {
+        queues.push(crate::arena::ArenaPart::FirstQueueRoom);
+    }
     // A build whose session takes no link beside the one it dials has no further link.
-    let queues: &[_] = if BESIDE_DIAL != 0 {
-        &[
-            crate::arena::ArenaPart::FirstLinkQueue,
-            crate::arena::ArenaPart::FurtherLinkQueues,
-        ]
-    } else {
-        &[crate::arena::ArenaPart::FirstLinkQueue]
-    };
-    assert!(last.ends_with(queues), "{last:?}");
+    if BESIDE_DIAL != 0 {
+        queues.push(crate::arena::ArenaPart::FurtherLinkQueues);
+    }
+    assert!(last.ends_with(&queues), "{last:?}");
 }
 
 /// An open lays out what the stack its config chose asks, by that stack's shape alone: the wake's
@@ -3804,7 +3803,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues();
+    plan.lay_program_queues(0);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
