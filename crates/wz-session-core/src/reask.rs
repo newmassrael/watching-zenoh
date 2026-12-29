@@ -11,6 +11,14 @@
 //! peer that answers none of [`AT_THE_LEASE`] asks made at that pace is asked no more over the link,
 //! and what it declared stays read as missing one.
 //!
+//! An answer that names a key by a number the link lost the key of is not whole either, and no ask
+//! makes it so: a zenoh node says a key it numbered on a link once
+//! (`zenoh/src/net/routing/dispatcher/resource.rs` @
+//! `if let Some(expr_id) = ctx.local_expr_id {`). The link is then closed for a new one, over which
+//! the peer numbers its keys anew ([`Turn::Reopen`]): at once the first time, and again after the
+//! waits an unanswered ask is made again after, as often as those ([`Reopened`] counts them from
+//! link to link), until an answer comes whole.
+//!
 //! Only the steps are here, with no clock, link or table of their own: a dispatch says what the read
 //! brought ([`Reask::gap`], [`Reask::hears`]), and the look at the face takes the step that is due
 //! ([`Reask::turn`]) and carries it out.
@@ -86,6 +94,8 @@ enum Step {
     Sweeps,
     /// The peer is to be told that the ask ended.
     Ends,
+    /// The link is closed for a new one at the due time.
+    Reopens,
     /// The peer is asked no more over this link.
     Stopped,
 }
@@ -105,6 +115,42 @@ pub enum Turn {
     /// Tell the peer the ask of this id ended: [`Reask::ended`] once told, [`Reask::put_off`] where
     /// the link had no room.
     End(u32),
+    /// Close the link for a new one, the `n`th in a row ([`Reopened`]): [`Reask::stop`] once it is,
+    /// [`Reask::put_off`] where another holds the link.
+    Reopen(u8),
+}
+
+/// How often in a row the links to one peer were closed for new ones ([`Turn::Reopen`]), kept in a
+/// word that outlives each link: the count in its low byte beside a mark of the peer's zid, zero for
+/// none. Two peers of one mark share a count, which spaces their links' closings further apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reopened(u32);
+
+impl Reopened {
+    /// The links to the peer `zid` were closed `times` in a row.
+    pub fn of(zid: &[u8], times: u8) -> Self {
+        // FNV-1a.
+        let mark = zid.iter().fold(0x811c_9dc5_u32, |mark, byte| {
+            (mark ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+        });
+        Self((mark << 8) | u32::from(times))
+    }
+
+    /// What the word `word` counts ([`Self::word`]).
+    pub const fn read(word: u32) -> Self {
+        Self(word)
+    }
+
+    /// The word that counts this.
+    pub const fn word(self) -> u32 {
+        self.0
+    }
+
+    /// How often in a row, where the word counts the links to the peer `zid`.
+    pub fn times(self, zid: &[u8]) -> Option<u8> {
+        let [.., times] = self.0.to_be_bytes();
+        (times != 0 && self == Self::of(zid, times)).then_some(times)
+    }
 }
 
 /// Where a face stands in asking its peer again for what it declares. Its empty value is
@@ -117,11 +163,40 @@ pub struct Reask {
     id: u32,
     /// How many asks in a row went unanswered.
     failed: u8,
+    /// How many links to the peer in a row were closed for a new one before this one.
+    reopened: u8,
     at: Step,
-    /// Whether the peer is to be asked again once the last ask is ended.
-    again: bool,
-    /// Whether any of the answer came since the due time was last set.
-    heard: bool,
+    marks: Marks,
+}
+
+/// What a face remembers beside its step, a bit each: a row keeps one byte of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Marks(u8);
+
+impl Marks {
+    /// The peer is to be asked again once the last ask is ended.
+    const AGAIN: Self = Self(1);
+    /// Some of the answer came since the due time was last set.
+    const HEARD: Self = Self(2);
+    /// The link lost a frame.
+    const LOST: Self = Self(4);
+    /// The answer named a key by a number the peer never said the key of.
+    const UNKNOWN: Self = Self(8);
+
+    fn has(self, mark: Self) -> bool {
+        self.0 & mark.0 != 0
+    }
+
+    fn set(&mut self, mark: Self) {
+        self.0 |= mark.0;
+    }
+
+    /// Whether it stood; it stands no more.
+    fn take(&mut self, mark: Self) -> bool {
+        let stood = self.has(mark);
+        self.0 &= !mark.0;
+        stood
+    }
 }
 
 impl Reask {
@@ -129,6 +204,7 @@ impl Reask {
     /// back: its answer may be what was lost.
     #[must_use]
     pub fn gap(&mut self) -> bool {
+        self.marks.set(Marks::LOST);
         match self.at {
             Step::Quiet | Step::Gapped | Step::Waits => {
                 self.at = Step::Gapped;
@@ -141,20 +217,48 @@ impl Reask {
             }
             // What the answer left marked is gone whatever is lost after it.
             Step::Sweeps | Step::Ends => {
-                self.again = true;
+                self.marks.set(Marks::AGAIN);
                 false
             }
-            Step::Stopped => false,
+            Step::Reopens | Step::Stopped => false,
         }
+    }
+
+    /// The peer named a key by a number it is not known to have said the key of, in a declaration
+    /// under the Interest `named`. On a link that lost no frame that is the peer's own doing, and
+    /// nothing follows. On one that did, the key was lost: in the answer of the ask under way it says
+    /// that no answer brings the key, and in any other declaration the peer is asked, as after a loss.
+    /// Whether the marks are to be taken back, as [`Self::gap`] says it.
+    #[must_use]
+    pub fn unknown_number(&mut self, named: Option<u64>) -> bool {
+        if !self.marks.has(Marks::LOST) {
+            return false;
+        }
+        if self.at == Step::Asked && self.names(named) {
+            self.marks.set(Marks::UNKNOWN);
+            return false;
+        }
+        self.gap()
+    }
+
+    /// The links to the peer were closed `times` in a row for a new one, this one, before it.
+    pub fn reopened(&mut self, times: u8) {
+        self.reopened = times;
     }
 
     /// The peer declared under the Interest `named`: the end of its answer (`ends`), or an entity,
     /// under the id 0 where `unnumbered`. Whether the marks are to be taken back: an answer under no
-    /// id clears no mark, so the peer is asked no more.
+    /// id clears no mark, so the peer is asked no more, and one that named a number nobody said the
+    /// key of ([`Self::unknown_number`]) is not whole.
     #[must_use]
     pub fn hears(&mut self, named: Option<u64>, ends: bool, unnumbered: bool) -> bool {
         if self.at != Step::Asked || !self.names(named) {
             return false;
+        }
+        if ends && self.marks.has(Marks::UNKNOWN) {
+            self.at = Step::Ends;
+            self.due_us = 0;
+            return true;
         }
         if ends {
             self.at = Step::Answered;
@@ -164,7 +268,7 @@ impl Reask {
             self.failed = PAST_ALL;
             return true;
         } else {
-            self.heard = true;
+            self.marks.set(Marks::HEARD);
         }
         false
     }
@@ -194,7 +298,7 @@ impl Reask {
                 Turn::Idle
             }
             Step::Waits => Turn::Ask,
-            Step::Asked if core::mem::take(&mut self.heard) => {
+            Step::Asked if self.marks.take(Marks::HEARD) => {
                 self.due_us = now_us.saturating_add(pace.answer_us);
                 Turn::Idle
             }
@@ -204,10 +308,12 @@ impl Reask {
             }
             Step::Answered | Step::Sweeps => {
                 self.at = Step::Sweeps;
-                (self.failed, self.again) = (0, false);
+                (self.failed, self.reopened) = (0, 0);
+                let _ = self.marks.take(Marks::AGAIN);
                 Turn::Sweep
             }
             Step::Ends => Turn::End(self.id),
+            Step::Reopens => Turn::Reopen(self.reopened.saturating_add(1)),
         }
     }
 
@@ -217,9 +323,9 @@ impl Reask {
             due_us: now_us.saturating_add(pace.answer_us),
             id,
             failed: self.failed,
+            reopened: self.reopened,
             at: Step::Asked,
-            again: false,
-            heard: false,
+            marks: Marks::LOST,
         };
     }
 
@@ -249,9 +355,20 @@ impl Reask {
     }
 
     /// The ask is ended: the peer is asked again where it did not answer, or where the link lost a
-    /// frame since. Whether it is asked no more, its unanswered asks spent.
+    /// frame since, and the link is closed for a new one where the answer named a number nobody said
+    /// the key of. Whether it is asked no more, its unanswered asks, or its closed links, spent.
     pub fn ended(&mut self, now_us: u64, pace: &Pace) -> bool {
-        if !core::mem::take(&mut self.again) {
+        if self.marks.take(Marks::UNKNOWN) {
+            if pace.spent(self.reopened) {
+                self.stop();
+                return true;
+            }
+            self.at = Step::Reopens;
+            let wait_us = self.reopened.checked_sub(1).map_or(0, |n| pace.wait_us(n));
+            self.due_us = now_us.saturating_add(wait_us);
+            return false;
+        }
+        if !self.marks.take(Marks::AGAIN) {
             self.at = Step::Quiet;
             return false;
         }
@@ -266,7 +383,7 @@ impl Reask {
     /// The ask under way got no answer to go by: it is ended, and made again.
     fn fail(&mut self) {
         self.failed = self.failed.saturating_add(1);
-        self.again = true;
+        self.marks.set(Marks::AGAIN);
         self.at = Step::Ends;
         self.due_us = 0;
     }
@@ -300,6 +417,72 @@ mod tests {
         assert_eq!(reask.turn(INTERVAL_US, &pace()), Turn::Ask);
         reask.asked(id, INTERVAL_US, &pace());
         (reask, INTERVAL_US)
+    }
+
+    /// A number nobody said the key of, named in the answer, has the ask ended, nothing swept and
+    /// the link closed for a new one, at once the first time and after the longer waits next, until
+    /// they are spent. Turned red by an answer whole for its end alone, and by a count with no last.
+    #[test]
+    fn an_answer_that_names_an_unknown_number_reopens_the_link() {
+        for (before, wait_us) in [
+            (0, Some(0)),
+            (1, Some(INTERVAL_US)),
+            (2, Some(2 * INTERVAL_US)),
+            (3, Some(LEASE_US)),
+            (5, Some(LEASE_US)),
+            (6, None),
+        ] {
+            let (mut reask, at) = asking(7);
+            reask.reopened(before);
+            assert!(!reask.hears(Some(7), false, false));
+            assert!(!reask.unknown_number(Some(7)), "the answer comes still");
+            assert!(reask.hears(Some(7), true, false), "the marks go back");
+            assert_eq!(reask.turn(at, &pace()), Turn::End(7), "{before}");
+            assert_eq!(reask.ended(at, &pace()), wait_us.is_none(), "{before}");
+            assert_eq!(reask.due_us(), wait_us.map(|wait_us| at + wait_us));
+            if let Some(wait_us) = wait_us {
+                assert!(!reask.gap(), "a loss past it changes nothing");
+                assert_eq!(
+                    reask.turn(at + wait_us, &pace()),
+                    Turn::Reopen(before + 1),
+                    "{before}"
+                );
+                reask.stop();
+                assert_eq!(reask.due_us(), None, "once");
+            }
+        }
+    }
+
+    /// A number nobody said the key of, named in no answer, is nothing on a link that lost no
+    /// frame, and has the peer asked on one that did, a whole answer since or not. Turned red by a
+    /// link that forgets its loss with the answer.
+    #[test]
+    fn an_unknown_number_has_the_peer_asked_where_the_link_lost_a_frame() {
+        let mut clean = Reask::default();
+        assert!(!clean.unknown_number(None));
+        assert_eq!(clean, Reask::default(), "CONTROL: nothing was lost");
+        let (mut reask, at) = asking(7);
+        assert!(!reask.hears(Some(7), true, false));
+        assert_eq!(reask.turn(at, &pace()), Turn::Sweep);
+        reask.swept();
+        assert_eq!(reask.turn(at, &pace()), Turn::End(7));
+        assert!(!reask.ended(at, &pace()));
+        assert_eq!(reask.due_us(), None, "CONTROL: answered whole");
+        assert!(!reask.unknown_number(None));
+        assert_eq!(reask.turn(at, &pace()), Turn::Idle);
+        assert_eq!(reask.turn(at + INTERVAL_US, &pace()), Turn::Ask);
+        reask.asked(8, at + INTERVAL_US, &pace());
+        assert!(reask.unknown_number(None), "beside the answer: as a loss");
+    }
+
+    /// The count of a peer's closed links is read for that peer alone, and a word of none for no one.
+    #[test]
+    fn a_count_of_closed_links_is_its_peers_alone() {
+        let kept = Reopened::read(Reopened::of(&[1, 2], 3).word());
+        assert_eq!(kept.times(&[1, 2]), Some(3));
+        assert_eq!(kept.times(&[2, 1]), None);
+        assert_eq!(Reopened::default().times(&[1, 2]), None);
+        assert_eq!(Reopened::default().times(&[]), None);
     }
 
     /// The empty value asks nothing, and a face pays 16 bytes for its own.
