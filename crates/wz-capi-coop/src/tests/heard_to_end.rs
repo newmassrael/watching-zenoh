@@ -756,3 +756,54 @@ fn a_read_of_one_unit_ends_no_link_whose_input_it_passed_over() {
         });
     });
 }
+
+/// A peer whose batch comes in parts, over a time longer than its lease, is heard by each: its link
+/// stands, reads the batch once it is whole, and ends a lease after the last byte of a batch the
+/// peer stopped in. Turned red by a lease that whole batches alone put off
+/// (`LinkSession::take_input_now`), and by one that a part held still puts off
+/// (`Behind::PartCame` in `wz-runtime-coop`).
+#[test]
+fn a_peer_is_heard_by_the_parts_of_a_batch() {
+    use super::sim::SESSION_HOST;
+    use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+
+    const STEPS_A_LEASE: usize = 8;
+    /// A batch of as many KeepAlives as bytes, one byte each half of the lease.
+    const BATCH: [u8; 8] = [T_MID_KEEP_ALIVE; 8];
+    const APART: usize = STEPS_A_LEASE / 2;
+    const HEAD: [u8; 2] = (BATCH.len() as u16).to_le_bytes();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.rest(&engine);
+        let at = sim
+            .dialled_from(SESSION_HOST, STAND_IN_AT)
+            .expect("the session dialled the router");
+        peer.freeze();
+        let step = || {
+            sim.advance_ms(ROUTER_LEASE_MS / STEPS_A_LEASE as u64);
+            for _ in 0..4 {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        };
+        sim.write_into(at, &HEAD);
+        for byte in 0..BATCH.len() {
+            for _ in 0..APART {
+                step();
+            }
+            assert_eq!(engine.faces_up(), 1, "byte {byte} (seed {seed:#x})");
+            sim.write_into(at, &BATCH[byte..=byte]);
+        }
+        step();
+        sim.write_into(at, &[HEAD[0], HEAD[1], BATCH[0]]);
+        // Read at the first of these, from when the lease runs.
+        for after in 0..STEPS_A_LEASE {
+            step();
+            assert_eq!(engine.faces_up(), 1, "{after} after (seed {seed:#x})");
+        }
+        step();
+        step();
+        assert_eq!(engine.faces_up(), 0, "a lease after (seed {seed:#x})");
+    });
+}
