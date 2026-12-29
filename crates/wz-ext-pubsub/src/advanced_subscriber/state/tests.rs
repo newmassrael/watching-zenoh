@@ -1870,17 +1870,17 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         source_jobs: false,
         on_job: &mut on_job,
     };
-    let mut other = Chain::default();
+    let mut other = Tree::default();
     for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
         let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
         sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
-        let chain = if in_drained {
+        let tree = if in_drained {
             &mut drained.held
         } else {
             &mut other
         };
         assert!(
-            out.hold(chain, Order::Sn, &Delivery(&sample.record())),
+            out.hold(tree, Order::Sn, &Delivery(&sample.record())),
             "the span has room"
         );
     }
@@ -1905,7 +1905,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         "the last handed on is the last delivered"
     );
     assert_eq!(other.len(), 1, "another source's record stays");
-    assert!(held.chain_first(&other, Order::Sn).is_some());
+    assert!(held.first(&other, Order::Sn).is_some());
 }
 
 /// Two sequenced sources whose samples arrive interleaved, each with a hole, and a timestamped one
@@ -1968,10 +1968,10 @@ fn two_sources_interleaved_hand_each_in_its_order() {
 }
 
 /// A sequenced and a timestamped source of one subscriber hold their samples back through the one
-/// admission, each in its own chain by its own order: held while the history is out, each hands
+/// admission, each in its own tree by its own order: held while the history is out, each hands
 /// them on by its key, the sequenced sources first, as upstream's history end drains its two maps.
-/// Turned red by an arm that holds by the other's order (a timestamped chain read by number keys
-/// every sample at 0, so one replaces the others), or by a chain walked past the other source's
+/// Turned red by an arm that holds by the other's order (a timestamped tree read by number keys
+/// every sample at 0, so one replaces the others), or by a tree that reaches the other source's
 /// records.
 #[cfg(feature = "advanced-history")]
 #[test]
@@ -2795,10 +2795,10 @@ fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
         let mut share = None;
         // SAFETY: the words and the share outlive the hold-back, which alone reaches them.
         let held = unsafe { held_over(span_of(&mut words, bytes), &mut share) };
-        let (mut held, mut chain) = (held.expect("a share"), Chain::default());
+        let (mut held, mut tree) = (held.expect("a share"), Tree::default());
         for k in 0..samples {
             assert!(
-                held.hold_in(&mut chain, Order::Sn, &sample),
+                held.hold_in(&mut tree, Order::Sn, &sample),
                 "sample {k} of {samples}"
             );
         }
@@ -2851,7 +2851,7 @@ fn a_gap_across_the_wrap_is_a_hole_of_its_size_and_half_the_ring_ahead_is_behind
 }
 
 /// A recovering source holds what came past a hole across `u32::MAX` and, its get over, hands it
-/// on in the order it was sent, the numbers before the wrap first. Turned red by a held chain
+/// on in the order it was sent, the numbers before the wrap first. Turned red by a held tree
 /// ordered by the plain number (0 handed on before `u32::MAX`, which then reads as late) or a
 /// gap across the wrap read as late.
 #[cfg(feature = "advanced-recovery")]
@@ -3092,7 +3092,7 @@ fn a_restarted_publisher_is_heard_for_years_after() {
 }
 
 /// What the subscriber held back of the life before goes on first, its hole told, and then the life
-/// that began. Turned red by a count begun again with the chain still full
+/// that began. Turned red by a count begun again with the tree still full
 /// (`State::admit`): the held sample would go on after the new ones, or never.
 #[cfg(feature = "advanced-recovery")]
 #[test]
