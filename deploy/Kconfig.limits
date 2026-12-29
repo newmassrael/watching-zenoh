@@ -1203,6 +1203,28 @@ config WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US
 	  session that states no window gives a message up when upstream would; the
 	  shorter stretch a deployment allows is a value it states.
 
+config WZ_LIMIT_TX_DROP_NO_PROGRESS_WINDOW_US
+	int "TX_DROP_NO_PROGRESS_WINDOW_US"
+	range 0 5000000
+	default 100000
+	help
+	  How long, in microseconds, a droppable message of the pico C ABI waits for a
+	  link that takes nothing: once the link's peer took no byte for this long, the
+	  message is dropped on that link alone and counted there. A peer that goes on
+	  taking bytes, however slowly, is waited for up to TX_DROP_WAIT_US. 0 drops the
+	  message as soon as its link has no room.
+
+config WZ_LIMIT_TX_DROP_WAIT_US
+	int "TX_DROP_WAIT_US"
+	range 0 5000000
+	default 5000000
+	help
+	  The longest, in microseconds, a droppable message of the pico C ABI waits for
+	  room in all, on a link whose peer goes on taking bytes. By default it is as
+	  long as a blocking message waits, so the end of a burst put before a close
+	  reaches a peer that still reads. A link whose peer takes nothing ends the wait
+	  after TX_DROP_NO_PROGRESS_WINDOW_US.
+
 config WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER
 	int "TX_EXPIRY_CLOSE_AFTER"
 	depends on WZ_CAP_TX_EXPIRY_RUN

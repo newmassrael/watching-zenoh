@@ -4034,6 +4034,46 @@ mod tests {
         );
     }
 
+    /// A document states how long a droppable message waits, in all and for a link that takes
+    /// nothing, on either side of the build's own values and up to the range's end, as neither
+    /// sizes any memory; past the range it is refused. A build that keeps its own values alone
+    /// refuses every other. Turned red by a door that holds either to the build's value.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_document_states_the_waits_of_a_droppable_message_past_the_builds() {
+        use wz_session_core::limit_binding::LimitSpec;
+        use wz_session_core::limits::{TxDropNoProgressWindowUs, TxDropWaitUs};
+        for (id, singleton) in [
+            (
+                TxDropNoProgressWindowUs::LIMIT,
+                TxDropNoProgressWindowUs::DOMAIN.is_singleton(),
+            ),
+            (TxDropWaitUs::LIMIT, TxDropWaitUs::DOMAIN.is_singleton()),
+        ] {
+            for (value, inside) in [
+                (0, true),
+                (50_000, true),
+                (500_000, true),
+                (5_000_000, true),
+                (5_000_001, false),
+            ] {
+                if singleton && inside {
+                    continue;
+                }
+                let mut config = Config::new();
+                let text = format!("{{ zext: {{ limits: {{ {id}: {value} }} }} }}");
+                let (answer, held) = if inside {
+                    (Z_OK, Some(LimitValue::Integer(value)))
+                } else {
+                    (Z_ERR_CONFIG_INVALID_VALUE, None)
+                };
+                assert_eq!(config.document(&text), answer, "{text}");
+                let kept = &config.state().policies.document;
+                assert_eq!(kept.limits.value_of(id), held, "{text}");
+            }
+        }
+    }
+
     /// Every name, id and value the document's reader matches a text against fits the room the
     /// text is decoded into, so none is refused for its length. Turned red by a name, an id or a
     /// value of the build longer than `KNOWN_TEXT_MAX`.

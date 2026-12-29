@@ -840,10 +840,10 @@ impl TxQueueConf {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`),
     /// and otherwise writes on the calling thread, blocking in the socket write.
     /// A full socket therefore slows a pico put and never drops it. wz's queue
-    /// is bounded, so the nearest equivalent is a drop deadline no shorter than
-    /// the close deadline: the sender waits for the writer as pico's would wait
-    /// for the socket, and a peer that never drains is still bounded by
-    /// `wait_before_close`.
+    /// is bounded, so the nearest equivalent is a drop deadline as long as the
+    /// close deadline, the default of `TX_DROP_WAIT_US`: the sender waits for
+    /// the writer as pico's would wait for the socket, and a peer that never
+    /// drains is still bounded by it.
     ///
     /// The lock half of that send is kept as it is: a DROP message whose conduit another sender
     /// holds is dropped at once, with nothing asked of the link ([`HeldDrop::DropAtOnce`]), unless
@@ -859,13 +859,13 @@ impl TxQueueConf {
     /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs,
     /// `query-replies-with-final`, which decides whether replies wait for their `Final`,
     /// `close-tells-peers`, which decides whether a close is told, and `droppable`, which decides what may be dropped for want of room, are taken from
-    /// `policy`, and the queue size and the window of
+    /// `policy`, and the queue size, the wait before a drop and the window of
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
         Self {
             sizes: [pico_queue_size(limits); crate::qos::Priority::NUM],
-            wait_before_drop_us: WAIT_BEFORE_CLOSE_US,
+            wait_before_drop_us: limits.tx_drop_wait_us() as u64,
             max_wait_before_drop_fragments_us: 0,
             wait_before_close_us: WAIT_BEFORE_CLOSE_US,
             no_progress_us: no_progress_us(policy, limits),
@@ -1874,6 +1874,29 @@ mod no_progress_tests {
         );
         assert!(queue.sizes.iter().all(|&s| s == size));
         assert_eq!(queue, pico_queue());
+    }
+
+    /// `TX_DROP_WAIT_US`, stated or not, is the wait before a drop of the pico queue, and nothing
+    /// else of the queue moves with it. A build that keeps its own value alone refuses the
+    /// statement. Turned red by a queue that waits a constant of its own.
+    #[test]
+    fn tx_drop_wait_us_is_the_wait_before_a_drop_of_the_pico_queue() {
+        let build = crate::caps::TX_DROP_WAIT_US;
+        assert_eq!(pico_queue().wait_before_drop_us, build as u64);
+        let mut limits = SessionLimits::defaults();
+        let other = if build == 250 { 300 } else { 250 };
+        if let Err(refused) = limits.select_tx_drop_wait_us(other) {
+            assert!(refused.domain.is_singleton(), "{other} is inside its range");
+            return;
+        }
+        let queue = TxQueueConf::pico_of_snapshot(&SessionPolicy::defaults(), &limits);
+        assert_eq!(
+            queue,
+            TxQueueConf {
+                wait_before_drop_us: other as u64,
+                ..pico_queue()
+            }
+        );
     }
 
     /// `PICO_TX_QUEUE_SIZE` stated: the pico queue holds the stated size for every priority, and
