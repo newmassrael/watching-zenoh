@@ -1374,9 +1374,10 @@ enum Without {
 enum PortRetry {
     /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
     /// and the pace of the open's persistence, under the session's `listen-in-background` policy:
-    /// a port refused after the open, and one the open tries once.
+    /// a port refused after the open, and one the open tries once. Of a port that listened
+    /// (`listened`) any refusal is: its stack lost the socket, and the endpoint stands.
     #[cfg(feature = "listen-in-background")]
-    Behind { now_us: u64 },
+    Behind { now_us: u64, listened: bool },
     /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
     /// over, or the port was refused after the open with the policy off: the port is let go of,
     /// and the session judged with what the open still opens past it (`ahead`: a port after it,
@@ -13990,8 +13991,8 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// the port in the row it names is the port's to pace (`LinkSupervisor::port_refused`, at
     /// `OpenPersistence::listen_next`), counted from its first such refusal, the port listened on
     /// again when the wait is over (`Self::listen_again`); once the retry is over, the open's
-    /// own retry among them ([`PortRetry::Spent`]), and for a refusal no retry mends (an endpoint
-    /// that does not parse), the port is let go of and the session judged without it
+    /// own retry among them ([`PortRetry::Spent`]), and for a refusal no retry mends
+    /// (`Refusal::listened_again`), the port is let go of and the session judged without it
     /// (`Self::judge_ports`), as it is for a refusal that names no port.
     #[cfg(feature = "listen")]
     fn port_refused(
@@ -14072,7 +14073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "link-times")]
                         pace,
                         |refused| {
-                            matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+                            matches!(refused, TransportRefusal::Listen(why) if why.why.listened_again())
                         },
                         |core| core.engine.listen_row(row),
                     )
@@ -14087,6 +14088,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let retry = if behind {
                     PortRetry::Behind {
                         now_us: self.now_us(),
+                        listened: false,
                     }
                 } else {
                     retry
@@ -14236,7 +14238,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )))
             };
             if let Err(refused) = listened {
-                self.port_refused(refused, PortRetry::Behind { now_us })?;
+                let retry = PortRetry::Behind {
+                    now_us,
+                    listened: false,
+                };
+                self.port_refused(refused, retry)?;
                 self.settle_ports_alone();
             }
         }
@@ -14258,6 +14264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.engine.policy.listen_in_background() {
             return PortRetry::Behind {
                 now_us: self.now_us(),
+                listened: true,
             };
         }
         PortRetry::Spent { ahead: false }
@@ -14285,15 +14292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let links = &mut self.engine.transport.links;
         let ahead = match retry {
             #[cfg(feature = "listen-in-background")]
-            PortRetry::Behind { now_us }
-                if matches!(
-                    refused,
-                    TransportRefusal::Listen(EndpointRefusal {
-                        why: Refusal::Link(_),
-                        ..
-                    })
-                ) =>
-            {
+            PortRetry::Behind { now_us, listened } if listened || why.listened_again() => {
                 let persistence = self.engine.config.persistence;
                 #[cfg(not(feature = "link-times"))]
                 let listen_pace = persistence.listen_pace;
@@ -14424,6 +14423,18 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// A build without `group` joins no group: a config that lists one is refused by name.
     #[cfg(not(feature = "group"))]
     fn join_groups(&mut self) -> Result<(), OpenError>
+    where
+        C: Clone;
+
+    /// Refuse the config, before a port is bound or a group joined, where two of its groups are on
+    /// one port and the links cannot tell their datagrams apart (`Groups::shares_a_port`): whatever
+    /// the open goes on without, as no later try of either group is answered otherwise and each
+    /// would hear the other. The later group is the one named.
+    #[cfg(all(
+        feature = "group",
+        any(feature = "group-port-kept", feature = "app-transport")
+    ))]
+    fn refuse_shared_port(&self) -> Result<(), OpenError>
     where
         C: Clone;
 
@@ -14635,6 +14646,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             )));
         }
         Ok(())
+    }
+
+    #[cfg(all(
+        feature = "group",
+        any(feature = "group-port-kept", feature = "app-transport")
+    ))]
+    fn refuse_shared_port(&self) -> Result<(), OpenError>
+    where
+        C: Clone,
+    {
+        let apart = self.engine.transport.links.links().groups_apart();
+        match groups_of(&self.faces).shares_a_port(apart) {
+            None => Ok(()),
+            Some(at) => Err(OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(at),
+                Refusal::Link(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared),
+            ))),
+        }
     }
 
     #[cfg(feature = "group")]

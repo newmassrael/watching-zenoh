@@ -342,9 +342,10 @@ connect-joins-group = [
 ]
 # `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
 # sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
-# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, a later group on an
-# earlier one's port is refused by its row (`Z_ERR_CONFIG_INVALID_VALUE`), and no reading of a
-# datagram's destination is linked.
+# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, no reading of an IPv4
+# datagram's destination is linked, and a later group on an earlier one's port is refused
+# (`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN`) on a host that does not itself hand each socket its own
+# group alone (Linux, Android and Windows do).
 group-shared-port = [
     "multicast-beside-unicast",
     "wz-capi-coop?/group-shared-port",
