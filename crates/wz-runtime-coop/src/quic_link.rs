@@ -592,6 +592,10 @@ where
     ) -> Result<(), LinkOpenError> {
         self.links.group_link_in(sender, holds, place)
     }
+
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.links.groups_apart()
+    }
 }
 
 /// The stream links a stack wrapping these makes are placed by the stack these wrap, as these

@@ -159,6 +159,10 @@ impl SessionLinks for NoLinks {
     type Listener = crate::session_drive::NoListener<HeapBody>;
     type Waits = NoWaits;
 
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        crate::group_transport::GroupsApart::ByNothing
+    }
+
     fn waits(&self) -> NoWaits {
         NoWaits
     }
@@ -222,6 +226,10 @@ impl SessionLinks for CelledLinks {
     type Group = crate::group_transport::NoGroup;
     type Listener = crate::session_drive::NoListener<HeapBody>;
     type Waits = NoWaits;
+
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        crate::group_transport::GroupsApart::ByNothing
+    }
 
     fn waits(&self) -> NoWaits {
         NoWaits
