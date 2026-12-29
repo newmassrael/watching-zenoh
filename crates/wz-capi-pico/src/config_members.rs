@@ -1431,8 +1431,9 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 /// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
 /// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
 /// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
-/// carries datagrams) stays the open's to refuse. A config that states no pair is refused as zenoh
-/// refuses the document of it ([`states_a_pair`]), where the open reads one as none written.
+/// carries datagrams) stays the open's to refuse. One whose metadata or config zenoh does not
+/// read ([`states_its_pairs`]) is refused as zenoh refuses the document of it, where the open reads
+/// a `?` or a `#` with nothing after it as none written.
 fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     let mut decoded = alloc::string::String::new();
     let text = match locator.plain() {
@@ -1442,10 +1443,7 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
             &decoded
         }
     };
-    if text
-        .split_once('#')
-        .is_some_and(|(_, config)| !states_a_pair(config))
-    {
+    if !states_its_pairs(text) {
         return Err(Refused);
     }
     if crate::session::is_group_endpoint(text) {
@@ -1464,15 +1462,26 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     taken.then_some(()).ok_or(Refused)
 }
 
-/// Whether `config`, an endpoint's past its `#`, is one zenoh takes: a pair at least, and each of
-/// them under a name.
-fn states_a_pair(config: &str) -> bool {
-    let mut pairs = config
-        .as_bytes()
-        .split(|byte| *byte == b';')
-        .filter(|pair| !pair.is_empty())
-        .peekable();
-    pairs.peek().is_some() && pairs.all(|pair| pair.first() != Some(&b'='))
+/// Whether the metadata of `endpoint`, past its `?`, and its config, past its `#`, are ones zenoh
+/// takes: each states a pair at least, every one under a name, and the metadata is before the config.
+fn states_its_pairs(endpoint: &str) -> bool {
+    let named = |pairs: &str| {
+        let mut pairs = pairs
+            .as_bytes()
+            .split(|byte| *byte == b';')
+            .filter(|pair| !pair.is_empty())
+            .peekable();
+        pairs.peek().is_some() && pairs.all(|pair| pair.first() != Some(&b'='))
+    };
+    let (before, config) = match endpoint.split_once('#') {
+        Some((before, config)) => (before, Some(config)),
+        None => (endpoint, None),
+    };
+    match (before.split_once('?'), config) {
+        (Some((_, metadata)), config) => named(metadata) && config.is_none_or(named),
+        (None, Some(config)) => named(config) && !config.contains('?'),
+        (None, None) => true,
+    }
 }
 
 /// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
@@ -1900,7 +1909,7 @@ mod tests {
 
     /// A config's document is taken where zenoh takes it, whatever form of JSON5 it is written in,
     /// and refused where zenoh refuses it. Turned red by a form of JSON5 refused, by an endpoint
-    /// taken whose `#` states no pair, or by `null` for the endpoints of every mode.
+    /// taken whose `?` or `#` states no pair, or by `null` for the endpoints of every mode.
     #[test]
     fn a_document_is_taken_and_refused_where_zenoh_does() {
         for (text, taken) in [
@@ -1923,7 +1932,18 @@ mod tests {
             ("{connect:{endpoints:['tcp/127.0.0.1:1#']}}", false),
             ("{connect:{endpoints:['tcp/127.0.0.1:1#;']}}", false),
             ("{connect:{endpoints:['tcp/127.0.0.1:1#=lo']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#iface=lo']}}",
+                true,
+            ),
             ("{connect:{endpoints:['tcp/127.0.0.1:1?']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?=1']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?#iface=lo']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo?rel=1']}}",
+                false,
+            ),
             ("{listen:{endpoints:['tcp/127.0.0.1:1#']}}", false),
             ("{listen:{endpoints:['udp/224.0.0.225:7447#']}}", false),
             ("{connect:{endpoints:[]}}", true),
