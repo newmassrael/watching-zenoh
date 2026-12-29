@@ -246,7 +246,8 @@ impl CacheTable {
 
     /// The most blocks that can lie between those of `bytes` held bytes and the free ones.
     pub fn most_apart(&self, bytes: usize) -> usize {
-        self.held_bytes().saturating_sub(bytes) / LEAST_BLOCK + self.borrowed_places()
+        (self.held_bytes().saturating_sub(bytes) / LEAST_BLOCK)
+            .saturating_add(self.borrowed_places())
     }
 
     /// The block the arena's holder finds its others from, by the holder's own name for it, and none
