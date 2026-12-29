@@ -1,7 +1,7 @@
 summary = '''
 z_open joins two groups of the session on one port wherever the links hand each its own datagrams:
-two groups of different addresses, and one address joined on two interfaces, on Linux and Android, and
-on Windows for IPv4 groups, with no capability named. It refused them with
+two groups of different addresses, and one address joined on two interfaces, on Linux, Android and
+Windows, with no capability named. It refused them with
 ZEXT_ERR_GROUP_DESTINATION_UNKNOWN in a library without group-shared-port. A pair no link tells apart
 (one address on one interface, or where a locator names no interface) is refused with that code before
 anything is bound, dialled or joined, also where the session goes on without a listener it could not

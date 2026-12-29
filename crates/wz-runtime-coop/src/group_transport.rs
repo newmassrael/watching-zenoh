@@ -1284,11 +1284,10 @@ pub trait GroupJoiner<L: RxBytes = ByteBuf> {
         joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Self::Transport>, wz_session_core::transport_refusal::LinkOpenError>;
 
-    /// By what each group this joiner joins, an IPv6 one (`v6`) or an IPv4 one, is handed its own
-    /// datagrams alone, so groups that share a port may be joined side by side ([`GroupsApart`]).
-    /// The provided form tells nothing, and a session over it is refused two groups on one port.
-    fn groups_apart(&self, v6: bool) -> GroupsApart {
-        let _ = v6;
+    /// By what each group this joiner joins is handed its own datagrams alone, so groups that share
+    /// a port may be joined side by side ([`GroupsApart`]). The provided form tells nothing, and a
+    /// session over it is refused two groups on one port.
+    fn groups_apart(&self) -> GroupsApart {
         GroupsApart::ByNothing
     }
 
@@ -1382,19 +1381,6 @@ impl GroupsApart {
         }
     }
 
-    /// Whether links that give `apart` of a group of each family tell apart `one` and `other`, two
-    /// groups on one port: the link of each must know its own datagrams.
-    pub fn tell(
-        one: &wz_session_core::group_locator::UdpGroup,
-        other: &wz_session_core::group_locator::UdpGroup,
-        apart: impl Fn(bool) -> Self,
-    ) -> bool {
-        let takes = Self::of_pair(one, other);
-        [one, other]
-            .iter()
-            .all(|group| apart(group.group().is_ipv6()).parts(takes))
-    }
-
     /// Whether links that give this tell apart a pair that takes `takes`.
     pub fn parts(self, takes: Self) -> bool {
         takes <= self
@@ -1430,8 +1416,7 @@ pub fn on_one_port(
 #[derive(Debug, Clone, Copy)]
 pub struct JoinedGroup<'a> {
     kept: Option<u16>,
-    /// Of the links of an IPv4 group, then of an IPv6 one's.
-    takes: [GroupsApart; 2],
+    takes: GroupsApart,
     port: &'a core::cell::Cell<Option<u16>>,
 }
 
@@ -1447,7 +1432,7 @@ impl<'a> JoinedGroup<'a> {
     ) -> Self {
         let mut read = Self {
             kept: None,
-            takes: [GroupsApart::ByNothing; 2],
+            takes: GroupsApart::ByNothing,
             port,
         };
         let Some(group) = group else {
@@ -1459,12 +1444,7 @@ impl<'a> JoinedGroup<'a> {
                 read.kept = Some(at);
             } else if named != 0 && at == named {
                 // Port 0 asks the host for a port of its own, which no group is on.
-                let takes = GroupsApart::of_pair(group, other);
-                for v6 in [group, other].map(|group| group.group().is_ipv6()) {
-                    let [of_v4, of_v6] = &mut read.takes;
-                    let of_family = if v6 { of_v6 } else { of_v4 };
-                    *of_family = takes.max(*of_family);
-                }
+                read.takes = read.takes.max(GroupsApart::of_pair(group, other));
             }
         }
         read
@@ -1472,15 +1452,13 @@ impl<'a> JoinedGroup<'a> {
 
     /// The port the group was joined on, where a join of it was kept; `None` for its first join.
     /// [`LinkOpenError::GroupPortShared`](wz_session_core::transport_refusal::LinkOpenError::GroupPortShared)
-    /// for a first join on the port another kept group is on, unless what the links give of a group
-    /// of each family (`apart`) tells the two apart, as [`GroupsApart::tell`] judges a pair.
+    /// for a first join on the port another kept group is on, unless what the links give
+    /// (`apart`) tells the two apart.
     pub fn port_of(
         &self,
-        apart: impl Fn(bool) -> GroupsApart,
+        apart: GroupsApart,
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
-        let [of_v4, of_v6] = self.takes;
-        let told = apart(false).parts(of_v4) && apart(true).parts(of_v6);
-        if self.kept.is_none() && !told {
+        if self.kept.is_none() && !apart.parts(self.takes) {
             return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
         }
         Ok(self.kept)
@@ -1520,7 +1498,7 @@ mod tests {
         let port = Cell::new(None);
         // What the group `one` takes beside a kept join of `other`, read as the join reads it.
         let takes = |one: &str, other: &str, at: u16| {
-            JoinedGroup::read(Some(&udp(one)), &port, [(&udp(other), at)]).takes[0]
+            JoinedGroup::read(Some(&udp(one)), &port, [(&udp(other), at)]).takes
         };
         for (one, other, takes_so) in [
             (
@@ -1580,24 +1558,9 @@ mod tests {
         assert!(on_one_port(&any, &any), "the port one endpoint is given");
         assert_eq!(
             JoinedGroup::read(None, &port, [(&udp(KEPT), 7447)]).takes,
-            [GroupsApart::ByNothing; 2],
+            GroupsApart::ByNothing,
             "a group of no UDP port"
         );
-        // Links that know an IPv4 group's own datagrams alone tell apart two of them and no IPv6 one
-        // from another group.
-        let of_v4 = |v6| match v6 {
-            false => GroupsApart::ByInterface,
-            true => GroupsApart::ByNothing,
-        };
-        let v6 = "udp/[ff05::1]:7447#iface=eth0";
-        for (other, told) in [("udp/239.1.1.2:7447#iface=eth0", true), (v6, false)] {
-            let (kept, other) = (udp(KEPT), udp(other));
-            for (one, other) in [(&kept, &other), (&other, &kept)] {
-                assert_eq!(GroupsApart::tell(one, other, of_v4), told, "{other:?}");
-                let joined = JoinedGroup::read(Some(one), &port, [(other, 7447)]).port_of(of_v4);
-                assert_eq!(joined.is_ok(), told, "{other:?}");
-            }
-        }
         assert!(GroupsApart::ByInterface.parts(GroupsApart::ByAddress));
         assert!(!GroupsApart::ByAddress.parts(GroupsApart::ByInterface));
         assert!(!GroupsApart::ByInterface.parts(GroupsApart::Never));
@@ -1633,7 +1596,7 @@ mod tests {
         .map(udp);
         let port = Cell::new(None);
         let port_of = |group: &UdpGroup, joined: &[(&UdpGroup, u16)], apart: GroupsApart| {
-            JoinedGroup::read(Some(group), &port, joined.iter().copied()).port_of(|_| apart)
+            JoinedGroup::read(Some(group), &port, joined.iter().copied()).port_of(apart)
         };
         assert_eq!(
             port_of(&first, &[], GroupsApart::ByNothing),

@@ -136,12 +136,11 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = false;
 
-    /// Whether this host hands a socket the datagrams of an IPv4 group only where that socket joined
-    /// it, and only those of the interface it joined it on, once it is asked for its own groups
-    /// ([`Self::receive_own_groups`]): what lets IPv4 group links share a port with nothing read of
-    /// where a datagram was sent.
+    /// Whether this host hands a socket the datagrams of a group, of either family, only where that
+    /// socket joined it, and only those of the interface it joined it on, with nothing asked of it:
+    /// what lets group links share a port with nothing read of where a datagram was sent.
     #[cfg(feature = "host-multicast")]
-    const HANDS_OWN_IPV4_GROUPS: bool = false;
+    const HANDS_OWN_GROUPS: bool = false;
 
     /// Whether this host hands a socket the datagrams of an IPv6 group it joined whichever interface
     /// brought them, so that a link tells the ones of its own membership by the arrival of each
@@ -479,13 +478,6 @@ impl MulticastSocket for PosixUdpSocket {
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
     const GIVES_DESTINATION: bool = true;
-
-    // `ip_mc_sf_allow` compares both the address and the interface, with `IP_MULTICAST_ALL` off.
-    #[cfg(all(
-        feature = "host-multicast",
-        any(target_os = "linux", target_os = "android")
-    ))]
-    const HANDS_OWN_IPV4_GROUPS: bool = true;
 
     // `inet6_mc_check` compares the group's address with the socket's memberships and not the
     // interface the datagram came by, whatever `IPV6_MULTICAST_ALL` says, where the IPv4

@@ -14639,8 +14639,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        let links = self.engine.transport.links.links();
-        match groups_of(&self.faces).shares_a_port(|v6| links.groups_apart(v6)) {
+        let apart = self.engine.transport.links.links().groups_apart();
+        match groups_of(&self.faces).shares_a_port(apart) {
             None => Ok(()),
             Some(at) => Err(OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(at),

@@ -434,8 +434,8 @@ impl<L: RxBytes, J: GroupJoiner<L>, O: RawEthOpen> GroupJoiner<L> for RawethJoin
     }
 
     // A raw Ethernet group has no port another shares; the UDP groups are the wrapped joiner's.
-    fn groups_apart(&self, v6: bool) -> crate::group_transport::GroupsApart {
-        self.inner.groups_apart(v6)
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.inner.groups_apart()
     }
 }
 

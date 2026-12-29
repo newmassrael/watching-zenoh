@@ -1274,8 +1274,8 @@ where
         )
     }
 
-    fn groups_apart(&self, v6: bool) -> crate::group_transport::GroupsApart {
-        self.groups.groups_apart(v6)
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.groups.groups_apart()
     }
 }
 
