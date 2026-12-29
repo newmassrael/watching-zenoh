@@ -58,7 +58,6 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(any(feature = "router", feature = "threads", wz_face_joins, wz_put_marks))]
 use crate::atomic::AtomicBool;
-#[cfg(any(wz_peer_progress, wz_owes_answers))]
 use crate::atomic::AtomicU32;
 #[cfg(wz_face_joins)]
 use crate::atomic::{AtomicPtr, AtomicUsize};
