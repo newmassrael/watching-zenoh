@@ -13,6 +13,8 @@ mod held {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists, SessionDrive, WireKey};
+    #[cfg(not(wz_told_at_once))]
+    use wz_runtime_coop::ClockSource;
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
     use super::super::{each_seed, hold_member_of, open_member_under, Sim, GROUP_AT};
@@ -151,6 +153,102 @@ mod held {
         }
     }
 
+    /// A token undeclared while its group has no room for it is heard dead by the other member once the
+    /// group has room, once and before the token declared on its key after it, and the undeclaration
+    /// waits for none of it. The CONTROLs are the token heard alive while the group has room, nothing
+    /// sent while it has none, and a token that stands heard dead by nobody. Turned red by an end the
+    /// full group refused left owed to nobody (`Session::tell_groups_ends`), by one told behind
+    /// what stands (`GroupNotes::tell_untold`), or by the token declared again told ahead of it
+    /// (`GroupFace::owe_behind_ends`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_tokens_end_a_full_group_had_no_room_for_is_told_once_it_has() {
+        const GOES: &str = "demo/untold/goes";
+        const STANDS: &str = "demo/untold/stands";
+        /// When the token is declared on its key again: while the group is full, or once it has room.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Declared {
+            Full,
+            Room,
+        }
+        for again in [None, Some(Declared::Full), Some(Declared::Room)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let member = hold_member_of(&sim);
+                let other = open_other(&sim);
+                let turned = [&other, &member].map(|session| sim.beside(session));
+                let heard: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+                let into = Arc::clone(&heard);
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    let told = (sample.kind, sample.keyexpr.to_owned());
+                    into.lock().unwrap().push(told);
+                });
+                other
+                    .declare_entity_on_wire(
+                        "demo/untold/**",
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::liveliness_subscriber(true, sink),
+                    )
+                    .expect("the subscriber is declared");
+                let of = |key: &str| -> Vec<LivelinessSampleKind> {
+                    let heard = heard.lock().unwrap();
+                    let on_key = heard.iter().filter(|(_, told)| told == key);
+                    on_key.map(|(kind, _)| *kind).collect()
+                };
+                let goes = member
+                    .declare_entity_on_wire(GOES, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the token is declared")
+                    .id;
+                token(&member, STANDS);
+                sim.turns_with_time(10, "CONTROL: the tokens told with room", || {
+                    of(GOES).len() == 1 && of(STANDS).len() == 1
+                });
+                sim.turns_to_rest();
+                sim.fill_group(GROUP_AT);
+                // The hold keeps the first message the full socket refuses.
+                token(&member, "demo/held");
+                let sent = sim.sent_to_group(GROUP_AT);
+                let before = sim.clock().now_us();
+                member.undeclare_entity(goes);
+                assert_eq!(
+                    sim.clock().now_us(),
+                    before,
+                    "the undeclaration waits for no room"
+                );
+                if again == Some(Declared::Full) {
+                    token(&member, GOES);
+                }
+                sim.turns_to_rest();
+                assert_eq!(
+                    sim.sent_to_group(GROUP_AT),
+                    sent,
+                    "CONTROL: nothing was sent"
+                );
+                assert_eq!(of(GOES).len(), 1, "CONTROL: nothing heard of it");
+                sim.drain_group(GROUP_AT);
+                // Ahead of the row's step, which tells the end.
+                if again == Some(Declared::Room) {
+                    token(&member, GOES);
+                }
+                let ends = 2 + usize::from(again.is_some());
+                sim.turns_with_time(10, "the token's end", || of(GOES).len() >= ends);
+                sim.turns_to_rest();
+                let (put, delete) = (LivelinessSampleKind::Put, LivelinessSampleKind::Delete);
+                assert_eq!(
+                    of(GOES),
+                    [put, delete, put][..ends],
+                    "declared again: {again:?}"
+                );
+                assert_eq!(of(STANDS), [put], "CONTROL: what stands is not ended");
+                assert!(!member.owes_retractions(), "its row is let go of once told");
+                drop(turned);
+                SessionDrive::close(&*other);
+                SessionDrive::close(&*member);
+            });
+        }
+    }
+
     /// A liveliness subscriber whose Interest its full group had no room for hears, once the group has
     /// room, the token the other member declared while it was alone in the group. The CONTROL is that
     /// the subscriber heard nothing while the group was full. Turned red by a walk that tells the
@@ -243,6 +341,77 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
             step();
         }
         assert_eq!(told(), 2, "told again within the row's tick");
+        SessionDrive::close(&*member);
+    });
+}
+
+/// The end of what a session asked its group, a liveliness subscriber's Interest, which its full
+/// socket refuses and keeps none of, is told within the row's tick of the socket's room, once. The
+/// CONTROLs are the same end told at once while the socket has room, and nothing taken while it has
+/// none. Turned red by an end the socket refused taken as told (the `InterestEnds` arm of
+/// `tell_group`), or by a row whose due leaves it out (`GroupFace::owe_ends`).
+#[cfg(all(feature = "app-transport", not(wz_told_at_once)))]
+#[test]
+fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::app_link_table::ProgramEvent;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    use super::{each_seed, Sim};
+
+    /// How far a turn moves the clock, in milliseconds.
+    const STEP_MS: u64 = 10;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+        let step = || {
+            for _ in 0..8 {
+                SessionDrive::step_once(&*member, 0).expect("the session steps");
+            }
+        };
+        let took = || socket.took.lock().unwrap().len();
+        let subscribe = || {
+            member
+                .declare_entity_on_wire(
+                    "demo/untold/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(
+                        false,
+                        LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                    ),
+                )
+                .expect("the subscriber is declared")
+                .id
+        };
+        let first = subscribe();
+        let second = subscribe();
+        step();
+        let asked = took();
+        member.undeclare_entity(first);
+        step();
+        assert_eq!(took(), asked + 1, "CONTROL: an end told with room");
+        socket.full.store(true, SeqCst);
+        member.undeclare_entity(second);
+        step();
+        assert_eq!(took(), asked + 1, "CONTROL: the full socket takes nothing");
+        socket.full.store(false, SeqCst);
+        let link = socket.link.lock().unwrap().expect("the group was joined");
+        let _ = transport.event(link, ProgramEvent::Writable);
+        let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
+        let room = sim.clock().now_us();
+        while took() == asked + 1 && sim.clock().now_us() - room <= tick {
+            sim.advance_ms(STEP_MS);
+            step();
+        }
+        assert_eq!(took(), asked + 2, "told within the row's tick");
+        for _ in 0..3 {
+            sim.advance_ms(tick / 1_000);
+            step();
+        }
+        assert_eq!(took(), asked + 2, "and once");
         SessionDrive::close(&*member);
     });
 }

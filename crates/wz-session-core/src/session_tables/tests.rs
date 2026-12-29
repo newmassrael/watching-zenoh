@@ -18431,6 +18431,7 @@ impl<'t> told::OwedAs<'t> for Words {
         id: EntityId,
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
+        _: Option<(ExprId, &'t str)>,
     ) -> Self {
         Self(std::format!("entity gone {kind:?} {id} {names:?} {key:?}"))
     }
