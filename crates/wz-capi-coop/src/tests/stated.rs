@@ -138,12 +138,29 @@ impl Stated {
         Self { statements, ..self }
     }
 
-    /// Have the links of this read `statements`, as [`Self::stating`] does.
-    #[cfg(feature = "link-capacity")]
-    pub(crate) fn state_links(
-        &mut self,
-        statements: wz_session_core::link_settings::LinkStatements,
-    ) {
+    /// Have this state that each `tcp/` address it listens on of the session's host holds `most`
+    /// links at once, or, for `None`, that it states nothing.
+    #[cfg(all(
+        feature = "link-capacity",
+        any(
+            all(feature = "connectivity", feature = "push"),
+            all(
+                feature = "listen-set",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            )
+        )
+    ))]
+    pub(crate) fn hold_at_most(&mut self, most: Option<u16>) {
+        use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+        let mut statements = LinkStatements::new();
+        statements
+            .state(
+                &format!("tcp/{}:0", super::sim::SESSION_HOST),
+                LinkSettings::default().with_max_links(most),
+            )
+            .expect("a count of links is a statement");
         self.statements = statements;
     }
 

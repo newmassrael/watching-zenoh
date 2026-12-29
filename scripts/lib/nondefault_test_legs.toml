@@ -2895,6 +2895,14 @@
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 session-extqos" = ""
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 told-link-facts" = ""
 
+# An address that states one link (`link-capacity`) refuses the next peer's open and takes another
+# once the first goes. One build with the row of `tests::listen::` that ends two handshakes.
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055" = "wz-capi-coop|hook|tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes|"
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 connectivity" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 link-capacity" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 query" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 queryable" = ""
+
 # The filters' scopes where a publisher may be declared for one node (`publish-target`): its put is
 # kept for that node's face. The faces share the session's send lock in this form.
 "wz-capi-coop:tests::filter_scope:::4980712b" = "wz-capi-coop|hook|tests::filter_scope::|"
@@ -3914,10 +3922,11 @@
 
 # A link past the count its address states, refused as it ends its handshake and told to nobody
 # (`link-capacity`).
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:82ef1996" = "wz-capi-coop|hook|tests::listen::a_link_past_the_count_its_address_states_never_comes_up|"
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:82ef1996 link-capacity" = ""
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:82ef1996 query" = ""
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:82ef1996 queryable" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055" = "wz-capi-coop|hook|tests::listen::a_link_past_the_count_its_address_states_never_comes_up|"
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 connectivity" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 link-capacity" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 query" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 queryable" = ""
 
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
