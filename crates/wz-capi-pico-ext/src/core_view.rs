@@ -830,6 +830,13 @@ pub mod node_publication {
             ) -> crate::result::ZResult;
         }
     }
+
+    /// Whether [`put_alone`] asks no policy: the core's door is all this library puts by, and asks
+    /// `targeted-publication` of every node named to it.
+    pub const ALONE_ASKS_NO_POLICY: bool = false;
+    // The core's tests compile this view beside their own doors, and put by none of it.
+    #[allow(unused_imports)]
+    pub use self::zext_put as put_alone;
 }
 
 /// The queryable the replay publisher answers through (`crate::query`).
