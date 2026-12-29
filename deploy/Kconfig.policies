@@ -2067,16 +2067,16 @@ choice WZ_POLICY_WRITE_FILTER_SCOPE
 	  Which links a put, a delete or a get is sent on, of those its entity may use.
 	  `session` is zenoh-pico's: one answer for the whole session, so once a
 	  peer of any link or group declared a match the write goes to every link and
-	  every group, and a multicast group whose members declare nothing to the
-	  session sends every write to every link. A peer that has not said it told all
+	  every group, and a session that joined a multicast group sends every write
+	  to every link: what no member declared may have been lost with nobody told. A peer that has not said it told all
 	  it holds of what the filter asks may have a match on its way, so until its
 	  answer ended the write is sent, and it is held back for want of a match from
-	  then on; a matching status counts what was declared alone. `link` adds an
+	  then on; a matching status counts what was declared alone. A peer on a link
+	  that may lose a declaration with neither end told, as a `udp` one, never
+	  counts as having told all it holds, so no write is held back from it. `link` adds an
 	  answer per link: a unicast link is sent the write only when its peer declared
 	  a matching subscriber (for a querier, a matching queryable) or has not ended
-	  its answer, and a group whose members
-	  are told the session's declarations only when a member of that group did; a
-	  group whose members declare nothing is always sent the write, and it alone.
+	  its answer, and a multicast group is always sent the write, and it alone.
 	  The filter's answer for the whole session, which a matching status reports,
 	  is the same under every value. `off` asks no peer what it declared and holds
 	  no write back: every write goes to every link its entity may use, for a
@@ -2242,8 +2242,10 @@ config WZ_POLICY_MULTICAST_DECLARATIONS
 	  are asked nothing and told no keyexpr declaration, and a publisher's or
 	  querier's write filter holds no write back for want of a member's declaration.
 	  On, the session asks a group's members for their declarations with an
-	  Interest, declares its keyexprs on the group, and a write filter holds back a
-	  write no member of the group declared a match for. A build without the
+	  Interest, declares its keyexprs on the group, and a matching status counts
+	  what the members declared. A write filter holds no write back from a group
+	  either way, where zenoh-pico's switch does: a member's declaration may be lost
+	  with nobody told, so none is no proof that no member wants the write. A build without the
 	  multicast-declarations capability has only off.
 	  Upstream: zenoh-pico's default build sends a multicast group no Interest and
 	  no keyexpr declaration, and its write filter holds no write back for a group

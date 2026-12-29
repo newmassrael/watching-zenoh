@@ -488,16 +488,17 @@ fn upstream_examples_with_multicast_declarations_declare_on_a_group_as_the_real_
 }
 
 /// With pico's `Z_FEATURE_MULTICAST_DECLARATIONS=1`, upstream's `z_pub` puts on the group on
-/// wz's drop-in as on the real library: nothing while its write filter has no answer, since the
-/// switch makes a multicast transport obey the filter (`vendor/zenoh-pico/src/api/api.c` @
-/// `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`, compiled only at the default), and
-/// once a subscriber is on the group, each put naming its key by the declaration the group was
-/// told (`vendor/zenoh-pico/src/session/keyexpr.c` @ `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`).
+/// wz's drop-in as on the real library once a subscriber is on the group: each put names its key
+/// by the declaration the group was told (`vendor/zenoh-pico/src/session/keyexpr.c` @ `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`).
+/// With no subscriber heard of, wz puts the same and the real library nothing: its switch makes a
+/// multicast transport obey the filter (`vendor/zenoh-pico/src/api/api.c` @
+/// `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`, compiled only at the default), and a
+/// member's declaration lost on the group then costs that member every put with nobody told.
 ///
 /// # Control
 ///
-/// The real `z_pub` with a subscriber on the group must put something, or the empty set
-/// alone would compare equal for a host that carries nothing.
+/// The real `z_pub` with a subscriber on the group must put something, or two empty sets would
+/// compare equal for a host that carries nothing.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
@@ -547,10 +548,17 @@ fn upstream_zpub_with_multicast_declarations_puts_on_a_group_as_the_real_library
         "the real z_pub put nothing with a subscriber on the group: {real_heard:?}"
     );
     assert_eq!(
-        (wz_alone, wz_heard),
-        (real_alone, real_heard),
+        wz_heard, real_heard,
         "z_pub on wz puts on the group otherwise than on the real library at \
-         Z_FEATURE_MULTICAST_DECLARATIONS=1 (alone, then with a subscriber)"
+         Z_FEATURE_MULTICAST_DECLARATIONS=1 with a subscriber on it"
+    );
+    assert!(
+        real_alone.is_empty(),
+        "the real z_pub put with no subscriber on the group: {real_alone:?}"
+    );
+    assert_eq!(
+        wz_alone, wz_heard,
+        "z_pub on wz puts on the group as it does once a subscriber is on it"
     );
 }
 
