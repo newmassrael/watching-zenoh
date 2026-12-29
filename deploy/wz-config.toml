@@ -3296,17 +3296,17 @@ help = "A set of links of a config document's zext/link-sets that names group ro
 id = "entity-link-rules"
 kconfig = "WZ_CAP_ENTITY_LINK_RULES"
 # Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule
-# member of the options of its subscriber's, queryable's, querier's and publisher's declaring doors
-# (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two conditions, the
-# registered peers alone, or a subscriber that hears every link while it is declared to its set
-# alone; a door over the sets switch-doors states, which it implies. On the cooperative engine it
+# member of the options of its subscriber's, queryable's, querier's, publisher's and token's
+# declaring doors (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two
+# conditions, the registered peers alone, a subscriber that hears every link while it is declared to
+# its set alone, or an entity on every link whatever set the key set names for it; a door over the sets switch-doors states, which it implies. On the cooperative engine it
 # selects its entity-link-rules. Without it a rule stated is refused by name.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own)."
+help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, a subscriber that hears every link, or an entity on every link whatever set the key set names for it (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_declare_publisher and zext_liveliness_declare_token, wz-own)."
 
 [[capability]]
 id = "peer-slots"

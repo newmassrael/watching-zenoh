@@ -771,10 +771,11 @@ named-link-sets = [
     "wz-session-core/row-name-lists",
 ]
 # `entity-link-rules`: the `link_rule` member of the options of the subscriber's, the queryable's,
-# the querier's and the publisher's declaring doors, how an entity's set is read (`ZEXT_LINK_RULE_*`,
-# `wz-session-core`'s `LinkRule`): the links of the set and the peers a table names as two conditions
-# that must both hold, the registered peers alone, or a subscriber that hears every link while it is
-# declared to its set alone. wz's own; a set is `switch-doors`', which it implies, and the cooperative
+# the querier's, the publisher's and the token's declaring doors, how an entity's set is read
+# (`ZEXT_LINK_RULE_*`, `wz-session-core`'s `LinkRule`): the links of the set and the peers a table
+# names as two conditions that must both hold, the registered peers alone, a subscriber that hears
+# every link while it is declared to its set alone, or an entity on every link whatever set the key
+# set names for it. wz's own; a set is `switch-doors`', which it implies, and the cooperative
 # engine reads the rule with its own `entity-link-rules`. Without it a rule stated is refused by name.
 entity-link-rules = [
     "switch-doors",
