@@ -15,8 +15,8 @@
 //! again while its query is in flight, which may have gone out over the link that was lost, is
 //! asked once more as that query ends. A watch that lost some of what it was to tell is told from
 //! its start again ([`ReplaySubscriber::read_again`]): a publisher it tells of under the declaration
-//! the table holds did not appear again, one the loss hid did, and one it no longer tells of left.
-//! At most
+//! the table holds did not appear again, one the loss hid did, and one it does not tell of may have
+//! left. At most
 //! `quota` queries are in flight at once, a limit's [`Quota`] (the querier's own bound,
 //! `QUERIER_MAX_PENDING_QUERIES`, or a tighter one the caller states, [`Quota::tighter`]); a
 //! publisher that appears while the quota is used waits, and is asked as a query ends.
@@ -509,11 +509,6 @@ impl<'a> ReplaySubscriber<'a> {
         }) else {
             return;
         };
-        self.goes(index, now);
-    }
-
-    /// The publisher of the row at `index` left ([`Self::gone`]).
-    fn goes(&mut self, index: usize, now: Option<u32>) {
         let Some(row) = self.slots.get_mut(index) else {
             return;
         };
@@ -521,14 +516,16 @@ impl<'a> ReplaySubscriber<'a> {
             *row = PublisherSlot::EMPTY;
             self.check_done(now);
         } else {
-            row.flags = (row.flags & !(AGAIN | UNTOLD)) | GONE;
+            row.flags = (row.flags & !AGAIN) | GONE;
         }
     }
 
     /// The watch of the publishers lost some of what they declared and retracted, and is about to
-    /// tell from its start what stands: each publisher it tells of is [`Self::found`], and those it
-    /// did not once it has told them all left ([`Self::found_all`]). Until then none is taken to have
-    /// left but for want of a row for another.
+    /// tell from its start what stands: each publisher it tells of so is [`Self::found`]. One it no
+    /// longer tells of has left, which no event says, and as what comes meanwhile is told among the
+    /// rest nothing says when all were told either: until it is told of, an answered publisher
+    /// gives its row to another that has none, and one still to be asked is asked, by a query that
+    /// finds no one if it left.
     pub fn read_again(&mut self) {
         for row in self.slots.iter_mut().filter(|row| row.state != FREE) {
             row.flags |= UNTOLD;
@@ -564,15 +561,6 @@ impl<'a> ReplaySubscriber<'a> {
                 Ok(None)
             }
             None => self.appeared(zid, declaration, now),
-        }
-    }
-
-    /// The watch has told of every publisher that stands: one it was to tell of again
-    /// ([`Self::read_again`]) and did not has left.
-    pub fn found_all(&mut self, now: Option<u32>) {
-        let untold = |row: &PublisherSlot| row.state != FREE && row.flags & UNTOLD != 0;
-        while let Some(index) = self.slots.iter().position(untold) {
-            self.goes(index, now);
         }
     }
 
@@ -1048,76 +1036,60 @@ mod tests {
     }
 
     /// A watch that lost declarations and tells of the publishers from its start again: one asked
-    /// under the declaration told is not asked again, one the loss hid is asked, one the watch no
-    /// longer tells of left once every one was told of, and one declared anew under another id is
-    /// asked again. Turned red by a publisher found that is asked as one that appeared, or by one
-    /// that left unheard and keeps its row.
+    /// under the declaration told is not asked again, whether its query runs or ended, one the loss
+    /// hid is asked, and one declared anew under another id is asked again. Turned red by a publisher
+    /// found that is asked as one that appeared.
     #[test]
     fn a_watch_read_again_asks_whom_it_missed_and_no_other() {
         let mut store = Store::new(2, 0, 0);
         let mut sub = store.subscriber(0, Quota::at_most(2), LiveBeforeAnswer::Deliver);
         assert_eq!(sub.found(A, 1, Some(0)), Ok(Some(0)), "told of at first");
+        sub.read_again();
         assert_eq!(sub.found(A, 1, Some(1)), Ok(None), "while it is asked");
         assert_eq!(sub.query_ended(0, Some(2)), None, "and not once more");
 
         sub.read_again();
         assert_eq!(sub.found(A, 1, Some(3)), Ok(None));
         assert_eq!(sub.found(B, 7, Some(3)), Ok(Some(1)), "the loss hid it");
-        sub.found_all(Some(4));
-        assert_eq!(sub.query_ended(1, Some(5)), None);
+        assert_eq!(sub.query_ended(1, Some(4)), None);
         assert_eq!(sub.phase(), Phase::Live);
 
         sub.read_again();
-        assert_eq!(sub.found(B, 7, Some(6)), Ok(None));
-        sub.found_all(Some(7));
-        sub.found_all(Some(7));
-        assert_eq!(sub.found(&[0xc1, 0x0c], 1, Some(8)), Ok(Some(0)), "A left");
-        assert_eq!(sub.query_ended(0, Some(9)), None);
-
-        sub.read_again();
-        assert_eq!(sub.found(B, 8, Some(10)), Ok(Some(1)), "declared anew");
-        assert_eq!(sub.query_ended(1, Some(11)), None);
-        sub.not_read_again();
-        sub.found_all(Some(12));
-        assert_eq!(
-            sub.zid(0),
-            &[0xc1, 0x0c],
-            "the watch was not read after all"
-        );
-        assert_eq!(sub.counts().table_full, 0);
-        assert_eq!(sub.appeared(A, 1, Some(13)), Err(AppearRefused::Full));
+        assert_eq!(sub.found(B, 8, Some(5)), Ok(Some(1)), "declared anew");
+        assert_eq!(sub.query_ended(1, Some(6)), None);
+        sub.gone(A, 1, Some(7));
+        assert_eq!(sub.found(A, 1, Some(8)), Ok(Some(0)), "it left between");
     }
 
-    /// While the watch is read again a publisher found that has no free row takes that of an answered
-    /// one not told of yet, never of one that was, and one that waited to be asked and left unheard is
-    /// forgotten. Turned red by a publisher refused for a row one that left holds.
+    /// While the watch is read again a publisher that has no free row takes that of an answered one not
+    /// told of yet, never of one that was told of nor of one that is asked, and once the watch is not
+    /// read after all none gives its row. Turned red by a publisher refused for the row one that left
+    /// unheard holds, or by one that stands losing its row.
     #[test]
     fn a_publisher_found_takes_the_row_of_one_not_told_of_yet() {
+        const C: &[u8] = &[0xc1, 0x0c];
+        const E: &[u8] = &[0xc1, 0x0e];
         let mut store = Store::new(2, 0, 0);
         let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
         assert_eq!(sub.found(A, 1, Some(0)), Ok(Some(0)));
         assert_eq!(sub.query_ended(0, Some(1)), None);
         assert_eq!(sub.found(B, 2, Some(1)), Ok(Some(1)));
+        sub.read_again();
         assert_eq!(sub.query_ended(1, Some(2)), None);
+        sub.not_read_again();
+        assert_eq!(sub.found(C, 3, Some(3)), Err(AppearRefused::Full));
 
-        const C: &[u8] = &[0xc1, 0x0c];
-        const E: &[u8] = &[0xc1, 0x0e];
         sub.read_again();
-        assert_eq!(sub.found(A, 1, Some(3)), Ok(None));
-        assert_eq!(sub.found(C, 3, Some(3)), Ok(Some(1)), "B's row, not A's");
+        assert_eq!(sub.found(A, 1, Some(4)), Ok(None));
+        assert_eq!(sub.appeared(C, 3, Some(4)), Ok(Some(1)), "B's row, not A's");
+        assert_eq!(sub.query_ended(1, Some(5)), None);
+        assert_eq!(sub.found(C, 3, Some(5)), Ok(None), "it appeared since");
         assert_eq!(
-            sub.found(E, 4, Some(3)),
+            sub.found(E, 4, Some(6)),
             Err(AppearRefused::Full),
-            "A was told of, and C is asked"
+            "both were told of"
         );
-        sub.gone(A, 1, Some(4));
-        assert_eq!(sub.found(E, 4, Some(4)), Ok(None), "E waits for the quota");
-        sub.found_all(Some(5));
-        sub.read_again();
-        assert_eq!(sub.found(C, 3, Some(6)), Ok(None));
-        sub.found_all(Some(7));
-        assert_eq!(sub.query_ended(1, Some(8)), None, "E left unheard");
-        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(sub.counts().table_full, 2);
     }
 
     #[test]

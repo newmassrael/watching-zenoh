@@ -30,7 +30,7 @@
 //! watch tells what each peer holds first, so the subscriber may be made before or after the links
 //! to its publishers come up. A watch that says it lost declarations is declared again for the same
 //! reason ([`Shared::watch_again`]): what each peer holds is told from the start, a publisher the
-//! table holds under the declaration told is not asked again, and one no longer told of has left.
+//! table holds under the declaration told is not asked again.
 //!
 //! # Order
 //!
@@ -91,8 +91,7 @@ use crate::decl_watch::{
     zext_declare_declaration_listener, zext_moved_declaration_listener_t,
     zext_owned_closure_declaration_event_t, zext_owned_declaration_listener_t,
     zext_undeclare_declaration_listener, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_LOST,
-    ZEXT_DECLARATION_PHASE_INITIAL, ZEXT_DECLARATION_PHASE_LIVE, ZEXT_DECLARATION_UNDECLARED,
-    ZEXT_ENTITY_QUERYABLE,
+    ZEXT_DECLARATION_PHASE_INITIAL, ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
@@ -754,17 +753,6 @@ impl Shared {
         state.ask_of(slot)
     }
 
-    /// The watch has told of every publisher that stood as it was declared.
-    fn found_all(&self) {
-        let mut guard = locked(&self.state);
-        let state = &mut *guard;
-        let now = state.clock.now();
-        if let Some(round) = state.round.as_mut() {
-            round.found_all(now);
-            state.release(now);
-        }
-    }
-
     /// The watch lost `count` declarations: the rounds' picture of the publishers may be stale,
     /// which the counts tell the program, until the watch is declared again
     /// ([`Self::watch_again`]).
@@ -1035,10 +1023,6 @@ unsafe extern "C" fn on_declaration<E>(event: *const E, context: *mut c_void) {
     let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
     let event = &*event.cast::<zext_declaration_event_t>();
     let _ = catch(|| {
-        // What the peers held as the watch was declared is told ahead of what came after.
-        if event.phase == ZEXT_DECLARATION_PHASE_LIVE {
-            shared.found_all();
-        }
         let next = match heard(event, shared.replay_key.as_bytes()) {
             Heard::Appeared(zid, declaration) => shared.appeared(zid, declaration),
             Heard::Found(zid, declaration) => shared.found(zid, declaration),
