@@ -7385,7 +7385,18 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "paced-window", feature = "query", feature = "ticker"))]
+    #[cfg(any(
+        feature = "paced-window",
+        feature = "query",
+        feature = "ticker",
+        all(
+            feature = "listen",
+            feature = "push",
+            feature = "link-facts",
+            wz_drop_marks,
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
