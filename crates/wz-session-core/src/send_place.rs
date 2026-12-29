@@ -1252,15 +1252,18 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// to another sender meanwhile, as a message sent under it would wait behind what is kept.
     #[cfg(wz_chain_to_end)]
     pub fn room_is_owed(&self) -> bool {
-        self.state.held() || self.state.kept.is_some_and(|kept| kept.to_end)
+        self.state.held() || self.keeps_chain_to_end()
+    }
+
+    /// Whether the place keeps a chain that goes to its end (`PushDeadline::to_the_end`), which no
+    /// other sender's message is written before or cuts.
+    #[cfg(wz_chain_to_end)]
+    pub fn keeps_chain_to_end(&self) -> bool {
+        self.state.kept.is_some_and(|kept| kept.to_end)
     }
 
     /// Whether the place keeps a chain under a name `of` answers for.
-    #[cfg(all(
-        feature = "replay-cache",
-        feature = "tx-kept-chain",
-        feature = "transport-fragmentation"
-    ))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
         self.state.kept.is_some_and(|kept| of(kept.sender))
     }
@@ -2629,13 +2632,8 @@ impl PlaceState {
                     PushOutcome::ChainExpired
                 });
             }
-            // The one place a chain takes numbers: the fragment's, and with a lead's the one left
-            // out before it. A way out before a fragment left has none to give back, and what the
-            // peer reads next is the number the fragment was planned on.
-            sns.take(lane.priority, lane.reliable, span.sn);
-            // From its first fragment that left until its last does, so no way out of the chain
-            // between the two has it to say, and one out before the first owes the peer nothing.
-            self.broken |= sns.channel(lane.priority, lane.reliable);
+            // One the link failed left nothing either: its number stays the lane's next, so the
+            // next chain leaves out that one and no other.
             if self.lost {
                 #[cfg(wz_place_loss)]
                 if span.more {
@@ -2644,6 +2642,13 @@ impl PlaceState {
                 }
                 break;
             }
+            // The one place a chain takes numbers: the fragment's, and with a lead's the one left
+            // out before it. A way out before a fragment left has none to give back, and what the
+            // peer reads next is the number the fragment was planned on.
+            sns.take(lane.priority, lane.reliable, span.sn);
+            // From its first fragment that left until its last does, so no way out of the chain
+            // between the two has it to say, and one out before the first owes the peer nothing.
+            self.broken |= sns.channel(lane.priority, lane.reliable);
             // Where a send ends in its call each fragment has the message's whole wait, as each
             // write of zenoh-pico's chain has its socket's whole timeout: no ask spent any of it
             // (`RingLend::lend`) but the wait behind a kept datagram.
@@ -4214,6 +4219,8 @@ mod tests {
         Room { fragments: usize, stop: bool },
         /// Its socket takes so many of its fragments, and the next is given up for want of room.
         Taken(usize),
+        /// Its link takes so many of its fragments, and fails the next.
+        Failed(usize),
     }
 
     /// The message of a chain that [`Ends`] cut: several fragments of a 24-byte batch.
@@ -4250,6 +4257,10 @@ mod tests {
                 }
             }
             Ends::Taken(fragments) => socket.room.set(fragments),
+            Ends::Failed(fragments) => {
+                let next = socket.lanes.borrow().len();
+                socket.fail_offers.borrow_mut().push(next + fragments);
+            }
         }
         let paid = TxQueueConf {
             fragment_credit: true,
@@ -4309,9 +4320,10 @@ mod tests {
 
     /// A chain none of which left owes its peer nothing, whether the channel's last one was cut or
     /// not: put down by its link before its first fragment, unpaid for, refused by its encoder, or
-    /// that fragment given up for want of room, its message sent again leaves as it would have had
-    /// nothing come before. CONTROL: that chain is of fragments. Turned red by a channel counted as
-    /// cut from the chain's beginning, or by a number taken before a fragment leaves with it.
+    /// that fragment given up for want of room or failed by its link, its message sent again leaves
+    /// as it would have had nothing come before. CONTROL: that chain is of fragments. Turned red by
+    /// a channel counted as cut from the chain's beginning, or by a number taken before a fragment
+    /// leaves with it.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_chain_none_of_which_left_owes_its_peer_nothing() {
@@ -4341,6 +4353,7 @@ mod tests {
                 Ends::Paid(0),
                 Ends::Written(0),
                 Ends::Taken(0),
+                Ends::Failed(0),
             ] {
                 assert_eq!(sent(Some(ends)), at_once, "{ends:?}, cut before: {cut}");
             }
@@ -4368,6 +4381,9 @@ mod tests {
             Ends::Taken(0),
             Ends::Taken(1),
             Ends::Taken(2),
+            Ends::Failed(0),
+            Ends::Failed(1),
+            Ends::Failed(2),
             Ends::Room {
                 fragments: 1,
                 stop: true,
@@ -4511,9 +4527,8 @@ mod tests {
             assert_eq!(send(), Ok(PushOutcome::Pushed), "the next chain, whole");
             let seen = socket.seen();
             let numbers: Vec<u8> = seen.iter().map(|unit| unit[1]).collect();
-            // The one the link lost, and the one left out.
-            let missing = u8::from(fails) + 1;
-            let after: Vec<u8> = (1 + missing..).take(seen.len() - 1).collect();
+            // One left out, whichever way the chain ended: the fragment the link failed took none.
+            let after: Vec<u8> = (2..).take(seen.len() - 1).collect();
             assert_eq!(numbers, [&[0], &after[..]].concat(), "failed: {fails}");
             assert!(seen.len() > 3, "CONTROL: the next chain is of fragments");
             // The stop of a cut, or the empty First that leads the next chain.
@@ -5284,14 +5299,17 @@ mod tests {
         );
         let mut control = place(24, false);
         keep_a_chain(&mut control, &Socket::with_room(64), &conf);
-        assert!(!control.room_is_owed(), "CONTROL: a chain a sender may cut");
+        assert!(
+            !control.room_is_owed() && !control.keeps_chain_to_end(),
+            "CONTROL: a chain a sender may cut"
+        );
 
         let socket = Socket::with_room(64);
         let mut place = place(24, false);
         assert!(!place.room_is_owed(), "nothing kept");
         let to_the_end = PushDeadline::to_the_end(false, &conf, false).of_sender(7);
         keep_a_chain_within(&mut place, &socket, to_the_end);
-        assert!(place.room_is_owed());
+        assert!(place.room_is_owed() && place.keeps_chain_to_end());
         let other = body(b"other");
         let reserved = PlaceRide {
             in_window: false,
@@ -5325,7 +5343,10 @@ mod tests {
             Ok(PushOutcome::Pushed),
             "the sender back with room"
         );
-        assert!(!place.room_is_owed(), "nothing kept past its end");
+        assert!(
+            !place.room_is_owed() && !place.keeps_chain_to_end(),
+            "nothing kept past its end"
+        );
         assert_eq!(socket.seen(), unbroken.seen());
     }
 

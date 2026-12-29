@@ -18,7 +18,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -190,15 +190,10 @@ unsafe fn own_hold_if_standing(counted: *mut c_void) -> bool {
 
 unsafe fn own_let_go(counted: *mut c_void) -> bool {
     // SAFETY: the caller's count holds the counts.
-    if unsafe { own_counts(counted) }
+    unsafe { own_counts(counted) }
         .strong
-        .fetch_sub(1, Ordering::Release)
-        != 1
-    {
-        return false;
-    }
-    fence(Ordering::Acquire);
-    true
+        .fetch_sub(1, Ordering::AcqRel)
+        == 1
 }
 
 unsafe fn own_keep(counted: *mut c_void) {
@@ -215,10 +210,9 @@ unsafe fn own_keep(counted: *mut c_void) {
 unsafe fn own_release_place(counted: *mut c_void) {
     // SAFETY: the caller's keep holds the place.
     let own = unsafe { own_counts(counted) };
-    if own.weak.fetch_sub(1, Ordering::Release) != 1 {
+    if own.weak.fetch_sub(1, Ordering::AcqRel) != 1 {
         return;
     }
-    fence(Ordering::Acquire);
     let (give_back, context) = (own.give_back, own.context);
     // SAFETY: no keep is left, so nothing reads the place; its maker named how it goes back.
     unsafe { give_back(context) };

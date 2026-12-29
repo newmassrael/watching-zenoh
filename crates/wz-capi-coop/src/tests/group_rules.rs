@@ -790,6 +790,46 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// A get's report notes a governed group whose rules deny the query as refused by its gate, as a
+    /// link whose gate refused it is noted. CONTROL: the open key's query, sent. Turned red by a
+    /// denial read as a group with no room (`GroupAsked` in `Session::issue_order`).
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_denied_query_is_reported_refused_by_the_groups_gate() {
+        use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
+        let turns = Turns::new(SEED);
+        let network = Arc::new(Network::default());
+        let denies = Some(sending_no_secret(vec![AclMessage::Query]));
+        let first = member(&turns, &network, 1, denies, Governs::On);
+        let second = member(&turns, &network, 2, None, Governs::Default);
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2)]);
+        for (key, outcome) in [
+            ("lab/secret/a", LinkOutcome::Refused(LinkRefusal::Gate)),
+            ("lab/open/a", LinkOutcome::Sent),
+        ] {
+            let report = crate::tests::Reported::with_room(2);
+            let mut opts: wz_session_core::query_options::QueryOptionsOf<'_> = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            let opts = opts.with_link_report(&report);
+            first
+                .issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        key,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(opts.ask()),
+                    ),
+                    None,
+                    ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                )
+                .expect("the get is asked");
+            let noted: Vec<_> = report.entries().iter().map(|entry| entry.2).collect();
+            assert_eq!(noted, [outcome], "{key}");
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// A governed group is not sent a reply on a key the egress rules deny: the asking member's get
     /// on that key ends with the Final and no reply, while its get on the open key is answered.
     /// Turned red by a governed group's reply not asked of the rules (`StageReplies::offer`), or a
