@@ -221,6 +221,10 @@ pub(super) struct SendWait {
     /// ([`Self::past_the_store`]).
     #[cfg(wz_replies_wait)]
     past_store: bool,
+    /// The place of the link the message waits on, where the thread that waits is the one that would
+    /// read the session's links meanwhile ([`Self::reads_on`]).
+    #[cfg(wz_reads_on)]
+    reads: Option<usize>,
     /// Whether the message is an answer made outside every callback ([`Self::of_a_late_answer`]).
     #[cfg(wz_replies_wait)]
     late_answer: bool,
@@ -438,6 +442,8 @@ impl SendWait {
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             past_store: false,
+            #[cfg(wz_reads_on)]
+            reads: None,
             #[cfg(wz_replies_wait)]
             late_answer: false,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
@@ -498,15 +504,29 @@ impl SendWait {
 
     /// The wait of a reply past what the session holds for its link, which its maker makes having
     /// found that it may (`Session::reply_lacks_room`): in its query's callback the reader waits it
-    /// out where it waits for no other send.
+    /// out where it waits for no other send. One that may be dropped when `droppable` waits as a put
+    /// that may be does.
+    /// `reads`: the place of that link, where the calling thread is that reader, or the build's one
+    /// thread, and so reads the session's links on while it waits.
     #[cfg(wz_replies_wait)]
-    pub(super) fn past_the_store() -> Self {
+    pub(super) fn past_the_store(droppable: bool, reads: Option<usize>) -> Self {
+        #[cfg(not(wz_reads_on))]
+        let _ = reads;
         Self {
             past_store: true,
+            #[cfg(wz_reads_on)]
+            reads,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: true,
-            ..Self::of(false).says_no_leg()
+            ..Self::of(droppable).says_no_leg()
         }
+    }
+
+    /// The place of the link the message waits on, where the thread that waits is the one that reads
+    /// the session's links: it reads them on meanwhile (`Session::read_on`), for their next turns.
+    #[cfg(wz_reads_on)]
+    fn reads_on(&self) -> Option<usize> {
+        self.reads
     }
 
     /// Whether the calling thread waits with the message, the session's reader among them, and has the
@@ -1315,6 +1335,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
             let left_us = self.keep_in_wait(left_us);
+            // A thread that reads the links on looks at them as often as at the room, whatever it sleeps for:
+            // the wait names no input under the read slots of a build of threads, nor a joined group's
+            // socket, and no send ahead of it in a line rings for input.
+            #[cfg(all(wz_reads_on, any(feature = "threads", feature = "group")))]
+            let left_us = {
+                #[cfg(feature = "group")]
+                let unnamed = cfg!(feature = "threads") || self.joins_groups;
+                #[cfg(not(feature = "group"))]
+                let unnamed = true;
+                match wait.reads_on() {
+                    Some(_) if unnamed => left_us.min(super::ROOM_LOOK_MS.saturating_mul(1_000)),
+                    _ => left_us,
+                }
+            };
             // Passed over on every face it waits on, the send sleeps until one of them may hold it
             // back no more: a look at a link that has room would find it at once, again and again
             // while the sends and the answers ahead of it wait for this thread's processor. Behind
@@ -1344,6 +1378,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let slept = behind || waits_end;
             if !slept && left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
+            }
+            #[cfg(wz_reads_on)]
+            if let Some(at) = wait.reads_on() {
+                self.read_on(at);
             }
             let Some(left_us) = self.spend_at_links(
                 wait,
@@ -1657,7 +1695,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // before it.
             #[cfg(not(wz_behind_waiters))]
             Some(owing) => {
-                let waits = links.owing_waits(&core.0.faces);
+                // Where threads call the session a link is read under its face's read slot, and the
+                // wait looks at it again in a while (`Self::read_on`).
+                #[cfg(all(wz_reads_on, not(feature = "threads")))]
+                let reads = wait
+                    .reads_on()
+                    .map(|at| super::direct::WaitReads { engine: self, at });
+                #[cfg(all(wz_reads_on, not(feature = "threads")))]
+                let reads_on = reads
+                    .as_ref()
+                    .map(|reads| reads as &dyn wz_runtime_coop::faces::ReadsOn);
+                #[cfg(not(all(wz_reads_on, not(feature = "threads"))))]
+                let reads_on = None;
+                let waits = links.owing_waits(&core.0.faces, reads_on);
                 #[cfg(any(feature = "listen", feature = "group"))]
                 self.look_moved();
                 match waits {
@@ -2482,6 +2532,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(feature = "app-transport"))]
     pub(super) fn program_drives(&self) -> bool {
         false
+    }
+
+    /// Whether the read whose callback asks is a step the program makes on its own cycle
+    /// (`Session::step_once`), which returns at once whatever a peer does, so a reply there waits for no
+    /// room. Asked on the session's reader alone (`Self::reads_here`). Where threads call the session it
+    /// is one that no read task serves, as a step beside a task is refused; a task being stopped serves
+    /// it until its last callback returned.
+    #[cfg(wz_replies_wait)]
+    pub(super) fn steps_for_program(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            let run = self.reader_run.load(core::sync::atomic::Ordering::Acquire);
+            run & (super::TASK_RUNS | super::STOPS) == 0
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            self.deliveries.steps()
+        }
     }
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it

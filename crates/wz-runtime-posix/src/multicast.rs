@@ -44,7 +44,7 @@ use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::group_transport::{GroupRx, GroupSend, GroupTransport, ReadyRead, RxBytes};
 use wz_runtime_coop::udp_link::unspecified_like;
 #[cfg(feature = "host-multicast")]
-use wz_runtime_coop::udp_link::Received;
+use wz_runtime_coop::udp_link::{Destination, Received};
 #[cfg(feature = "interface-by-address")]
 use wz_session_core::address_text::read_ip_addr;
 #[cfg(feature = "host-multicast")]
@@ -834,6 +834,7 @@ impl Destinations {
             len: arrival.len,
             from: arrival.from,
             cut: arrival.cut,
+            to: Destination::told(arrival.to),
         })
     }
 }
@@ -911,6 +912,7 @@ impl Keeping {
             len: arrival.len,
             from: arrival.from,
             cut: arrival.cut,
+            to: Destination::told(arrival.to),
         }
     }
 

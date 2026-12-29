@@ -63,10 +63,14 @@ leaks (forward secrecy), so the key alone (`psk_ke`) is neither offered nor take
 refuses a hello of it before reading its binder, and a session of a key never falls back to a
 certificate's. No TLS 1.2 is built for this link but by `link-tls-psk-legacy-suite` (1.4): a build
 of keys without that and `link-dtls` carries none of it, and that is held by reading the library's
-symbols. A peer of another key fails the
-handshake at its binder (section 4.2.11); a client naming another identity is refused by the
-listener. The stream offers no credential zid, so the session takes the zid the peer states,
-as a chain-verified link does: the key is the proof.
+symbols. A peer of another key fails the handshake at its binder (section 4.2.11). A client naming
+an identity the listener does not know fails it there too, with the same alert, `decrypt_error`:
+the listener goes on under a key it draws on the spot, so its answer does not tell a stranger which
+names it knows (section 6.2). On TLS 1.2 (1.4) and over `dtls/` such a client goes on to its
+Finished as one of another key does (RFC 4279 section 2), where a `tls/` link ends and a `dtls/`
+port says nothing. The listener draws a key for a name it knows too, so either costs it the same
+work. The stream offers no credential zid, so the session takes the zid the peer states, as a
+chain-verified link does: the key is the proof.
 
 ### 1.4 A peer that speaks no TLS 1.3
 
