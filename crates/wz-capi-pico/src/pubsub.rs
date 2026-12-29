@@ -135,11 +135,16 @@ use code_of_refused as refused_code;
 #[inline(never)]
 fn refused_code(refused: FanoutError) -> ZResult {
     use crate::call_cause::{because, Why};
+    // The links it failed on say why where the engine noted any; a refusal of the call itself met
+    // no link.
+    let links = wz_session_core::write_failure::take();
     let code = code_of_refused(refused);
     if code == Z_OK {
         return code;
     }
-    because(code, Why::of(kind_of_refused(refused)))
+    let kind = kind_of_refused(refused);
+    let links = links.filter(|_| kind != wz_session_core::link::LinkCauseKind::Unstated);
+    because(code, links.map_or(Why::of(kind), Why::of_links))
 }
 
 /// Why a publication was refused, apart from every other cause its code is answered for.

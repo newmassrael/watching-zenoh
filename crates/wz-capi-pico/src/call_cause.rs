@@ -13,10 +13,9 @@
 //! returns ([`in_callback`]), so a program reads the same whether a thread of the library or a step
 //! of its own runs the callback.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use wz_platform::os::ThreadWords;
 use wz_session_core::link::LinkCauseKind;
+use wz_session_core::write_failure::{self, WriteFailure};
 
 use crate::link_cause::zext_cause_kind_t;
 use crate::result::{
@@ -39,10 +38,6 @@ static LAST: ThreadWords<WORDS> = ThreadWords::new();
 /// What the code a thread is about to answer does not say, the number of its record unused.
 static NOTED: ThreadWords<WORDS> = ThreadWords::new();
 
-/// Whether a call failed on any thread of the process: until one has, no thread's record is read
-/// around a callback.
-static ANY: AtomicBool = AtomicBool::new(false);
-
 /// What a refusal says beside its code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Why {
@@ -62,6 +57,16 @@ impl Why {
         let mut why = Self::of(kind);
         why.native = native;
         why
+    }
+
+    /// The links a write failed on, as the engine noted them.
+    pub(crate) const fn of_links(failed: WriteFailure) -> Self {
+        Self {
+            kind: failed.cause.kind,
+            native: failed.cause.native,
+            links_lost: failed.links as u32,
+            slot: failed.slot,
+        }
     }
 
     /// A kind with no number and no link.
@@ -255,10 +260,13 @@ fn failed(code: ZResult) {
     if noted.result != 0 {
         let _ = NOTED.write([0; WORDS]);
     }
+    // Links noted by a send whose door says nothing beside its code, and none that outlive a call
+    // that failed for another reason.
+    let links = write_failure::take().filter(|_| code == Z_ERR_TRANSPORT_TX_FAILED);
     let why = if noted.result == code {
         noted.why
     } else {
-        Why::of(kind_of(code))
+        links.map_or(Why::of(kind_of(code)), Why::of_links)
     };
     let _ = LAST.write(
         Failure {
@@ -268,7 +276,7 @@ fn failed(code: ZResult) {
         }
         .to_words(),
     );
-    ANY.store(true, Ordering::Relaxed);
+    write_failure::mark_noted();
 }
 
 /// The kind a code has by itself: the one cause most of the calls that answer it share, and
@@ -295,33 +303,52 @@ pub(crate) fn last() -> Failure {
 /// thread had. While no call of the process has failed nothing is read of the thread.
 #[inline(always)]
 pub(crate) fn in_callback(call: impl FnOnce()) {
-    let before = if ANY.load(Ordering::Relaxed) {
+    let before = if write_failure::any_noted() {
         set_aside()
     } else {
-        [0; WORDS]
+        Before {
+            record: [0; WORDS],
+            write: write_failure::Aside::NONE,
+        }
     };
     call();
-    if ANY.load(Ordering::Relaxed) {
+    if write_failure::any_noted() {
         put_back(before);
     }
 }
 
-/// The calling thread's record, which reads as none after.
-#[cold]
-#[inline(never)]
-fn set_aside() -> [usize; WORDS] {
-    let before = LAST.read();
-    put_back([0; WORDS]);
-    before
+/// What a thread had as a callback began: its record, and what a write that is still being made
+/// noted of its links.
+struct Before {
+    record: [usize; WORDS],
+    write: write_failure::Aside,
 }
 
-/// The calling thread's record as `before`, written only where it is another: a thread on which
-/// nothing failed takes no place of its own for it.
+/// What the calling thread has, which reads as none after.
 #[cold]
 #[inline(never)]
-fn put_back(before: [usize; WORDS]) {
-    if LAST.read() != before {
-        let _ = LAST.write(before);
+fn set_aside() -> Before {
+    let record = LAST.read();
+    set_record([0; WORDS]);
+    Before {
+        record,
+        write: write_failure::set_aside(),
+    }
+}
+
+/// What the calling thread had, as `before` kept it.
+#[cold]
+#[inline(never)]
+fn put_back(before: Before) {
+    set_record(before.record);
+    write_failure::put_back(before.write);
+}
+
+/// The calling thread's record as `record`, written only where it is another: a thread on which
+/// nothing failed takes no place of its own for it.
+fn set_record(record: [usize; WORDS]) {
+    if LAST.read() != record {
+        let _ = LAST.write(record);
     }
 }
 
@@ -335,6 +362,7 @@ pub(crate) unsafe fn let_go_at_unload() {
     unsafe {
         LAST.let_go();
         NOTED.let_go();
+        write_failure::let_go_at_unload();
     }
 }
 
@@ -354,10 +382,52 @@ mod tests {
                     assert!(words.write([0; WORDS]));
                 }
             }
+            write_failure::forget();
             test();
         })
         .join()
         .unwrap();
+    }
+
+    /// A write that failed tells how many of its links did not take it, and the slot, the kind and the
+    /// system's number of the first; what a call that failed for another reason, or a callback run
+    /// inside the write, met of its own is none of the write's. Turned red by a link's note that
+    /// outlives a failed call, by a callback's counted among the write's, or by a kind of the code's
+    /// own told over the link's.
+    #[test]
+    fn a_failed_write_tells_the_first_link_that_did_not_take_it() {
+        use crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+        use wz_capi_port::FanoutError;
+        use wz_session_core::link::LinkCause;
+        with_no_failure(|| {
+            let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+            let room = LinkCause::new(LinkCauseKind::SendRoom, 0);
+            let refuse = |refused| guarded(|| crate::pubsub::publish_code(Err(refused)));
+            write_failure::on_link(Some(2), reset);
+            in_callback(|| {
+                write_failure::on_link(Some(5), room);
+                assert_eq!(refuse(FanoutError::HeldConduit), Z_ERR_TRANSPORT_TX_FAILED);
+                let inside = told();
+                assert_eq!((inside.links_lost, inside.slot), (1, 5));
+            });
+            write_failure::on_link(None, room);
+            assert_eq!(refuse(FanoutError::LinkLost), Z_ERR_TRANSPORT_TX_FAILED);
+            let told_of = told();
+            assert_eq!(told_of.result, Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!((told_of.links_lost, told_of.slot), (2, 2));
+            assert_eq!(
+                (told_of.kind, told_of.native),
+                (LinkCauseKind::Reset.code(), 104)
+            );
+
+            write_failure::on_link(Some(3), reset);
+            assert_eq!(guarded(|| Z_EINVAL), Z_EINVAL);
+            assert_eq!(told().links_lost, 0, "no write's failure");
+            refuse(FanoutError::HeldConduit);
+            let after = told();
+            assert_eq!((after.links_lost, after.slot), (0, u8::MAX));
+            assert_eq!(after.kind, LinkCauseKind::SendRoom.code());
+        });
     }
 
     /// What the door writes for the calling thread.

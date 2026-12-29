@@ -1305,6 +1305,10 @@ impl LinkLeg<'_> {
                 }
             }
             outcome = if to_group && sent.fate == LegFate::NoRoom {
+                #[cfg(feature = "call-cause")]
+                actions.note_unsent(crate::engine::room_wait::cause_of_unsent(
+                    FanoutError::Expired,
+                ));
                 Err(FanoutError::Expired)
             } else {
                 sent.failed.map_or(Ok(0), Err)
@@ -2210,6 +2214,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             unsent.filter(|unsent| sent == 0 || *unsent == FanoutError::TookInPart)
         {
             return FilteredPut::Sent(Err(unsent));
+        }
+        #[cfg(all(feature = "local-subscriber", feature = "call-cause"))]
+        if unsent.is_some() {
+            wz_session_core::write_failure::forget();
         }
         FilteredPut::Sent(Ok(sent))
     }
@@ -7079,7 +7087,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Taken by one of them, where no link took it: the leg is owed past no other
                 // failure (`Self::hands_on`) but that of a link beside one that took it, which is
                 // told whatever they took.
-                Err(error) if more > 0 && error != FanoutError::TookInPart => Ok(more),
+                Err(error) if more > 0 && error != FanoutError::TookInPart => {
+                    #[cfg(feature = "call-cause")]
+                    wz_session_core::write_failure::forget();
+                    Ok(more)
+                }
                 sent => sent.map(|sent| sent.saturating_add(more)),
             };
         }
@@ -7404,16 +7416,25 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 ) -> Option<FanoutError> {
     let failed = leg_failure(error, actions.fails_unsent())?;
     if failed != FanoutError::LinkLost {
+        #[cfg(feature = "call-cause")]
+        actions.note_unsent(crate::engine::room_wait::cause_of_unsent(failed));
         return Some(failed);
     }
     if actions.sends_open() {
+        #[cfg(feature = "call-cause")]
+        actions.note_send_failed();
         return Some(FanoutError::HeldConduit);
     }
     #[cfg(wz_links_wait)]
     let waited = actions.ended_a_wait();
     #[cfg(not(wz_links_wait))]
     let waited = false;
-    (waited || actions.fails_unlinked()).then_some(failed)
+    if !(waited || actions.fails_unlinked()) {
+        return None;
+    }
+    #[cfg(feature = "call-cause")]
+    actions.note_send_failed();
+    Some(failed)
 }
 
 /// What a send of a put's leg that answered `sent` on the link of `actions` came to, and the
