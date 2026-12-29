@@ -31,6 +31,7 @@ use wz_capi_port::ScoutAsk;
 
 use crate::arena::LinkCellFlag;
 use wz_runtime_coop::faces::NodeZid;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::bounded::ARENA_ALIGN;
 use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
 use wz_session_core::caps;
@@ -38,6 +39,7 @@ use wz_session_core::credential_identity::zid_from_wire;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::held_hello::{admits_locator, FirstHello};
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::transport_refusal::Refusal;
 
 use crate::scout_port::{AskSockets, PortPlace, Scouting, Windows};
 pub use crate::scout_port::{LookupPort, LookupSockets};
@@ -295,6 +297,8 @@ impl PlaceHolder {
 pub(crate) struct Lookup {
     place: PlaceHolder,
     found: Option<NodeZid>,
+    /// Whether a Scout of the last look left a socket, read as the look ends ([`Self::why_none`]).
+    asked: bool,
 }
 
 // SAFETY: the room and the place are the session's arena's or the allocator's, reached only
@@ -311,15 +315,23 @@ impl Lookup {
         Some(Self {
             place: PlaceHolder::over(port, room)?,
             found: None,
+            asked: false,
         })
     }
 
-    /// Begin a look as `ask` says at `now_us`, its Scouts naming `asker`: the node a look before
-    /// found forgotten, the sockets opened and the first Scout sent. `false` where no socket
-    /// opens, or no bytes are left to open one in: the look ends at once with no node.
-    pub(crate) fn begin(&mut self, ask: &LookAsk, asker: Option<SessionZid>, now_us: u64) -> bool {
+    /// Begin a look as `ask` says, its Scouts naming `asker`: the node a look before found
+    /// forgotten, the sockets opened and the first Scout sent, from which its budget runs on
+    /// `clock` ([`Scouting::begin`]). `false` where no socket opens, or no bytes are left to open
+    /// one in: the look ends at once with no node.
+    pub(crate) fn begin(
+        &mut self,
+        ask: &LookAsk,
+        asker: Option<SessionZid>,
+        clock: &dyn ClockSource,
+    ) -> bool {
         self.end();
         self.found = None;
+        self.asked = false;
         let Some(held) = self.place.begin() else {
             return false;
         };
@@ -336,7 +348,7 @@ impl Lookup {
             exit_on_first: true,
             again: ask.asks_again,
         };
-        state.looking = Scouting::begin(at, &ask.scout, &sockets, asker, windows, now_us);
+        state.looking = Scouting::begin(at, &ask.scout, &sockets, asker, windows, clock);
         let begun = state.looking.is_some();
         if !begun {
             self.end();
@@ -369,18 +381,36 @@ impl Lookup {
         LookStep::NoneFound
     }
 
-    /// End the look under way, its sockets and its place let go of: whether one was under way.
-    pub(crate) fn give_up(&mut self) -> bool {
+    /// End the look under way, its sockets and its place let go of: why it found no node
+    /// ([`Self::why_none`]), `None` where none was under way.
+    pub(crate) fn give_up(&mut self) -> Option<Refusal> {
         let was = self.until_us().is_some();
         self.end();
-        was
+        was.then(|| self.why_none())
     }
 
     /// The look ended, its sockets let go of and the place they lay in after them.
     // Out of line: a look begun, one that found none, an answer read and a give-up each end one.
     #[inline(never)]
     fn end(&mut self) {
+        if let Some(looking) = self
+            .place
+            .held()
+            .and_then(|held| held.state().looking.as_ref())
+        {
+            self.asked = looking.asked();
+        }
         self.place.let_go();
+    }
+
+    /// Why the last look ended with no node: none answered, or none was asked, as no Scout left a
+    /// socket.
+    pub(crate) fn why_none(&self) -> Refusal {
+        if self.asked {
+            Refusal::NoNodeFound
+        } else {
+            Refusal::ScoutNotSent
+        }
     }
 
     /// Hand each locator of the node the last look found to `write`, as a stated endpoint's

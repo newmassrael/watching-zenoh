@@ -102,6 +102,10 @@ pub enum Refusal {
     /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
     /// its scouting by its timeout.
     NoNodeFound,
+    /// The endpoints to dial were to be those of the node a lookup finds, and no Scout left this
+    /// host to ask for one: no socket opened, or none sent it. No node was asked, so this says
+    /// nothing of the nodes there are.
+    ScoutNotSent,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -194,6 +198,7 @@ impl Refusal {
             Refusal::HandshakeEnded(_) => "handshake_ended",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
+            Refusal::ScoutNotSent => "scout_not_sent",
             Refusal::LinkLost => "link_lost",
             Refusal::ListeningNotBuilt => "listening_not_built",
             Refusal::GroupsNotBuilt => "groups_not_built",
@@ -320,6 +325,7 @@ impl core::fmt::Display for Refusal {
             ),
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
+            Refusal::ScoutNotSent => f.write_str("no Scout could be sent to look for a node"),
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -557,6 +563,10 @@ mod tests {
             "endpoint 0 to dial: no node answered the scouting in time"
         );
         assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutNotSent).to_string(),
+            "endpoint 0 to dial: no Scout could be sent to look for a node"
+        );
+        assert_eq!(
             EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
@@ -636,6 +646,7 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
             Refusal::LinkLost,
             Refusal::ListeningNotBuilt,
             Refusal::GroupsNotBuilt,
