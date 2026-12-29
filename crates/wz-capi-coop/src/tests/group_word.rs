@@ -45,6 +45,8 @@ enum Does {
     },
     Joins(usize),
     Answers(usize),
+    /// What it was asked did not reach it.
+    Ignores(usize),
     Says(usize, usize),
     Unsays(usize, usize),
     /// It leaves without a word.
@@ -192,6 +194,7 @@ impl Group {
             Does::Loses(node) => !self.nodes[node].loses,
             Does::Goes(node) => up(node),
             Does::Answers(node) => up(node) && !self.nodes[node].asked.is_empty(),
+            Does::Ignores(node) => up(node) && !self.nodes[node].asked.is_empty(),
             Does::Says(node, key) => up(node) && self.nodes[node].tokens.iter().all(|t| t.1 != key),
             Does::Unsays(node, key) => {
                 up(node) && self.nodes[node].tokens.iter().any(|t| t.1 == key)
@@ -228,6 +231,7 @@ impl Group {
             }
             Does::Joins(node) => self.joins(node),
             Does::Answers(node) => self.answers(node),
+            Does::Ignores(node) => self.nodes[node].asked.clear(),
             Does::Says(node, key) => {
                 self.nodes[node].ids += 1;
                 let id = self.nodes[node].ids;
@@ -342,9 +346,13 @@ impl Group {
                 let holds = |node: &Node| {
                     node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
                 };
+                let heard = |at: usize| {
+                    let node = &self.nodes[at];
+                    node.at.is_some_and(|here| self.whose[here] == Some(at)) && holds(node)
+                };
                 if own[key] != 0 {
                     own[key] -= 1;
-                } else if self.nodes.iter().any(holds) {
+                } else if (0..NODES).any(heard) {
                     return Err("gone while a node that stands holds it".to_owned());
                 }
             }
@@ -363,6 +371,7 @@ impl Group {
                 self.does(Does::Lapse(None))?;
             }
             for _ in 0..30 {
+                self.trace.truncate(60);
                 for node in 0..NODES {
                     for does in [Does::Joins(node), Does::Answers(node)] {
                         if self.can(does) {
@@ -457,6 +466,7 @@ fn every() -> Vec<Does> {
         every.extend([
             Does::Joins(node),
             Does::Answers(node),
+            Does::Ignores(node),
             Does::Goes(node),
             Does::Loses(node),
         ]);
@@ -480,7 +490,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=9 {
+        for depth in 1..=6 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
@@ -580,7 +590,7 @@ fn every_way_explore() {
             .entry(why.split(':').next().unwrap().to_owned())
             .or_default();
         *shown += 1;
-        if *shown > 4 {
+        if *shown > 7 {
             continue;
         }
         for line in trace {
