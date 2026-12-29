@@ -663,6 +663,9 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    loses: Option<usize>,
     /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
     /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
     /// answer finds as its room, as a program's link that its report brings up.
@@ -1705,6 +1708,14 @@ impl Net {
         };
         if lost {
             return;
+        }
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        {
+            let loses = state.loses;
+            state.loses = loses.and_then(|before| before.checked_sub(1));
+            if loses == Some(0) {
+                return;
+            }
         }
         #[cfg(feature = "query")]
         let rewritten = state.rewritten(bytes);
@@ -5943,6 +5954,13 @@ impl Sim {
     /// a network.
     pub(super) fn disorder(&self) {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
+    }
+
+    /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
+    /// by its sender's socket, and neither end told.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn lose_datagram(&self, before: usize) {
+        self.net.state().loses = Some(before);
     }
 
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
