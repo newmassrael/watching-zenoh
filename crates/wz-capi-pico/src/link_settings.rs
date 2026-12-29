@@ -29,9 +29,19 @@ use wz_session_core::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::abi::z_loaned_config_t;
 use crate::config::{stating, ConfigState};
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
+// Refused for what a build leaves out: the program's transport, the times, the write filters'
+// rule, the count of links, a dispatch task, or the tasks.
+#[cfg(any(
+    not(feature = "app-transport"),
+    not(feature = "link-times"),
+    not(feature = "link-write-filter"),
+    not(feature = "link-capacity"),
+    not(feature = "link-dispatch")
+))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
 /// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -319,6 +329,12 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     let write_filter = write_filter_of(raw.write_filter)?;
     #[cfg(not(feature = "link-write-filter"))]
     no_write_filter(raw.write_filter)?;
+    #[cfg(feature = "link-capacity")]
+    if raw.max_links > u32::from(u16::MAX) {
+        return Err(Z_EINVAL);
+    }
+    // Refused rather than read as the session's bound alone.
+    #[cfg(not(feature = "link-capacity"))]
     if raw.max_links != 0 {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
@@ -353,6 +369,8 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         raw.open_phase_ms,
         #[cfg(feature = "link-times")]
         u64::from(raw.group_keep_alive),
+        #[cfg(feature = "link-capacity")]
+        u64::from(raw.max_links),
     ]);
     #[cfg(feature = "link-times")]
     let settings = match (raw.first_open_stated, raw.first_open_ms) {
@@ -439,8 +457,8 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// 0 is the session's or the group's, and a `retry_most_ms` with no `retry_ms`, a
 /// `first_open_stated` other than 0 or 1 or a `first_open_ms` with it 0 is `Z_EINVAL`, where a
 /// build without `link-times` answers any of the times stated, from `send_ms` on, with
-/// `ZEXT_ERR_UNSUPPORTED`, as one without `link-write-filter` answers a write filter's rule and any
-/// build a `max_links`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
+/// `ZEXT_ERR_UNSUPPORTED`, as one without `link-write-filter` answers a write filter's rule and one
+/// without `link-capacity` a `max_links`, which past 65535 is `Z_EINVAL`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
 /// leaves out, and a crossing its `crossing-links` domain leaves out;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
@@ -474,11 +492,11 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
 /// stated for the node before, whole: a link dialled for the node reads it before its handshake,
 /// inside its endpoint's statement, and a link taken on a listener answers the node its InitSyn
 /// names by it, over its listener's (`docs/design/link-paths.md`, section 2). A node's statement
-/// is a link's and names no carrier, no beacon interval, no member cap, no group's keep-alive and
-/// no wait of the open for its first link.
+/// is a link's and names no carrier, no beacon interval, no member cap, no group's keep-alive, no
+/// wait of the open for its first link and no count of links.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, zid or settings; `Z_EINVAL` for a zid of zeros, a
-/// carrier, beacon interval, member cap, group's keep-alive or first open stated, and every refusal
+/// carrier, beacon interval, member cap, group's keep-alive, first open or count of links stated, and every refusal
 /// [`zext_config_set_link_settings`] answers for the statement itself; `ZEXT_ERR_POLICY_OFF` as
 /// it answers; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new node. A refused
 /// call leaves the config as it was, the earlier statement of the node included.
@@ -1291,8 +1309,8 @@ mod tests {
     /// A write filter's rule is held as its code names it, for an endpoint and for a node, 0 the
     /// session's; a code no constant names and a reserved byte set are refused, and a struct that
     /// ends where the program was built before the member states none. A build without
-    /// `link-write-filter` refuses a rule and holds nothing. A `max_links` is refused whole. Turned
-    /// red by a rule read off another byte, or one a build cannot keep and answers as kept.
+    /// `link-write-filter` refuses a rule and holds nothing. Turned red by a rule read off another
+    /// byte, or one a build cannot keep and answers as kept.
     #[test]
     fn a_write_filters_rule_is_held_as_its_code_names_it() {
         let mut cfg = config(false);
@@ -1309,11 +1327,6 @@ mod tests {
         ] {
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
         }
-        let counted = zext_link_settings_t {
-            max_links: 1,
-            ..zext_link_settings_t::DEFAULT
-        };
-        assert_eq!(state(&mut cfg, DIAL, &counted), ZEXT_ERR_UNSUPPORTED);
         let node = crate::zid::z_id_t { id: [7; 16] };
         let state_node = |raw: &zext_link_settings_t| {
             let mut other = config(false);
@@ -1351,6 +1364,48 @@ mod tests {
             LinkSettings::default(),
             "no byte past its size is read"
         );
+    }
+
+    /// A count of links is held for an endpoint from 1 to 65535, 0 the session's bound alone; one
+    /// past that is refused, and one stated for a node. A build without `link-capacity` refuses
+    /// every count and holds nothing. Turned red by a count cut to fit its member, one a build
+    /// cannot keep and answers as kept, or one read as another count of the statement's.
+    #[test]
+    fn a_count_of_links_is_held_up_to_the_most_a_listener_takes() {
+        let mut cfg = config(false);
+        let counted = |max_links| zext_link_settings_t {
+            max_links,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let node = crate::zid::z_id_t { id: [7; 16] };
+        let mut other = config(false);
+        // SAFETY: a live config, a zid and a whole statement.
+        let of_node =
+            unsafe { zext_config_set_node_settings(&mut loaned(&mut other), &node, &counted(1)) };
+        #[cfg(feature = "link-capacity")]
+        {
+            for (count, held_as) in [(1, Some(1)), (65535, Some(65535)), (0, None)] {
+                assert_eq!(state(&mut cfg, LISTEN, &counted(count)), Z_OK);
+                assert_eq!(
+                    held(&cfg, LISTEN),
+                    LinkSettings::default().with_max_links(held_as)
+                );
+            }
+            assert_eq!(state(&mut cfg, LISTEN, &counted(65536)), Z_EINVAL);
+            assert_eq!(of_node, Z_EINVAL);
+        }
+        #[cfg(not(feature = "link-capacity"))]
+        {
+            for count in [1, 65535, 65536] {
+                assert_eq!(
+                    state(&mut cfg, LISTEN, &counted(count)),
+                    ZEXT_ERR_UNSUPPORTED
+                );
+            }
+            assert_eq!(state(&mut cfg, LISTEN, &counted(0)), Z_OK);
+            assert_eq!(held(&cfg, LISTEN), LinkSettings::default());
+            assert_eq!(of_node, ZEXT_ERR_UNSUPPORTED);
+        }
     }
 
     /// A path bundles endpoints under a name: its statement is the layer its endpoints read

@@ -2406,6 +2406,8 @@ fn outer_layer_of(
                 (stated, rows) => stated.or(rows),
             },
             pace: policy.keep_alive_pace(),
+            #[cfg(feature = "link-capacity")]
+            max_links: None,
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
@@ -2413,6 +2415,8 @@ fn outer_layer_of(
             group: false,
             max_members: None,
             pace: policy.keep_alive_pace(),
+            #[cfg(feature = "link-capacity")]
+            max_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
         },
     }
 }

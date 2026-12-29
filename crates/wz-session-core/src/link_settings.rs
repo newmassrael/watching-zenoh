@@ -210,6 +210,9 @@ pub enum LinkMember {
     /// [`LinkSettings::group_keep_alive`].
     #[cfg(feature = "link-times")]
     GroupKeepAlive,
+    /// [`LinkSettings::max_links`].
+    #[cfg(feature = "link-capacity")]
+    MaxLinks,
     /// [`LinkSettings::sn_resolution`].
     Width,
     /// [`LinkSettings::initial_sn`].
@@ -268,6 +271,8 @@ impl LinkMember {
         Self::OpenPhase,
         #[cfg(feature = "link-times")]
         Self::GroupKeepAlive,
+        #[cfg(feature = "link-capacity")]
+        Self::MaxLinks,
         Self::Width,
         Self::Origin,
         Self::Carrier,
@@ -289,6 +294,8 @@ impl LinkMember {
     const OF_A_LINK: u32 = Self::bits(&[
         Self::KeepAlive,
         Self::Handshake,
+        #[cfg(feature = "link-capacity")]
+        Self::MaxLinks,
         Self::Crossing,
         Self::Unbatched,
         #[cfg(feature = "link-times")]
@@ -315,6 +322,8 @@ impl LinkMember {
         | Self::bits(&[
             Self::Carrier,
             Self::Unbatched,
+            #[cfg(feature = "link-capacity")]
+            Self::MaxLinks,
             #[cfg(feature = "link-times")]
             Self::FirstOpen,
         ]);
@@ -373,6 +382,10 @@ pub struct OuterLayer {
     pub max_members: Option<usize>,
     /// How the session paces its keepalives, which the statement's count of them is judged under.
     pub pace: KeepAlivePace,
+    /// How many links the session holds at once, which bounds the count stated for an endpoint it
+    /// listens on; `None` for one it takes no link on, which states no count.
+    #[cfg(feature = "link-capacity")]
+    pub max_links: Option<usize>,
 }
 
 /// Why a statement of a link was refused.
@@ -403,8 +416,8 @@ pub enum LinkSettingsRefused {
     /// interval, a handshake, an exchange of it, a send's wait, a first wait between tries, a
     /// batch and a member cap are each at least 1.
     Zero(LinkMember),
-    /// A member of a group's kind stated for a link, one of a link's kind for a group, or a
-    /// carrier for a node.
+    /// A member of a group's kind stated for a link, one of a link's kind for a group, a carrier
+    /// for a node, or a count of the links taken on an endpoint for one that takes none.
     NotOfItsKind(LinkMember),
     /// A batch or a member cap past the outer layer's, whose memory the open sized.
     PastOuter {
@@ -511,6 +524,11 @@ impl LinkSettings {
         /// preset's. A group's alone.
         #[cfg(feature = "link-times")]
         group_keep_alive, with_group_keep_alive: u32 = GroupKeepAlive;
+        /// How many links taken on the endpoint the session holds at once, at most those it holds
+        /// in all; `None` for its own bound alone. A link counts from the end of its handshake
+        /// until it is gone. An address the session listens on alone, each counting by itself.
+        #[cfg(feature = "link-capacity")]
+        max_links, with_max_links: u16 = MaxLinks;
         /// The link's first sequence number; `None` for the one the session derives.
         initial_sn, with_initial_sn: u64 = Origin;
         /// How long the session's open waits for its first link where it dials the endpoint, in
@@ -776,11 +794,20 @@ impl LinkSettings {
             LinkMember::OF_A_GROUP
         })?;
         self.judge_origin(self.width(outer.sn_resolution))?;
+        #[cfg(feature = "link-capacity")]
+        if outer.max_links.is_none() && self.max_links().is_some() {
+            return Err(LinkSettingsRefused::NotOfItsKind(LinkMember::MaxLinks));
+        }
         for (member, most) in [
             (LinkMember::Batch, Some(u64::from(outer.batch_size))),
             (
                 LinkMember::Members,
                 outer.max_members.map(|members| members as u64),
+            ),
+            #[cfg(feature = "link-capacity")]
+            (
+                LinkMember::MaxLinks,
+                outer.max_links.map(|links| links as u64),
             ),
         ] {
             if let Some((stated, outer)) = self
@@ -1593,6 +1620,8 @@ mod tests {
             group: false,
             max_members: None,
             pace: KeepAlivePace::Tick,
+            #[cfg(feature = "link-capacity")]
+            max_links: None,
         }
     }
 
@@ -2500,6 +2529,46 @@ mod tests {
             [super::LinkWriteFilter::Off, super::LinkWriteFilter::On].map(Some)
         );
         assert_eq!(held.write_filters().count(), 3);
+    }
+
+    /// A count of links is an address's the session listens on, at most what the session holds and
+    /// never 0; a dialled link, a group and a node state none. Read inside a path's as every member
+    /// is. Turned red by a count past the session's admitted, one an endpoint that takes no link
+    /// keeps, or one left out of the counts a value of 0 leaves to the session.
+    #[cfg(feature = "link-capacity")]
+    #[test]
+    fn a_count_of_links_is_a_listeners_and_within_the_sessions() {
+        let counting = |most| LinkSettings::default().with_max_links(Some(most));
+        let dialled = link_under(SnResolution::Bits32);
+        let listened = OuterLayer {
+            max_links: Some(4),
+            ..dialled
+        };
+        assert_eq!(counting(4).max_links(), Some(4));
+        assert_eq!(counting(4).admit_under(listened), Ok(()));
+        assert_eq!(
+            counting(5).admit_under(listened),
+            Err(LinkSettingsRefused::PastOuter {
+                member: LinkMember::MaxLinks,
+                stated: 5,
+                outer: 4,
+            })
+        );
+        let foreign = Err(LinkSettingsRefused::NotOfItsKind(LinkMember::MaxLinks));
+        for outer in [dialled, group_under(None)] {
+            assert_eq!(counting(1).admit_under(outer), foreign, "{outer:?}");
+        }
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state_node(&[7], counting(1)), foreign);
+        assert_eq!(
+            statements.state(LISTEN, counting(0)),
+            Err(LinkSettingsRefused::Zero(LinkMember::MaxLinks))
+        );
+        assert_eq!(
+            statements.state_path(PATH, &[LISTEN], counting(2), PathTasks::default()),
+            Ok(())
+        );
+        assert_eq!(bound(&statements).of(Some(AT_LISTEN)).max_links(), Some(2));
     }
 
     const PATH: &str = "fast";

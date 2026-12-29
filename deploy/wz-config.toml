@@ -3124,13 +3124,15 @@ kconfig = "WZ_CAP_LINK_CAPACITY"
 # Off by default: zenoh-pico bounds the links a peer takes by its whole session
 # (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
 # takes links on every address until the session holds all it may, and the door refuses a statement
-# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+# that names a count. The links of an endpoint are counted in the table a session admits its links by
+# (link-admission), whose policy of that name stays as it is. The cooperative engine's; the zenoh-c
+# ABI adds no door and no type.
 basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["link-settings"]
+implies = ["link-settings", "link-admission"]
 help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
 
 [[capability]]
