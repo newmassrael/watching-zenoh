@@ -721,7 +721,10 @@ fn a_chain_no_message_holds_refuses_the_open_of_either_end() {
 /// dial's finds it closed, of the TLS handshake or of the session's open behind it. Turned red by a
 /// dial that ends for that write with the alert unread (`TlsStream::told_by_peer`), and by a link
 /// lost for the write alone (`StreamFlow::end_with`).
-#[cfg(all(feature = "call-cause", feature = "link-tcp"))]
+///
+/// Over Mbed TLS alone: a listener over rustls closes with no alert sent, so its peer is told of the
+/// close.
+#[cfg(all(feature = "call-cause", feature = "link-tcp", feature = "tls-mbedtls"))]
 #[test]
 fn an_open_refused_for_its_certificate_tells_the_channel_that_ended() {
     use super::call_cause::{record, stand_ins};
