@@ -589,10 +589,10 @@ fn a_connection_dropped_for_want_of_memory_is_told_in_the_log_once() {
     let host = SimTcpDial::on(SESSION_HOST);
     let tls = HostTls::<_, _, Full>::from_config(host, &tls_material(), 1_000, &sim.clock())
         .expect("the channel is made of its material");
-    let at = SocketAddr::new(SESSION_HOST, 7447);
     let listener = tls
-        .listen(at)
-        .unwrap_or_else(|_| panic!("the port is free"));
+        .listen(SocketAddr::new(SESSION_HOST, 0))
+        .unwrap_or_else(|_| panic!("a port is free"));
+    let at = listener.local();
     let accepts = || {
         let mut stream = None;
         let taken = listener.accept(&mut stream);
