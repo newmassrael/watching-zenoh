@@ -3803,6 +3803,8 @@ impl LinksShape {
 ///
 /// Absent under `session-slot`, with [`SessionLinks`], whose dials ask it.
 #[cfg(not(feature = "session-slot"))]
+// Out of line: what it reads of the text is on no frame a dial of another stack stands on.
+#[inline(never)]
 pub(crate) fn refuse_unread_endpoint(endpoint: &str) -> Result<(), LinkOpenError> {
     crate::stream_link::refuse_stated_options(endpoint)?;
     if crate::udp_link::endpoint_interface(endpoint).is_some() {
