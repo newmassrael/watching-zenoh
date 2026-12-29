@@ -4363,6 +4363,9 @@ pub(crate) struct Takes {
     /// thread's read may in that window.
     #[cfg(feature = "std")]
     pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
+    /// The turns of a close's drain that left it waiting for a link's room (`Session::drain_links`).
+    #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
+    pub(crate) drain_waits: core::sync::atomic::AtomicUsize,
     /// The rounds a thread that let go of the links of a closed session waited for their peers in
     /// (`Session::let_go_links`): a driver's turn waits in none (`Session::driven_close`).
     #[cfg(feature = "std")]
@@ -30834,6 +30837,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             };
             if matches!(turn, wz_runtime_coop::faces::DrainTurn::Owes { .. }) {
+                #[cfg(all(test, feature = "std"))]
+                self.takes.drain_waits.fetch_add(1, Ordering::Relaxed);
                 self.read_out_beside_the_drain(now);
             }
             turn
