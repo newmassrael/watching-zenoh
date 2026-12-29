@@ -4266,7 +4266,9 @@ mod tests {
     /// again: its own endpoint, at once and at the retry's pace, until the time it was given is over,
     /// when the session goes on, or ends, as at a loss; one that came up again is lost as before.
     /// CONTROL: a loss unasked dials nothing. Turned red by a walk that goes on to another endpoint
-    /// (`UnicastLink::reopen_again`), and by a mark that outlives the link it opened.
+    /// (`UnicastLink::reopen_again`), and by a mark that outlives the link it opened. In a build
+    /// whose sessions close no link for a gap it is lost as any other: turned red there by a mark
+    /// that build still holds (`LinkData::reopens`).
     #[test]
     fn a_link_closed_for_another_is_dialled_again_for_a_time() {
         let none = LinkTimes {
@@ -4290,11 +4292,9 @@ mod tests {
             let mut now = 10 * MS;
             let dial = link.input(LinkInput::Ended, now);
             if !crate::sn::GAPS_ARE_REACTED_TO {
-                assert_eq!(
-                    dial.dial(),
-                    None,
-                    "{what}: a build that closes none for another"
-                );
+                assert_eq!(dial.dial(), None, "{what}");
+                assert_eq!(dial.rests(), rests, "{what}");
+                assert_eq!(dial.ends_session(), !rests, "{what}");
                 continue;
             }
             #[cfg(feature = "face-departures")]
