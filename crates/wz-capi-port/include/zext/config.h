@@ -138,15 +138,15 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * whose endpoint states #iface=auto, in lower case, listened on or dialled,
  * leaves the interface to the library: it is joined on the first interface, in
  * the order the host lists them (getifaddrs, GetAdaptersAddresses on Windows),
- * that is up, carries multicast, is not a loopback and holds an address of the
- * group's family, and sends from the first of those addresses. A carrier is not
- * asked for: an interface that is up without one is not passed over, and the
- * join refuses it as it does one named. The session then keeps to that
- * interface as if the endpoint had named it: gone, it is waited for, and no
- * other takes its place. Until a join stood the interface is chosen again at
- * each try. Where no interface is fit, the word reads as a name no
- * interface has now: the open refuses it or waits for it the same, and joins
- * neither the loopback nor the host's default. An interface that is called auto
+ * that is up with a carrier (OperStatus up on Windows), carries multicast, is
+ * not a loopback and holds an address of the group's family, and sends from the
+ * first of those addresses; one the join would refuse by its name, unplugged or
+ * down, is passed over. The session then keeps to that interface as if the
+ * endpoint had named it: gone, it is waited for, and no other takes its place.
+ * Until a join stood the interface is chosen again at each try. Where no
+ * interface is fit, the word reads as a name no interface has now: the open
+ * refuses it or waits for it the same, and joins neither the loopback nor the
+ * host's default. An interface that is called auto
  * is the one meant. The log names the interface chosen, and the locator the
  * links of the group's members start at (z_link_src) names it in place of the
  * word: on Windows by the adapter's own name, "{" to "}". Since revision

@@ -1032,9 +1032,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * one sent in fragments once, and each piece of a message put in pieces, a
  * network message of its own. A put that may be dropped and that another link
  * took answers as sent: this count alone tells of the link that did not take
- * it. A reply refused for want of room is counted as its answer ends, and not
- * at all where the program made it again, the same in all it states, and it
- * went; one past those of a query the library knows at once
+ * it. A reply refused for want of room is counted as its answer ends, or its
+ * link does first, and not at all where the program made it again, the same in
+ * all it states, and it went; one past those of a query the library knows at once
  * (zext_link_settings_t) is counted as it is refused. Two replies of a query
  * that state the same, byte for byte, are one here: where one was refused and
  * the other went, none is counted, and the answer is told whole, as it holds

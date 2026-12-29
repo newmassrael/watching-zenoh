@@ -940,7 +940,7 @@ fn a_member_that_comes_back_under_another_id_is_another_member() {
 /// CONTROLs are the same with no other member: the token its member says no more is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
 /// token its node did not say again told gone whoever else says its key
 /// (`DirectSink::let_go_unsaid`), or by a member that began again at its address asked for nothing
-/// (`Return::began_again`). Run under each seed of `SEEDS`.
+/// (`NodeDebt::began_again`). Run under each seed of `SEEDS`.
 #[test]
 fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1191,8 +1191,8 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 /// history, and at a JOIN each second and at zenoh-pico's interval alike. The CONTROL is nothing told
 /// before that JOIN. Turned red by a JOIN's number read past
 /// (`MulticastDispatcher::meet_join_seated`), by an ask that names no token
-/// (`Return::owes_tokens`), or by one lost before the member answered read as one that stood before
-/// the session joined (`Return::lost`). Run under each seed of `SEEDS`.
+/// (`NodeDebt::owes_tokens`), or by one lost before the member answered read as one that stood before
+/// the session joined (`NodeDebt::lost`). Run under each seed of `SEEDS`.
 #[test]
 fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
     const LOST: &str = "demo/alive/lost";
@@ -1234,7 +1234,7 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
 /// answer, both it and the one that stood are told, once: the answer names the two alike, and
 /// zenoh-pico tells either so of every token it did not know. The group is asked no more for the loss.
 /// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
-/// history's (`Return::lost`), or by an answer that is news with nothing lost (`Return::news`). Run
+/// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn what_stood_is_told_late_where_its_member_lost_something_alone() {
@@ -1294,6 +1294,115 @@ fn what_stood_is_told_late_where_its_member_lost_something_alone() {
             asks[1] <= asks[0],
             "asks with nothing lost, and with: {asks:?}"
         );
+    });
+}
+
+/// A member that comes to a group after a subscriber was declared, and whose value is heard before
+/// anything it declared is, as one that tells its declarations late has it, is asked for its own
+/// history first: the older value of its cache is handed before the newer one, and each once, though
+/// its token is told behind them, at its next JOIN. The CONTROL is the value of the member the
+/// subscriber was declared beside, handed at once. Turned red by a member that came since read as one
+/// asked with the group (`Session::may_declare`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "queryable",
+    feature = "push"
+))]
+#[test]
+fn a_late_members_value_heard_before_its_token_waits_for_its_history() {
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_ext_pubsub::advanced_subscriber::{
+        AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+    };
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+    use wz_session_core::sample::SourceInfo;
+
+    const JOIN_MS: u64 = 1_000;
+    let publish = |member: &WorldMember, id: u8, number: u32, payload: &[u8]| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_source_info(SourceInfo::new(&[id; 4], 7, number));
+        member
+            .publish_on_wire_all("demo/data", &WireKey::literal(), payload, &options)
+            .expect("a put the group carries");
+    };
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut members = open_members(&turns, &network, 2, 0, JOIN_MS);
+        turns.for_ms(3 * JOIN_MS);
+        let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let _subscriber =
+            EngineSubscriber::declare(&members[1], "demo/data", options, move |sample| {
+                into.lock()
+                    .unwrap()
+                    .push(sample.with_view(|view| view.payload.to_vec()));
+            })
+            .expect("the subscriber declares on the cooperative engine");
+        turns.for_ms(200);
+        publish(&members[0], 1, 5, b"standing");
+        turns.for_ms(50);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [b"standing"],
+            "CONTROL: seed {seed:#x}"
+        );
+
+        let mut config = member_config(3, GROUP);
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = JOIN_MS * 4;
+        let late = turns
+            .open(&network, 3, config)
+            .expect("the late member joins");
+        turns.for_ms(50);
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[3; 4], &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "7", None);
+        network.unheard.lock().unwrap().push((3, 2));
+        late.declare_entity_on_wire(
+            &cache,
+            WireKey::literal(),
+            None,
+            ListenerAsk::queryable(
+                Locality::Remote,
+                false,
+                false,
+                super::answering(&late, |_query, out| {
+                    let source = SourceInfo::new(&[3; 4], 7, 0);
+                    out.send(AnswerParts::keyed_meta(
+                        "demo/data",
+                        b"older",
+                        ReplyMeta::new().with_source_info(Some(&source)),
+                    ))
+                    .expect("a reply the query accepts");
+                }),
+            ),
+        )
+        .expect("the engine has queryables");
+        says(&late, &cache);
+        turns.for_ms(5);
+        network.unheard.lock().unwrap().clear();
+        publish(&late, 3, 1, b"newer");
+        turns.until("the late member's value", || {
+            heard.lock().unwrap().len() >= 2
+        });
+        turns.for_ms(4 * JOIN_MS);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [b"standing".to_vec(), b"older".to_vec(), b"newer".to_vec()],
+            "seed {seed:#x}"
+        );
+        members.push(late);
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
     });
 }
 
@@ -1453,5 +1562,225 @@ fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
             assert_eq!(ended, gone, "gone from both, once");
             SessionDrive::close(&*session);
         }
+    });
+}
+
+/// How many gets the tests of a full group ask past the one kept: more than any row of a face keeps
+/// Finals of (`owed::REFUSED_FINALS`).
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+const PAST: usize = 24;
+
+/// The `wait_before_close` of the member whose socket is full, in milliseconds.
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+const FULL_MS: u64 = 1_000;
+
+/// Two members of a group, the second with one row for the Finals of its queries, taken by a query it
+/// keeps, so it refuses each asked of it past that one.
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+struct Refusing {
+    turns: Turns,
+    network: Arc<Network>,
+    first: EngineHold<WorldMember>,
+    second: EngineHold<WorldMember>,
+    kept: Arc<Mutex<Vec<wz_capi_port::QueryRow>>>,
+    // Of the query kept, which does not end.
+    _held: Arc<()>,
+}
+
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+impl Refusing {
+    fn of(seed: u64) -> Self {
+        use wz_capi_port::{PeerLists, QblId, QueryRow, QueryableSink};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::query_sink::QueryRef;
+
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        let mut config = member_config(2, GROUP).under(limits);
+        config.tx_queue.wait_before_close_us = FULL_MS * 1_000;
+        let second = turns.open(&network, 2, config).expect("the second joins");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = EngineHold::downgrade(&second);
+        let keeps = QueryableSink::shared(
+            move |_query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+                let engine = reach.upgrade().expect("the session answering its query");
+                let held = engine.keep_query(row).expect("room to keep the query");
+                slot.lock().unwrap().extend(held);
+            },
+        );
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(Locality::Remote, false, false, keeps),
+            )
+            .expect("the engine has queryables in this build");
+        turns.until("the members to meet", || {
+            [&first, &second]
+                .iter()
+                .all(|member| member.group_member_zids().len() == 1)
+        });
+        let held = Self::asks(&first, 0);
+        turns.until("the second to keep a query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        Self {
+            turns,
+            network,
+            first,
+            second,
+            kept,
+            _held: held,
+        }
+    }
+
+    /// A get of `session` on its `at`th key, which ends as what this answers is held once.
+    fn asks(session: &WorldMember, at: usize) -> Arc<()> {
+        use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let heard = Arc::new(());
+        let into = Arc::clone(&heard);
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let issued = session.issue_get(
+            &GetOrder::plain(
+                &format!("demo/group/{at}"),
+                &WireKey::literal(),
+                GetOf::Query(opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
+                let _ = &into;
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        heard
+    }
+
+    /// [`PAST`] gets asked while the second member's socket takes no datagram, one a turn.
+    fn ask_while_full(&self) -> Vec<Arc<()>> {
+        self.network.full.lock().unwrap().push(2);
+        (0..PAST)
+            .map(|at| {
+                let heard = Self::asks(&self.first, 2 + at);
+                self.turns.turn();
+                heard
+            })
+            .collect()
+    }
+
+    /// The second member's socket takes datagrams again.
+    fn has_room(&self) {
+        self.network.full.lock().unwrap().clear();
+        self.network.writable(2);
+        self.turns.for_ms(500);
+    }
+
+    /// How many of `heard` ended.
+    fn ended(heard: &[Arc<()>]) -> usize {
+        heard
+            .iter()
+            .filter(|heard| Arc::strong_count(heard) == 1)
+            .count()
+    }
+
+    fn close(self) {
+        for row in std::mem::take(&mut *self.kept.lock().unwrap()) {
+            self.second.release_query(row);
+        }
+        SessionDrive::close(&*self.first);
+        SessionDrive::close(&*self.second);
+    }
+}
+
+/// Each member that asks a query of a group's member with no row for it left hears that query end,
+/// however many are refused while the member's group socket takes nothing: the Final of each leaves
+/// once the socket takes datagrams again, and no get waits out its own timeout. The CONTROL is the
+/// first, refused with room and ended at once, and that none ends while the socket is full. Turned
+/// red by a Final the group's row has no place for dropped (`DirectSink::leaves_request` reading on).
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+#[test]
+fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let with_room = [Refusing::asks(&group.first, 1)];
+        group.turns.until("CONTROL: the refused get to end", || {
+            Refusing::ended(&with_room) == 1
+        });
+
+        let heard = group.ask_while_full();
+        let ended = Refusing::ended(&heard);
+        assert_eq!(ended, 0, "CONTROL: nothing leaves, seed {seed:#x}");
+        group.has_room();
+        assert_eq!(
+            (Refusing::ended(&heard), group.second.queries_refused()),
+            (PAST, PAST as u64 + 1),
+            "each get refused ended, seed {seed:#x}"
+        );
+        group.close();
+    });
+}
+
+/// A group's member whose socket takes nothing stands at the query it has no place to keep the Final
+/// of for its `wait_before_close` and no longer, its row due later and its input in no wait
+/// meanwhile, so its reader waits. Past that it reads on, holding the member it hears, and the Finals
+/// past its places are dropped as its congestion drops a reply. The CONTROL is what it refused, and
+/// the input it waited for, before it stood there. Turned red by a wait with no end or none at all
+/// (`Session::group_waits_for_finals`), by a row due at once while it stands
+/// (`GroupHost::kept_due_ms` of the row), or by its input waited for (`GroupFace::input`).
+#[cfg(all(feature = "query", feature = "queryable", wz_owes_answers))]
+#[test]
+fn a_group_whose_socket_stays_full_is_read_on_once_its_wait_is_spent() {
+    use wz_capi_port::PeerLists;
+
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let (turns, second) = (&group.turns, &group.second);
+        assert_eq!(second.group_waits().len(), 1, "CONTROL: its input");
+        let heard = group.ask_while_full();
+        let stands_at = second.queries_refused();
+        assert!(
+            (1..PAST as u64).contains(&stands_at),
+            "CONTROL: {stands_at} refused before it stood, seed {seed:#x}"
+        );
+        for turn in 0..FULL_MS / 2 / TURN_MS {
+            let now_us = turns.now_us();
+            turns.turn();
+            let due_us = second.group_row_due_us().expect("the group's row");
+            assert!(
+                due_us > now_us && second.group_waits().is_empty(),
+                "due at {due_us} of {now_us}, waited for {:?}, turn {turn} of seed {seed:#x}",
+                second.group_waits()
+            );
+        }
+        let refused = second.queries_refused();
+        assert_eq!(refused, stands_at, "stands, seed {seed:#x}");
+
+        turns.for_ms(FULL_MS);
+        assert_eq!(
+            (second.queries_refused(), second.group_member_zids().len()),
+            (PAST as u64, 1),
+            "every query read, its asker held, seed {seed:#x}"
+        );
+        assert_eq!(second.group_waits().len(), 1, "waits for its input again");
+        group.has_room();
+        assert_eq!(
+            Refusing::ended(&heard) as u64,
+            stands_at,
+            "those with a place ended, seed {seed:#x}"
+        );
+        group.close();
     });
 }

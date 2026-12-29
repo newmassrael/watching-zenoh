@@ -393,28 +393,25 @@ fn iface_selector(iface: &str, v6: bool) -> Result<MulticastInterface, PlanError
         return held_by_one(address, v6);
     }
     match interfaces::interface_named(iface, v6).map_err(PlanError::Iface)? {
-        // An IPv6 socket names its interface by the index alone, and 0 would be the system's choice.
-        Some(MulticastInterface { index: 0, .. }) if v6 => {
-            Err(PlanError::Iface(IfaceResolveError::NotFound))
-        }
-        Some(interface) => Ok(interface),
+        Some(interface) if interface.pins(v6) => Ok(interface),
+        Some(_) => Err(PlanError::Iface(IfaceResolveError::NotFound)),
         None => Err(PlanError::IfaceHoldsNoAddress),
     }
 }
 
 /// The interface `iface` names a scouting window asks a group of the family `v6` names by, as an
 /// `#iface=` names a link's; with `interface-by-address` the unspecified address is the system's
-/// choice, as zenoh asks by one its config states. None where it names no interface of the host
+/// choice, as zenoh asks by one its config states. Why not, where it names no interface of the host
 /// that holds an address of the family.
 #[cfg(feature = "host-multicast")]
-pub fn named_interface(iface: &str, v6: bool) -> Option<MulticastInterface> {
+pub fn named_interface(iface: &str, v6: bool) -> Result<MulticastInterface, PlanError> {
     #[cfg(feature = "interface-by-address")]
     if let Some(address) = read_ip_addr(iface.as_bytes()) {
         if address.is_unspecified() && address.is_ipv6() == v6 {
-            return Some(MulticastInterface { index: 0, address });
+            return Ok(MulticastInterface { index: 0, address });
         }
     }
-    iface_selector(iface, v6).ok()
+    iface_selector(iface, v6)
 }
 
 /// The hop limit `#ttl=` states, refused above what a datagram's header can carry.
@@ -2892,7 +2889,11 @@ mod tests {
                 Err(PlanError::Iface(IfaceResolveError::NotFound)),
                 "{address}"
             );
-            assert_eq!(named_interface(address, v6), None, "{address}");
+            assert_eq!(
+                named_interface(address, v6),
+                iface_selector(address, v6),
+                "{address}"
+            );
         }
     }
 
@@ -2912,8 +2913,11 @@ mod tests {
         let named = iface_selector(name, false).expect("the loopback is up");
         assert_eq!(named.address, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(called(named), GroupInterface::V4(Ipv4Addr::LOCALHOST));
-        assert_eq!(named_interface(name, false), Some(named));
-        assert_eq!(named_interface("wz-no-such-interface", false), None);
+        assert_eq!(named_interface(name, false), Ok(named));
+        assert_eq!(
+            named_interface("wz-no-such-interface", false),
+            Err(PlanError::Iface(IfaceResolveError::NotFound))
+        );
     }
 
     /// An `#iface=` address literal is the selector of its own family and refused for the other,
@@ -3688,7 +3692,7 @@ mod tests {
         let mut holders = [0u32; 1];
         interfaces::interface_indices_of_address(IpAddr::V6(Ipv6Addr::LOCALHOST), &mut holders)
             .expect("the host's interfaces");
-        let by = |index, address| Some(MulticastInterface { index, address });
+        let by = |index, address| Ok(MulticastInterface { index, address });
         assert_eq!(
             named_interface("::1", true),
             by(holders[0], IpAddr::V6(Ipv6Addr::LOCALHOST))
@@ -3701,8 +3705,12 @@ mod tests {
             named_interface("127.0.0.1", false),
             by(0, IpAddr::V4(Ipv4Addr::LOCALHOST))
         );
-        for (address, v6) in [("127.0.0.1", true), ("::1", false), ("2001:db8::1", true)] {
-            assert_eq!(named_interface(address, v6), None, "{address}");
+        for (address, v6, why) in [
+            ("127.0.0.1", true, PlanError::IfaceFamily),
+            ("::1", false, PlanError::IfaceFamily),
+            ("2001:db8::1", true, PlanError::IfaceHolders(0)),
+        ] {
+            assert_eq!(named_interface(address, v6), Err(why), "{address}");
         }
     }
 

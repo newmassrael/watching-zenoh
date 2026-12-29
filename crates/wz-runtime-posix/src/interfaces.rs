@@ -103,6 +103,13 @@ impl MulticastInterface {
         index: 0,
         address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     };
+
+    /// Whether a socket of the family `v6` names is pinned by it: an IPv6 socket names its interface
+    /// by the index alone, and 0 would be the system's choice.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn pins(&self, v6: bool) -> bool {
+        !v6 || self.index != 0
+    }
 }
 
 impl From<Ipv4Addr> for MulticastInterface {
@@ -249,6 +256,24 @@ struct Seen {
 
 #[cfg(any(unix, windows))]
 impl Seen {
+    /// Note an entry of the interface, `up` and `running` as it says.
+    fn note(&mut self, up: bool, running: bool) {
+        self.found = true;
+        self.up |= up;
+        self.running |= running;
+    }
+
+    /// Whether a join by the name of an interface whose entry says it is `up` and `running` and
+    /// holds `held` is refused for none of what an interface named by an endpoint is refused for:
+    /// what a choice of an interface for a group is judged by, so none is chosen that its join
+    /// refuses.
+    #[cfg(feature = "host-multicast")]
+    fn joins_by_name(up: bool, running: bool, held: MulticastInterface, v6: bool) -> bool {
+        let mut seen = Self::default();
+        seen.note(up, running);
+        seen.usable().is_ok() && held.address.is_ipv6() == v6 && held.pins(v6)
+    }
+
     /// Why the interface answers with nothing: absent, down or without a carrier, refused in that
     /// order as upstream refuses it; `Ok` when it is there, up and running.
     fn usable(&self) -> Result<(), IfaceResolveError> {
@@ -310,9 +335,7 @@ fn interfaces_in(
             if entry.name != name {
                 return;
             }
-            seen.found = true;
-            seen.up |= entry.up;
-            seen.running |= entry.running;
+            seen.note(entry.up, entry.running);
         } else if matches!(asked, Asked::Up) {
             if !entry.up {
                 return;
@@ -355,9 +378,9 @@ fn first_interface_in(
 }
 
 /// Hand `name` the name of the first interface `source` lists that is fit for a group of the family
-/// `v6` names: one that is up and `IFF_MULTICAST`, is no loopback and holds an address of the
-/// family. A carrier is not asked for: the join by the name judges it. `name` is called once at the most, and not where an interface is called `word`, which is the one
-/// a group that writes the word names.
+/// `v6` names: one that is `IFF_MULTICAST` and no loopback, whose join by its name is not refused
+/// ([`Seen::joins_by_name`]). `name` is called once at the most, and not where an interface is
+/// called `word`, which is the one a group that writes the word names.
 #[cfg(all(unix, feature = "host-multicast"))]
 fn name_group_interface_in(source: Source<'_>, word: &str, v6: bool, name: &mut dyn FnMut(&str)) {
     let called = first_interface_in(source, Asked::Named(word.as_bytes()), v6);
@@ -366,8 +389,15 @@ fn name_group_interface_in(source: Source<'_>, word: &str, v6: bool, name: &mut 
     }
     let mut named = false;
     source(&mut |entry: Entry<'_>| {
-        let fit = entry.up && entry.multicast && !entry.loopback;
-        if named || !fit || entry.unicast().is_none_or(|held| held.is_ipv6() != v6) {
+        if named || !entry.multicast || entry.loopback {
+            return;
+        }
+        let joins = entry.unicast().is_some_and(|&address| {
+            let index = entry.interface_index();
+            let held = MulticastInterface { index, address };
+            Seen::joins_by_name(entry.up, entry.running, held, v6)
+        });
+        if !joins {
             return;
         }
         if let Ok(text) = core::str::from_utf8(entry.name) {
@@ -648,9 +678,10 @@ impl InterfaceTable {
     }
 
     /// Hand `name` the name of the first interface that is fit for a group of the family `v6` names,
-    /// in the table's order: up and `IFF_MULTICAST`, no loopback and holding an address of the
-    /// family. It is the one a group whose `#iface=` is `word` is joined on. `name` is not called where
-    /// there is none, nor where an interface is called `word`.
+    /// in the table's order: `IFF_MULTICAST` and no loopback, and one that [`Self::interface_named`]
+    /// answers with an address by its name, so up and with a carrier. It is the one a group whose
+    /// `#iface=` is `word` is joined on. `name` is not called where there is none, nor where an
+    /// interface is called `word`.
     pub fn name_group_interface(&self, word: &str, v6: bool, name: &mut dyn FnMut(&str)) {
         name_group_interface_in(
             &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
@@ -1074,8 +1105,8 @@ pub fn name_group_interface(word: &str, v6: bool, name: &mut dyn FnMut(&str)) {
 }
 
 /// Hand `name` the `AdapterName` of the first adapter of the table `ask` asks that carries a group
-/// of the family `v6` names: one that is up, carries multicast, is no loopback and holds an address
-/// of the family. The `AdapterName`, as it is the one name of an adapter that nothing renames and
+/// of the family `v6` names: one that carries multicast and is no loopback, whose join by its name
+/// is not refused ([`Seen::joins_by_name`]). The `AdapterName`, as it is the one name of an adapter that nothing renames and
 /// no other has. `name` is called once at the most, and not where an adapter answers to `word`,
 /// which is the one a group that writes the word names, nor where the table could not be read.
 #[cfg(all(any(windows, test), feature = "host-multicast"))]
@@ -1317,9 +1348,7 @@ impl Adapter<'_> {
         if !self.answers_to(name) {
             return false;
         }
-        seen.found = true;
-        seen.up |= self.up;
-        seen.running |= self.up;
+        seen.note(self.up, self.up);
         self.up
     }
 }
@@ -1408,12 +1437,12 @@ impl AdapterQuestion<'_, '_> {
             }
             #[cfg(feature = "host-multicast")]
             AdapterQuestion::FirstForGroups { v6, named, name } => {
-                let holds = |address: &IpAddr| address.is_ipv6() == *v6;
-                if **named
-                    || !adapter.up
-                    || !adapter.carries_groups
-                    || !adapter.unicast.iter().any(holds)
-                {
+                let joins = |&address: &IpAddr| {
+                    let index = adapter.ipv6_if_index;
+                    let held = MulticastInterface { index, address };
+                    Seen::joins_by_name(adapter.up, adapter.up, held, *v6)
+                };
+                if **named || !adapter.carries_groups || !adapter.unicast.iter().any(joins) {
                     return;
                 }
                 if let Ok(text) = core::str::from_utf8(adapter.adapter_name) {
@@ -1997,21 +2026,23 @@ mod tests {
         }
 
         /// The interface a group of either family is joined on whose interface is left to the host is
-        /// the first of the table's order that is up, with a carrier or not, carries multicast, is no
+        /// the first of the table's order that is up with a carrier, carries multicast, is no
         /// loopback and holds an address of the family; none is named where there is none, nor where
         /// an interface has the word as its name, whether or not that one is up. An interface ahead
-        /// of the others is the one named once it is up. Turned red by an interface taken that is
-        /// down or without multicast, a loopback or of the other family, by a later one
-        /// taken, or by the word read ahead of an interface's name.
+        /// of the others is the one named once it is up and has its carrier, and each one named is
+        /// one its join by the name takes. Turned red by an interface taken that is down, without a
+        /// carrier or multicast, a loopback or of the other family, by a later one taken, or by the
+        /// word read ahead of an interface's name.
         #[test]
         fn a_group_left_to_the_host_is_joined_on_the_first_interface_that_carries_it() {
             let first = |rows: &[InterfaceRow], v6| {
                 let mut named = alloc::vec::Vec::new();
-                InterfaceTable::from_rows(rows.to_vec()).name_group_interface(
-                    "auto",
-                    v6,
-                    &mut |name: &str| named.push(name.to_owned()),
-                );
+                let table = InterfaceTable::from_rows(rows.to_vec());
+                table.name_group_interface("auto", v6, &mut |name: &str| {
+                    let joined = table.interface_named(name, v6);
+                    assert!(matches!(joined, Ok(Some(_))), "{name}: {joined:?}");
+                    named.push(name.to_owned());
+                });
                 named
             };
             const DOWN: (bool, bool, bool) = (false, false, true);
@@ -2033,10 +2064,11 @@ mod tests {
             assert_eq!(first(&table, false), ["eth0"]);
             assert_eq!(first(&table, true), ["v6only"]);
             assert_eq!(first(&rows(MULTICAST), false), ["wlan0"], "it is up now");
-            assert_eq!(
-                first(&rows((true, false, true)), false),
-                ["wlan0"],
-                "a carrier is not asked for"
+            let unplugged = rows((true, false, true));
+            assert_eq!(first(&unplugged, false), ["eth0"], "past one unplugged");
+            assert!(
+                first(&unplugged[..6], false).is_empty(),
+                "it alone is not fit"
             );
             assert!(first(&table[..3], false).is_empty(), "the loopback alone");
             assert!(first(&table[..3], true).is_empty(), "the loopback alone");

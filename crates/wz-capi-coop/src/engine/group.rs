@@ -1093,6 +1093,10 @@ const JOIN_AWAITED: usize = 16;
 const JOIN_UNTOLD: usize = 32;
 /// Beside [`JOIN_AWAITED`]: the next message takes the JOIN ahead however lately the last left.
 const JOIN_SOON: usize = 64;
+/// The group's read left a Request in the datagram its transport keeps, no place free for the Final
+/// of one refused (`Session::group_leaves_request`): the row is due on the group's tick, and no wait
+/// is made on the group's input, which nothing reads meanwhile. Written by the row's read alone.
+const READ_STOPPED: usize = 128;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1377,6 +1381,25 @@ impl RowCells {
     #[inline(always)]
     fn awaits(&self, what: usize) -> bool {
         self.awaits.load(Ordering::Acquire) & what != 0
+    }
+
+    /// Whether the group's read stands at a Request it left ([`READ_STOPPED`]).
+    #[inline(always)]
+    fn read_stopped(&self) -> bool {
+        cfg!(wz_owes_answers) && self.awaits(READ_STOPPED)
+    }
+
+    /// Say whether the group's read stands at a Request it left.
+    #[cfg(wz_owes_answers)]
+    fn stop_read(&self, stops: bool) {
+        if self.read_stopped() == stops {
+            return;
+        }
+        if stops {
+            self.await_join(READ_STOPPED);
+        } else {
+            self.take_awaits(READ_STOPPED);
+        }
     }
 
     /// Unmark `what`: what of it was marked.
@@ -2857,9 +2880,10 @@ impl<
 
     /// What a read waits on for the group socket's next datagram, while the group's session runs
     /// and its stack gives one; and for the program's room beside it while the group's link keeps a
-    /// datagram for that (`RowCells::for_room`), both sides of the one link the program opened.
+    /// datagram for that (`RowCells::for_room`), both sides of the one link the program opened. None
+    /// while the group's read stands at a Request it left (`RowCells::read_stopped`).
     pub(super) fn input(&self) -> Option<LinkWait> {
-        if self.has_ended() {
+        if self.has_ended() || self.cells().read_stopped() {
             return None;
         }
         let on = self.facts().input?;
@@ -2886,7 +2910,7 @@ impl<
     /// itself (`GroupPump::await_input`): the session runs, on a half whose receive waits.
     #[cfg(not(feature = "multicast-beside-unicast"))]
     pub(super) fn awaits_receive(&self) -> bool {
-        !self.has_ended() && self.facts().awaited.is_some()
+        !self.has_ended() && !self.cells().read_stopped() && self.facts().awaited.is_some()
     }
 
     /// Whether the group's session runs over a stack that gives no wait for its input, so that it
@@ -2910,6 +2934,18 @@ impl<
         // another (`TableRef`). The reference is let go of before this face's caller lets the lock
         // go.
         unsafe { self.slot.members().read() }
+    }
+
+    /// The group's member table, for `engine::Session::group_read`.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn table_read(&self) -> Option<&MemberTable> {
+        self.table()
     }
 
     /// How many rows the group's member table has, held or free; none before a session built it.
@@ -4681,6 +4717,16 @@ where
             .then(|| !self.shared.awaits(JOIN_AWAITED))
     }
 
+    // Read on once the group's tick came, or once a place for a Final is free
+    // (`Session::group_step`).
+    fn kept_due_ms(&mut self, now_ms: u64) -> u64 {
+        if self.shared.read_stopped() {
+            now_ms.saturating_add(u64::from(GROUP_TICK_MS))
+        } else {
+            wz_session_core::due_word::DUE_READ_ANEW
+        }
+    }
+
     // A row's place the step could not reach is another sender's: the beacon waits for a step that
     // reaches it.
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(
@@ -5165,21 +5211,33 @@ impl<
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
         let table = self.member_table()?;
         let row = table.row_of(addr)?;
-        Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
+        Some((member_tag(row)?, member_tag(table.row_beside(row, None)?)?))
+    }
+
+    /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
+    /// lock.
+    #[inline(always)]
+    pub(super) fn stands_beside(&self, sender: u64) -> bool {
+        self.next_beside(sender, 0).is_some()
+    }
+
+    /// The tag past `after` of another address the node of the member tagged `sender` stands at
+    /// (`MulticastDispatcher::row_beside`). Under the session's lock.
+    #[cold]
+    pub(super) fn next_beside(&self, sender: u64, after: u64) -> Option<u64> {
+        let table = self.member_table()?;
+        member_tag(table.row_beside(member_row(sender)?, member_row(after))?)
+    }
+
+    /// The tag of the member that sends from `addr`. Under the session's lock.
+    pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        member_tag(self.member_table()?.row_of(addr)?)
     }
 
     /// The tag of the member what the node `zid` declared at an address that ended goes on as
     /// (`MulticastDispatcher::heir_of`). Under the session's lock.
     pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
         member_tag(self.member_table()?.heir_of(zid)?)
-    }
-
-    /// The member tagged `sender` holds what its node declared at an address that ended, and is
-    /// owed asking for (`MulticastDispatcher::note_unread`). Under the session's lock.
-    pub(super) fn note_handed(&self, sender: u64) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_unread(row);
-        }
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
@@ -5209,6 +5267,13 @@ impl<
             self.cells().member_awaits_join(soon);
         }
         self.cells().awaits(JOIN_AWAITED)
+    }
+
+    /// Say whether the group's read left the Request it came to in the datagram its transport keeps
+    /// (`Session::group_leaves_request`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn stop_read(&self, stops: bool) {
+        self.cells().stop_read(stops);
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
@@ -5268,11 +5333,22 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say, or holds what its node declared at an address that ended
+    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` declared a token by the id of
+    /// another it held, or goes on where its node said nothing of what it holds
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_owed(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_owed(row);
         }
     }
 
@@ -5842,18 +5918,25 @@ impl<
 
     /// What a wait waits on for the group socket's input while the slot holds a session past its
     /// join: the receive half's own entry, which a thread of the read team holds in its set where
-    /// the row is given to it. `None` where the stack gives none or the join is under way.
+    /// the row is given to it. `None` where the stack gives none, the join is under way, or the read
+    /// stands at a Request it left, which has the row go back to the seat for as long.
     #[cfg(wz_owners)]
     pub(super) fn input_on(&self) -> Option<WaitOn> {
-        if !self.holds_session() {
+        if !self.holds_session() || self.read_stopped() {
             return None;
         }
         self.place().receive().and_then(|rx| rx.input_wait())
     }
 
-    /// Whether the group's receive half waits in its receive (`Self::await_input`).
+    /// Whether the group's read stands at a Request it left (`RowCells::read_stopped`).
+    pub(super) fn read_stopped(&self) -> bool {
+        self.row.slot.row().cells().read_stopped()
+    }
+
+    /// Whether the group's receive half waits in its receive (`Self::await_input`): not for input
+    /// behind a Request the read left.
     pub(super) fn awaits_input(&self) -> bool {
-        self.place().receive().is_some_and(|rx| rx.awaits_input())
+        !self.read_stopped() && self.place().receive().is_some_and(|rx| rx.awaits_input())
     }
 
     /// Name the group's input to a wait over the session's links again, after a read waited in
