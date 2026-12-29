@@ -944,10 +944,12 @@ impl OwesMark {
     }
 
     /// Whether the face owes answers: a refused Request's Final it keeps, a Final left in its
-    /// query's row, or a reply the store holds within its wait for room.
+    /// query's row, or a reply the store holds within its wait for room. Not the puts it keeps for
+    /// the end of the declarations ([`Debts::owes_now`]): the declarations go before them, and one
+    /// that waited for them would never leave.
     #[cfg(wz_owes_answers)]
     pub(super) fn owes(&self) -> bool {
-        owes_in(self.word.load(Ordering::Acquire))
+        self.word().owes_now()
     }
 
     /// Whether the store holds a reply for the face: what a send to it asks before it looks in
