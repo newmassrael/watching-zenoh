@@ -232,10 +232,10 @@ async fn scout(zid: SessionZid, policy: &SessionPolicy) -> Result<(), String> {
         bind: None,
         dscp: None,
         loopback: policy.multicast_loopback(),
-        link_requires_iface: policy.multicast_link_requires_iface(),
+        link_requires_iface: false,
     };
     let mut driver =
-        UdpDriver::bind_multicast(std::net::Ipv4Addr::new(224, 0, 0, 224), 7446, socket)
+        UdpDriver::bind_multicast_tx(std::net::Ipv4Addr::new(224, 0, 0, 224), 7446, socket)
             .await
             .map_err(|e| format!("no scouting socket: {e}"))?;
     let mut window = ScoutWindow::new(ScoutParams {

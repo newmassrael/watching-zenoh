@@ -162,6 +162,7 @@ fn kind_of_refused(refused: FanoutError) -> wz_session_core::link::LinkCauseKind
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             LinkCauseKind::Unstated
         }
+        FanoutError::EntityGone => LinkCauseKind::StaleHandle,
         _ => LinkCauseKind::Other,
     }
 }
@@ -183,6 +184,9 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
         // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it.
         #[cfg(feature = "replay-cache")]
         FanoutError::ComesBack => crate::result::ZEXT_ERR_BUSY,
+        // Its publisher was undeclared, its caller keeping a copy of the handle: refused as a second
+        // undeclaration of it is, and never the `Z_OK` of a write nobody subscribed to.
+        FanoutError::EntityGone => crate::result::Z_ERR_ENTITY_UNKNOWN,
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
@@ -371,6 +375,7 @@ mod publish_code_tests {
             Err(FanoutError::HeldConduit),
             Err(FanoutError::NoRoom),
             Err(FanoutError::ComesBack),
+            Err(FanoutError::EntityGone),
             Err(FanoutError::ExceedsCapacity),
         ] {
             let put = || FilteredPut::Sent(told);

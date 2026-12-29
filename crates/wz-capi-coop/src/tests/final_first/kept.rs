@@ -361,7 +361,7 @@ fn a_put_kept_as_its_link_ends_is_counted_lost() {
             assert_eq!(world.put(&after, congestion), Ok(0), "{case}");
             world.sim.rest(&world.engine);
             world.judged();
-            let told = [&puts[..], &[after.clone()]].concat();
+            let told = [&puts[..], std::slice::from_ref(&after)].concat();
             assert!(world.heard(&[after], &told), "{case}");
             #[cfg(feature = "link-facts")]
             {

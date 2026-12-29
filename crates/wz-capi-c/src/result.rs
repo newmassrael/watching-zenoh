@@ -58,6 +58,9 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // Only a publish of a run behind an answer is answered so, which this ABI has none of: one
         // refused for want of room.
         wz_capi_port::FanoutError::ComesBack => Z_EGENERIC,
+        // A publisher its session holds no more, by a handle kept past its undeclaration: nothing was
+        // sent.
+        wz_capi_port::FanoutError::EntityGone => Z_EGENERIC,
     }
 }
 
@@ -303,6 +306,11 @@ mod tests {
             publish_refusal(FanoutError::TookInPart),
             Z_EGENERIC,
             "a blocking message a standing link never took is a failed put, never a success"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::EntityGone),
+            Z_EGENERIC,
+            "a put of an undeclared publisher is a failed put, never a success"
         );
         assert_eq!(
             publish_refusal(FanoutError::NoPush),

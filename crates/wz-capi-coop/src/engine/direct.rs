@@ -8191,6 +8191,12 @@ impl LinkReader {
         self.waker_of(session, &Session::<L, C, Abi>::INPUT_VTABLE)
     }
 
+    /// Whether `waker` is one of the record's.
+    #[cfg(all(feature = "udp-listen", feature = "threads"))]
+    fn is_woken_by(&self, waker: &core::task::Waker) -> bool {
+        waker.data() == core::ptr::from_ref(self).cast()
+    }
+
     /// A waker of the record, for `session`, whose rows hold it, that does what `does` says.
     fn waker_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
         &self,
@@ -20348,6 +20354,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Nothing for a link its life does not bring up as it is judged beside the others to its node
     /// (`LinkSupervisor::read_handshake`), nor for one that joins a face the session holds: the look
     /// settles those, and no other thread is shown a face of theirs before it.
+    ///
+    /// The link its peer had at the same address is ended first (`Self::end_beside`), whatever becomes
+    /// of this one, as the OpenAck puts an end to it.
     #[cfg(all(feature = "listen", feature = "threads"))]
     #[cold]
     #[inline(never)]
@@ -20359,6 +20368,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         use wz_session_core::link_life::FaceLives as _;
 
+        #[cfg(feature = "udp-listen")]
+        self.end_beside(state, face);
         let at = face.at();
         // Its links to one node are judged by the nodes the faces' reads told.
         if !face.site.facts().has_node() {
@@ -20397,6 +20408,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(wz_face_joins, feature = "link-times"))]
         face.tell_settled(actions);
         face.site.facts().tell_ahead();
+    }
+
+    /// End the face of the link its peer had at the address `face`'s link opens from, before it
+    /// restarted there: the peer answered `face`'s cookie, and the OpenAck written next puts an end to
+    /// that link (`LinkListener::link_beside`). No send is given it from here on, no reader of the
+    /// session finds it standing, and its end is told before the new link is up. It is read on for what
+    /// its peer had sent it, and lost by its own read once the OpenAck went: what the peer declared on
+    /// it goes then, before the new link reads anything (`SessionDatagramLink::behind_another`), so
+    /// nothing of the new link's is taken for its.
+    ///
+    /// Nothing where links of other rows joined the face, or it joined another's: that face goes on
+    /// over the links it has left.
+    #[cfg(all(feature = "udp-listen", feature = "threads"))]
+    #[cold]
+    #[inline(never)]
+    fn end_beside(&self, state: &mut EngineState<L, C, Abi>, face: &DirectFace<L, C, Abi>) {
+        let opening = face.words.reader.input_waker(self);
+        let Some(reader) = state.engine.transport.links.link_beside(&opening) else {
+            return;
+        };
+        let mut rows = self.direct.iter();
+        let Some(old) = rows.find(|row| row.words.reader.is_woken_by(&reader)) else {
+            return;
+        };
+        #[cfg(wz_face_joins)]
+        if old.joined() || old.words.joined_links.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        // As the link's own read names the same end (`PortPeerError::Replaced`).
+        let cause =
+            wz_session_core::link::LinkCause::new(wz_session_core::link::LinkCauseKind::Reset, 0);
+        old.site.facts().tell_left();
+        state.end_closed_facts(
+            old.at(),
+            false,
+            cause,
+            false,
+            #[cfg(feature = "call-cause")]
+            (&self.last_end, &old.words.link_slot),
+        );
+        #[cfg(feature = "connectivity")]
+        state.tell_face_went(old.at(), cause, false);
     }
 
     /// Have the link of `face`, the face at place `at`, begin no chain of fragments while it owes
@@ -21781,13 +21834,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut from = 0;
             while let Some(waited) = faces.next_from(from) {
                 from = waited.saturating_add(1);
-                #[cfg(any(wz_face_places, wz_send_lock))]
-                let went = self.none_stands(|at, face| {
-                    at == waited && SessionRow::reached_by(face, faces, at)
-                });
-                #[cfg(not(any(wz_face_places, wz_send_lock)))]
-                let went = self.none_stands(|at, _| at == waited);
-                if went {
+                if self.link_went(waited, faces) {
                     return true;
                 }
             }
@@ -21799,6 +21846,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = faces;
             !self.told_link_up()
         }
+    }
+
+    /// Whether the link a message waited on at the place `waited` of `faces` is gone, whether or not
+    /// its place holds another by now, where the face's row tells the two apart.
+    #[cfg(all(
+        wz_puts_let_go,
+        any(
+            all(wz_owes_answers, feature = "replay-cache"),
+            all(feature = "call-cause", wz_waits_find_lost)
+        )
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn link_went(&self, waited: usize, faces: &DroppedOn) -> bool {
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        let stands = |at, face: &DirectFace<L, C, Abi>| {
+            at == waited && SessionRow::reached_by(face, faces, at)
+        };
+        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        let stands = {
+            let _ = faces;
+            |at, _: &DirectFace<L, C, Abi>| at == waited
+        };
+        self.none_stands(stands)
     }
 
     /// Give up the chain each link of `faces` may keep of a put that is not made again: its sender
@@ -24436,8 +24507,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let store = RowInput::of(self, face);
-        let told = wz_runtime_coop::faces::read_row_ahead(face, &store);
+        let told = {
+            let Some(_turn) = self.look_turn() else {
+                return false;
+            };
+            wz_runtime_coop::faces::read_row_ahead(face, &store)
+        };
         self.tell_kept(face, &store) || told
+    }
+
+    /// What a read of a link beside its steps takes before the link's send place, as every send takes
+    /// it: one that holds what the faces share finds no place held then. `None` while a send holds it,
+    /// which this read does not wait for.
+    #[cfg(wz_reads_on)]
+    #[inline(always)]
+    fn look_turn(&self) -> Option<row_site::PlaceTurn<'_, L, C, Abi>> {
+        #[cfg(wz_place_waits)]
+        {
+            self.try_place_turn()
+        }
+        #[cfg(not(wz_place_waits))]
+        {
+            Some(self.place_turn())
+        }
     }
 
     /// Say the store took input of the link of `face` where a read into `store` left it some, and have
@@ -24499,7 +24591,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         }
         let store = RowInput::of(self, face);
-        if !wz_runtime_coop::faces::take_row_back(face, &store) {
+        let taken = self
+            .look_turn()
+            .is_some_and(|_turn| wz_runtime_coop::faces::take_row_back(face, &store));
+        if !taken {
             return false;
         }
         if !store.keeps.get() {
@@ -26244,13 +26339,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // no room had decided it.
                 Ok(None) if !first_pass => {
                     let sent = send(FaceTx { wire: None });
+                    let mut dial = DroppedOn::none(0);
+                    dial.insert(0);
                     #[cfg(feature = "link-facts")]
-                    {
-                        let mut dial = DroppedOn::none(0);
-                        dial.insert(0);
-                        self.count_lost_waiting(1, &dial);
-                    }
-                    self.lost_in_wait(wait, Some(0));
+                    self.count_lost_waiting(1, &dial);
+                    self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
                     return sent;
                 }
                 Ok(None) => return Ok(0),

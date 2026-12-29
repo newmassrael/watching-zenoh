@@ -318,6 +318,7 @@ mod port {
                 | FanoutError::NotHonoured(_)
                 | FanoutError::RetriedChain
                 | FanoutError::NoPush
+                | FanoutError::EntityGone
                 | FanoutError::LinkLost,
             ) => (false, false),
         };

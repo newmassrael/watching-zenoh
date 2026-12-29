@@ -10888,8 +10888,8 @@ impl ScoutSocketArgs {
     /// `all(test, zenoh-config)` arm, for a test this method has no counterpart
     /// to, and matching it would leave this dead code in exactly that build.
     ///
-    /// `policy` is the node's snapshot: the joined scouting socket is bound as a link's joined
-    /// half is, so the loopback and the interface rule reach it too.
+    /// `policy` is the node's snapshot, of which a scouting socket reads the loopback alone: it is
+    /// not a link, which is all `multicast-link-requires-iface` governs.
     #[cfg(any(feature = "scouting-active", feature = "scouting-responder"))]
     pub(crate) fn as_socket_config(
         &self,
@@ -10902,7 +10902,7 @@ impl ScoutSocketArgs {
             bind: None,
             dscp: None,
             loopback: policy.multicast_loopback(),
-            link_requires_iface: policy.multicast_link_requires_iface(),
+            link_requires_iface: false,
         }
     }
 }
