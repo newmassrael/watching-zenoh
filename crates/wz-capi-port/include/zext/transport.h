@@ -87,10 +87,9 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_NAME_NOT_FOUND ((zext_cause_kind_t)11) /* the host name
                     stands for no address, or the build has no resolver */
 #define ZEXT_LINK_CAUSE_SECURE ((zext_cause_kind_t)12) /* the secure channel
-                    was not agreed: a certificate, a name or a key one side did
-                    not take; or it failed on a link that stood, the peer's
-                    certificate running out among such ends. native: the secure
-                    channel's own number, 0 for a certificate that ran out. A
+                    was not agreed: a certificate, an expired one among them, a
+                    name or a key one side did not take; or it failed on a link
+                    that stood. native: the secure channel's own number. A
                     dtls/ peer answers nothing to a key it does not take, so a
                     dial to it ends as _TIMEOUT */
 #define ZEXT_LINK_CAUSE_PEER_FULL ((zext_cause_kind_t)13) /* the peer closed
