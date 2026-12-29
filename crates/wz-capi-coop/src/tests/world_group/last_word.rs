@@ -213,7 +213,9 @@ fn known_after_a_join(
     let hears = member(&sim, HEARS, gap, more);
     let _turned = (sim.beside(&says), sim.beside(&hears));
     let told = word.told_to(&hears);
-    // Both opened at one instant, so both beacon together: every multiple of the interval.
+    // Both opened at one instant, so both beacon together: every multiple of the interval. A member
+    // reads another's frames once it heard its JOIN.
+    passes(&sim, JOIN_MS);
     let before = sim.sent_to_group(GROUP_AT);
     let row = word.takes_back().then(|| word.declared(&says));
     passes(&sim, 4 * JOIN_MS);
