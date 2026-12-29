@@ -10573,6 +10573,30 @@
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
 
+# The sessions of a build that carries `keep-alive-after-send`, whose `keep-alive-pace` is
+# `after-last-send` where nothing states it: a test that reads `tick` and does not say so is green
+# in every row whose build has tick alone, and red here. The features are the lend-only unicast
+# set with a group, the batch and a link's own times. The filter is EMPTY so a test added later is
+# claimed without touching this row.
+"wz-session-core:*:1ba10ec5" = "wz-session-core|hook||"
+"wz-session-core:*:1ba10ec5 carries-keep-alive-after-send" = ""
+"wz-session-core:*:1ba10ec5 codec-close" = ""
+"wz-session-core:*:1ba10ec5 codec-frame" = ""
+"wz-session-core:*:1ba10ec5 codec-init-body" = ""
+"wz-session-core:*:1ba10ec5 codec-keep-alive" = ""
+"wz-session-core:*:1ba10ec5 codec-open-body" = ""
+"wz-session-core:*:1ba10ec5 codec-push" = ""
+"wz-session-core:*:1ba10ec5 link-times" = ""
+"wz-session-core:*:1ba10ec5 pubsub-put" = ""
+"wz-session-core:*:1ba10ec5 session-multicast" = ""
+"wz-session-core:*:1ba10ec5 session-unicast" = ""
+"wz-session-core:*:1ba10ec5 session-unicast-accept" = ""
+"wz-session-core:*:1ba10ec5 session-unicast-open" = ""
+"wz-session-core:*:1ba10ec5 storage-profile" = ""
+"wz-session-core:*:1ba10ec5 transport-batching" = ""
+"wz-session-core:*:1ba10ec5 transport-keepalive" = ""
+"wz-session-core:*:1ba10ec5 tx-lend-only" = ""
+
 # The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
 # read by the message that names the key by the alias, whose tests (the plan's compile, its count
 # of moves and its turn) only a build that keeps plans compiles; with the storage profile and the
