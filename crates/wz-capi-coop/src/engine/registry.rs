@@ -4263,7 +4263,7 @@ fn first_by_its_id(
             if place < at.place && known.reads(place, set) {
                 return Some(false);
             }
-            unfound -= 1;
+            unfound = unfound.saturating_sub(1);
         }
     }
     Some(true)
