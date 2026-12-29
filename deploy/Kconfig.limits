@@ -1246,9 +1246,9 @@ config WZ_LIMIT_WAIT_BEFORE_DROP_US
 	  transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
 	  over this whichever layer states it; a link that states its own wait is waited
 	  for as long as that. 0 waits for nothing, another thread's send that is writing
-	  to the same peer among them, so a message is dropped behind it though the peer
-	  has room: a program whose threads send beside one another and that does not
-	  want this states a short wait. As built it is
+	  to the same peer among them, so a message may be dropped behind it though the
+	  peer has room: a program whose threads send beside one another and that does
+	  not want this states a short wait. As built it is
 	  zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
 	  interface alone.
 
@@ -1664,7 +1664,7 @@ config WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS
 	  opens again and redoes the sync, as for a gap on the reliable channel. Each
 	  declaration the peer sends starts the stretch again. 0 keeps no such watch, as
 	  upstream keeps none. Only the tokio engine reads it, since only it notes the
-	  end of the peer's declarations.
+	  end of the peer's declarations: a build of another engine refuses it by name.
 
 config WZ_LIMIT_DECLARATION_SYNC_RETRY_INTERVAL_MS
 	int "DECLARATION_SYNC_RETRY_INTERVAL_MS"

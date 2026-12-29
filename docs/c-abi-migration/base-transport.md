@@ -328,9 +328,8 @@ with the window at 0. The test that holds it is
 run without the feature beside the line-mark row of `scripts/lib/nondefault-tests-gate.sh`; the
 watch's own tests are compiled with the feature only.
 
-What is left: a statement of `DECLARATION_SYNC_RX_NO_PROGRESS_MS` is still taken by a build that
-reads it nowhere. Its refusal by name is the limit's `read_by`, which names a capability, and this
-is not one; it waits for an engine of the C library that notes the peer's declarations.
+A statement of `DECLARATION_SYNC_RX_NO_PROGRESS_MS` is refused by name in a build without the
+feature (the limit's `read_by_feature`), as nothing reads it there.
 
 ### 6.3 W2, the node's admission of a link (`link-admission`)
 

@@ -11365,6 +11365,13 @@
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast-accept" = ""
 
+# A build whose every policy keeps its default alone closes no link for another: the session core's
+# dev-dependency on itself would otherwise keep every value of `reliable-gap-reconnect`.
+"wz-session-core:link_life::tests::a_link_closed_for_another_is_dialled_again_for_a_time:77eae12e" = "wz-session-core|hook|link_life::tests::a_link_closed_for_another_is_dialled_again_for_a_time|"
+"wz-session-core:link_life::tests::a_link_closed_for_another_is_dialled_again_for_a_time:77eae12e @env:WZ_POLICY_DOMAINS=defaults" = ""
+"wz-session-core:link_life::tests::a_link_closed_for_another_is_dialled_again_for_a_time:77eae12e face-departures" = ""
+"wz-session-core:link_life::tests::a_link_closed_for_another_is_dialled_again_for_a_time:77eae12e session-unicast" = ""
+
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held
 # reply), which only that feature compiles.
@@ -11560,6 +11567,31 @@
 # only such a build compiles the readers of; a path read from the crate's directory.
 "wz-session-core:policy_document:::85880824" = "wz-session-core|hook|policy_document::|"
 "wz-session-core:policy_document:::85880824 @env:WZ_SESSION_PROFILES_FILE=tests/profiles/build_profiles.toml" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3" = "wz-session-core|hook|policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window|"
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 -default" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 alloc" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-close" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-frame" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-init-body" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-keep-alive" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-open-body" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-push" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 interest-answer" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-dollar-star" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-includes" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-wildcard-double" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-wildcard-single" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 log" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 policy-selection" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 pubsub-put" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 request-put-del" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 session-unicast" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 session-unicast-accept" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 session-unicast-open" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 south-subregions" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 transport-fragmentation" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 transport-keepalive" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 tx-lend-only" = ""
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3" = "wz-session-core|hook|policy_document::tests::a_build_without_the_expiry_run_refuses_its_count|"
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 -default" = ""
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 alloc" = ""
