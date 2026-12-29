@@ -137,13 +137,13 @@ pub struct Received {
     pub from: SocketAddr,
     /// Whether the datagram was longer than the buffer, so the bytes written are only its head.
     pub cut: bool,
-    /// The address it was sent to, from a socket asked to tell it
+    /// The address of the node it reached, from a socket asked to tell it
     /// ([`DatagramSocket::tell_destinations`]).
     pub to: Destination,
 }
 
-/// The address a datagram was sent to, where its socket told one: what the link a port on every
-/// address of a node opens for its sender names its own end by. Kept in the builds that have such a
+/// The address of the node a datagram reached, where its socket told one: what the link a port on
+/// every address of a node opens for its sender names its own end by, and answers it from. Kept in the builds that have such a
 /// port ([`Self::KEPT`]), and of no size in any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
@@ -158,7 +158,8 @@ impl Destination {
     /// The destination of a datagram whose socket told none.
     pub const UNTOLD: Self = Self::told(None);
 
-    /// The destination the socket told, if it did.
+    /// The destination the socket told, if it did: the address the datagram was sent to, or, for one
+    /// sent to many nodes at once, the node's own its stack names.
     pub const fn told(address: Option<IpAddr>) -> Self {
         #[cfg(not(all(feature = "udp-listen", not(feature = "session-slot"))))]
         let _ = address;

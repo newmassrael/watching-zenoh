@@ -1528,7 +1528,7 @@ config WZ_CAP_UDP_LISTEN
 	default n
 	select WZ_CAP_PEER
 	help
-	  A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone.
+	  A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone. A listener on every address (0.0.0.0, ::) answers each peer from the address that peer reached, on Linux, Android, macOS and Windows; on another system the system's routes pick the address it answers from, so a peer there dials the one they pick or the listener names one address.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_ADMISSION
