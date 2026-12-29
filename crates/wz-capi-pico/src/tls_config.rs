@@ -799,14 +799,14 @@ fn endpoints<'r, 'a>(
 ))]
 fn is_sealed(endpoint: &str) -> bool {
     #[cfg(feature = "transport-link-quic")]
-    if endpoint.starts_with("quic") {
-        return true;
-    }
+    let of_quic = endpoint.starts_with("quic");
+    #[cfg(not(feature = "transport-link-quic"))]
+    let of_quic = false;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    if reads_tls_keys(endpoint) {
-        return true;
-    }
-    false
+    let of_tls = reads_tls_keys(endpoint);
+    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
+    let of_tls = false;
+    of_quic || of_tls
 }
 
 /// Those of [`endpoints`] whose links read TLS material ([`reads_tls_keys`]).
