@@ -195,6 +195,15 @@ use super::room_wait::{DropWait, Drops};
 
 #[cfg(wz_leaves_answers)]
 mod left;
+
+/// How long a step of a link may have taken once a call of a get it made returns, for the step to go
+/// on: past it the step ends there, so the other links the thread reads each wait for one such call and
+/// not for those of a batch, however the replies lie in their frames.
+#[cfg(any(
+    all(wz_leaves_answers, any(feature = "listen", feature = "group")),
+    wz_long_calls_end_step
+))]
+const CALLS_US: u64 = 10_000;
 #[cfg(feature = "listen")]
 mod peer_turns;
 mod row_site;
@@ -2701,6 +2710,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     );
                     #[cfg(wz_leaves_answers)]
                     self.answer_handed();
+                    #[cfg(wz_long_calls_end_step)]
+                    self.judge_step();
                     self.engine.end_gets(ended);
                 } else {
                     held.0.hand().dispatch_reply(
@@ -2752,6 +2763,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => false,
             #[cfg(not(feature = "query"))]
             RecordKind::Response | RecordKind::ResponseFinal => false,
+        }
+    }
+
+    /// Judge the step of the link once a call of a get it made returned: past `CALLS_US` it reads no
+    /// further (`OneThreadDeliveries::end_step`). A group's step is its own, and a session of one row
+    /// has no other link that waits for the step, so the clock is not read for it.
+    #[cfg(wz_long_calls_end_step)]
+    #[inline(never)]
+    fn judge_step(&self) {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return;
+        }
+        if self.engine.direct.walked().nth(1).is_none() {
+            return;
+        }
+        if self.engine.due.now_us().saturating_sub(self.read_us) >= CALLS_US {
+            self.engine.deliveries.end_step();
         }
     }
 
@@ -3526,6 +3555,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &mut self.records.answers.taken,
                     room.news.sample(),
                 );
+                #[cfg(wz_long_calls_end_step)]
+                self.judge_step();
             }
             TokenLent::News {
                 #[cfg(feature = "advanced")]
@@ -3937,7 +3968,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "group",
         feature = "queryable",
         feature = "interest-answer",
-        wz_leaves_answers
+        wz_leaves_answers,
+        wz_long_calls_end_step
     ))]
     fn takes_another(&mut self) -> bool {
         if self.engine.shut().is_some() {
@@ -3947,6 +3979,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a call of a get is over for goes before what the link brings after it.
         #[cfg(wz_leaves_answers)]
         if self.records.answers.ends_step {
+            cold_path();
+            return false;
+        }
+        #[cfg(wz_long_calls_end_step)]
+        if self.engine.deliveries.ends_step() {
             cold_path();
             return false;
         }
@@ -4116,6 +4153,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A read of one unit goes no further (`OneThreadDeliveries::reading_one`).
         #[cfg(not(feature = "threads"))]
         if self.engine.deliveries.reads_one() {
+            return false;
+        }
+        #[cfg(wz_long_calls_end_step)]
+        if self.engine.deliveries.ends_step() {
+            cold_path();
             return false;
         }
         // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
@@ -17930,6 +17972,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "queryable"))]
         let owes = self.row_step(face, slot, walk, pass);
+        #[cfg(wz_long_calls_end_step)]
+        self.deliveries.step_ended();
         if owes == TurnOwes::Nothing {
             return Ok(());
         }
