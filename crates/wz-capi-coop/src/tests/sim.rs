@@ -680,7 +680,7 @@ struct NetState {
     /// in the order it was sent.
     disorder: Option<u64>,
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
     #[cfg(wz_two_ways)]
@@ -1738,7 +1738,7 @@ impl Net {
         if lost {
             return;
         }
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
         {
             let loses = state.loses;
             state.loses = loses.and_then(|before| before.checked_sub(1));
