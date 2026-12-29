@@ -5606,7 +5606,7 @@ impl PlanShape {
     pub fn of(config: &CoopConfig, groups: &[wz_capi_port::group::GroupJoin<&str>]) -> Self {
         #[cfg(not(feature = "group"))]
         let _ = groups;
-        Self {
+        let mut shape = Self {
             dials: crate::engine::dial_rows(config),
             listens: config.listen.count,
             #[cfg(feature = "udp-listen")]
@@ -5641,25 +5641,39 @@ impl PlanShape {
             streams: false,
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: handshake_of(config),
-        }
-        .opening(config.endpoints, config.listen)
+        };
+        // Written in its place: another shape would lie beside this one on the open's stack.
+        shape.streams = shape.opens_streams(config.endpoints, config.listen);
+        shape
     }
 
-    /// This session, whose endpoints to dial are `dials` and to listen on `listens`: whether it may
-    /// open a stream link ([`Self::streams`]). It does over an endpoint that is not `udp/`, and where
-    /// it learns its locators as it runs, by a lookup of its node or by gossip, which may name any
-    /// scheme.
+    /// This session, whose endpoints to dial are `dials` and to listen on `listens`
+    /// ([`Self::streams`]).
     pub const fn opening(
         self,
         dials: crate::open_source::Counted,
         listens: crate::open_source::Counted,
     ) -> Self {
+        Self {
+            streams: self.opens_streams(dials, listens),
+            ..self
+        }
+    }
+
+    /// Whether the session may open a stream link over the endpoints counted: it does over one that is
+    /// not `udp/`, and where it learns its locators as it runs, by a lookup of its node or by gossip,
+    /// which may name any scheme.
+    const fn opens_streams(
+        &self,
+        dials: crate::open_source::Counted,
+        listens: crate::open_source::Counted,
+    ) -> bool {
         let streams = dials.udp < dials.count || listens.udp < listens.count;
         #[cfg(feature = "lookup-walk")]
         let streams = streams || self.looks_up;
         #[cfg(wz_gossip_rows)]
         let streams = streams || self.gossips;
-        Self { streams, ..self }
+        streams
     }
 
     /// The groups whose faces hold `GROUP_FACE_ALIASES`: as many of [`Self::member_keyexprs`] as
@@ -6063,7 +6077,8 @@ pub trait ArenaMemory: Sync {
     /// Whether an open may ask this memory for its session's block before it knows the block's size
     /// (`Session::take_ahead`), by the count of what the config states: a memory of pages, of which a
     /// block's untouched ones cost nothing. Any other is asked for the size the session's config came
-    /// to, so a memory with a bound is never asked for more than it was planned for. A memory that says so gives its blocks zero
+    /// to, so a memory with a bound is never asked for more than it was planned for. A memory that
+    /// says so gives its blocks zero
     /// ([`Self::reserves_zeroed`]). `false` unless the memory says so.
     #[cfg(feature = "host-pages")]
     fn takes_ahead(&self) -> bool {
