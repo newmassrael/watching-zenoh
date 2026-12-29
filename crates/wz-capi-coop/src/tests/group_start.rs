@@ -1213,6 +1213,115 @@ fn what_stood_is_told_late_where_its_member_lost_something_alone() {
     });
 }
 
+/// A member that comes to a group after a subscriber was declared, and whose value is heard before
+/// anything it declared is, as one that tells its declarations late has it, is asked for its own
+/// history first: the older value of its cache is handed before the newer one, and each once, though
+/// its token is told behind them, at its next JOIN. The CONTROL is the value of the member the
+/// subscriber was declared beside, handed at once. Turned red by a member that came since read as one
+/// asked with the group (`Session::may_declare`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "queryable",
+    feature = "push"
+))]
+#[test]
+fn a_late_members_value_heard_before_its_token_waits_for_its_history() {
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_ext_pubsub::advanced_subscriber::{
+        AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+    };
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+    use wz_session_core::sample::SourceInfo;
+
+    const JOIN_MS: u64 = 1_000;
+    let publish = |member: &WorldMember, id: u8, number: u32, payload: &[u8]| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_source_info(SourceInfo::new(&[id; 4], 7, number));
+        member
+            .publish_on_wire_all("demo/data", &WireKey::literal(), payload, &options)
+            .expect("a put the group carries");
+    };
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut members = open_members(&turns, &network, 2, 0, JOIN_MS);
+        turns.for_ms(3 * JOIN_MS);
+        let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let _subscriber =
+            EngineSubscriber::declare(&members[1], "demo/data", options, move |sample| {
+                into.lock()
+                    .unwrap()
+                    .push(sample.with_view(|view| view.payload.to_vec()));
+            })
+            .expect("the subscriber declares on the cooperative engine");
+        turns.for_ms(200);
+        publish(&members[0], 1, 5, b"standing");
+        turns.for_ms(50);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [b"standing"],
+            "CONTROL: seed {seed:#x}"
+        );
+
+        let mut config = member_config(3, GROUP);
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = JOIN_MS * 4;
+        let late = turns
+            .open(&network, 3, config)
+            .expect("the late member joins");
+        turns.for_ms(50);
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[3; 4], &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "7", None);
+        network.unheard.lock().unwrap().push((3, 2));
+        late.declare_entity_on_wire(
+            &cache,
+            WireKey::literal(),
+            None,
+            ListenerAsk::queryable(
+                Locality::Remote,
+                false,
+                false,
+                super::answering(&late, |_query, out| {
+                    let source = SourceInfo::new(&[3; 4], 7, 0);
+                    out.send(AnswerParts::keyed_meta(
+                        "demo/data",
+                        b"older",
+                        ReplyMeta::new().with_source_info(Some(&source)),
+                    ))
+                    .expect("a reply the query accepts");
+                }),
+            ),
+        )
+        .expect("the engine has queryables");
+        says(&late, &cache);
+        turns.for_ms(5);
+        network.unheard.lock().unwrap().clear();
+        publish(&late, 3, 1, b"newer");
+        turns.until("the late member's value", || {
+            heard.lock().unwrap().len() >= 2
+        });
+        turns.for_ms(4 * JOIN_MS);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [b"standing".to_vec(), b"older".to_vec(), b"newer".to_vec()],
+            "seed {seed:#x}"
+        );
+        members.push(late);
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
+    });
+}
+
 /// A node that comes to stand at a second address of the group beside its first, as one with two
 /// interfaces does, is heard at each: every value it puts from either is delivered in its order on
 /// the key its number names at that address, before the first address says a JOIN again and past the
