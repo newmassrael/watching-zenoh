@@ -372,7 +372,7 @@ pub(super) fn open_in_world(
     feature = "listen",
     feature = "threads"
 ))]
-const TURN_MS: u64 = 5;
+pub(super) const TURN_MS: u64 = 5;
 
 /// The turns a wait of [`Turns`] takes before it names the run stalled: a guard against a hang,
 /// never a verdict, past the members' lease ([`profile`]).
@@ -554,8 +554,15 @@ impl Turns {
         self.sim.clock()
     }
 
-    /// The world's clock: what an open that waited for nothing leaves where it was.
-    #[cfg(all(feature = "multicast-beside-unicast", feature = "threads"))]
+    /// The world's clock: what an open that waited for nothing leaves where it was, and what a
+    /// group's silence is measured by.
+    #[cfg(any(
+        all(feature = "multicast-beside-unicast", feature = "threads"),
+        all(
+            feature = "keep-alive-after-send",
+            any(feature = "listen", feature = "threads")
+        )
+    ))]
     pub(super) fn now_us(&self) -> u64 {
         wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }

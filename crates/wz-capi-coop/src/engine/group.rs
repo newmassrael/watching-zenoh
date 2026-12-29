@@ -82,7 +82,7 @@ use {
     wz_runtime_coop::CoopTime,
     wz_session_core::due_word::DueLend,
     wz_session_core::group_step::{
-        ClockAsk, GroupChains, GroupHost, OwnSends, StepClock, StepParts,
+        ClockAsk, GroupChains, GroupHost, OwnSends, StepClock, StepParts, TickEnd,
     },
     wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
@@ -3237,20 +3237,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
-    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech in the tick.
+    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
-    fn own_sends(&self, join: bool, end_tick: bool) {
+    fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
         if join {
             let _ = self.join_at_once();
         }
-        if end_tick {
-            let _ = self.actions.link.tx.transmitted.end_tick(|| {
-                // One the socket has no room for is not owed: the next tick finds the group as quiet.
-                let _ = self
-                    .actions
-                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
-            });
+        if let Some(end) = end_tick {
+            *end.next_ms = wz_session_core::drive::end_group_tick(
+                &self.actions,
+                end.now_ms,
+                end.interval_ms,
+                *end.next_ms,
+            );
         }
     }
 
