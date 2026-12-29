@@ -10,7 +10,8 @@
 //! asks for nothing: `null`, `false`, an empty list, an `access_control` that is not `enabled`.
 //!
 //! `transport/link/protocols` is the one a session can keep to: it is asked of the links the config
-//! names, and one that names none outside the list opens.
+//! names, and one that names none outside the list opens. An empty one is an ask too, of no link at
+//! all.
 
 use core::fmt;
 
@@ -19,10 +20,10 @@ use crate::session::OpenConfig;
 
 /// pico `Z_CONFIG_USER_KEY`, which no link of zenoh-pico's reads either
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_USER_KEY 0x43`).
-const USER_KEY: u8 = 0x43;
+pub(crate) const USER_KEY: u8 = 0x43;
 /// pico `Z_CONFIG_PASSWORD_KEY`, as [`USER_KEY`]
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_PASSWORD_KEY 0x44`).
-const PASSWORD_KEY: u8 = 0x44;
+pub(crate) const PASSWORD_KEY: u8 = 0x44;
 
 /// A member of zenoh's document that asks for a protection, by the bit it holds.
 #[cfg(feature = "config-document")]
@@ -39,7 +40,10 @@ pub(crate) enum Guard {
     /// `transport/link/tls`: an ask where any name in it but those of [`PASSED`] states one. The
     /// material of a session's `tls/` links is its keys' and its endpoints'.
     Tls = 8,
-    /// `transport/link/protocols`: an ask of each link the config names.
+    /// `transport/link/protocols`: an ask of each link the config names, whatever the list holds: one
+    /// of no name, or of names no link has, allows none, as zenoh's does
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `if !self.config.supported_links.contains(&link_kind) {`).
     Protocols = 16,
 }
 
@@ -89,10 +93,16 @@ mod document {
                 Guard::LowPassFilter => lists(value),
                 Guard::Auth => states(value, depth, &[]),
                 Guard::Tls => states(value, depth, &PASSED),
-                Guard::Protocols => lists(value.clone()).and_then(|asks| {
-                    self.links = if asks { links(value, depth)? } else { 0 };
-                    Ok(asks)
-                }),
+                Guard::Protocols => {
+                    self.links = 0;
+                    let null = at_keyword(&value)
+                        && matches!(value.clone().keyword(), Ok(Json5Keyword::Null));
+                    if !null {
+                        // A value that is no list leaves none allowed.
+                        self.links = links(value, depth).unwrap_or(0);
+                    }
+                    Ok(!null)
+                }
             };
             let bit = guard as u8;
             self.stated |= bit;
@@ -142,6 +152,9 @@ mod document {
 
     /// The links the list next in `value` names. A name no link has lists none, as zenoh's.
     fn links(mut value: Lexer<'_>, depth: usize) -> Result<u16, Refused> {
+        if value.peek() != Some(b'[') {
+            return Err(Refused);
+        }
         value.bump();
         let mut links = 0;
         while next_element(&mut value)? {
