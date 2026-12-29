@@ -5702,11 +5702,14 @@ impl Sim {
     /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
     /// its program drives over the world's streams, whose handshake the test's steps bring up and
     /// whose links are given room by those steps alone.
-    #[cfg(all(
-        feature = "push",
-        any(
-            feature = "app-transport",
-            all(feature = "listen", feature = "threads", feature = "model")
+    #[cfg(any(
+        all(feature = "link-times", feature = "listen"),
+        all(
+            feature = "push",
+            any(
+                feature = "app-transport",
+                all(feature = "listen", feature = "threads", feature = "model")
+            )
         )
     ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {

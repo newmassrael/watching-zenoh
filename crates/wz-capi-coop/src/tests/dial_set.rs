@@ -938,27 +938,27 @@ const THIRD_AT: SocketAddr =
 fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
     use wz_session_core::wire_dialect::WireDialect;
 
-    // The timeout, the open's own, the endpoints dialled and whether the last answers, and when the
-    // open is over and whether with a link: in zenoh's dialect, and in zenoh-pico's.
+    // The timeout, the endpoints dialled and whether the last answers, and when the open is over and
+    // whether with a link: in zenoh's dialect, and in zenoh-pico's.
     let bounded = |ms| OpenRetry::For { ms };
     let cases = [
-        (bounded(30), 50, 1, false, [(30, false), (30, false)]),
-        (bounded(30), 50, 2, false, [(30, false), (60, false)]),
-        (bounded(30), 50, 3, false, [(30, false), (90, false)]),
-        (bounded(30), 50, 2, true, [(30, false), (30, true)]),
-        (bounded(30), 50, 3, true, [(30, false), (60, true)]),
-        (bounded(70), 50, 1, false, [(70, false), (70, false)]),
-        (bounded(70), 50, 2, false, [(70, false), (100, false)]),
-        (bounded(70), 50, 2, true, [(50, true), (50, true)]),
-        (OpenRetry::Once, 50, 1, false, [(50, false), (50, false)]),
-        (OpenRetry::Once, 50, 2, false, [(100, false), (100, false)]),
-        (OpenRetry::Endless, 50, 2, true, [(50, true), (50, true)]),
+        (bounded(30), 1, false, [(30, false), (30, false)]),
+        (bounded(30), 2, false, [(30, false), (60, false)]),
+        (bounded(30), 3, false, [(30, false), (90, false)]),
+        (bounded(30), 2, true, [(30, false), (30, true)]),
+        (bounded(30), 3, true, [(30, false), (60, true)]),
+        (bounded(70), 1, false, [(70, false), (70, false)]),
+        (bounded(70), 2, false, [(70, false), (100, false)]),
+        (bounded(70), 2, true, [(50, true), (50, true)]),
+        (OpenRetry::Once, 1, false, [(50, false), (50, false)]),
+        (OpenRetry::Once, 2, false, [(100, false), (100, false)]),
+        (OpenRetry::Endless, 2, true, [(50, true), (50, true)]),
     ];
     for (at, wire_dialect) in [WireDialect::Zenoh, WireDialect::Pico]
         .into_iter()
         .enumerate()
     {
-        for (connect, open_timeout_ms, ends, answers, over) in cases {
+        for (connect, ends, answers, over) in cases {
             let sim = Sim::new(0x5eed_d1b2);
             let to: Vec<SocketAddr> = [STAND_IN_AT, SECOND_AT, THIRD_AT]
                 .into_iter()
@@ -972,7 +972,6 @@ fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
             let began = sim.clock().now_us();
             let opened = Lists::Client.open_as(&sim, to, &dials, |config| CoopConfig {
                 wire_dialect,
-                open_timeout_ms,
                 persistence: OpenPersistence {
                     connect,
                     ..config.persistence
@@ -1069,7 +1068,7 @@ fn a_node_behind_endpoints_that_say_nothing_is_linked_within_their_timeouts() {
             .map(|at| sim.tcp_silent_node(*at))
             .collect();
         let _answers = answers.then(|| sim.tcp_stand_in(STAND_IN_AT, SECOND_ZID, CatchAll::None));
-        let to = at[..silent]
+        let to: Vec<_> = at[..silent]
             .iter()
             .chain(answers.then_some(&STAND_IN_AT))
             .map(|at| format!("tcp/{at}"))
@@ -1124,7 +1123,7 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
         sim.spend_idle_waits();
         let reached = (peer == Peer::Reached)
             .then(|| sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None));
-        let to = reached
+        let to: Vec<_> = reached
             .iter()
             .map(|_| format!("tcp/{STAND_IN_AT}"))
             .chain([format!("tcp/{SECOND_AT}")])
