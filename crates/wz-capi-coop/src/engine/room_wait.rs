@@ -202,7 +202,11 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     says_none: bool,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
-    #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+    #[cfg(all(
+        any(feature = "link-settings", feature = "link-facts"),
+        feature = "publish-targets",
+        wz_promises
+    ))]
     whole: core::cell::Cell<bool>,
     /// One past the place of the link a reply waits on ([`Self::of_a_reply`]); zero for every other
     /// message.
@@ -315,7 +319,11 @@ impl SendWait {
             unmet: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             says_none: false,
-            #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+            #[cfg(all(
+                any(feature = "link-settings", feature = "link-facts"),
+                feature = "publish-targets",
+                wz_promises
+            ))]
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             reply_at: 0,
@@ -411,7 +419,11 @@ impl SendWait {
 
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
     /// is spent ends it for all of them.
-    #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
+    #[cfg(all(
+        any(feature = "link-settings", feature = "link-facts"),
+        feature = "publish-targets",
+        wz_promises
+    ))]
     pub(super) fn every_face_or_none(&self) {
         self.whole.set(true);
     }
@@ -992,7 +1004,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Its drop is the pass of a spent wait, as a sender's that waited is: each link
                 // that has no room counts it lost.
                 let again = Again::outside_the_lines(no_room, true);
-                self.pass_over(mark, wait, (true, true), &again, &mut pass);
+                let left = self.pass_over(mark, wait, (true, true), &again, &mut pass);
+                self.set_refused(wait, &left);
                 return PassesEnded::Done;
             }
             #[cfg(all(feature = "push", feature = "replay-cache"))]
@@ -1002,6 +1015,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_dial_alone)]
                 self.answered.lacks_dial();
             }
+            #[cfg(feature = "link-facts")]
+            self.count_refused(wait, &no_room);
             return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
         // No other thread makes an answer go on while this one waits, so a chain kept of one would hold
@@ -1109,10 +1124,64 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             no_room = found;
-            if no_room.is_empty() || (spent && !wait.turned_to_the_end()) {
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
+            if spent && !wait.turned_to_the_end() {
+                self.set_refused(wait, &no_room);
                 return PassesEnded::Done;
             }
         }
+    }
+
+    /// Count lost once, on each link of `refused`, a message that found no room there and that no
+    /// send settles: its sender waits for none and is refused it. Not one its sender comes back
+    /// with, nor one of a session its program drives, which is refused its message until the link
+    /// has room and keeps it, nor one whose links' own sends say what became of it
+    /// (`SendWait::says_no_leg`). A group counts its own.
+    #[cfg(all(feature = "link-facts", wz_send_waits, not(wz_one_link)))]
+    #[cold]
+    #[inline(never)]
+    fn count_refused(&self, wait: &SendWait, refused: &DroppedOn) {
+        #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
+        let said = wait.says_none;
+        #[cfg(not(all(wz_waits_find_lost, not(wz_dial_alone))))]
+        let said = {
+            let _ = wait;
+            false
+        };
+        if said || self.keeps_refused() {
+            return;
+        }
+        let Some(core) = self.live() else {
+            return;
+        };
+        let mut from = 0;
+        while let Some(at) = refused.next_from(from) {
+            from = at.saturating_add(1);
+            self.of_waited_link(&core.0, at, |link| link.count_refused_lost(1));
+        }
+    }
+
+    /// Whether a message the calling thread is refused for want of room is lost on no link: it
+    /// comes back with it (`Self::comes_back`), or its program drives the session and sends again.
+    #[cfg(all(feature = "link-facts", wz_room_asks))]
+    pub(super) fn keeps_refused(&self) -> bool {
+        self.comes_back() || self.program_drives()
+    }
+
+    /// [`Self::count_refused`] of a message for every face of its set or for none, given up with
+    /// no room on `no_room` before any face was sent it: its passes ask for promises, which count
+    /// nothing, where the last pass of any other message is its send, which its link counts.
+    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    #[inline(always)]
+    fn set_refused(&self, wait: &SendWait, no_room: &DroppedOn) {
+        #[cfg(all(feature = "link-facts", feature = "publish-targets", wz_promises))]
+        if wait.whole.get() && !wait.to_end.get() {
+            self.count_refused(wait, no_room);
+        }
+        #[cfg(not(all(feature = "link-facts", feature = "publish-targets", wz_promises)))]
+        let _ = (wait, no_room);
     }
 
     /// One pass of [`Self::passes_until_room`], made to the faces of `again` alone and handed
