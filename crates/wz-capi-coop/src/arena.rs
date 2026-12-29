@@ -2924,7 +2924,8 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, the slots the peers share past those kept for each, and what `places` says of the ABI's.
+    /// wait, the slots the peers share past those kept for each, the links' stores of unsent
+    /// replies, and what `places` says of the ABI's.
     /// `None` where nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool, places: PlacesWait) -> Option<crate::image::TailWaits> {
@@ -2953,6 +2954,10 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         let receive = self.receive_waits();
         #[cfg(not(wz_links_lent))]
         let receive = None;
+        #[cfg(wz_replies_by_link)]
+        let replies = self.replies_wait();
+        #[cfg(not(wz_replies_by_link))]
+        let replies = None::<crate::image::WaitingSlots>;
         let kept_at = self.places.kept_places_at;
         debug_assert!(
             places == PlacesWait::default() || kept_at.is_body(),
@@ -2970,14 +2975,37 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             "the publishers' table before the subscribers' (`AbiPlaces::ROWS`)"
         );
         let placed = cache.is_some() || publishers.is_some() || subscribers.is_some();
-        let waits = apart.is_some() || pools.is_some() || receive.is_some() || placed;
+        let waits =
+            apart.is_some() || pools.is_some() || receive.is_some() || replies.is_some() || placed;
         (rows || waits).then_some(crate::image::TailWaits {
             apart,
             pools,
             receive,
+            #[cfg(wz_replies_by_link)]
+            replies,
             publishers,
             subscribers,
             cache,
+        })
+    }
+
+    /// The links' stores of unsent replies, each of which holds one only once its link has no room: all of
+    /// them, where they take a page between them that nothing beside them lies on.
+    #[cfg(all(wz_rows_late, wz_replies_by_link))]
+    fn replies_wait(&self) -> Option<crate::image::WaitingSlots> {
+        /// The least bytes a whole page lies in, wherever they start.
+        const LEAST: usize = 2 * wz_heap::late_commit::PAGE;
+        let stride = crate::engine::REPLY_STORE_BYTES;
+        let room = self.reply_stores();
+        let at = self.session.reply_stores_at();
+        (stride.saturating_mul(room) >= LEAST).then(|| {
+            debug_assert!(at.is_body(), "no store lies among the rows the open writes");
+            crate::image::WaitingSlots {
+                at: (self.head as usize).saturating_add(at.offset()),
+                stride,
+                room,
+                kept: 0,
+            }
         })
     }
 

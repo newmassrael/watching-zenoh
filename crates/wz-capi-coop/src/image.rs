@@ -53,8 +53,9 @@ struct ImageKept {
 }
 
 /// The pages of a block that wait: those of the rows its owner walks, those of the slots of the
-/// arena its peers' pools take, those of its links' receive buffers, and those of the ABI's places,
-/// the tables' and the memory of the session's caches, each part by an account of its own.
+/// arena its peers' pools take, those of its links' receive buffers, and those of its links' stores of
+/// unsent replies, the ABI's tables of places and the memory of the session's caches, each part by an
+/// account of its own.
 #[cfg(wz_rows_late)]
 struct LateParts {
     rows: LateBlock,
@@ -67,14 +68,18 @@ struct LateParts {
     /// no lock of the session's.
     receive: SharedRows,
     places: LateBlock,
+    /// How far the links' stores of unsent replies are committed, by the account beside them, under
+    /// the store's lock.
+    #[cfg(wz_replies_by_link)]
+    replies: LateRows,
     /// How far the ABI's tables of places and the caches' memory are committed, by the account
     /// beside them.
     placed: PlacesLate,
 }
 
 /// What an open leaves waiting of the block it takes: the rows after its arena, which their owner
-/// walks, and the slots, the receive buffers, the ABI's tables of places and the caches' memory of the
-/// arena its plan names, if any wait.
+/// walks, and the slots, the receive buffers, the stores of unsent replies, the ABI's tables of places
+/// and the caches' memory of the arena its plan names, if any wait.
 #[cfg(wz_rows_late)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TailWaits {
@@ -84,7 +89,10 @@ pub(crate) struct TailWaits {
     pub(crate) pools: Option<WaitingSlots>,
     /// The links' receive buffers, up from the span's place, past the slots of both.
     pub(crate) receive: Option<WaitingSlots>,
-    /// The places of the ABI's advanced publishers, past those buffers.
+    /// The links' stores of unsent replies, past those buffers.
+    #[cfg(wz_replies_by_link)]
+    pub(crate) replies: Option<WaitingSlots>,
+    /// The places of the ABI's advanced publishers, past those stores.
     pub(crate) publishers: Option<WaitingSlots>,
     /// Those of its advanced subscribers, past the publishers'.
     pub(crate) subscribers: Option<WaitingSlots>,
@@ -131,8 +139,8 @@ impl BlockWaits {
     }
 
     /// Commit the block at `base`, whose arena starts `at` bytes into it, up to its rows but for
-    /// the slots, the receive buffers, the tables of places and the caches' memory that wait, through
-    /// `door`, and write the accounts of what does in the block's head, zero until then: `false` when
+    /// the slots, the receive buffers, the stores of unsent replies, the tables of places and the
+    /// caches' memory that wait, through `door`, and write the accounts of what does in the block's head, zero until then: `false` when
     /// the memory has no page to give.
     ///
     /// # Safety
@@ -141,10 +149,13 @@ impl BlockWaits {
     /// standing for as long as what its accounts name is held.
     unsafe fn commit(self, door: CommitDoor, base: NonNull<u8>, at: usize) -> bool {
         let rows_at = at.saturating_add(self.rows_at);
-        // Where the first of the ABI's places that wait starts, past every slot.
-        let places_at = self
-            .tail
-            .publishers
+        #[cfg(wz_replies_by_link)]
+        let replies = self.tail.replies;
+        #[cfg(not(wz_replies_by_link))]
+        let replies = None::<WaitingSlots>;
+        // Where the first of the links' stores and the ABI's places that wait starts, past every slot.
+        let places_at = replies
+            .or(self.tail.publishers)
             .or(self.tail.subscribers)
             .map(|slots| slots.at)
             .or(self.tail.cache.map(|cache| cache.at))
@@ -174,6 +185,8 @@ impl BlockWaits {
                 apart: LateRows::WHOLE,
                 receive: SharedRows::whole(door),
                 places: LateBlock::new(door),
+                #[cfg(wz_replies_by_link)]
+                replies: LateRows::WHOLE,
                 placed: PlacesLate::WHOLE,
             }));
             // Written just now, and reached past here through the accounts' shared names and this
@@ -212,6 +225,14 @@ impl BlockWaits {
             }
             let account = LateRef::new(NonNull::from(&parts.places));
             let mut walk = OpenCommit::new(base, places_at, account);
+            #[cfg(wz_replies_by_link)]
+            if let Some(stores) = replies {
+                let start = at.saturating_add(stores.at);
+                let Some(late) = walk.column(start, stores.stride, stores.room, stores.kept) else {
+                    return false;
+                };
+                parts.replies = late;
+            }
             for (table, slots) in [
                 (&mut parts.placed.publishers, self.tail.publishers),
                 (&mut parts.placed.subscribers, self.tail.subscribers),
@@ -790,6 +811,13 @@ impl<S: ZeroEmpty> ImageState<S> {
             .map(|parts| unsafe { SharedRef::new(NonNull::from(&parts.receive)) })
     }
 
+    /// How far the links' stores of unsent replies are committed, for the one owner of them while the
+    /// block stands.
+    #[cfg(all(wz_rows_late, wz_replies_by_link))]
+    pub(crate) fn replies_late(&self) -> LateRows {
+        self.parts().map_or(LateRows::WHOLE, |parts| parts.replies)
+    }
+
     /// How far the ABI's tables of places and the memory of the session's caches are committed, for
     /// the one value of them while the block stands.
     #[cfg(wz_rows_late)]
@@ -993,10 +1021,11 @@ mod tests {
         fn retire_children(&self) {}
     }
 
-    /// A block committed in parts leaves waiting the whole pages of the peers' slots, of the ABI's tables
-    /// of places and of the caches' memory past what each is kept, the slots' counted apart from the
-    /// places', and commits every other page of it, whichever way the slots lie. Turned red by a walk
-    /// that commits the caches' memory, a table or a run of slots whole, that leaves a page beside one
+    /// A block committed in parts leaves waiting the whole pages of the peers' slots, of the links' stores
+    /// of unsent replies, of the ABI's tables of places and of the caches' memory past what each is kept,
+    /// the slots' counted apart from the rest's, and commits every other page of it, whichever way the
+    /// slots lie. Turned red by a walk
+    /// that commits the caches' memory, the stores, a table or a run of slots whole, that leaves a page beside one
     /// out, or that counts the places' with the slots.
     #[cfg(wz_rows_late)]
     #[test]
@@ -1033,6 +1062,14 @@ mod tests {
             room: 5 * PAGE / 512,
             kept: 2,
         };
+        // One whole page, between the buffers' last and the tables' first.
+        #[cfg(wz_replies_by_link)]
+        let stores = WaitingSlots {
+            at: 18 * PAGE + 64,
+            stride: 64,
+            room: (2 * PAGE - 64) / 64,
+            kept: 0,
+        };
         // Each table's last page is the next one's first, which the open commits.
         let table = |page: usize| WaitingSlots {
             at: page * PAGE + 48,
@@ -1053,6 +1090,12 @@ mod tests {
             (None, None, Some(buffers)),
             (Some(up), Some(down), Some(buffers)),
         ] {
+            #[cfg(wz_replies_by_link)]
+            let replies = receive.is_some().then_some(stores);
+            #[cfg(wz_replies_by_link)]
+            let of_stores = if replies.is_some() { 19..20 } else { 0..0 };
+            #[cfg(not(wz_replies_by_link))]
+            let of_stores = 0..0;
             let mut block = alloc::boxed::Box::new(Pages([0; PAGES * PAGE]));
             let base = NonNull::from(&mut block.0).cast::<u8>();
             let waits = BlockWaits {
@@ -1061,6 +1104,8 @@ mod tests {
                     apart,
                     pools,
                     receive,
+                    #[cfg(wz_replies_by_link)]
+                    replies,
                     publishers: Some(table(20)),
                     subscribers: Some(table(25)),
                     cache: Some(cache),
@@ -1092,11 +1137,18 @@ mod tests {
                 parts.pools.waiting(),
                 (of_apart.len() + of_slots.len()) * PAGE
             );
-            assert_eq!(parts.places.waiting(), (4 + 4 + 29) * PAGE);
+            #[cfg(wz_replies_by_link)]
+            assert_eq!(parts.replies.waiting(), of_stores.len() * PAGE);
+            assert_eq!(
+                parts.places.waiting(),
+                (of_stores.len() + 4 + 4 + 29) * PAGE
+            );
             let of_places = (21..25).chain(26..30).chain(31..60);
-            assert!(waiting
-                .into_iter()
-                .eq(of_apart.chain(of_slots).chain(of_buffers).chain(of_places)));
+            assert!(waiting.into_iter().eq(of_apart
+                .chain(of_slots)
+                .chain(of_buffers)
+                .chain(of_stores)
+                .chain(of_places)));
         }
     }
 
