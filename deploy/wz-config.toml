@@ -13525,8 +13525,10 @@ longer than the longest message the session rejoins, and "Not linked yet" where
 the get was made while the session's links were still to be opened, as an open
 that returned before them leaves them (`link-activation`): until its first dials
 were answered or refused, and after that where no link or group was there to ask
-and an endpoint that never answered is still dialled. One is told: the
-deadline's where it ended the get, else the first of the other four that came.
+and an endpoint that never answered is still dialled, and in each case only of a
+get nobody answered, the session's own queryables and tokens among them. One is
+told: the deadline's where it ended the get, else the first of "Link lost", "Link
+full" and "Reply lost" that came, else "Not linked yet".
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its
