@@ -2327,6 +2327,61 @@ fn what_a_bounded_history_still_holds_goes_on_before_a_later_live_sample() {
     assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 9)]);
 }
 
+/// An answer that comes before the first sample handed on of its publisher, which the history's depth
+/// let go while the history was out, is told missed with what lies between, once: one told already,
+/// one handed on, and a late live sample are not. Turned red by the answer dropped with no word.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn an_answer_before_the_first_handed_on_is_told_missed() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
+        1,
+        2,
+    );
+    for sn in [10, 11] {
+        let _ = state.ingest(sequenced(u32::from(sn), sn), true, NOW);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 11], "the depth is passed");
+    for (sn, live) in [
+        (6, true),
+        (7, false),
+        (8, false),
+        (7, false),
+        (10, false),
+        (5, false),
+    ] {
+        let _ = state.ingest(sequenced(u32::from(sn), sn), live, NOW);
+    }
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [10, 11]);
+    let told = [3, 2].map(|nb| miss_of(&[0x02], 7, nb));
+    assert_eq!(*misses.lock().unwrap(), told, "7 to 9, then 5 and 6");
+}
+
+/// What a full hold-back lets go of a publisher nothing of which went on leaves the history that
+/// comes after it told missed. Turned red as the test above.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_history_a_full_hold_back_did_not_wait_for_is_told_missed() {
+    full_of(2, &sequenced(0, 0), |state, delivered, misses| {
+        state.global_pending_queries = 1;
+        for sn in 10..13 {
+            let _ = state.ingest(sequenced(sn, 0), true, NOW);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+        for sn in 7..13 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 3)]);
+    });
+}
+
 /// A publisher whose history is on its way has its first samples waited for, and one the span has no
 /// room for that comes before all that waits goes on at once, whatever the span does when full, with
 /// what waits kept and handed on in its turn. Turned red by one refused, or by the later ones handed on
@@ -3044,6 +3099,26 @@ fn a_restarted_publisher_that_stamps_nothing_is_known_by_its_token() {
     state.finish_recovery(tag);
     live(&mut state, &sequenced(3, 0x13));
     assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 0x12, 0x13]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// What the history of a publisher that starts again and stamps nothing answers may have been heard in
+/// its life before, so none of it is told missed. Turned red by the first number of the life before
+/// kept for the new one.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn an_answer_that_may_have_been_heard_in_a_life_before_is_not_told_missed() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 3..=5u8 {
+        live(&mut state, &sequenced(sn.into(), sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &sequenced(2, 0x12));
+    let _ = state.ingest(sequenced(1, 1), false, NOW);
+    state.finish_recovery(tag);
+    assert_eq!(*delivered.lock().unwrap(), [3, 4, 5, 0x12]);
     assert!(misses.lock().unwrap().is_empty());
 }
 
