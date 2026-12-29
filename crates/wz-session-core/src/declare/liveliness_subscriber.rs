@@ -666,10 +666,11 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
                 .any(|(_, row)| !row.said.taken_back() && row.keyexpr.as_ref() == key)
     }
 
-    /// EXPLORATION
-    #[doc(hidden)]
-    #[cfg(feature = "storage-profile")]
-    pub fn unheard_dump(self, id: u64) -> bool {
+    /// Whether the peer was asked for all it declares and has not said the token `id` again since
+    /// ([`crate::declare::remote::RowSaid::unheard`]): a test over this crate tells one state of a
+    /// session from another by it.
+    #[cfg(all(feature = "test-doors", feature = "storage-profile"))]
+    pub fn unheard(self, id: u64) -> bool {
         let (table, keys) = self.parts();
         table
             .tokens(keys)

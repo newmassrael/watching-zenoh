@@ -2763,10 +2763,11 @@ mod batch_walk_tests {
     /// member's departure is told under the tag its declarations were heard under, by which the
     /// session's observer retracts them as it is told (`MemberRows::of`), and nothing of them is
     /// handed again; the node is admitted as a new member, and its frames are heard from the
-    /// numbers its own JOIN states. It takes the row the departure emptied and so that row's tag,
-    /// told only after the departure that retracted what the tag held. Turned red by a JOIN refused
-    /// for its id, under which the node's own traffic keeps the gone member standing, or by a
-    /// departure that names another tag than the gone member's records came under.
+    /// numbers its own JOIN states. It takes a row no member stood in, under that row's tag: the one
+    /// the departure emptied remembers the node whose address was taken, which is known by it where
+    /// it comes back at another. Turned red by a JOIN refused for its id, under which the node's own
+    /// traffic keeps the gone member standing, by a departure that names another tag than the gone
+    /// member's records came under, or by the row of the node replaced given away.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[test]
     fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
@@ -2831,9 +2832,9 @@ mod batch_walk_tests {
             1,
             "the node's frame is heard from its own numbers"
         );
-        assert_eq!(
+        assert_ne!(
             second, first,
-            "under the tag of the row the departure emptied"
+            "past the row that remembers the one it replaced"
         );
 
         let members: Vec<_> = d

@@ -2825,9 +2825,15 @@ impl<
         unsafe { self.slot.members().read() }
     }
 
-    /// EXPLORATION
-    #[cfg(test)]
-    pub(super) fn dump(&self) -> Option<&MemberTable> {
+    /// The group's member table, for `engine::Session::group_read`.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn table_read(&self) -> Option<&MemberTable> {
         self.table()
     }
 
