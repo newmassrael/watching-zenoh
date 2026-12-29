@@ -813,6 +813,11 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * such function. Their types stand in every build, so every program compiles
  * by one layout.
  *
+ * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
+ * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
+ * subscriber's last_sample_miss_detection, or the last sample a publisher
+ * puts may be lost untold.
+ *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
  * storage.bytes NULL lends nothing: the publisher keeps its samples in its
