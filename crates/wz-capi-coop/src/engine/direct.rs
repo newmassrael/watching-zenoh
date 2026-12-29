@@ -11626,8 +11626,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `f` with what the place of each face's link is taken with: the session's lock held across
-    /// `f` where it keeps every place, and nothing of the session elsewhere. `None` once the
-    /// session whose lock that is closed. Called with nothing of the session held.
+    /// `f` where it keeps every place, the send lock where the faces share it, as a send under that
+    /// lock passes over a face whose place it finds held, and nothing of the session elsewhere.
+    /// `None` once the session whose lock that is closed. Called with nothing of the session held.
     #[cfg(wz_reads_links)]
     fn under_places<U>(&self, f: impl FnOnce(PlaceKey<'_>) -> U) -> Option<U> {
         #[cfg(wz_one_lock)]
@@ -11636,7 +11637,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(f(PlaceKey::under(&core.0)))
         }
         #[cfg(not(wz_one_lock))]
-        Some(f(PlaceKey::unlocked()))
+        {
+            #[cfg(wz_send_lock)]
+            let _send = self.send_for_door();
+            Some(f(PlaceKey::unlocked()))
+        }
     }
 
     /// Lend `read` each link of the session that stands, with the place of its face in the table of
@@ -11725,10 +11730,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<wz_session_core::locator_directory::DirectoryZid> {
-        self.turned()
-            .find(|face| face.at() == at)?
-            .lend_actions(PlaceKey::unlocked(), |actions| actions.verified_peer_zid())
-            .flatten()
+        self.under_places(|key| {
+            self.turned()
+                .find(|face| face.at() == at)?
+                .lend_actions(key, |actions| actions.verified_peer_zid())
+                .flatten()
+        })
+        .flatten()
     }
 
     /// The number of the next take of a publish that reads which faces are up

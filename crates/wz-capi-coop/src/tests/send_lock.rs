@@ -208,6 +208,39 @@ fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
     engine.holding_the_send_lock_awaited(|_| {});
 }
 
+/// What the links of the session counted is read with the session's send lock held, so no send that
+/// holds it finds a face's place held by the reading. The test's thread holds that lock already, and
+/// a debug build names the reading's take of it. Turned red by a reading that lends the links with
+/// the lock left out (`Session::under_places`), which returns. A session that joins groups takes the
+/// lock for their counts as well, so its build shows nothing here.
+#[cfg(all(
+    debug_assertions,
+    feature = "std",
+    feature = "transport-stats",
+    not(feature = "group")
+))]
+#[test]
+#[should_panic(expected = "the session's send lock is taken again on the thread that holds it")]
+fn what_the_links_counted_is_read_under_the_send_lock() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let _control = engine.transport_stats();
+    engine.holding_the_send_lock(|| engine.transport_stats());
+}
+
+/// The links to a peer are counted for a lifecycle query under the send lock, as
+/// [`what_the_links_counted_is_read_under_the_send_lock`] has it of their counters, and turned red as
+/// it is.
+#[cfg(all(debug_assertions, feature = "std", feature = "session-close-ingress"))]
+#[test]
+#[should_panic(expected = "the session's send lock is taken again on the thread that holds it")]
+fn the_links_to_a_peer_are_counted_under_the_send_lock() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let _control = engine.links_with(&[0x0a]);
+    engine.holding_the_send_lock(|| engine.links_with(&[0x0a]));
+}
+
 /// A read stands in the send lock's line for the session's own `PICO_SOCKET_TIMEOUT_MS`, not the
 /// build's. The CONTROL is a session that states none, which holds the build's. Turned red by a
 /// wait read off the build.
