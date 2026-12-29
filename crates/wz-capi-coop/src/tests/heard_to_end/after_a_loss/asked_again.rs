@@ -22,7 +22,7 @@ const FINE_STEP_MS: u64 = 20;
 const LONG_MS: u64 = 3 * ROUTER_LEASE_MS;
 
 /// What a matching listener was told, in order.
-type Matches = Arc<Mutex<Vec<bool>>>;
+pub(super) type Matches = Arc<Mutex<Vec<bool>>>;
 
 /// The clock moves by `ms`, the world resting after each step of it.
 fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
@@ -63,7 +63,7 @@ fn next_ask(sim: &Sim, engine: &IpEngine, peer: &StandIn, before: usize) -> (u64
 }
 
 /// A write filter on [`KEY`] over the links of `engine`, and what its matching listener is told.
-fn filtered(engine: &IpEngine) -> (wz_capi_port::FilterId, Matches) {
+pub(super) fn filtered(engine: &IpEngine) -> (wz_capi_port::FilterId, Matches) {
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,

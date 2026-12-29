@@ -1331,6 +1331,8 @@ fn a_read_of_one_unit_ends_no_link_whose_input_it_passed_over() {
 mod after_a_loss {
     #[cfg(feature = "liveliness")]
     mod asked_again;
+    #[cfg(feature = "liveliness")]
+    mod last_word;
 
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
