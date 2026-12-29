@@ -48,6 +48,8 @@ mod drops;
 // A long put amid the declarations a link of the program's transport is told.
 #[cfg(wz_keeps_puts)]
 mod kept_puts;
+// A put made as the program first sees a link.
+mod seen_link;
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
@@ -86,6 +88,9 @@ struct Net {
     /// Whether the program leaves a dial it is asked unanswered, and the last it left so: the
     /// session that asked and its link.
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
+    /// What was written to each link of the session reported on whose far end is the test's own
+    /// bytes ([`Self::dials_by_hand`]).
+    by_hand: Mutex<HashMap<LinkHandle, Vec<u8>>>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
     /// The links the program's stack takes no write of, each with its session.
@@ -118,6 +123,23 @@ impl Net {
         far.insert((session, link), (SUBJECT, accepted));
         far.insert((SUBJECT, accepted), (session, link));
         true
+    }
+
+    /// A dial from `from` whose far end is the test, accepted on the port of the session that
+    /// listens: the test hands its bytes in, and reads what is written there ([`Self::by_hand`]).
+    fn dials_by_hand(&self, from: &str) -> LinkHandle {
+        let port = self.port.lock().unwrap().expect("the session listens");
+        let link = self
+            .transport(SUBJECT)
+            .accepted(port, from)
+            .expect("the port takes the link");
+        self.by_hand.lock().unwrap().insert(link, Vec::new());
+        link
+    }
+
+    /// What the session reported on wrote to `link` so far.
+    fn by_hand(&self, link: LinkHandle) -> Vec<u8> {
+        self.by_hand.lock().unwrap()[&link].clone()
     }
 
     /// The transport of the next session, bound to the test's thread.
@@ -281,6 +303,12 @@ impl AppPort for End {
         #[cfg(feature = "link-facts")]
         if net.full.lock().unwrap().contains(&(*session, link)) {
             return ProgramSend::WouldBlock;
+        }
+        if *session == SUBJECT {
+            if let Some(written) = net.by_hand.lock().unwrap().get_mut(&link) {
+                written.extend_from_slice(bytes);
+                return ProgramSend::Wrote(bytes.len());
+            }
         }
         let far = net.far.lock().unwrap().get(&(*session, link)).copied();
         let Some((to, at)) = far else {
