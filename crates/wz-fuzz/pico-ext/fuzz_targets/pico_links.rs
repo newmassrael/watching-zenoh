@@ -129,7 +129,7 @@ const ENTITIES: usize = 8;
 const CHANNELS: usize = 2;
 const GETS: usize = 16;
 
-/// The largest channel one input places: enough places to fill and to wrap.
+/// The places one input states for a channel are below this: enough to fill and to wrap.
 const CAPACITY: u8 = 17;
 
 /// What the entities' callbacks were handed.
@@ -753,15 +753,21 @@ impl<K: Kind> Channel<K> {
         assert_eq!(
             (
                 options.struct_size,
-                options.capacity,
                 options.full,
-                options.max_bytes
+                options.max_bytes,
+                options.element_bytes
             ),
-            (size, 256, ZEXT_CHANNEL_FULL_REFUSE, 0),
+            (size, ZEXT_CHANNEL_FULL_REFUSE, 0, 0),
             "the channel options' defaults"
         );
+        // How many places the build's payload memory admits is the library's to say: a channel of
+        // that many is placed below as one of a count the input states is.
+        assert!(options.capacity > 0, "a default channel of no place");
         let shape = a.u8();
-        options.capacity = usize::from(a.u8() % CAPACITY);
+        let stated = usize::from(a.u8() % CAPACITY);
+        if shape & 0x80 == 0 {
+            options.capacity = stated;
+        }
         options.full = shape % 3;
         if shape & 0x40 != 0 {
             options.max_bytes = usize::from(a.u8());
@@ -1320,22 +1326,7 @@ unsafe fn cause_of(event: *const zext_loaned_link_event_with_cause_t) -> zext_li
         "link_event_cause"
     );
     assert!(
-        matches!(
-            cause.kind,
-            ZEXT_LINK_CAUSE_UNSTATED
-                | ZEXT_LINK_CAUSE_REFUSED
-                | ZEXT_LINK_CAUSE_RESET
-                | ZEXT_LINK_CAUSE_TIMEOUT
-                | ZEXT_LINK_CAUSE_UNREACHABLE
-                | ZEXT_LINK_CAUSE_CLOSED_BY_PEER
-                | ZEXT_LINK_CAUSE_RESYNC
-                | ZEXT_LINK_CAUSE_CLOSED_HERE
-                | ZEXT_LINK_CAUSE_OVERREAD
-                | ZEXT_LINK_CAUSE_MID_FRAME
-                | ZEXT_LINK_CAUSE_BROKEN_STATE
-                | ZEXT_LINK_CAUSE_PROTOCOL
-                | ZEXT_LINK_CAUSE_OTHER
-        ),
+        contract::told_of_a_link(cause.kind),
         "a link event's cause of kind {}",
         cause.kind
     );
@@ -1462,9 +1453,8 @@ fn fail(far: &mut FarEnd, a: &mut Reader) {
         reserved: [0; 3],
         native: a.u32() as i32,
     };
-    let known = matches!(cause.kind, 0..=7 | 11 | 12 | 17 | 255);
     let rc = far.fail(&cause);
-    if shape & 1 != 0 || !known {
+    if shape & 1 != 0 || !contract::stack_states(cause.kind) {
         assert_eq!(rc, Z_EINVAL, "transport_failed of a cause it cannot read");
     }
 }
