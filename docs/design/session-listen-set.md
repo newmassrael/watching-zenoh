@@ -202,7 +202,7 @@ session's transport is that group; beside unicast locators each group is a row o
 - `OpenConfig` reads the listen values in the rows' order; every reader of section 1.1 walks them.
   The engine binds them in that order, as `bind_listeners_impl` does.
 - Q4: `judged_endpoints` refuses the open for an address its reading refuses, whatever the flag
-  says. The session's one `exit_on_failure` and timeout
+  says, and `judged_interfaces` for an endpoint whose `#iface=` is a name no interface may have. The session's one `exit_on_failure` and timeout
   (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, `Z_CONFIG_LISTEN_TIMEOUT_KEY`) apply to each address on its own,
   as zenoh applies its retry config to each endpoint
   (`zenoh/src/net/runtime/orchestrator.rs` @

@@ -1,0 +1,14 @@
+summary = '''
+z_open refuses with ZEXT_ERR_TRANSPORT_OPEN_FAILED a udp/ endpoint whose #iface= is a name no
+interface of a host may have (empty, "." or "..", 16 bytes or more, a '/' or a white space in it),
+whatever other endpoints the config names and whatever exit_on_failure states. Beside a listener that
+opens, or for a group the open does not require, it answered Z_OK before and the endpoint stood refused
+alone. zext_call_get_cause then reads ZEXT_LINK_CAUSE_ENDPOINT and the slot of the endpoint, where it
+read ZEXT_LINK_CAUSE_UNSTATED and no slot. A name an interface may have and none has now is waited for
+as before, and so is a link the program's transport carries left to the program.
+'''
+change = "meaning"
+reason = '''
+The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; this answer is the choice of the owner's delegate. No later try finds such an interface, so a program told Z_OK could not tell a name written wrong from a device that has not come up yet.
+'''
+approved_by = "the owner's delegate, 2026-12-30"
