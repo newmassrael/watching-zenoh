@@ -274,8 +274,11 @@ typedef struct zext_transfer_endpoint_options_t {
                             @abi-revision(transfer-endpoint-linger-names).
                             A piece of a failed one still named is of no
                             message: in "arrival" order, where none says
-                            its place, each up to the one that says it is
-                            the last, or every one where none does */
+                            its place, each from its node up to the one
+                            that says it is the last, where the protocol
+                            has one say so. That last one is told ZEXT_TRANSFER_EVENT_FAILED
+                            again, of 0 bytes: what it ended may have been
+                            the next message, sent again under the name */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
