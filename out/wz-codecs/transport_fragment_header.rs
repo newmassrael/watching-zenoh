@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: edabbc5b025cf3a6eafee8f544e85a1ccc8015cd495bc6adccbfee3cc27c1636
+// source-hash: 1bc9f809651a629b046c7296372d767ea1d42d379585297f9d4db71297c35459
 // source: transport_fragment_header.scxml
 // SCE-MAP: transport_fragment_header.scxml:24 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xedabbc5b025cf3a6;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x1bc9f809651a629b;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -180,7 +180,7 @@ unsafe impl<S: TransportFragmentHeaderStated> ::sce_forge_runtime::table::TableT
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xedabbc5b025cf3a6,
+                document: 0x1bc9f809651a629b,
                 codec: "transport_fragment_header",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -697,7 +697,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFragmentHeade
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xedabbc5b025cf3a6,
+                document: 0x1bc9f809651a629b,
                 codec: "transport_fragment_header",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -711,12 +711,12 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFragmentHeade
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -1131,7 +1131,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFragmentHeade
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xedabbc5b025cf3a6,
+                document: 0x1bc9f809651a629b,
                 codec: "transport_fragment_header",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

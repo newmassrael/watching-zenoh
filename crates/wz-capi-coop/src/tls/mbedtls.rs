@@ -18,8 +18,8 @@
 //!   ([`Trust::set_now`]), so a certificate that lapsed while the program ran is refused at the
 //!   next handshake and not accepted for as long as the program lives.
 
-use core::convert::Infallible;
 use core::ffi::CStr;
+use core::fmt;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
@@ -36,6 +36,7 @@ use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
+use wz_tls_mbedtls::refusal::Unread;
 use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
 use super::shared::{Made, OpenMaterial};
@@ -352,28 +353,62 @@ pub fn release_arena() -> Result<(), ArenaRefused> {
     ARENA.release()
 }
 
-fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
+/// A certificate of a session's own material the library is built without an algorithm of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadMaterial {
+    /// Whether it is of the roots, or of the chain this end presents.
+    pub of_roots: bool,
+    /// Which one, and its algorithm.
+    pub unread: Unread,
+}
+
+impl fmt::Display for UnreadMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let whose = if self.of_roots {
+            "the roots a peer is held to"
+        } else {
+            "the chain this end presents"
+        };
+        write!(f, "{whose}: {}", self.unread)
+    }
+}
+
+/// Why material of a session makes no channel of the library's.
+type Refused = HostTlsError<TlsError, UnreadMaterial>;
+
+/// The refusal of the certificates `pem`, which the library refused with `error`: the algorithm it
+/// is built without where one of them is why, or the library's own.
+#[cold]
+fn unread_or(error: TlsError, pem: &CStr, of_roots: bool) -> Refused {
+    match Unread::of_pem(pem) {
+        Some(unread) => HostTlsError::Material(UnreadMaterial { of_roots, unread }),
+        None => HostTlsError::Tls(error),
+    }
+}
+
+fn c_string(pem: &[u8]) -> Result<CString, Refused> {
     CString::new(pem).map_err(|_| NUL_IN_PEM)
 }
 
 /// Why a PEM the library is to read as a C string is refused.
-const NUL_IN_PEM: HostTlsError<TlsError> = HostTlsError::Config("a PEM holds a NUL byte");
+const NUL_IN_PEM: Refused = HostTlsError::Config("a PEM holds a NUL byte");
 
 /// Why an identity whose chain no handshake could present is refused.
-const LONG_CHAIN: HostTlsError<TlsError> = HostTlsError::Config(
+const LONG_CHAIN: Refused = HostTlsError::Config(
     "the certificate chain this end presents is longer than one message of the handshake",
 );
 
 /// The identity of the PEM `chain` and `key`. The library reads the key with its NUL, so it is
 /// handed a copy, wiped once it is read.
-fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, HostTlsError<TlsError>> {
+fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, Refused> {
     let mut text = WipedBytes::from(Vec::with_capacity(key.len().saturating_add(1)));
     text.extend_from_slice(key);
     text.push(0);
     let key = CStr::from_bytes_with_nul(&text).map_err(|_| NUL_IN_PEM)?;
-    Identity::from_pem(&c_string(chain)?, key).map_err(|refused| match refused {
+    let chain = c_string(chain)?;
+    Identity::from_pem(&chain, key).map_err(|refused| match refused {
         TlsError::ChainTooLong => LONG_CHAIN,
-        other => HostTlsError::Tls(other),
+        other => unread_or(other, &chain, false),
     })
 }
 
@@ -404,7 +439,7 @@ pub struct MbedTls;
 
 impl HostChannel for MbedTls {
     type Error = TlsError;
-    type Material = Infallible;
+    type Material = UnreadMaterial;
     type Identity = Arc<Made<Identity>>;
     type Roots = Trust;
     type Policy = MbedPolicy<OfMaterial>;
@@ -413,17 +448,14 @@ impl HostChannel for MbedTls {
         ARENA.started(channel::start)
     }
 
-    fn identity(
-        chain: &[u8],
-        key: &SecretBytes,
-    ) -> Result<Arc<Made<Identity>>, HostTlsError<TlsError>> {
+    fn identity(chain: &[u8], key: &SecretBytes) -> Result<Arc<Made<Identity>>, Refused> {
         static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
         let made = OPEN.of(chain, key, || identity_of(chain, key))?;
         Ok(made)
     }
 
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
-    fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
+    fn roots(roots: &[u8]) -> Result<&'static Trust, Refused> {
         let mut made = ROOTS.lock();
         let made = made.get_or_insert_default();
         let held = made
@@ -433,7 +465,9 @@ impl HostChannel for MbedTls {
         let kept = match held {
             Some(kept) => kept,
             None => {
-                let made_now = Trust::roots(&c_string(roots)?, unix_now())?;
+                let text = c_string(roots)?;
+                let made_now = Trust::roots(&text, unix_now())
+                    .map_err(|refused| unread_or(refused, &text, true))?;
                 let kept = NonNull::from(Box::leak(Box::new(made_now)));
                 made.push((roots.to_vec(), Kept(kept)));
                 kept
@@ -445,7 +479,7 @@ impl HostChannel for MbedTls {
     }
 
     /// None: a host's Mbed TLS dial trusts only the roots its config names.
-    fn public_roots() -> Result<Option<&'static Trust>, HostTlsError<TlsError>> {
+    fn public_roots() -> Result<Option<&'static Trust>, Refused> {
         Ok(None)
     }
 
@@ -454,7 +488,7 @@ impl HostChannel for MbedTls {
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
+    ) -> Result<MbedPolicy<OfMaterial>, Refused> {
         Ok(MbedPolicy::chain_counted(ChainTrust {
             identity,
             roots,
@@ -465,10 +499,7 @@ impl HostChannel for MbedTls {
 
     /// The policy of the pre-shared key `key` named by `identity`.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(
-        key: &SecretBytes,
-        identity: &[u8],
-    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
+    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy<OfMaterial>, Refused> {
         static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
         let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
         Ok(MbedPolicy::psk_counted(made))

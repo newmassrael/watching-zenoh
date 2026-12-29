@@ -291,6 +291,18 @@ impl<'a> PutOn<'a> {
         }
     }
 
+    /// The write filter by which a run that stands for a link tells the puts that go there alone
+    /// (`LinkRun::puts`): none of a put left to the nodes, which is for the links none of them stands
+    /// for, whichever run it is made in.
+    #[cfg(feature = "replay-cache")]
+    fn link_runs_filter(&self) -> Option<FilterId> {
+        #[cfg(wz_owes_answers)]
+        if self.left_by().is_some() {
+            return None;
+        }
+        self.filter()
+    }
+
     /// What the put passes over the links by that nodes keep it for: the put it is where it is left to
     /// them (`WriteAsks::left_to_nodes`), `None` for every other put, which goes to those links as to
     /// any.
@@ -1717,7 +1729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(in crate::engine) fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
         #[cfg(feature = "replay-cache")]
-        match self.answered.begin_put(|| put.filter()) {
+        match self.answered.begin_put(|| put.link_runs_filter()) {
             PutBegins::Ordinary => {}
             PutBegins::OfRun => return self.put_to_come_again(put),
             #[cfg(wz_owes_answers)]
@@ -4423,6 +4435,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if offered.1 == Some(Offered::Took) {
                         wait.answered(LegFate::Took, None, || None);
                     }
+                    #[cfg(feature = "link-facts")]
+                    if offered.1.is_none() {
+                        wait.met();
+                    }
                     wait.failed_on(offered.0.err());
                     offered
                 }
@@ -4451,8 +4467,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut passes,
                 &mut offer_on,
             );
-            if again.is_some() {
-                self.legs_left(wait, false, &no_room);
+            if let Some(again) = &again {
+                self.legs_left(wait, false, again, &no_room);
             }
             let sent = match pass {
                 // A failure outweighs a drop told on another face, on whichever pass it came.
@@ -5649,6 +5665,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Offered::NoRoom => no_room.insert(at),
                         Offered::Took => wait.taken(),
                     }
+                } else {
+                    #[cfg(feature = "link-facts")]
+                    wait.met();
                 }
                 wait.failed_on(sent.err());
                 if sent.is_err() {
@@ -5662,8 +5681,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.send_handed(&mut core.0);
             drop(publishing);
             drop(core);
-            if again.is_some() {
-                self.legs_left(wait, false, &no_room);
+            if let Some(again) = &again {
+                self.legs_left(wait, false, again, &no_room);
             }
             #[cfg(feature = "publish-reached-targets")]
             if listed && outcome.is_err() {
@@ -6516,7 +6535,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::session_due_us`) and the session's wake ends the wait it is in. Past the publishes of
     /// its priority the session keeps at most, or with no place for it, it is dropped on the other
     /// faces too, as a message that finds its queue full is, and counted as the one drop it already
-    /// is. Whether it was kept.
+    /// is; so is one made on a session closed since, whose close sent what was kept before
+    /// (`Self::close`). Whether it was kept.
     // Out of line: the copy of a dropped publish is taken only when a holder drops it.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     #[inline(never)]
@@ -6529,7 +6549,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let kept = {
             let mut handed = self.handed();
-            let kept = handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on);
+            // Read under the table's lock, which the close takes after its mark to send what the
+            // table keeps: one kept before that is sent, and one after reads the mark.
+            let kept = self.shut().is_none()
+                && handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on);
             if kept {
                 self.owed.store(true, Ordering::SeqCst);
                 #[cfg(any(feature = "listen", feature = "group"))]

@@ -1128,11 +1128,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's own runs beside it.
     #[cfg(all(
         test,
-        wz_keeps_between,
+        feature = "std",
         feature = "push",
         feature = "listen",
-        feature = "lease-beside-read",
-        feature = "model"
+        feature = "model",
+        wz_keeps_between,
+        feature = "lease-beside-read"
     ))]
     pub(crate) fn keeps_between_callbacks(&self) -> bool {
         self.due.keeps_in_read()

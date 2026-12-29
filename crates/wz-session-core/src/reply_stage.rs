@@ -454,6 +454,26 @@ impl<'a> ReplyParts<'a> {
         Some(Self { kind, ..self })
     }
 
+    /// The Err that stands in the place of this reply where a session refuses it for its length: of
+    /// the same request, key and QoS, and of no responder, whose own length may be the one refused.
+    /// Its payload says that the answer was cut short, so the query's requester does not take what
+    /// came for the whole. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut_in_place(&self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self {
+            responder: None,
+            kind: PartsKind::Err {
+                error: &ErrParts {
+                    encoding: None,
+                    payload: Self::CUT_PAYLOAD,
+                },
+            },
+            ..*self
+        });
+        #[cfg(not(feature = "query-reply-err"))]
+        None
+    }
+
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
     /// none for a Del or for a buffer of shared memory, which is not copied, and its attachment's.
     /// What a reply is refused by as too large ([`ReplyBounds`]).

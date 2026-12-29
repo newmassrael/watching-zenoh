@@ -2177,7 +2177,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ///
     /// The release frees every row a member stands in, by the body a departure frees one by
     /// ([`PeerSlot::leave`]): the peers belonged to the session being released, and a departure
-    /// is a Close's or a lease's, so none is reported for them.
+    /// is a Close's or a lease's, so none is reported for them. None of them said it goes, so each
+    /// is known as one that returns when the group's next session meets it
+    /// ([`Self::takes_back`]).
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
@@ -2193,13 +2195,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // before the rest are made free; while a row's told column keeps it, every row stays,
             // as the change it keeps is told by that row.
             if !self.peers.iter().any(|peer| peer.told.holds()) {
+                let grown = self.peers.iter().skip(MAX_PEERS);
+                let named = grown.filter(|peer| peer.rx.zid().is_some()).count();
+                let named = u16::try_from(named).unwrap_or(u16::MAX);
+                self.forgotten = self.forgotten.saturating_add(named);
                 self.peers.shed_grown();
             }
             self.by_src.cleared();
             self.members = 0;
             for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
+                let zid = peer.rx.zid().copied();
                 // A departure owed is dropped: the release is the one fact the host is told.
                 let _ = peer.leave();
+                if let Some(zid) = zid {
+                    peer.rx.remember(zid);
+                }
             }
         }
         MulticastLinkDuties {
@@ -3736,6 +3746,9 @@ where
             sink.event(crate::driver_loop::IterationEvent::Poll(
                 &crate::driver_loop::DriverLoopOutcome::ParseError(parse_err),
             ));
+        }
+        if let Some(answered) = rejoined.overlong {
+            sink.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
         }
         if let Some(dropped) = dropped {
             sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -5884,7 +5897,6 @@ mod tests {
         assert_eq!(d.active_peers(), 0);
         for peer in d.peers.iter() {
             assert!(peer.is_free());
-            assert!(peer.rx.zid().is_none());
             assert_eq!(peer.engine.get_current_state(), MulticastPeerState::Free);
             assert!(peer.take_duties().is_empty(), "no duty is left owed");
         }
@@ -5897,21 +5909,52 @@ mod tests {
             ..sn0()
         };
         assert_eq!(
-            d.ingest_join(ZID_B, SRC_A, at_100, 0),
+            d.ingest_join(ZID_A, SRC_B, at_100, 0),
             JoinOutcome::Admitted
         );
-        assert_eq!(d.peer_index_by_src(SRC_A), Some(0));
-        assert_eq!(d.peer_state_by_src(SRC_A), Some(MulticastPeerState::Active));
-        assert_eq!(d.peer_zid_by_src(SRC_A), Some(&[0xBB; 16][..]));
+        assert_eq!(d.peer_index_by_src(SRC_B), Some(0));
+        assert_eq!(d.peer_state_by_src(SRC_B), Some(MulticastPeerState::Active));
+        assert_eq!(d.peer_zid_by_src(SRC_B), Some(&[0xAA; 16][..]));
         assert_eq!(
-            d.admit_member_head(SRC_A, frame_head(true, 100), 0)
+            d.admit_member_head(SRC_B, frame_head(true, 100), 0)
                 .verdict(),
             Some(RxAdmit::Accept)
         );
         #[cfg(feature = "reassembly")]
         assert!(!d.peer_honours_fragment_markers(0));
-        assert_eq!(d.ingest_join(ZID_C, SRC_B, sn0(), 0), JoinOutcome::Admitted);
-        assert_eq!(d.peer_index_by_src(SRC_B), Some(1));
+        assert_eq!(d.ingest_join(ZID_C, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.peer_index_by_src(SRC_A), Some(1));
+    }
+
+    /// The members a session held as its link was let go of are known as they are met by the
+    /// group's next session, those of rows added past the fixed ones too, and a member that had
+    /// closed is not. The CONTROL is the first session's admissions. Turned red by a release that
+    /// remembers nobody (`MulticastDispatcher::session_duties`), or that forgets the rows it sheds.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_members_of_a_released_link_return_in_the_next_session() {
+        let config = || MulticastConfig::new(5_000).with_max_sessions(Some(3));
+        let mut d = running_growing::<1>(config());
+        let returned = |d: &mut MulticastDispatcher<1, GrowingTable>, zid, src| {
+            assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
+            d.returned_at(d.row_of(src).expect("the member stands"))
+        };
+        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>| {
+            assert_eq!(d.notify_link_lost(), RELEASE_LINK);
+            assert_eq!(d.peers.len(), 1, "CONTROL: the grown rows went");
+            d.renew(config());
+            assert_eq!(d.create(), OPEN_LINK);
+            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        };
+        assert!(!returned(&mut d, ZID_A, SRC_A), "CONTROL: met first");
+        assert!(!returned(&mut d, ZID_B, SRC_B), "CONTROL: met first");
+        next_session(&mut d);
+        assert!(returned(&mut d, ZID_A, SRC_A), "of the fixed row");
+        assert!(returned(&mut d, ZID_B, SRC_B), "of a grown row");
+        assert!(d.close_by_src_with(SRC_B, |_| {}));
+        next_session(&mut d);
+        assert!(returned(&mut d, ZID_A, SRC_A), "again");
+        assert!(!returned(&mut d, ZID_B, SRC_B), "it had said that it goes");
     }
 
     /// A member let go of at its lease is known as it is met again, at whatever row and address,
@@ -7005,6 +7048,7 @@ mod tests {
         struct Captured {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
+            overlong: Vec<crate::network_message::Answered>,
             open: Option<(bool, u64, usize)>,
         }
 
@@ -7015,6 +7059,7 @@ mod tests {
                         reliable, sn, ..
                     }) => self.payloads.push((*reliable, *sn, 0)),
                     IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
+                    IterationEvent::AnswerOverlong(answered) => self.overlong.push(answered),
                     _ => {}
                 }
             }
@@ -7110,6 +7155,38 @@ mod tests {
             assert_eq!(cap.payloads, [(true, 1, 1), (true, 1, 1)]);
             assert!(cap.drops.is_empty());
             assert_eq!(claims_left(&chains), 4);
+        }
+
+        /// A member's reply past the group's bound names the request it answers, ahead of the drop, as
+        /// a link's does. The CONTROL is its Push past the bound, which names none. Turned red by a
+        /// member's drop that hands nothing of what it answered (`MemberChains::hand`).
+        #[cfg(all(feature = "alloc", feature = "codec-response"))]
+        #[test]
+        fn a_members_reply_past_the_bound_names_its_request() {
+            use crate::network_message::Answered;
+            use wz_codecs::wire_const::{N_MID_PUSH, N_MID_RESPONSE};
+            let mut d = two_own_members();
+            let mut chains = own_chains();
+            chains.bound_messages(8);
+            let mut cap = Captured::default();
+            // The id is a variable-length integer: 300 is the two bytes after the header.
+            let reply: &[u8] = &[N_MID_RESPONSE, 0xac, 0x02, 0];
+            for (at, head) in [&[N_MID_PUSH, 0, 0, 0], reply].into_iter().enumerate() {
+                let sn = 2 * at as u64;
+                for (sn, more, part) in [(sn, true, head), (sn + 1, false, &[0; 8])] {
+                    ingest_multicast_fragment(
+                        &mut d,
+                        &mut chains,
+                        frag(SRC_B, true, sn, more, part),
+                        0,
+                        &mut cap,
+                    );
+                }
+                assert_eq!(cap.drops.len(), at + 1);
+            }
+            assert_eq!(cap.drops, [ReassemblyDropReason::CapacityOverflow; 2]);
+            let told = usize::from(crate::session_tables::MAY_TELL_CUT);
+            assert_eq!(cap.overlong[..], [Answered::Request(300)][..told]);
         }
 
         /// A frame a member sends between two fragments of its message on their channel ends the

@@ -166,7 +166,7 @@ fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session()
             let nodes = two_nodes(sim);
             let engine = open(sim, dialling_both(sim), value);
             assert_eq!(engine.faces_up(), 2);
-            sim.waits_block();
+            sim.waits_sleep();
             let over = Arc::<Parker>::default();
             let ticks = Arc::<AtomicUsize>::default();
             {

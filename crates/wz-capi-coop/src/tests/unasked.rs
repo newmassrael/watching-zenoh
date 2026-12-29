@@ -531,6 +531,48 @@ fn a_waiting_gets_report_names_the_full_link_by_what_ended_the_wait() {
     }
 }
 
+/// A get whose program closes the session from another thread while the request waits for a peer's
+/// link is refused as closed, whether the other peer was asked before or both links are full: the
+/// close tells the callback nothing, so a call answered `Ok` would leave the get's end untold. The
+/// CONTROL is the same wait with the session left open, whose link has room again. Turned red by an
+/// answer that counts the peers asked before the close.
+#[cfg(all(feature = "threads", not(wz_in_place)))]
+#[test]
+fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
+    each_seed(|seed| {
+        for &asks in EACH {
+            for (stalled, closes) in [(&[0][..], false), (&[0], true), (&[0, 1], true)] {
+                let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}, closes {closes}");
+                let world = World::new(seed, true);
+                world.stall(stalled);
+                let slow = world.peers[0].1;
+                let session = EngineHold::downgrade(&world.engine);
+                let waited = Rc::new(Cell::new(false));
+                let waits = Rc::clone(&waited);
+                world.sim.beside_withheld_room(move || {
+                    waits.set(true);
+                    if closes {
+                        let engine = session.upgrade().expect("the test holds the session");
+                        wz_capi_port::SessionDrive::close(&*engine);
+                    } else {
+                        room_again(slow);
+                    }
+                });
+                let (issued, told) = asks.ask(&world.engine);
+                assert!(waited.get(), "CONTROL: {case}: it waits for the full link");
+                if !closes {
+                    assert_eq!(issued, Ok(2), "CONTROL: {case}");
+                    continue;
+                }
+                assert_eq!(issued, Err(Refusal::Closed), "{case}");
+                let told = told.lock().unwrap();
+                assert!(told.ended, "{case}: its callback let go of");
+                assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+            }
+        }
+    });
+}
+
 /// A get one of whose peers' links ends as the request is sent, the end not read yet, is told that
 /// the link was lost and not that it was full, once, behind the other's answer; one whose link
 /// ended behind a full one was cut by the full one first, and is told that. Turned red by an ended

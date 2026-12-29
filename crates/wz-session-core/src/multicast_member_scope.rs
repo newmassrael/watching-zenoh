@@ -52,7 +52,7 @@ pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'
     // Narrowed as upstream narrows it, so no id a member sends reaches another's rows.
     let raw = *id & u64::from(u32::MAX);
     if raw != 0 {
-        *id = (sender << TAG_SHIFT) | raw;
+        *id = crate::wire_id::sender_entity_id(sender, raw);
     }
 }
 
