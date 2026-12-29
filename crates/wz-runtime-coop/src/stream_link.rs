@@ -14929,7 +14929,7 @@ mod tests {
                 (9_000_000, false, 0),
                 (1_000_000, true, 4_000_000),
             ] {
-                let case = format!("silent for {silent_us}, said {said}");
+                let case = std::format!("silent for {silent_us}, said {said}");
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
                 let (actions, held) = established(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
