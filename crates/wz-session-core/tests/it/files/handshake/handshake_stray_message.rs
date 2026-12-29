@@ -258,33 +258,47 @@ fn link_of(stream: bool) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
     }
 }
 
-/// An acceptor that answered an InitSyn and is given one again where its OpenSyn is due drops the one
-/// it answered, byte for byte, under `fail` too over a link that may bring a message twice, and ends
-/// the attempt on another, as on any over a stream. Turned red as the initiator's test above is.
+/// An acceptor that answered an InitSyn and is given one again where its OpenSyn is due answers the one
+/// it answered, byte for byte, by the InitAck it sent, byte for byte, under `fail` too over a link that
+/// may bring a message twice, and goes on; it ends the attempt on another, as on any over a stream.
 #[test]
-fn an_init_syn_after_the_init_ack_is_dropped_where_the_network_repeated_it() {
+fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
         return;
     }
     let (first, other) = (craft_initsyn_wire(), craft_initsyn_wire_with_patch(1));
     assert_ne!(first, other, "CONTROL");
-    for (again, over_a_stream, dropped) in [
+    for (again, over_a_stream, answered) in [
         (&first, false, true),
         (&other, false, false),
         (&first, true, false),
     ] {
-        let (actions, mut engine) =
-            session_over(HandshakeStrayMessage::Fail, link_of(over_a_stream))
-                .expect("the build's domain holds the value");
+        let case = format!("over a stream {over_a_stream}, answered {answered}");
+        let recorder = Arc::new(LifecycleRecordingDriver::default());
+        let link: Arc<dyn BoxedLinkDriver + Send + Sync> = if over_a_stream {
+            Arc::new(Stream)
+        } else {
+            recorder.clone()
+        };
+        let (actions, mut engine) = session_over(HandshakeStrayMessage::Fail, link)
+            .expect("the build's domain holds the value");
         engine.process_event(E::InboundStart);
         let _ = deliver(&actions, &mut engine, first.clone());
         assert_eq!(engine.get_current_state(), S::SentInitAck, "CONTROL");
-        let _ = deliver(&actions, &mut engine, again.clone());
+        for sent in 2..4 {
+            let _ = deliver(&actions, &mut engine, again.clone());
+            if !answered {
+                break;
+            }
+            let sends = recorder.snapshot().sends;
+            assert_eq!(sends.len(), sent, "{case}");
+            assert_eq!(sends[sent - 1], sends[0], "{case}");
+        }
         assert_eq!(
             engine.get_current_state(),
-            if dropped { S::SentInitAck } else { S::Closing },
-            "over a stream {over_a_stream}, dropped {dropped}"
+            if answered { S::SentInitAck } else { S::Closing },
+            "{case}"
         );
     }
 }

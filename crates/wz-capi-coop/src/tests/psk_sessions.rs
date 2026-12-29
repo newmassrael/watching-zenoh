@@ -125,25 +125,34 @@ pub(super) fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String)
     (engine, bound)
 }
 
-/// A client that dials `endpoint` with the key and the name of the listener.
-pub(super) fn dialling_its_own(sim: &Sim, endpoint: &str) -> Result<EngineHold<Engine>, OpenError> {
-    dialling(sim, endpoint, (KEY, NAME))
-}
-
 /// A client that dials `endpoint` with the key and the name `own`.
 fn dialling(
     sim: &Sim,
     endpoint: &str,
     own: (&[u8], &[u8]),
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let config = client_config()
+    open(sim, SESSION_HOST, dials(0xc1, endpoint), own)
+}
+
+/// A client of the node `zid` on `host` that dials `endpoint` with the listener's key and name.
+pub(super) fn dialling_as(
+    sim: &Sim,
+    host: IpAddr,
+    zid: u8,
+    endpoint: &str,
+) -> Result<EngineHold<Engine>, OpenError> {
+    open(sim, host, dials(zid, endpoint), (KEY, NAME))
+}
+
+/// The config of a client of the node `zid` that dials `endpoint`.
+fn dials(zid: u8, endpoint: &str) -> super::Stated {
+    client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
+            zid: config_zid(zid),
             lease_ms: 60_000,
             ..config
         })
-        .dial(vec![endpoint.to_owned()]);
-    open(sim, SESSION_HOST, config, own)
+        .dial(vec![endpoint.to_owned()])
 }
 
 /// What a subscriber of `engine` on `pattern` hears.

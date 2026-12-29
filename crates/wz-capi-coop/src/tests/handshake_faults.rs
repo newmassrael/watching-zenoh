@@ -19,7 +19,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, Carried, SetClock, Sim, SESSION_HOST};
 use super::{client_config, config_zid};
-use crate::{CoopConfig, CoopLinks, EngineHold, Session};
+use crate::{CoopConfig, CoopLinks, EngineHold, OpenError, Session};
 
 /// The four messages of a handshake, in their order.
 const HANDSHAKE: [Message; 4] = [
@@ -79,16 +79,15 @@ fn set(
     });
 }
 
-/// Open the session `dial` makes to `listener` through `fault`, and assert what it comes to: one
-/// link at each end, the listener never told of more than two at once nor of one after the open came
-/// to rest, however long both stand; and the time the open took.
+/// Open the session `dial` makes to `listener` through `fault`, which comes to one link at each end,
+/// the listener never told of more than two at once nor of one after the open came to rest, however
+/// long both stand, in no more time than the dials the fault costs. What it came to instead, if not.
 fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
     sim: &Sim,
     listener: &EngineHold<Session<L, SetClock>>,
     fault: Fault,
-    cell: &str,
-    dial: impl FnOnce() -> EngineHold<Session<D, SetClock>>,
-) {
+    dial: impl FnOnce() -> Result<EngineHold<Session<D, SetClock>>, OpenError>,
+) -> Result<(), String> {
     /// How many links the listener was told it has, the most of them at once, and how often it was
     /// told of one.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,7 +132,7 @@ fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
     sim.spend_idle_waits();
     sim.waits_block();
     let from_us = sim.clock().now_us();
-    let engine = dial();
+    let engine = dial().map_err(|refused| format!("{refused:?}"))?;
     let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
     // Each dial is given up a second after it, and the next is made a pause after that.
     let most_ms = match fault {
@@ -141,20 +140,27 @@ fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
         Fault::Lost(..) => 3_200,
         Fault::None | Fault::Twice(_) => 0,
     };
-    assert!(spent_ms <= most_ms, "{cell}: {spent_ms} ms");
+    if spent_ms > most_ms {
+        return Err(format!("{spent_ms} ms"));
+    }
     let _steps = sim.beside(&engine);
     sim.turns_to_rest();
     let rested = *told.lock().unwrap();
-    assert!(rested.up == 1 && rested.most <= 2, "{cell}: {rested:?}");
+    if rested.up != 1 || rested.most > 2 {
+        return Err(format!("{rested:?}"));
+    }
     for _ in 0..50 {
         sim.advance_ms(100);
         sim.turns_to_rest();
     }
-    assert_eq!(*told.lock().unwrap(), rested, "{cell}");
-    assert_eq!(listener.faces_up(), 1, "{cell}");
-    assert_eq!(engine.faces_up(), 1, "{cell}");
+    let stood = *told.lock().unwrap();
+    let up = (listener.faces_up(), engine.faces_up());
+    if stood != rested || up != (1, 1) {
+        return Err(format!("{rested:?}, then {stood:?}, {up:?} up"));
+    }
     SessionDrive::close(&*engine);
     SessionDrive::close(&**listener);
+    Ok(())
 }
 
 /// Over `udp/`, where the peer runs one handshake of a taken link at a time and where it runs as
@@ -163,6 +169,7 @@ fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
 #[test]
 fn an_open_over_udp_is_made_whatever_its_network_does_to_one_message() {
     let at = SocketAddr::new(SESSION_HOST, 7447);
+    let red = Mutex::new(Vec::new());
     for pending in [1, client_config().accept_pending] {
         for relayed in [false, true] {
             for fault in faults() {
@@ -185,17 +192,25 @@ fn an_open_over_udp_is_made_whatever_its_network_does_to_one_message() {
                     if relayed {
                         sim.relay(DIALLER, RELAY);
                     }
-                    opens(&sim, &listener, fault, &cell, || {
-                        let config = client_config().with(|config| CoopConfig {
-                            zid: config_zid(0xc5),
-                            ..config
-                        });
-                        sim.open_ip_on(DIALLER, config.dial(vec![format!("udp/{at}")]))
+                    let opened = opens(&sim, &listener, fault, || {
+                        let config = client_config()
+                            .with(|config| CoopConfig {
+                                zid: config_zid(0xc5),
+                                ..config
+                            })
+                            .dial(vec![format!("udp/{at}")]);
+                        let policy = crate::engine::resolve_policy(&config);
+                        sim.open_ip_keyed(DIALLER, config, policy, crate::OpenKeyIds::none())
                     });
+                    if let Err(why) = opened {
+                        red.lock().unwrap().push(format!("{cell}: {why}"));
+                    }
                 });
             }
         }
     }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
 }
 
 /// The same over `dtls/`, whose records hide the messages: the first sealed record each end sends
@@ -203,12 +218,13 @@ fn an_open_over_udp_is_made_whatever_its_network_does_to_one_message() {
 #[cfg(feature = "link-dtls")]
 #[test]
 fn an_open_over_dtls_is_made_whatever_its_network_does_to_one_message() {
-    use super::psk_sessions::{dialling_its_own, listening, LISTENER};
+    use super::psk_sessions::{dialling_as, listening, LISTENER};
     /// The content types of a record, and where a handshake record names its message.
     const HANDSHAKE_RECORD: u8 = 22;
     const DATA_RECORD: u8 = 23;
     const MESSAGE_AT: usize = 13;
     const CLIENT_HELLO: u8 = 1;
+    let red = Mutex::new(Vec::new());
     for relayed in [false, true] {
         for fault in faults() {
             each_seed(|seed| {
@@ -238,11 +254,123 @@ fn an_open_over_dtls_is_made_whatever_its_network_does_to_one_message() {
                 if relayed {
                     sim.relay(SESSION_HOST, RELAY);
                 }
-                opens(&sim, &listener, fault, &cell, || {
-                    dialling_its_own(&sim, &endpoint)
-                        .unwrap_or_else(|refused| panic!("{cell}: {refused:?}"))
+                let opened = opens(&sim, &listener, fault, || {
+                    dialling_as(&sim, SESSION_HOST, 0xc1, &endpoint)
                 });
+                if let Err(why) = opened {
+                    red.lock().unwrap().push(format!("{cell}: {why}"));
+                }
             });
         }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// A `dtls/` port whose flight to a new peer the network lost, the peer silent since, sends it again
+/// a second after it by its own clock, whether or not it holds a link that stands, to a program that
+/// reads it without waiting; and tells that program, at each read before, to read it again no later
+/// than then. The peer's open is made with that flight.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn a_dtls_port_sends_a_lost_flight_again_by_its_clock_beside_a_link_that_stands() {
+    use super::psk_sessions::{dialling_as, listening, LISTENER};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    /// A handshake record, and the ServerHello that begins the port's flight in it.
+    const HANDSHAKE_RECORD: u8 = 22;
+    const MESSAGE_AT: usize = 13;
+    const SERVER_HELLO: u8 = 2;
+    /// The first wait of a DTLS retransmission (RFC 6347 section 4.2.4.1).
+    const WAIT_US: u64 = 1_000_000;
+    for beside in [false, true] {
+        each_seed(|seed| {
+            let cell = format!("seed {seed:#x}, a link stands {beside}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening(&sim, "dtls");
+            // When the flight was lost, 0 before; and how often it was sent.
+            let lost_us = Arc::new(AtomicU64::new(0));
+            let flights: Arc<Mutex<Vec<u64>>> = Arc::default();
+            let latest_us = Rc::new(Cell::new(0));
+            let clock = sim.clock();
+            let (read, lost, latest) = (listener.clone(), lost_us.clone(), latest_us.clone());
+            let sent = flights.clone();
+            let steps = Arc::new(AtomicUsize::new(0));
+            let stepped = steps.clone();
+            let _turned = sim.beside_stepping(
+                &listener,
+                Rc::new(move || {
+                    let mut due_ms = 0;
+                    for _ in 0..8 {
+                        match read.step_reported(0) {
+                            Ok(report) => due_ms = report.next_due_ms,
+                            Err(_) => return,
+                        }
+                        if due_ms != 0 {
+                            break;
+                        }
+                    }
+                    if lost.load(Ordering::SeqCst) != 0 && sent.lock().unwrap().len() == 1 {
+                        stepped.fetch_add(1, Ordering::SeqCst);
+                        let due_us = clock.now_us() + u64::from(due_ms) * 1_000;
+                        latest.set(latest.get().max(due_us));
+                    }
+                }),
+            );
+            sim.spend_idle_waits();
+            sim.waits_block();
+            let standing = beside.then(|| {
+                let standing = dialling_as(&sim, DIALLER, 0xc2, &endpoint)
+                    .unwrap_or_else(|refused| panic!("{cell}: {refused:?}"));
+                sim.turns_to_rest();
+                standing
+            });
+            let stands = standing.as_ref().map(|engine| sim.beside(engine));
+            let (clock, lost, sent) = (sim.clock(), lost_us.clone(), flights.clone());
+            sim.carry_by(move |from, bytes| {
+                let listens = from.ip() == LISTENER;
+                if from.ip() == SESSION_HOST {
+                    let silent = sent.lock().unwrap().len() == 1;
+                    return if silent { Carried::Lost } else { Carried::Once };
+                }
+                if listens
+                    && bytes[0] == HANDSHAKE_RECORD
+                    && bytes.get(MESSAGE_AT) == Some(&SERVER_HELLO)
+                {
+                    let now_us = clock.now_us();
+                    sent.lock().unwrap().push(now_us);
+                    if sent.lock().unwrap().len() == 1 {
+                        lost.store(now_us.max(1), Ordering::SeqCst);
+                        return Carried::Lost;
+                    }
+                }
+                Carried::Once
+            });
+            let opened = dialling_as(&sim, SESSION_HOST, 0xc1, &endpoint);
+            let flights = flights.lock().unwrap().clone();
+            assert!(
+                flights.len() >= 2,
+                "{cell}: {flights:?}, {:?}",
+                opened.err()
+            );
+            let waited_us = flights[1] - flights[0];
+            assert!(
+                (WAIT_US..=WAIT_US + 10_000).contains(&waited_us),
+                "{cell}: {waited_us} us"
+            );
+            assert!(steps.load(Ordering::SeqCst) > 0, "CONTROL: {cell}");
+            assert!(
+                latest_us.get() <= flights[0] + WAIT_US + 10_000,
+                "{cell}: told to read again {} us after",
+                latest_us.get() - flights[0]
+            );
+            let opened = opened.unwrap_or_else(|refused| panic!("{cell}: {refused:?}"));
+            sim.turns_to_rest();
+            assert_eq!(listener.faces_up(), 1 + usize::from(beside), "{cell}");
+            drop(stands);
+            for engine in standing.iter().chain([&opened, &listener]) {
+                SessionDrive::close(&**engine);
+            }
+        });
     }
 }
