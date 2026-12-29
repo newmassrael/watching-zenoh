@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+z_link_src of the link to a member of a multicast group answers the address this node sends to the
+group from, as zenoh-c does, where it answered the group's locator. The group is z_link_group's to
+tell, as before. A program's own transport that names no address is still told by the group's locator.
+'''
+change = "meaning"
+reason = '''
+The interface names the link's source, and zenoh-c 1.10.2 answers the sending socket's address; the
+answer of this library differed from it.
+'''
+approved_by = "the owner's delegate, 2026-12-29"
