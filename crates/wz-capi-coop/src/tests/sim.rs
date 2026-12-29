@@ -6282,8 +6282,8 @@ impl Sim {
         const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
         const LATE_US: u64 = 3_000;
         let interval_us = KeepAliveConf::PICO.interval_ms(lease_ms) * 1_000;
-        let spoke_us =
-            lease_ms * 1_000 - KeepAliveConf::PICO.lease_left_us(lease_ms, KeepAlivePace::DEFAULT);
+        let spoke_us = lease_ms * 1_000
+            - KeepAliveConf::PICO.lease_left_us(lease_ms, KeepAlivePace::default());
         assert!(
             spoke_us < lease_ms * 1_000,
             "CONTROL: a pace inside the lease"
