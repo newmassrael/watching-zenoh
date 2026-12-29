@@ -12423,6 +12423,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
         const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
         const OPEN_ACK_LOST: u8 = HandshakeLoss::OpenAckLost as u8;
+        const SESSION_HELD: u8 = HandshakeLoss::SessionHeld as u8;
         const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
@@ -12436,6 +12437,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
                 PATCH_REFUSED => HandshakeLoss::PatchRefused,
                 OPEN_ACK_LOST => HandshakeLoss::OpenAckLost,
+                SESSION_HELD => HandshakeLoss::SessionHeld,
                 _ => HandshakeLoss::LinkLost,
             },
         )

@@ -7612,15 +7612,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
                 facts.tell_crossing(actions.stated_crossing());
             }
         }
-        told.established = actions.handshake_completed();
+        // A link that put an end to its peer's old one at the same address stands once that one is
+        // gone, so its end, and what it declared, is told before this one is up.
+        told.established =
+            actions.handshake_completed() && !wz_runtime_coop::faces::behind_another(link);
         told.close_word = actions.close_reason_word();
         // Read only where the build may take a peer's Close as final: elsewhere no life asks it.
         let loss = actions.handshake_loss();
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && loss == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
         told.refused_answer = loss.is_some_and(|loss| loss.is_refusal());
-        told.lost_open_ack =
-            loss == Some(wz_session_core::transport_refusal::HandshakeLoss::OpenAckLost);
+        told.answers_anew = loss.is_some_and(|loss| loss.answers_anew());
         if left.waits_room {
             told.waits_for_room = true;
         }
@@ -15430,6 +15432,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             };
             let core = &mut held.0;
+            // A handshake that ended since the last wait lets the ports go here, before they are
+            // asked below: a peer a link's read sorted into a held port's book is on no socket, so
+            // neither a wait nor the due a step reports would tell of it.
+            #[cfg(feature = "listen")]
+            core.hold_ports_while_handshaking();
             #[cfg(wz_leaders)]
             let seated = own.as_deref_mut();
             #[cfg(not(wz_leaders))]

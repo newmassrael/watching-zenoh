@@ -700,7 +700,16 @@ struct NetState {
     #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
     datagrams: (usize, usize),
     /// Every datagram sent since the test asked for them, as it was sent ([`Sim::keep_datagrams`]).
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     kept_datagrams: Option<Vec<KeptDatagram>>,
     /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
     #[cfg(any(
@@ -760,7 +769,16 @@ struct NetState {
 }
 
 /// A datagram the network was given ([`Sim::keep_datagrams`]).
-#[cfg(all(feature = "link-dtls", feature = "push"))]
+#[cfg(any(
+    all(feature = "link-dtls", feature = "push"),
+    all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    )
+))]
 #[derive(Clone)]
 pub(super) struct KeptDatagram {
     pub(super) from: SocketAddr,
@@ -1773,7 +1791,16 @@ impl Net {
                 timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
             }
         }
-        #[cfg(all(feature = "link-dtls", feature = "push"))]
+        #[cfg(any(
+            all(feature = "link-dtls", feature = "push"),
+            all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity"
+            )
+        ))]
         if let Some(kept) = state.kept_datagrams.as_mut() {
             kept.push(KeptDatagram {
                 from,
@@ -6404,20 +6431,47 @@ impl Sim {
     }
 
     /// From now on keep every datagram the network is given ([`Self::kept_datagrams`]).
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn keep_datagrams(&self) {
         self.net.state().kept_datagrams = Some(Vec::new());
     }
 
     /// The datagrams the network was given since [`Self::keep_datagrams`], in the order they were
     /// sent, those it lost among them.
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn kept_datagrams(&self) -> Vec<KeptDatagram> {
         self.net.state().kept_datagrams.clone().unwrap_or_default()
     }
 
     /// A copy of `datagram` arrives now, as one the network kept or another host sent again does.
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn arrive_again(&self, datagram: &KeptDatagram) {
         let mut net = self.net.state();
         net.moves += 1;
@@ -6486,6 +6540,19 @@ impl Sim {
     ))]
     pub(super) fn double_datagrams(&self) {
         self.net.state().doubles = true;
+    }
+
+    /// The next end bound with no port of its own is given `port`, as a program that states its port
+    /// binds it, where nothing holds it.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    pub(super) fn bind_next_at(&self, port: u16) {
+        self.net.state().next_port = port;
     }
 
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
