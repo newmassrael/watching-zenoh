@@ -294,12 +294,14 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                reply a link brings is not lost for want of that room (A
  *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
  *                see A CHANNEL OF REPLIES;
- *   "Not linked yet" of a session whose open returned before its links
- *                (zext/session.h, link-activation). Until its first dials
- *                were each answered or refused: a node one of them reaches
- *                was not asked, whether or not others were. From then on:
- *                the get had no link and no group to ask, and the session
- *                still dials an endpoint that never answered. A get made
+ *   "Not linked yet" of a session whose open returned before its links: one
+ *                whose steps open them (zext/session.h, link-activation
+ *                at-first-run and dials-at-first-run), or one the application
+ *                drives (zext_config_set_drive). The get had no link and no
+ *                group to ask, and the session still dials an endpoint that
+ *                never answered. Where its steps open them, until its first
+ *                dials were each answered or refused, also: a node one of them
+ *                reaches was not asked, whether or not others were. A get made
  *                after that node is linked asks it.
  * One is told: "Timeout" where the deadline ended the get, else the first of
  * the other four that came. A z_close made after the get ended changes nothing

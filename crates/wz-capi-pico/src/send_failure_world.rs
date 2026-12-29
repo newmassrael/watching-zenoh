@@ -1462,15 +1462,17 @@ unsafe extern "C" fn count_end(context: *mut c_void) {
     (*context.cast::<Told>())[1].fetch_add(1, Ordering::SeqCst);
 }
 
-/// A querier's get made before the steps opened the links is told so as a session's get is, by one
-/// error reply before its closure is dropped in the call, whether `send-without-link` refuses a
-/// write with no link or accepts it, as a session that accepts judges its filters with no peer.
-/// The CONTROL is the session's get, told alike under both. Turned red by a querier's get its filter
-/// ends with nothing said while a node is ahead (`Session::write_filter_holds_back`).
+/// A get made before the program's steps opened the links is told so, a querier's as the session's,
+/// by one error reply before its closure is dropped in the call: whether the open began the dial or
+/// left it to the first step (`link-activation`), and whether `send-without-link` refuses a write
+/// with no link or accepts it, as a session that accepts judges its filters with no peer. Turned
+/// red by a querier's get its filter ends with nothing said while a node is ahead
+/// (`Session::write_filter_holds_back`), and by an open that leaves no word of the dial it began
+/// (`Session::opening_over`).
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_querier_get_before_the_steps_opened_the_links_is_told_as_a_get_is() {
-    let told = |write: Write, value: &'static core::ffi::CStr| {
+    let told = |write: Write, opened: &'static core::ffi::CStr, value: &'static core::ffi::CStr| {
         let world = World::new();
         let heard = Told::default();
         // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
@@ -1479,10 +1481,8 @@ fn a_querier_get_before_the_steps_opened_the_links_is_told_as_a_get_is() {
         unsafe {
             let listening = world.listening();
             world.configure_next_open(move |config| {
-                for (policy, value) in [
-                    (c"link-activation", c"at-first-run"),
-                    (c"send-without-link", value),
-                ] {
+                for (policy, value) in [(c"link-activation", opened), (c"send-without-link", value)]
+                {
                     let stated = crate::config_policy::zext_config_set_policy(
                         config,
                         policy.as_ptr(),
@@ -1522,13 +1522,16 @@ fn a_querier_get_before_the_steps_opened_the_links_is_told_as_a_get_is() {
             (code, at_return)
         }
     };
-    for value in [c"refuse", c"accept"] {
-        assert_eq!(
-            told(Write::Get, value),
-            (Z_OK, [1, 1]),
-            "CONTROL: {value:?}"
-        );
-        assert_eq!(told(Write::QuerierGet, value), (Z_OK, [1, 1]), "{value:?}");
+    for opened in [c"at-open", c"at-first-run"] {
+        for value in [c"refuse", c"accept"] {
+            for write in [Write::Get, Write::QuerierGet] {
+                assert_eq!(
+                    told(write, opened, value),
+                    (Z_OK, [1, 1]),
+                    "{write:?} {opened:?} {value:?}"
+                );
+            }
+        }
     }
 }
 

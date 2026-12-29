@@ -473,7 +473,8 @@ impl Turns {
             feature = "listen",
             feature = "multicast-beside-unicast",
             feature = "threads"
-        )
+        ),
+        all(feature = "shared-key-ids", feature = "threads", feature = "push")
     ))]
     pub(super) fn open_links_begun(
         &self,
@@ -517,6 +518,24 @@ impl Turns {
         config: crate::tests::Stated,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         self.open_links(member_links(network, member, &config), config)
+    }
+
+    /// [`Self::open`], the session holding `key_ids`.
+    #[cfg(all(feature = "shared-key-ids", feature = "threads", feature = "push"))]
+    pub(super) fn open_holding(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_links_begun(
+            member_links(network, member, &config),
+            config,
+            policy,
+            key_ids,
+        )
     }
 
     /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
