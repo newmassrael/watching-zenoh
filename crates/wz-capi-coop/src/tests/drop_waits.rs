@@ -353,7 +353,7 @@ fn a_peer_that_goes_on_within_the_wait_loses_nothing() {
 /// Puts behind another send's wait for the room of the peer that takes nothing wait there once,
 /// whatever is put after, and each is lost on that link, counted there, and reaches the other peer.
 /// Turned red by a wait of each put's own behind the line, or by a drop there that no link counts.
-#[cfg(wz_behind_waiters)]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[test]
 fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() {
     each_seed(|seed| {
@@ -403,7 +403,8 @@ fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wa
             let held_us = world.held_us();
             drop(ahead);
             (0..PUTS).for_each(|_| world.put());
-            let lost = if held_drop.waits() {
+            // A build without the wait behind another send drops there at once, whatever is stated.
+            let lost = if held_drop.waits() && cfg!(wz_held_waits) {
                 assert!(
                     (REST_US..=WAIT_US + LOOK_US).contains(&held_us),
                     "{case}: held {held_us} us"
@@ -422,7 +423,7 @@ fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wa
 
 /// A put while another send waits in a link's line, the link having room by then, is sent there and
 /// refused to no one. Turned red by a put dropped for a wait alone.
-#[cfg(wz_behind_waiters)]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[test]
 fn a_put_beside_a_wait_on_a_link_that_has_room_is_sent_there() {
     each_seed(|seed| {
