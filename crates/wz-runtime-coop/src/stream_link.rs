@@ -14263,9 +14263,11 @@ mod tests {
                 let link = unsafe { held.pump().reference() };
                 wz_session_core::link::BoxedLinkDriver::set_lease(&*link, LEASE_MS);
                 let counts = |acked, came| {
-                    pipe(&link)
-                        .counts
-                        .set(counted.then_some(PeerCounts { acked, came }));
+                    pipe(&link).counts.set(counted.then_some(PeerCounts {
+                        acked,
+                        came,
+                        held: 0,
+                    }));
                 };
                 counts(1, 1);
                 pipe(&link).takes.set(Some(0));
@@ -14858,9 +14860,11 @@ mod tests {
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 wz_session_core::link::BoxedLinkDriver::set_lease(&*link, 0);
-                pipe(&link)
-                    .counts
-                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held: 0,
+                }));
                 pipe(&link).acknowledged.set(acknowledged);
                 actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
                 let due_us = 5 + close_linger_us(&actions);

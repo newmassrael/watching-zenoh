@@ -3887,13 +3887,21 @@ impl StreamSocket for SimStream {
             .full_stack
             .as_ref()
             .filter(|stack| stack.at == self.peer)
-            .map(|stack| stack.read);
+            .map(|stack| {
+                // What the peer read and its host has not told of is not acknowledged.
+                #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+                let untold = stack.untold.unwrap_or(0);
+                #[cfg(not(all(feature = "push", feature = "listen", wz_peer_progress)))]
+                let untold = 0;
+                (stack.read, stack.held.len() as u32 + untold)
+            });
         #[cfg(not(wz_owes_answers))]
-        let read = None;
+        let read: Option<(u32, u32)> = None;
         let end = state.streams.get(&self.id);
         Some(wz_runtime_coop::session_drive::PeerCounts {
-            acked: read.unwrap_or_else(|| end.map_or(0, |end| end.acked)),
+            acked: read.map_or_else(|| end.map_or(0, |end| end.acked), |(read, _)| read),
             came: end.map_or(0, |end| end.inbox.len() as u32),
+            held: read.map_or(0, |(_, held)| held),
         })
     }
 
@@ -6177,6 +6185,16 @@ impl Sim {
         let now_us = state.clock.now_us();
         let stack = state.full_stack.as_mut().expect("a stack filled before");
         (stack.us_a_byte, stack.read_to_us) = (us_a_byte, now_us);
+    }
+
+    /// The peer of the stack [`Self::fill_stack_of`] filled reads none of it for `us` from now, and
+    /// goes on after.
+    #[cfg(all(feature = "link-facts", wz_drop_marks, wz_owes_answers))]
+    pub(super) fn rest_full_stack_for(&self, us: u64) {
+        let mut state = self.net.state();
+        let now_us = state.clock.now_us();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        stack.read_to_us = now_us + us;
     }
 
     /// The bytes the stack [`Self::fill_stack_of`] filled took since.
