@@ -289,7 +289,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
-    println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
@@ -745,11 +745,11 @@ fn main() {
     if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
         println!("cargo:rustc-cfg=wz_answers_go_on");
     }
-    // A reply of the program's own thread waits with nothing held for as long as its link's peer
-    // acknowledges what it was sent (`Session::reply_left_us`): where such a write is made after the
-    // take that decided it, on links a stack may leave owing.
+    // A send that waits with nothing held waits for as long as its link's peer takes what it was
+    // sent (`Session::progress_left_us`): a reply of the program's own thread, where such a write is
+    // made after the take that decided it, on links a stack may leave owing.
     if owes_answers && plans && stated(LINK_OWES) == Some(true) {
-        println!("cargo:rustc-cfg=wz_replies_wait");
+        println!("cargo:rustc-cfg=wz_peer_progress");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
     // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.

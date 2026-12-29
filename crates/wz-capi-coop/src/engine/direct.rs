@@ -6391,8 +6391,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.words.actions_placed.store(true, Ordering::Release);
         #[cfg(feature = "queryable")]
         face.words.generation.store(generation, Ordering::Relaxed);
-        #[cfg(wz_replies_wait)]
-        face.words.replies_stopped.store(0, Ordering::Relaxed);
+        #[cfg(wz_peer_progress)]
+        face.words.progress.forget();
         // The link holds the kernel the placing wrote in its own row, until it joins a face.
         #[cfg(wz_face_joins)]
         {
@@ -7075,7 +7075,8 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
-        all(feature = "gossip", not(wz_told_at_once))
+        all(feature = "gossip", not(wz_told_at_once)),
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link))
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
@@ -7449,7 +7450,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
-        all(feature = "gossip", not(wz_told_at_once))
+        all(feature = "gossip", not(wz_told_at_once)),
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link))
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
@@ -8281,8 +8283,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_acked).write(AtomicU32::new(0));
             #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
             addr_of_mut!((*at).words.stopped_count).write(AtomicU32::new(0));
-            #[cfg(wz_replies_wait)]
-            addr_of_mut!((*at).words.replies_stopped).write(AtomicU32::new(0));
+            #[cfg(wz_peer_progress)]
+            addr_of_mut!((*at).words.progress).write(PeerProgress::new());
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).words.legs));
             #[cfg(wz_runtime_room_promises)]
@@ -8625,10 +8627,116 @@ impl<'a> KeptAsks<'a> {
     }
 }
 
-/// What a link whose stack counts nothing of its peer reads as having had acknowledged
-/// (`Session::acked_by`).
-#[cfg(wz_replies_wait)]
-const UNCOUNTED: u32 = 1;
+/// Since when the peer of a link takes nothing of what it was sent: one fact of the link, which
+/// every send that waits for its room reads against a bound of its own, so a peer that stopped is
+/// waited for once by them all and not once by each. Written under the link's send place, by a send
+/// that found no room there, so what stands in it was owed to the peer as it was written: a link
+/// that is idle is never found stopped by it.
+#[cfg(wz_peer_progress)]
+struct PeerProgress {
+    /// What the peer had acknowledged as it was last found to have moved, zero for a link no send
+    /// found without room, and [`Self::UNCOUNTED`] for one whose stack counts nothing of its peer.
+    acked: AtomicU32,
+    /// When that was, in milliseconds of the engine's clock rounded up, which wraps.
+    since_ms: AtomicU32,
+}
+
+#[cfg(wz_peer_progress)]
+impl PeerProgress {
+    /// What a link whose stack counts nothing of its peer reads as having had acknowledged.
+    const UNCOUNTED: u32 = 1;
+
+    const fn new() -> Self {
+        Self {
+            acked: AtomicU32::new(0),
+            since_ms: AtomicU32::new(0),
+        }
+    }
+
+    /// The row's link is another, or the peer of one that counts nothing took something.
+    fn forget(&self) {
+        self.acked.store(0, Ordering::Relaxed);
+    }
+
+    /// The peer has acknowledged `acked` at `now_us`: its rest counts from now where that is
+    /// another count than the one that stands here.
+    fn stands_at(&self, acked: u32, now_us: u64) {
+        if self.acked.load(Ordering::Relaxed) != acked {
+            self.acked.store(acked, Ordering::Relaxed);
+            self.since_ms
+                .store(now_us.div_ceil(1_000) as u32, Ordering::Relaxed);
+        }
+    }
+
+    /// How much of `limit_us` the rest of the peer leaves at `now_us`. One of more than half the
+    /// wrap of its clock reads as one that begins.
+    fn left_us(&self, limit_us: u64, now_us: u64) -> u64 {
+        let since_ms = self.since_ms.load(Ordering::Relaxed);
+        let rested_ms = ((now_us / 1_000) as u32).wrapping_sub(since_ms);
+        if rested_ms > i32::MAX as u32 {
+            return limit_us;
+        }
+        let rested_us = u64::from(rested_ms) * 1_000 + now_us % 1_000;
+        limit_us.saturating_sub(rested_us)
+    }
+}
+
+#[cfg(all(test, wz_peer_progress))]
+mod peer_progress_tests {
+    use super::PeerProgress;
+
+    /// The rest of a peer counts from when it was last found to have moved, whoever asks and under
+    /// whatever bound: a send under a longer bound finds what a shorter one left of it, and one that
+    /// comes past its bound finds nothing left until the peer moves. Turned red by a rest that each
+    /// asker counts anew, or by one that a count found again begins again.
+    #[test]
+    fn a_rest_is_the_links_and_each_bound_reads_what_is_left_of_it() {
+        let progress = PeerProgress::new();
+        progress.stands_at(7, 1_000_000);
+        assert_eq!(progress.left_us(100_000, 1_000_000), 100_000);
+        progress.stands_at(7, 1_100_000);
+        assert_eq!(progress.left_us(100_000, 1_100_000), 0, "the short bound");
+        assert_eq!(
+            progress.left_us(500_000, 1_100_000),
+            400_000,
+            "the long one"
+        );
+        progress.stands_at(7, 9_000_000);
+        assert_eq!(
+            progress.left_us(500_000, 9_000_000),
+            0,
+            "one that comes later"
+        );
+        progress.stands_at(8, 9_000_000);
+        assert_eq!(progress.left_us(500_000, 9_000_000), 500_000, "it moved");
+        progress.forget();
+        progress.stands_at(8, 9_500_000);
+        assert_eq!(
+            progress.left_us(500_000, 9_500_000),
+            500_000,
+            "another link"
+        );
+    }
+
+    /// No bound ends before it: the time of a move is kept in whole milliseconds, up. And a rest
+    /// is read across the wrap of its clock. Turned red by a time kept rounded down, or by a
+    /// difference that does not wrap.
+    #[test]
+    fn a_rest_ends_no_earlier_than_its_bound_and_across_the_wrap_of_its_clock() {
+        const WRAP_US: u64 = (u32::MAX as u64 + 1) * 1_000;
+        for moved_us in [1_000_001, WRAP_US - 999, WRAP_US - 200_001] {
+            let progress = PeerProgress::new();
+            progress.stands_at(1, moved_us);
+            let before = progress.left_us(500_000, moved_us + 499_999);
+            assert!((1..=1_000).contains(&before), "{moved_us}: {before}");
+            assert_eq!(
+                progress.left_us(500_000, moved_us + 501_000),
+                0,
+                "{moved_us}"
+            );
+        }
+    }
+}
 
 /// The engine a face row's words are of, named by no value: what `DirectWords` owes its types to
 /// in a form where none of its words names them.
@@ -8775,11 +8883,10 @@ pub(super) struct DirectWords<
     /// peer lives. Left as it is for the next link of the row, whose peer it may count heard once.
     #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
     stopped_count: AtomicU32,
-    /// What the peer of the row's link had acknowledged (`Session::acked_by`) as a reply of the
-    /// program's own thread found that it had made no progress for the link's whole wait
-    /// (`Session::reply_left_us`); zero for a link none found so.
-    #[cfg(wz_replies_wait)]
-    replies_stopped: AtomicU32,
+    /// Since when the peer of the row's link takes nothing of what it was sent, as the sends that
+    /// find no room on it read it (`Session::progress_left_us`).
+    #[cfg(wz_peer_progress)]
+    progress: PeerProgress,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -18683,6 +18790,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         freed
     }
 
+    /// What `read` reads of the actions of the link of the face at place `at`, which a send waits
+    /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
+    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
+    pub(super) fn of_waited_link<U>(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        at: usize,
+        read: impl FnOnce(&LinkActions<C, SinkOf<L>>) -> U,
+    ) -> Option<U> {
+        let face = self.direct.get(at)?;
+        #[cfg(feature = "group")]
+        if face.words.read.marks.kind() == RowKind::Group {
+            return None;
+        }
+        wz_runtime_coop::faces::LinkWire::wire(&core.faces.face(at)?.link)?;
+        // SAFETY: the session's record of the face holds its link's wire, which the record lets go
+        // of under the session's lock, held here, before the row's link is dropped
+        // (`DirectFace::drop_recorded_link`).
+        Some(read(unsafe { face.placed_actions() }))
+    }
+
     /// Those of `waited` whose link begins no chain of fragments until its peer was told the end of
     /// the declarations (`Self::hold_chains_of`), read with nothing of the session held.
     #[cfg(wz_holds_chains)]
@@ -21273,9 +21401,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        #[cfg(not(wz_replies_wait))]
+        #[cfg(not(wz_peer_progress))]
         let wait = SendWait::of(false);
-        #[cfg(wz_replies_wait)]
+        #[cfg(wz_peer_progress)]
         let wait = match (legs, own) {
             (PlanWrite::Answer { leg, .. }, Some(OwnMsg::Reply(_))) => SendWait::of_a_reply(leg.at),
             _ => SendWait::of(false),
@@ -21363,7 +21491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(leg) = face.words.legs.leg(slot.at()) else {
                 continue;
             };
-            #[cfg(feature = "link-times")]
+            #[cfg(feature = "link-settings")]
             if pass.again.is_some_and(|again| again.leaves(at)) {
                 continue;
             }
@@ -21649,7 +21777,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place, tried, and waited for only while another send holds it, by passes within a blocking
     /// message's wait. A pass whose link had no room lets the place go and waits with nothing
     /// held, and the next pass writes the answer again, a reply of the program's own thread for as
-    /// long as its link's peer acknowledges what it was sent (`Self::reply_left_us`); a writer that waits for no room
+    /// long as its link's peer takes what it was sent (`Self::progress_left_us`); a writer that waits for no room
     /// (`Self::waits_for_no_room`) gives it up there instead, as it gives up a plan's leg
     /// (`Self::write_leg_on`).
     #[cfg(all(wz_plans, feature = "queryable"))]
@@ -21677,7 +21805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {
-        #[cfg(feature = "link-times")]
+        #[cfg(feature = "link-settings")]
         if pass.again.is_some_and(|again| again.leaves(at)) {
             return;
         }
@@ -21692,44 +21820,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             no_room.insert(at);
         }
         // Of a link whose stack counts nothing of its peer, a reply it took is its progress.
-        #[cfg(wz_replies_wait)]
-        if face.words.replies_stopped.load(Ordering::Relaxed) == UNCOUNTED
+        #[cfg(wz_peer_progress)]
+        if face.words.progress.acked.load(Ordering::Relaxed) == PeerProgress::UNCOUNTED
             && own.is_some_and(|own| own.is_reply_sent())
         {
-            face.words.replies_stopped.store(0, Ordering::Relaxed);
+            face.words.progress.forget();
         }
     }
 
-    /// What the peer of the link at place `at` has acknowledged of what it was sent
-    /// (`SessionDatagramLink::peer_counts`), never zero: [`UNCOUNTED`] where the link's stack counts
-    /// none of it. The link's send place is waited for, so nothing of the session is held.
-    #[cfg(wz_replies_wait)]
-    pub(super) fn acked_by(&self, at: usize) -> u32 {
-        let Some(Lend::Lent(held)) = self.direct.get(at).map(|face| hold_written(face, true))
-        else {
-            return UNCOUNTED;
+    /// How long a send may still wait at `now_us` for the peer of the link at place `at` to take more
+    /// of what it was sent, where `limit_us` bounds a rest of the peer: the one judge of every such
+    /// wait, each with a bound of its own. The rest is the link's (`PeerProgress`), so a send that
+    /// comes to a peer that rested as long already waits for nothing, until the peer takes more.
+    ///
+    /// What the peer took is what it acknowledged (`SessionDatagramLink::peer_counts`), and not what
+    /// came of it: a peer whose program stands in a callback reads nothing and says still that it
+    /// lives. It is a call of the system under the link's send place, so it is read as a send's
+    /// wait `begins` and as the bound is reached alone: a wait ends between one bound and two after
+    /// the last the peer took. A peer whose acknowledgements lie further apart than the bound is
+    /// taken for one that rests. Asked with nothing of the session held. A link that went is none
+    /// that rests: the send's next pass finds it gone.
+    #[cfg(wz_peer_progress)]
+    pub(super) fn progress_left_us(
+        &self,
+        at: usize,
+        limit_us: u64,
+        now_us: u64,
+        begins: bool,
+    ) -> u64 {
+        let Some(face) = self.direct.get(at) else {
+            return limit_us;
         };
-        held.link()
-            .and_then(|link| link.facts.fact_peer_counts())
-            .map_or(UNCOUNTED, |counts| counts.acked.max(UNCOUNTED))
-    }
-
-    /// Where the link at place `at` stopped for the replies of the program's own thread
-    /// (`DirectWords::replies_stopped`), zero where it did not.
-    #[cfg(wz_replies_wait)]
-    pub(super) fn replies_stopped(&self, at: usize) -> u32 {
-        self.direct
-            .get(at)
-            .map_or(0, |face| face.words.replies_stopped.load(Ordering::Relaxed))
-    }
-
-    /// The link at place `at` stopped, its peer having acknowledged `acked`
-    /// (`DirectWords::replies_stopped`).
-    #[cfg(wz_replies_wait)]
-    pub(super) fn stop_replies(&self, at: usize, acked: u32) {
-        if let Some(face) = self.direct.get(at) {
-            face.words.replies_stopped.store(acked, Ordering::Relaxed);
+        let progress = &face.words.progress;
+        if !begins {
+            let left_us = progress.left_us(limit_us, now_us);
+            if left_us != 0 {
+                return left_us;
+            }
         }
+        let Lend::Lent(held) = hold_written(face, true) else {
+            return limit_us;
+        };
+        let acked = held
+            .link()
+            .and_then(|link| link.facts.fact_peer_counts())
+            .map_or(PeerProgress::UNCOUNTED, |counts| {
+                counts.acked.max(PeerProgress::UNCOUNTED)
+            });
+        progress.stands_at(acked, now_us);
+        // Read once the place is held: another send may have found the peer moved meanwhile.
+        progress.left_us(limit_us, now_us)
     }
 
     /// The link of `face`, the face at place `at`, refused the operation's own message at its leg,

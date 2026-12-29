@@ -6016,11 +6016,11 @@ impl Line {
 /// to, and, where other threads send, the send's places in those faces' lines.
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 pub(crate) struct Again {
-    #[cfg(any(wz_send_legs, feature = "link-times"))]
+    #[cfg(any(wz_send_legs, feature = "link-settings"))]
     faces: DroppedOn,
     /// Whether the pass is made for `faces` alone (`Self::outside_the_lines`), any other face a
     /// plan has a leg on left to the next.
-    #[cfg(all(feature = "link-times", wz_plans))]
+    #[cfg(all(feature = "link-settings", wz_plans))]
     alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
@@ -6051,18 +6051,18 @@ impl Again {
     /// whose wait is spent stands in none (`last`), and one that has not begun to wait.
     #[cfg(any(
         feature = "push",
-        feature = "link-times",
+        feature = "link-settings",
         all(feature = "gossip", not(wz_told_at_once))
     ))]
     const fn outside_the_lines(faces: DroppedOn, last: bool) -> Self {
-        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
+        #[cfg(not(any(wz_send_legs, feature = "link-settings")))]
         let _ = faces;
         #[cfg(not(wz_behind_waiters))]
         let _ = last;
         Self {
-            #[cfg(any(wz_send_legs, feature = "link-times"))]
+            #[cfg(any(wz_send_legs, feature = "link-settings"))]
             faces,
-            #[cfg(all(feature = "link-times", wz_plans))]
+            #[cfg(all(feature = "link-settings", wz_plans))]
             alone: true,
             #[cfg(wz_behind_waiters)]
             line: Line {
@@ -6089,7 +6089,7 @@ impl Again {
 
     /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
     /// next.
-    #[cfg(all(feature = "link-times", wz_plans))]
+    #[cfg(all(feature = "link-settings", wz_plans))]
     fn leaves(&self, at: usize) -> bool {
         self.alone && !self.faces.contains(at)
     }
@@ -6139,7 +6139,7 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         let again = self.again.get_or_insert(Again {
             faces: *no_room,
-            #[cfg(all(feature = "link-times", wz_plans))]
+            #[cfg(all(feature = "link-settings", wz_plans))]
             alone: false,
             line: Line::NEW,
             tried: core::cell::Cell::new(Tried::None),
@@ -6222,12 +6222,12 @@ impl WaitingOnSet {
     /// A pass found no room on `no_room`: passed over on none of them.
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         self.again = Some(Again {
-            #[cfg(any(wz_send_legs, feature = "link-times"))]
+            #[cfg(any(wz_send_legs, feature = "link-settings"))]
             faces: *no_room,
-            #[cfg(all(feature = "link-times", wz_plans))]
+            #[cfg(all(feature = "link-settings", wz_plans))]
             alone: false,
         });
-        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
+        #[cfg(not(any(wz_send_legs, feature = "link-settings")))]
         let _ = no_room;
         false
     }
