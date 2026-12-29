@@ -503,6 +503,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
 
     // A write's bytes are taken once the records they were sealed into have reached the stream
     // below, so the link keeps what it owes, and asks for room, as over a plain connection.
+    // Out of line: the link writes every kind of stream in one frame, which would hold what this
+    // one lends its channel under a plain connection's write too.
+    #[inline(never)]
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error> {
         self.through(None, |channel, io| channel.write(io, bytes))
     }

@@ -6,7 +6,7 @@
 //! nothing keeps nothing for it.
 //!
 //! A block of these is none of a queue's samples, so it stays where it is as those are moved together
-//! ([`super::gather`]), and no put lets go of it.
+//! ([`super::draw_in`]), and no put lets go of it.
 
 use core::mem::{align_of, needs_drop, size_of};
 use core::num::NonZeroU32;
@@ -15,7 +15,7 @@ use wz_heap::tlsf::GRANULE;
 use wz_session_core::query_sink::QueryRow;
 
 use super::super::{AnswerLeft, Asked, Span, TimeFilter};
-use super::{at, gather, give, set_next, take, CacheTable, Chain, RecordQueue};
+use super::{at, give, join_free, set_next, take, CacheTable, Chain, Effort, RecordQueue};
 
 /// What every such block starts with past its arena's head, whatever its query asked.
 #[repr(C)]
@@ -53,12 +53,14 @@ impl RecordQueue {
             assert!(align_of::<Owed<F>>() <= GRANULE && !needs_drop::<Owed<F>>());
         }
         let bytes = GRANULE + size_of::<Owed<F>>();
-        let mut taken = take(table, bytes);
-        if taken.is_none() && gather(table) {
-            taken = take(table, bytes);
-        }
-        let Some((id, _)) = taken else {
-            return false;
+        let mut effort = Effort::of(bytes);
+        let id = loop {
+            if let Some((id, _)) = take(table, bytes) {
+                break id;
+            }
+            if !join_free(table, bytes, &mut effort) {
+                return false;
+            }
         };
         let owed = Owed {
             head: Head {

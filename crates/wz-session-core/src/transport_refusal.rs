@@ -172,11 +172,15 @@ pub enum HandshakeLoss {
     /// This end refused a message only a standing session sends (a Frame, a Fragment, a KeepAlive),
     /// read where the OpenAck was due: the far end opened, and its OpenAck was lost on the way.
     OpenAckLost = 6,
+    /// This end refused such a message read where the InitAck was due over a link that carries
+    /// datagrams: the far end holds a session with the address this end dials from, opened by a node
+    /// that is gone, and passed over the InitSyn. This end's Close ended that session.
+    SessionHeld = 7,
 }
 
 impl HandshakeLoss {
     /// Whether this end refused what the far end answered: the same node would answer a second
-    /// dial the same, save where its answer was lost ([`Self::OpenAckLost`]), and the end is told
+    /// dial the same, save where it would answer anew ([`Self::answers_anew`]), and the end is told
     /// as this and not by the reason its Close carries.
     pub const fn is_refusal(self) -> bool {
         matches!(
@@ -185,6 +189,16 @@ impl HandshakeLoss {
                 | HandshakeLoss::MessageRefused
                 | HandshakeLoss::PatchRefused
                 | HandshakeLoss::OpenAckLost
+                | HandshakeLoss::SessionHeld
+        )
+    }
+
+    /// Whether what was refused was no answer to this dial, so that the same node would answer a
+    /// second one otherwise: its answer was lost, or a session before this one was in its way.
+    pub const fn answers_anew(self) -> bool {
+        matches!(
+            self,
+            HandshakeLoss::OpenAckLost | HandshakeLoss::SessionHeld
         )
     }
 
@@ -219,6 +233,7 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => "handshake_open_ack_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => "handshake_session_held",
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
             Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
@@ -320,9 +335,21 @@ impl Refusal {
             return LinkCause::new(kind, i32::from(reason));
         }
         match self {
-            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) if told.end.is_stated() => told.end,
+            // A dial whose link was never made was answered nothing, and the link says why.
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost | HandshakeLoss::Unanswered)
+                if told.end.is_stated() =>
+            {
+                told.end
+            }
             _ => of_its_own,
         }
+    }
+
+    /// Whether a port or a group refused so is tried again, within the open's retry or behind the
+    /// open: only for an answer of the network, which may be another later. What the config states
+    /// or the build carries is no other at the next try ([`LinkOpenError::lasts`]).
+    pub const fn listened_again(self) -> bool {
+        matches!(self, Refusal::Link(why) if !why.lasts())
     }
 
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
@@ -413,6 +440,9 @@ impl core::fmt::Display for Refusal {
             ),
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => {
                 f.write_str("the peer opened and its last answer to the handshake did not come")
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => {
+                f.write_str("the peer held an earlier session with this node's address")
             }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
@@ -575,6 +605,16 @@ impl LinkOpenError {
         #[cfg(not(any(feature = "log", feature = "call-cause")))]
         let _ = code;
         self
+    }
+
+    /// Whether the endpoint is refused so for as long as the session is open: what its text states
+    /// and what the links carry stay as they are, so a port listened on again or a group joined
+    /// again meets the same answer.
+    pub const fn lasts(self) -> bool {
+        matches!(
+            self,
+            LinkOpenError::Unsupported | LinkOpenError::GroupPortShared
+        )
     }
 
     /// This refusal of a dial, told by what `why` reads its stack's failure as, where its own word
@@ -788,6 +828,7 @@ mod tests {
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::SessionHeld).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -817,6 +858,7 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,
@@ -923,6 +965,30 @@ mod tests {
         }
     }
 
+    /// A port or a group is tried again for what the network answered and for nothing its endpoint
+    /// states or its build carries. Turned red by a refusal of the other kind.
+    #[test]
+    fn a_listener_is_tried_again_for_the_networks_refusals_alone() {
+        for passes in [
+            LinkOpenError::Exhausted,
+            LinkOpenError::Refused,
+            LinkOpenError::AddressInUse,
+            LinkOpenError::NoMemory,
+        ] {
+            assert!(Refusal::Link(passes).listened_again(), "{passes:?}");
+        }
+        for lasts in [
+            Refusal::Link(LinkOpenError::Unsupported),
+            Refusal::Link(LinkOpenError::GroupPortShared),
+            Refusal::Locator(DialRefused::BadAddress),
+            Refusal::KeyUnread,
+            Refusal::TextTooLong,
+            Refusal::ListeningNotBuilt,
+        ] {
+            assert!(!lasts.listened_again(), "{lasts:?}");
+        }
+    }
+
     /// A build whose log is not compiled in holds no code. Turned red by a refusal that changes
     /// with one.
     #[cfg(not(any(feature = "log", feature = "call-cause")))]
@@ -1010,9 +1076,19 @@ mod tests {
             end: secure,
             peer_close: None,
         };
+        for how in [HandshakeLoss::LinkLost, HandshakeLoss::Unanswered] {
+            assert_eq!(
+                Refusal::HandshakeEnded(how).handshake_cause(lost),
+                secure,
+                "{how:?}"
+            );
+        }
         assert_eq!(
-            Refusal::HandshakeEnded(HandshakeLoss::LinkLost).handshake_cause(lost),
-            secure
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
+                .handshake_cause(HandshakeTold::default())
+                .kind,
+            LinkCauseKind::Timeout,
+            "a link that says nothing of a dial no one answered"
         );
         assert_eq!(
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)

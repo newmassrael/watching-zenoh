@@ -2134,54 +2134,54 @@ pub trait BoxedLinkDriver {
 /// Nothing in a build that counts no loss (`link-loss-count`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Carried {
+    /// How many messages, and how many of them are data where the build tells them apart.
+    // One array and not a field each: a call takes it in one register, and it is handed down every
+    // send to the link.
     #[cfg(feature = "link-loss-count")]
-    messages: u16,
-    #[cfg(feature = "link-loss-detail")]
-    framed_data: u16,
+    counts: [u16; Self::COUNTS],
 }
 
 impl Carried {
+    #[cfg(feature = "link-loss-count")]
+    const COUNTS: usize = 1 + cfg!(feature = "link-loss-detail") as usize;
+
+    /// The counts of a frame of `messages`, none of them data.
+    #[cfg(feature = "link-loss-count")]
+    const fn counted(messages: u16) -> Self {
+        let mut counts = [0; Self::COUNTS];
+        counts[0] = messages;
+        Self { counts }
+    }
+
     /// No message: a KeepAlive's, a handshake message's, a fragment's behind which its chain's last
     /// is yet to come.
     pub const NONE: Self = Self {
         #[cfg(feature = "link-loss-count")]
-        messages: 0,
-        #[cfg(feature = "link-loss-detail")]
-        framed_data: 0,
+        counts: [0; Self::COUNTS],
     };
 
     /// A frame its sender answers for as lost: neither it nor what it carries is the link's to
     /// count.
     #[cfg(feature = "link-loss-count")]
-    pub const ANSWERED: Self = Self {
-        messages: u16::MAX,
-        #[cfg(feature = "link-loss-detail")]
-        framed_data: 0,
-    };
+    pub const ANSWERED: Self = Self::counted(u16::MAX);
 
     /// `messages` network messages: no batch holds as many as bound the count.
     #[cfg(feature = "link-loss-count")]
     pub const fn messages(messages: u32) -> Self {
         const MOST: u32 = u16::MAX as u32 - 1;
-        Self {
-            messages: if messages < MOST { messages } else { MOST } as u16,
-            #[cfg(feature = "link-loss-detail")]
-            framed_data: 0,
-        }
+        Self::counted(if messages < MOST { messages } else { MOST } as u16)
     }
 
     /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
     #[cfg(feature = "link-loss-detail")]
-    pub const fn of_data(self, framed_data: u32) -> Self {
+    pub const fn of_data(mut self, framed_data: u32) -> Self {
         const MOST: u32 = u16::MAX as u32;
-        Self {
-            framed_data: if framed_data < MOST {
-                framed_data
-            } else {
-                MOST
-            } as u16,
-            ..self
-        }
+        self.counts[1] = if framed_data < MOST {
+            framed_data
+        } else {
+            MOST
+        } as u16;
+        self
     }
 }
 
@@ -2214,12 +2214,12 @@ impl LostFrames {
             return;
         }
         self.frames = self.frames.saturating_add(1);
-        self.messages = self.messages.saturating_add(u32::from(carried.messages));
+        self.messages = self.messages.saturating_add(u32::from(carried.counts[0]));
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
                 .framed_data
-                .saturating_add(u32::from(carried.framed_data));
+                .saturating_add(u32::from(carried.counts[1]));
         }
     }
 }
@@ -4319,19 +4319,27 @@ impl LostCause {
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
     /// the link could not read, a close that gave up on its peer or one that ended in order) as
     /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
-    /// side found by its own kind.
+    /// side found, what the peer sent that it could not take, and its own close however it ended, by
+    /// their own kinds.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
             Self::Timeout => LinkCause::new(LinkCauseKind::Timeout, 0),
             Self::OsError(0) => LinkCause::new(LinkCauseKind::Other, 0),
             Self::OsError(code) => LinkCause::of_os_error(code),
-            Self::CertificateExpired
+            #[cfg(feature = "call-cause")]
+            Self::CloseExpired | Self::ClosedHere => LinkCause::new(LinkCauseKind::ClosedHere, 0),
+            #[cfg(feature = "call-cause")]
+            Self::UnknownPriority | Self::ReliableGap | Self::Unreadable => {
+                LinkCause::new(LinkCauseKind::Protocol, 0)
+            }
+            #[cfg(not(feature = "call-cause"))]
+            Self::CloseExpired
+            | Self::ClosedHere
             | Self::UnknownPriority
             | Self::ReliableGap
-            | Self::CloseExpired
-            | Self::ClosedHere
             | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::CertificateExpired => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
             #[cfg(feature = "call-cause")]
             Self::Channel(code) => LinkCause::new(LinkCauseKind::Secure, code),
@@ -4511,15 +4519,26 @@ mod tests {
             LinkCause::of_os_error(42)
         );
         assert_eq!(LostCause::OsError(42).link_cause().native, 42);
+        assert_eq!(
+            LostCause::CertificateExpired.link_cause(),
+            LinkCause::new(LinkCauseKind::Other, 0)
+        );
+        // What the peer sent that this side could not take, and this side's own close, in order or
+        // given up on, are told as such where the kinds that fit are told.
+        let (against, closed) = if cfg!(feature = "call-cause") {
+            (LinkCauseKind::Protocol, LinkCauseKind::ClosedHere)
+        } else {
+            (LinkCauseKind::Other, LinkCauseKind::Other)
+        };
         for own in [
-            LostCause::CertificateExpired,
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
-            LostCause::CloseExpired,
-            LostCause::ClosedHere,
             LostCause::Unreadable,
         ] {
-            assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
+            assert_eq!(own.link_cause(), LinkCause::new(against, 0), "{own:?}");
+        }
+        for own in [LostCause::CloseExpired, LostCause::ClosedHere] {
+            assert_eq!(own.link_cause(), LinkCause::new(closed, 0), "{own:?}");
         }
         let stated = LinkCause::new(LinkCauseKind::Refused, -7);
         assert_eq!(LostCause::Stated(stated).link_cause(), stated);

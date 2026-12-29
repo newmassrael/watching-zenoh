@@ -29,6 +29,8 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
+#[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+use wz_runtime_coop::group_transport::{on_one_port, GroupsApart};
 use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
@@ -527,6 +529,18 @@ pub(super) type GroupPlaces<K, C, G, Abi> = Strided<GroupSlot<K, C, G, Abi>>;
 /// (`Groups::group_judged`).
 pub(super) type ReadJoin = GroupJoin<Result<GroupPlan, super::Refusal>>;
 
+/// Say in the log that the session does not join its group `endpoint`, for `why`, and tries it no
+/// more.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_not_joined(endpoint: &str, why: super::Refusal) {
+    crate::host_refusal::tell(
+        format_args!("group {endpoint}"),
+        "the session does not join it",
+        format_args!("{}; not tried again", why.told()),
+    );
+}
+
 /// The groups an open joins, each read where its row lies ([`Self::read_into`]): the joins as the
 /// open was handed them and what `statements` makes for each, held by reference, so no group's plan
 /// is a value of the frame that makes the rows.
@@ -576,8 +590,19 @@ impl<'a> JoinsToRead<'a> {
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
     unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
-        // SAFETY: the caller's contract.
-        unsafe { place.write(self.read(join)) }
+        let (_, stated) = join;
+        // SAFETY: the caller's contract, which has the place hold the join written into it here.
+        let read = unsafe {
+            place.write(self.read(join));
+            &(*place).endpoint
+        };
+        // Told here, as no row keeps the text of an endpoint that names no group, and of the row's
+        // own plan: one kept to be asked is a second of them on this frame.
+        if wz_session_core::diag::Doublings::TELLS {
+            if let Err(why) = read {
+                tell_not_joined(stated.endpoint, *why);
+            }
+        }
     }
 }
 
@@ -915,6 +940,21 @@ impl<
             .filter_map(move |at| self.at(at))
             .filter_map(|slot| Some((slot.udp()?, slot.port.get()?)));
         Some(JoinedGroup::read(slot.udp(), &slot.port, kept))
+    }
+
+    /// The first of the config's groups that is on the port of a group before it which links that
+    /// give `apart` cannot tell it from: what refuses the config before any of them is joined, by
+    /// the verdict a join reads of the groups joined before it ([`JoinedGroup::port_of`]).
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+    pub(super) fn shares_a_port(self, apart: GroupsApart) -> Option<usize> {
+        let udp = move |at| self.at(at).and_then(GroupSlot::udp);
+        (0..self.rows()).find(|row| {
+            udp(*row).is_some_and(|group| {
+                (0..*row).filter_map(udp).any(|before| {
+                    on_one_port(group, before) && !apart.parts(GroupsApart::of_pair(group, before))
+                })
+            })
+        })
     }
 
     /// The handle on the row of the config's group `row`; `None` past the rows.
@@ -1497,6 +1537,11 @@ struct JoinFacts {
         all(feature = "admin-space", feature = "listen")
     ))]
     listed_at: Option<SocketAddr>,
+    /// The address the group is sent to from, as the stack said at the join: this node's end of
+    /// the link a member is reported on. `None` from a stack that names none, or that chooses the
+    /// address at each send.
+    #[cfg(feature = "connectivity")]
+    sent_from: Option<SocketAddr>,
     /// How many keepalives the group sends in a lease where its endpoint states it
     /// (`link-times`), told the session's step as it is opened.
     #[cfg(feature = "link-times")]
@@ -1809,15 +1854,19 @@ pub(super) trait GroupFaces<
     Abi: EngineCallbacks,
 >
 {
-    /// `peer`, a member of the group in row `row` of the config's groups as the group's face holds
-    /// it among its peers, as its row: the member's transport and its one link, labelled by the
-    /// config's group read by its row. The group's endpoint is named by that row, its locator this
-    /// node's end of the member's link (the address the program's stack sends from is the stack's to
-    /// know, as on the tokio engine's group over a program's stack); the kind of link its members
-    /// are reached on is read off the endpoint the group's joins are opened from, and whether its
-    /// transports are shared-memory ones off the config's group.
+    /// `peer`, a member of `group` as the group's face holds it among its peers, as its row: the
+    /// member's transport and its one link, labelled by the config's group read by its row. The
+    /// group's endpoint is named by that row; this node's end of the member's link is the address
+    /// the group is sent to from, or the group's locator where its stack names none, as a
+    /// program's own does; the kind of link its members are reached on is read off the endpoint the
+    /// group's joins are opened from, and whether its transports are shared-memory ones off the
+    /// config's group.
     #[cfg(feature = "connectivity")]
-    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow;
+    fn member_row(
+        &self,
+        group: &GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+        peer: &wz_session_core::face_table::PeerFacts,
+    ) -> FaceLinkRow;
 
     /// Join the group the config states in row `row` as the face `face` names, whose tables the
     /// registry holds at its place, where the read steps the group's session itself, each part
@@ -1876,7 +1925,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
     GroupFaces<L, C, Abi> for super::EngineState<L, C, Abi>
 {
     #[cfg(feature = "connectivity")]
-    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
+    fn member_row(
+        &self,
+        group: &GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+        peer: &wz_session_core::face_table::PeerFacts,
+    ) -> FaceLinkRow {
+        let row = group.nth().row();
+        let from = group.sent_from();
         let endpoint = super::groups_of(&self.faces)
             .plan(row)
             .map_or("", |plan| plan.locator().endpoint());
@@ -1886,7 +1941,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // The list's rows are fewer than the build's task cells; a row past a handle names no
         // endpoint, and reads as none.
         let group = EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX));
-        FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm)
+        FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm, from)
     }
 
     fn join_group(
@@ -1988,6 +2043,10 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             all(feature = "admin-space", feature = "listen")
         ))]
         let listed_at = transport.group_addr();
+        #[cfg(feature = "connectivity")]
+        let sent_from = transport
+            .source_addr()
+            .filter(|from| !from.ip().is_unspecified());
         let room = transport.room_wait();
         let input = receive.input_wait();
         let awaited = awaited_input(&receive);
@@ -2036,6 +2095,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 all(feature = "admin-space", feature = "listen")
             ))]
             listed_at,
+            #[cfg(feature = "connectivity")]
+            sent_from,
             #[cfg(feature = "link-times")]
             keep_alives,
             #[cfg(feature = "transport-shm")]
@@ -2629,6 +2690,12 @@ impl<
     ))]
     pub(super) fn listed_at(&self) -> Option<SocketAddr> {
         self.facts().listed_at
+    }
+
+    /// The address the group is sent to from, where its stack named one.
+    #[cfg(feature = "connectivity")]
+    fn sent_from(&self) -> Option<SocketAddr> {
+        self.facts().sent_from
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -3231,15 +3298,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         let mut droppable = false;
         #[cfg(wz_two_ways)]
-        let mut bare = None;
-        #[cfg(wz_two_ways)]
         let meta = self.actions.numbered_meta(
             (key.mapping_id, suffix),
             put.kind,
             &wz_session_core::byte_run::RunRef::of(put.payload),
             put.meta,
             put.reliable,
-            &mut bare,
         );
         #[cfg(not(wz_two_ways))]
         let meta = put.meta;
@@ -4186,39 +4250,69 @@ fn with_chains<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCa
 type SessionStep = wz_session_core::group_step::GroupStep<LinkWord, GroupResume>;
 
 /// A group's transport as the session core's one step body uses it.
-struct StepLink<'a, T: ?Sized>(&'a mut T);
+struct StepLink<'a, T: ?Sized> {
+    transport: &'a mut T,
+    /// The datagrams a wait of the session's read off the socket, which the step reads first; none
+    /// from where they ran out.
+    #[cfg(wz_reads_on)]
+    kept: Option<super::parked::KeptDatagrams<'a>>,
+}
+
+impl<'a, T: ?Sized> StepLink<'a, T> {
+    /// `transport`, no datagram of it kept.
+    fn of(transport: &'a mut T) -> Self {
+        Self {
+            transport,
+            #[cfg(wz_reads_on)]
+            kept: None,
+        }
+    }
+}
 
 impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for StepLink<'_, T> {
     fn open(&mut self) -> bool {
-        self.0.open()
+        self.transport.open()
     }
 
     fn close(&mut self) {
-        self.0.close();
+        self.transport.close();
     }
 
     fn service(&self) {
-        self.0.service();
+        self.transport.service();
     }
 
     fn carrier_up(&self) -> bool {
-        self.0.carrier_up()
+        self.transport.carrier_up()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
-        self.0.send_to_group(datagram);
+        self.transport.send_to_group(datagram);
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        self.0.recv_with(f)
+        #[cfg(wz_reads_on)]
+        if let Some(kept) = &mut self.kept {
+            if let Some((datagram, source)) = kept.lend_next() {
+                f(datagram, source);
+                return true;
+            }
+            self.kept = None;
+        }
+        self.transport.recv_with(f)
     }
 
     fn keeps_input(&self) -> bool {
-        self.0.keeps_input()
+        self.transport.keeps_input()
     }
 
     fn keep(&mut self) {
-        self.0.keep();
+        #[cfg(wz_reads_on)]
+        if let Some(kept) = &mut self.kept {
+            kept.keep();
+            return;
+        }
+        self.transport.keep();
     }
 
     fn await_input(
@@ -4227,7 +4321,7 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
         since_us: u64,
         now_us: &mut dyn FnMut() -> u64,
     ) -> bool {
-        self.0.await_input(timeout_us, since_us, now_us)
+        self.transport.await_input(timeout_us, since_us, now_us)
     }
 }
 
@@ -4484,7 +4578,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         }
         let step = step.insert(SessionStep::opened(
             dispatcher,
-            &mut StepLink(transport),
+            &mut StepLink::of(transport),
             due,
         ));
         #[cfg(feature = "link-times")]
@@ -4542,7 +4636,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             step.ask_join();
         }
         let now_ms = clock.ms_at(now_us);
-        step.reading(now_ms, most, &StepLink(transport), run.cells.stop.get());
+        step.reading(now_ms, most, &StepLink::of(transport), run.cells.stop.get());
         step.waits_until(now_us, deadline_us);
         Some(now_ms)
     }
@@ -4552,15 +4646,16 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// the session's transport, `host`, which what the step sends of its own leaves through
     /// ([`RowSends`], told once those sends are made, before anything the step reads is handed
     /// out), the members' chains in `chains`, the group's counters and `clock`, which a run of
-    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`). The datagrams it read;
-    /// `None`, with nothing walked, where the place holds no session or its member table is gone.
+    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`), those `kept` holds first.
+    /// The datagrams it read; `None`, with nothing walked, where the place holds no session or its
+    /// member table is gone.
     fn walk<C: ClockSource + 'static, X, H, E>(
         &mut self,
-        clock: GroupClock<'_, C>,
+        (clock, now_ms): (GroupClock<'_, C>, u64),
         host: &mut H,
         chains: &mut X,
         run: RunRow<'_>,
-        now_ms: u64,
+        #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
         hand: &mut E,
     ) -> Option<usize>
     where
@@ -4590,7 +4685,11 @@ impl<T: GroupTransport> GroupPlace<T> {
         );
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
-        let mut link = StepLink(transport);
+        let mut link = StepLink::of(transport);
+        #[cfg(wz_reads_on)]
+        {
+            link.kept = kept;
+        }
         let mut parts = StepParts {
             table: &mut dispatcher,
             link: &mut link,
@@ -4645,7 +4744,15 @@ impl<T: GroupTransport> GroupPlace<T> {
             return (true, 0);
         };
         let units = self
-            .walk(clock, host, chains, run, now_ms, hand)
+            .walk(
+                (clock, now_ms),
+                host,
+                chains,
+                run,
+                #[cfg(wz_reads_on)]
+                None,
+                hand,
+            )
             .unwrap_or(0);
         (self.walk_ends(chains, run), units)
     }
@@ -5542,6 +5649,56 @@ impl<
         )
     }
 
+    /// Read what the group's socket holds, handed to nobody: each datagram behind the bytes of its
+    /// source (`super::parked::source_bytes`), into `store` as input of the row and link `of`, for as
+    /// long as the store has room for the longest, the bytes of the links `live` names no more taken
+    /// back for it. Nothing is read of a group whose walk stopped inside a datagram, which its receive
+    /// lends again first. Whether it read any.
+    #[cfg(wz_reads_on)]
+    pub(super) fn read_ahead(
+        &mut self,
+        store: &super::parked::KeptRequests,
+        of: (usize, u16),
+        live: impl Fn(usize, u16) -> bool + Copy,
+    ) -> bool {
+        use super::parked::{source_bytes, SOURCE};
+        let batch = usize::from(self.row.slot.run().params.batch_size);
+        let least =
+            SOURCE.saturating_add(batch.min(usize::from(wz_session_core::link::UDP_MAX_MTU)));
+        // SAFETY: as `Self::place_mut`.
+        let place = unsafe { self.row.place.as_mut() };
+        if place.step.as_ref().is_none_or(SessionStep::resumes) {
+            return false;
+        }
+        let Some(receive) = place.receive_mut() else {
+            return false;
+        };
+        receive.service();
+        let mut any = false;
+        loop {
+            let mut took = false;
+            store.keep_input(of, least, true, live, &mut |room| {
+                let mut wrote = 0;
+                let _ = receive.recv_with(&mut |datagram, source| {
+                    took = true;
+                    let Some((head, body)) = room.split_first_chunk_mut::<SOURCE>() else {
+                        return;
+                    };
+                    if let Some(body) = body.get_mut(..datagram.len()) {
+                        *head = source_bytes(source);
+                        body.copy_from_slice(datagram);
+                        wrote = SOURCE.saturating_add(datagram.len());
+                    }
+                });
+                wrote
+            });
+            if !took {
+                return any;
+            }
+            any = true;
+        }
+    }
+
     /// Have the walk of the step [`Self::walk_begins`] began read none of the group's datagrams
     /// (`wz_session_core::group_step::GroupStep::leaves_input`).
     #[cfg(not(feature = "threads"))]
@@ -5562,6 +5719,7 @@ impl<
         &mut self,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         held: Option<H>,
+        #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
         now_ms: u64,
         hand: &mut E,
     ) -> Option<usize> {
@@ -5579,7 +5737,17 @@ impl<
             slot,
             #[cfg(feature = "reassembly-router")]
             reasm,
-            |chains| place.walk(clock, &mut host, chains, run, now_ms, hand),
+            |chains| {
+                place.walk(
+                    (clock, now_ms),
+                    &mut host,
+                    chains,
+                    run,
+                    #[cfg(wz_reads_on)]
+                    kept,
+                    hand,
+                )
+            },
         )
     }
 
@@ -7967,6 +8135,8 @@ mod place_tests {
                 all(feature = "admin-space", feature = "listen")
             ))]
             listed_at: None,
+            #[cfg(feature = "connectivity")]
+            sent_from: None,
             #[cfg(feature = "link-times")]
             keep_alives: None,
             #[cfg(feature = "transport-shm")]

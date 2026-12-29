@@ -39,12 +39,14 @@ use core::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 #[cfg(feature = "host-multicast")]
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "host-multicast")]
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
 #[cfg(feature = "host-multicast")]
 use wz_runtime_coop::group_transport::{GroupRx, GroupSend, GroupTransport, ReadyRead, RxBytes};
 use wz_runtime_coop::udp_link::unspecified_like;
 #[cfg(feature = "host-multicast")]
-use wz_runtime_coop::udp_link::Received;
+use wz_runtime_coop::udp_link::{Destination, Received};
 #[cfg(feature = "interface-by-address")]
 use wz_session_core::address_text::read_ip_addr;
 #[cfg(feature = "host-multicast")]
@@ -227,6 +229,17 @@ pub enum PlanError {
     NoHolder(Ipv6Addr),
     /// The interface of the IPv6 address a link sends from could not be resolved.
     Holder(Ipv6Addr, IfaceResolveError),
+}
+
+impl PlanError {
+    /// Whether the locator is refused so whatever the host becomes: by what its keys state alone,
+    /// where the other refusals are of an interface or an address, which may come.
+    pub const fn lasts(&self) -> bool {
+        matches!(
+            self,
+            Self::IfaceFamily | Self::Join | Self::Bind | Self::Ttl(_) | Self::NoInterfaceChosen
+        )
+    }
 }
 
 impl fmt::Display for PlanError {
@@ -823,6 +836,7 @@ impl Destinations {
             len: arrival.len,
             from: arrival.from,
             cut: arrival.cut,
+            to: Destination::told(arrival.to),
         })
     }
 }
@@ -900,6 +914,7 @@ impl Keeping {
             len: arrival.len,
             from: arrival.from,
             cut: arrival.cut,
+            to: Destination::told(arrival.to),
         }
     }
 
@@ -952,6 +967,14 @@ impl Keeping {
 #[cfg(feature = "host-multicast")]
 const fn links_read_arrivals<S: MulticastSocket>() -> bool {
     (cfg!(feature = "group-destinations") && S::GIVES_DESTINATION) || S::OWN_GROUPS_BY_ARRIVAL
+}
+
+/// Whether a group link of this build over sockets `S` reads the datagrams of its group on its
+/// interface alone, whatever other group is joined on its port: by each datagram's arrival, or
+/// because the host hands it no other.
+#[cfg(feature = "host-multicast")]
+pub const fn links_read_their_own<S: MulticastSocket>() -> bool {
+    links_read_arrivals::<S>() || S::HANDS_OWN_GROUPS
 }
 
 /// The destinations a link of `plan` keeps: its group, its `#join=` groups and, for a link whose
@@ -1311,8 +1334,8 @@ pub struct HostGroupTransport<S: MulticastSocket, L: RxBytes = ByteBuf> {
 /// Whether a group's link still carries: the one state its send half and its receive half answer
 /// by, shared by the two wherever the receive half is held (`HostGroupTransport::halves`), so a
 /// send the socket refused for good ends the group for the reader that steps it. An interface that
-/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send
-/// (`ENODEV`, `ENETUNREACH`); upstream's link ends at a failed write as at a failed read
+/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send, by a code
+/// a route gone for a while is refused with too (`HostGroupTransport::left_the_host`); upstream's link ends at a failed write as at a failed read
 /// (`io/zenoh-transport/src/multicast/link.rs` @ `tracing::debug!("TX task failed: {}", e);`).
 #[cfg(feature = "host-multicast")]
 #[derive(Clone)]
@@ -1491,10 +1514,18 @@ fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
 #[cfg(feature = "host-multicast")]
 impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
     /// A refused send of its socket, read by the one table of refused datagram sends: one that
-    /// loses the datagram alone (no room, too long) leaves the group as it was, and any other ends
-    /// its link; `true` when it did.
+    /// loses the datagram alone (no room, too long, a route that is not there now) leaves the group
+    /// as it was, and one of a socket that has ended ends its link; `true` when it did. So does one
+    /// the host refused once the address the link sends from is on no interface: the membership went
+    /// with the interface, so the joined socket hears nothing even of one that comes back, and only
+    /// a join again does.
     fn refused(&self, error: &S::Error) -> bool {
-        let ends = !S::found_no_room(error) && S::lost_datagram(error).is_none();
+        let ends = !S::found_no_room(error)
+            && match S::lost_datagram(error) {
+                None => true,
+                Some(DatagramLoss::Refused) => self.left_the_host(),
+                Some(_) => false,
+            };
         if ends {
             wz_session_core::diag_warn!(
                 "group {}: its socket refused a send for good, which ends the link: {}",
@@ -1504,6 +1535,24 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
             self.carrier.fail();
         }
         ends
+    }
+
+    /// Whether no interface of the host holds the address the send socket is bound to. Not where it
+    /// is bound to the wildcard, which names no interface, nor where the host's table is unread.
+    // Out of line: read at a refused send alone.
+    #[inline(never)]
+    fn left_the_host(&self) -> bool {
+        self.write.as_ref().is_some_and(|socket| {
+            let address = socket.local().ip();
+            !address.is_unspecified()
+                && matches!(
+                    interfaces::interface_indices_of_address(address, &mut [0]),
+                    Ok(Kept {
+                        len: 0,
+                        more: false
+                    })
+                )
+        })
     }
 
     /// The group and port this transport sends to.
@@ -2964,6 +3013,32 @@ mod tests {
         assert_eq!(hop_limit(&ttl(Some(256))), Err(PlanError::Ttl(256)));
         assert_eq!(hop_limit(&ttl(Some(4))), Ok(Some(4)));
         assert_eq!(hop_limit(&ttl(None)), Ok(None));
+    }
+
+    /// A plan refused for what its keys state is refused for good, and one refused for an interface
+    /// or an address the host has not is not: the host may have it later. Turned red by a refusal of
+    /// the other kind.
+    #[test]
+    fn a_plan_is_refused_for_good_by_its_keys_alone() {
+        let absent = IfaceResolveError::NotFound;
+        for lasts in [
+            PlanError::IfaceFamily,
+            PlanError::Join,
+            PlanError::Bind,
+            PlanError::Ttl(256),
+            PlanError::NoInterfaceChosen,
+        ] {
+            assert!(lasts.lasts(), "{lasts}");
+        }
+        for passes in [
+            PlanError::Iface(absent),
+            PlanError::IfaceHoldsNoAddress,
+            PlanError::IfaceHolders(2),
+            PlanError::NoHolder(GROUP_V6),
+            PlanError::Holder(GROUP_V6, absent),
+        ] {
+            assert!(!passes.lasts(), "{passes}");
+        }
     }
 
     /// The host's answer to a link's plan: the interface `address` lies on, of index `index`, asked

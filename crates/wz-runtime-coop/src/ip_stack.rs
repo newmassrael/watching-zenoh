@@ -1274,8 +1274,8 @@ where
         )
     }
 
-    fn tells_groups_apart(&self) -> bool {
-        self.groups.tells_groups_apart()
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.groups.groups_apart()
     }
 }
 
@@ -1602,8 +1602,8 @@ where
     fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Taken {
         // The port told this source apart from the others, so the link's remote end is known from
         // the start, as a dialled link's is; the session over it still runs as the acceptor.
-        let peer = match self.port.next_fresh() {
-            Ok(Some(peer)) => peer,
+        let (share, peer) = match self.port.next_fresh() {
+            Ok(Some(source)) => source,
             Ok(None) => return Taken::Nothing,
             Err(_) => return Taken::NoRoom,
         };
@@ -1617,7 +1617,7 @@ where
                 return Taken::of(refused);
             }
         };
-        let Some(share) = UdpPort::take_peer(&self.port, peer) else {
+        let Some(share) = UdpPort::take_peer(&self.port, share) else {
             return Taken::Nothing;
         };
         // Held as the stack's own socket is (`over_own`), so every datagram link is one driver.

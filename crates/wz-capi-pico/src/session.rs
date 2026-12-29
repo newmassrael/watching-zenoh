@@ -1856,6 +1856,9 @@ pub(crate) enum OpenRefused {
     /// A key of wz's this library does not read ([`ConfigState::unread_key`]), which a library
     /// that went on would hold in silence.
     UnreadKey,
+    /// A protection the session would go without (`crate::protections`): a session opened over it
+    /// would carry what its config says it must not.
+    Unkept,
     /// A listener or the peer mode in a client build.
     #[cfg(not(feature = "peer"))]
     Role,
@@ -1931,7 +1934,7 @@ impl OpenRefused {
             Self::NoOwnedAddress => crate::result::ZEXT_ERR_NO_OWNED_ADDRESS,
             Self::NoLocator => crate::result::Z_ERR_SCOUT_NO_RESULTS,
             Self::Flags(code) => code,
-            Self::UnreadKey => crate::result::ZEXT_ERR_UNSUPPORTED,
+            Self::UnreadKey | Self::Unkept => crate::result::ZEXT_ERR_UNSUPPORTED,
             #[cfg(not(feature = "peer"))]
             Self::Role => crate::result::Z_EINVAL,
             #[cfg(not(feature = "multicast-transport"))]
@@ -2298,6 +2301,13 @@ fn judge_open<'cfg>(
             "z_open: this library does not read {key}, which its config states"
         );
         return Err(OpenRefused::UnreadKey);
+    }
+    if let Some(unkept) = crate::protections::Unkept::of(cfg, reading.open) {
+        cold_path();
+        wz_session_core::diag_warn!(
+            "z_open: this library does not protect a session by {unkept}, which its config asks for"
+        );
+        return Err(OpenRefused::Unkept);
     }
     let flags = or_refuse!(SessionFlags::of(cfg), OpenRefused::Flags);
     reading.stamps = flags.stamps;
@@ -7868,6 +7878,9 @@ unsafe fn place_in<'a>(
         ValuePlace::new(place_within(&mut room.reading)),
     );
     let mut reading = or_refuse!(read, OpenRefused::code);
+    #[cfg(all(feature = "config-document", feature = "log-sink"))]
+    crate::protections::unread(placed, reading.open)
+        .tell("z_open: the config's document states what this session does not read: ");
     let mut beside = ValuePlace::new(place_within(&mut room.beside)).write(OpenBeside::none());
     #[cfg(feature = "session-groups")]
     let mut listed = Vec::new();
@@ -9188,7 +9201,8 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         HandshakeLoss::LinkLost => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
         HandshakeLoss::ClosedByPeer
         | HandshakeLoss::MessageRefused
-        | HandshakeLoss::OpenAckLost => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+        | HandshakeLoss::OpenAckLost
+        | HandshakeLoss::SessionHeld => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
         HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
@@ -9210,10 +9224,9 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::Link(LinkOpenError::NoMemory) if wz_capi_coop::LINK_MEMORY_REFUSES => {
             crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
         }
-        // Two groups the config states on one port, or one group on two interfaces, over links
-        // that cannot tell their datagrams apart (host sockets that read no destination, a
-        // program's transport whose table states no datagram fact), refused at the later one's
-        // join, by a code of its own: the program can state the fact, or give each a port.
+        // Two groups the config states on one port over links that cannot tell their datagrams
+        // apart, refused before either is joined, by a code of its own: the program can state the
+        // datagram fact, or give each a port.
         // Only a build that holds more than one group states them.
         #[cfg(feature = "multicast-beside-unicast")]
         Refusal::Link(LinkOpenError::GroupPortShared) => {

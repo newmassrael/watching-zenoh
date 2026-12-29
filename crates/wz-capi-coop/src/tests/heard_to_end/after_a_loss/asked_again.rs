@@ -22,7 +22,7 @@ const FINE_STEP_MS: u64 = 20;
 const LONG_MS: u64 = 3 * ROUTER_LEASE_MS;
 
 /// What a matching listener was told, in order.
-type Matches = Arc<Mutex<Vec<bool>>>;
+pub(super) type Matches = Arc<Mutex<Vec<bool>>>;
 
 /// The clock moves by `ms`, the world resting after each step of it.
 fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
@@ -63,7 +63,7 @@ fn next_ask(sim: &Sim, engine: &IpEngine, peer: &StandIn, before: usize) -> (u64
 }
 
 /// A write filter on [`KEY`] over the links of `engine`, and what its matching listener is told.
-fn filtered(engine: &IpEngine) -> (wz_capi_port::FilterId, Matches) {
+pub(super) fn filtered(engine: &IpEngine) -> (wz_capi_port::FilterId, Matches) {
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -166,9 +166,34 @@ fn synced() -> SessionPolicy {
     policy_of(ReliableGapReconnect::UntilDeclarationsSynced)
 }
 
-/// The dictionaries a session may hold beside a peer that holds none.
-fn dictionaries() -> Vec<crate::OpenKeyIds> {
-    vec![crate::OpenKeyIds::none()]
+/// How a session may be opened beside a peer that holds no dictionary of key ids: with none itself,
+/// and with one whose ids 1 and 3, numbers such a peer gives keys of its own, are other keys', under
+/// the form that names no key by them and the one that does.
+fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
+    #[cfg(feature = "shared-key-ids")]
+    let held = [
+        wz_session_core::policy::KeyWireForm::Declared,
+        wz_session_core::policy::KeyWireForm::Shared,
+    ]
+    .map(|form| {
+        let mut policy = synced();
+        policy
+            .select_key_wire_form(form)
+            .expect("a test build carries every value");
+        let ids = wz_session_core::shared_key_ids::KeyIds::new([
+            (1, "demo/dictionary"),
+            (3, "demo/dictionary/too"),
+        ]);
+        (
+            policy,
+            crate::OpenKeyIds::shared(ids.expect("a valid dictionary")),
+        )
+    });
+    #[cfg(not(feature = "shared-key-ids"))]
+    let held = [];
+    core::iter::once((synced(), crate::OpenKeyIds::none()))
+        .chain(held)
+        .collect()
 }
 
 /// Whether a put through `filter` was sent to `peer`.
@@ -238,13 +263,14 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
 /// A subscriber and a token whose keys' numbers the link lost with them are named by the numbers
 /// alone in each answer: what the number names is not known, so the answer lets go of nothing, and
 /// the link is closed for a new one, over which the peer says both keys. Turned red by an answer read
-/// as whole for its end alone (`Reask::unknown_number`).
+/// as whole for its end alone (`Reask::unknown_number`), and by a number read in the session's
+/// dictionary, which the peer does not hold (`SubscriberPeer::reads_dictionary`).
 #[test]
 fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     each_seed(|seed| {
-        for (at, ids) in dictionaries().into_iter().enumerate() {
+        for (at, (policy, ids)) in dictionaries().into_iter().enumerate() {
             let what = format!("dictionary {at} (seed {seed:#x})");
-            let (sim, engine, peer) = dialled_by_keyed(synced(), ids, seed, "udp", WhatAmI::Peer);
+            let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
             let (_, told) = filtered(&engine);
             let tokens = watched(&engine);
             declares(&sim, &engine, &peer, &[(1, "demo/other")]);
@@ -303,9 +329,9 @@ fn a_token_a_peer_says_again_over_its_link_is_told_once() {
 #[test]
 fn a_number_lost_before_it_was_used_is_learnt_as_well() {
     each_seed(|seed| {
-        for (at, ids) in dictionaries().into_iter().enumerate() {
+        for (at, (policy, ids)) in dictionaries().into_iter().enumerate() {
             let what = format!("dictionary {at} (seed {seed:#x})");
-            let (sim, engine, peer) = dialled_by_keyed(synced(), ids, seed, "udp", WhatAmI::Peer);
+            let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
             let (_, told) = filtered(&engine);
             declares(&sim, &engine, &peer, &[]);
             peer.send(Command::SkipReliable);
@@ -330,35 +356,140 @@ fn a_number_lost_before_it_was_used_is_learnt_as_well() {
     });
 }
 
+/// The peer numbers two keys and the link loses that alone: the subscriber and the token it declares
+/// next by the numbers name no key of this node's, so a publisher and a liveliness subscriber
+/// declared later still are told no false key, and the link is closed for a new one, over which
+/// both are told what the peer declared. Turned red by a number read in a dictionary the peer did
+/// not announce (`LinkKeys::reads_by_ids`): the subscriber is then one of the dictionary's key, the
+/// answer is whole, and the link stands with the key and the token never told.
+#[test]
+fn a_late_publisher_is_told_of_a_key_whose_number_alone_was_lost() {
+    each_seed(|seed| {
+        for (at, (policy, ids)) in dictionaries().into_iter().enumerate() {
+            let what = format!("dictionary {at} (seed {seed:#x})");
+            let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
+            declares(&sim, &engine, &peer, &[]);
+            peer.send(Command::SkipReliable);
+            peer.send(Command::AnswersByNumber(ByNumber {
+                subscribers: &[(2, 1)],
+                tokens: &[(5, 3)],
+            }));
+            peer.send(Command::DeclareSubscriberById(1, 2));
+            sim.rest(&engine);
+            let (_, told) = filtered(&engine);
+            let tokens = watched(&engine);
+            sim.rest(&engine);
+            assert_eq!(*told.lock().unwrap(), [true], "of any key, {what}");
+            let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            assert_eq!(*tokens.lock().unwrap(), [], "{what}");
+            drop(peer);
+            let peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            peer.send(Command::DeclareToken(5, "demo/t/lost"));
+            declares(&sim, &engine, &peer, &[(2, KEY)]);
+            assert_eq!(*told.lock().unwrap(), [true, false, true], "{what}");
+            assert_eq!(
+                *tokens.lock().unwrap(),
+                [(LivelinessSampleKind::Put, "demo/t/lost".to_owned())],
+                "{what}"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// A link that loses a number each time it is opened again is closed after longer and longer waits,
-/// up to the lease, and after six of them stands, its peer read as one that may have declared any
-/// key. Turned red by a count that goes with its link (`Reopened`), and by one with no last
-/// (`Pace::spent`).
+/// up to the peer's lease, and after four of those the next stands, its peer read as one that may
+/// have declared any key: six in a row at the defaults, and nine where the session's keep-alives are
+/// a twentieth of its peer's lease, whose doubled waits take longer to come to it. Turned red by a
+/// count that goes with its link (`Reopened`), and by one with no last (`Pace::spent`).
 #[test]
 fn a_link_that_loses_a_number_each_time_is_opened_again_less_and_less_often() {
+    use wz_session_core::session_init_params::KeepAliveConf;
+    let cases: [(u64, KeepAliveConf, &[u64]); 2] = [
+        (ROUTER_LEASE_MS, KeepAliveConf::PICO, &[0, 1, 2, 4, 4, 4]),
+        (
+            ROUTER_LEASE_MS / 10,
+            KeepAliveConf::new(2),
+            &[0, 1, 2, 4, 8, 16, 20, 20, 20],
+        ),
+    ];
     each_seed(|seed| {
-        let what = format!("(seed {seed:#x})");
-        let (sim, engine, mut peer) = dialled_by(seed, "udp", WhatAmI::Peer);
-        let (_, told) = filtered(&engine);
-        let mut waits = Vec::new();
-        for _ in 0..6 {
+        for (lease_ms, keep_alive, mores) in cases {
+            let what = format!("a lease of {lease_ms} (seed {seed:#x})");
+            let stated = client_config().with(|config| crate::CoopConfig {
+                lease_ms,
+                keep_alive,
+                ..config
+            });
+            let none = crate::OpenKeyIds::none();
+            let (sim, engine, mut peer) =
+                dialled_by_stated(stated, synced(), none, seed, "udp", WhatAmI::Peer);
+            let (_, told) = filtered(&engine);
+            let mut waits = Vec::new();
+            for _ in mores {
+                declares(&sim, &engine, &peer, &[]);
+                loses_numbered_keys(&sim, &engine, &peer);
+                waits.push(is_let_go_of(&sim, &engine, &peer, &told, &what));
+                drop(peer);
+                peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            }
+            let interval = keep_alive.interval_ms(lease_ms);
+            for (at, more) in mores.iter().enumerate() {
+                let more = (more * interval).min(ROUTER_LEASE_MS);
+                let past = waits[at].abs_diff(waits[0] + more);
+                assert!(past <= 5 * FINE_STEP_MS, "{at} of {waits:?} {what}");
+            }
             declares(&sim, &engine, &peer, &[]);
             loses_numbered_keys(&sim, &engine, &peer);
-            waits.push(is_let_go_of(&sim, &engine, &peer, &told, &what));
-            drop(peer);
-            peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            passes(&sim, &engine, LONG_MS);
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
+            SessionDrive::close(&*engine);
         }
-        let interval =
-            wz_session_core::session_init_params::KeepAliveConf::PICO.interval_ms(ROUTER_LEASE_MS);
-        for (at, more) in [0, 1, 2, 4, 4, 4].into_iter().enumerate() {
-            let more = (more * interval).min(ROUTER_LEASE_MS);
-            let past = waits[at].abs_diff(waits[0] + more);
-            assert!(past <= 5 * FINE_STEP_MS, "{at} of {waits:?} {what}");
+    });
+}
+
+/// Two peers whose links are closed for new ones together, and come back each where the other's was,
+/// keep a count each: neither link is closed past the last of its own. Turned red by a count written
+/// over another peer's (`Session::turn_reask`).
+#[test]
+fn peers_that_come_back_in_each_others_place_keep_their_counts() {
+    const TIMES: usize = 6;
+    each_seed(|seed| {
+        let what = format!("(seed {seed:#x})");
+        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        drop(peer);
+        let (_, told) = filtered(&engine);
+        sim.advance_ms(ROUTER_LEASE_MS + STEP_MS);
+        sim.reads_until(&engine, "CONTROL: the first link to end", || {
+            engine.faces_up() == 0
+        });
+        let mut order = [(3, 0xc1), (4, 0xc2)];
+        for round in 0..=TIMES {
+            let peers = order.map(|(last, zid)| {
+                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let peer = sim.udp_stand_in_dialling(host, LISTENER, zid, WhatAmI::Peer);
+                sim.reads_until(&engine, "the stand-in's link", || peer.established());
+                peer
+            });
+            for peer in &peers {
+                declares(&sim, &engine, peer, &[]);
+                loses_numbered_keys(&sim, &engine, peer);
+            }
+            if round == TIMES {
+                passes(&sim, &engine, LONG_MS);
+                assert_eq!(engine.faces_up(), 2, "the last links stand, {what}");
+                drop(peers);
+            } else {
+                let mut waited = 0;
+                while engine.faces_up() != 0 {
+                    assert!(waited < LONG_MS, "round {round}: a link stands, {what}");
+                    passes(&sim, &engine, STEP_MS);
+                    waited += STEP_MS;
+                }
+            }
+            order.reverse();
         }
-        declares(&sim, &engine, &peer, &[]);
-        loses_numbered_keys(&sim, &engine, &peer);
-        passes(&sim, &engine, LONG_MS);
-        assert_eq!(engine.faces_up(), 1, "{what}");
         assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
         SessionDrive::close(&*engine);
     });

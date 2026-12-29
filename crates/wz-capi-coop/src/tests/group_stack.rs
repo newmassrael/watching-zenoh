@@ -594,7 +594,8 @@ impl Turns {
 
     /// Open a session for `member` over a stack of `network`, stepped by each turn from here:
     /// what the tests of a group's traffic policy (`tests/group_rules.rs`), of its members
-    /// (`tests/group.rs`) and of members that open together (`tests/group_start.rs`) open.
+    /// (`tests/group.rs`), of members that open together (`tests/group_start.rs`) and of an
+    /// advanced subscriber of theirs (`tests/advanced.rs`) open.
     #[cfg(any(
         feature = "interceptors",
         feature = "threads",

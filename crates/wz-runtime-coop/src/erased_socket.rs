@@ -608,6 +608,8 @@ pub struct SocketOps {
     #[cfg(feature = "udp-listen")]
     may_hold_unread: unsafe fn(&SocketPlace, bool) -> bool,
     #[cfg(feature = "udp-listen")]
+    behind_another: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
     wake_on_input: unsafe fn(&SocketPlace, &core::task::Waker),
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
@@ -803,6 +805,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "udp-listen")]
             may_hold_unread: no_unread_answer,
             #[cfg(feature = "udp-listen")]
+            behind_another: no_answer,
+            #[cfg(feature = "udp-listen")]
             wake_on_input: no_wake_on_input,
             can_set_receive_timeout: false,
             lent_capacity: 0,
@@ -952,6 +956,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "udp-listen")]
             may_hold_unread: datagram_may_hold_unread::<S>,
             #[cfg(feature = "udp-listen")]
+            behind_another: datagram_behind_another::<S>,
+            #[cfg(feature = "udp-listen")]
             wake_on_input: datagram_wake_on_input::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
             lent_capacity: match S::LENT_CAPACITY {
@@ -1085,6 +1091,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         holds_port_source: no_answer,
         #[cfg(feature = "udp-listen")]
         may_hold_unread: no_unread_answer,
+        #[cfg(feature = "udp-listen")]
+        behind_another: no_answer,
         #[cfg(feature = "udp-listen")]
         wake_on_input: no_wake_on_input,
         can_set_receive_timeout: false,
@@ -1855,6 +1863,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.may_hold_unread)(self.place(), starved) })
     }
 
+    /// Whether the link put an end to another of its peer's at its address, which is not gone yet
+    /// (`DatagramSocket::behind_another`).
+    #[cfg(feature = "udp-listen")]
+    pub fn behind_another(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.behind_another)(self.place()) })
+    }
+
     /// Have `waker` woken for a datagram of the link's another reader of the socket it shares with
     /// its port takes off it (`DatagramSocket::wake_on_input`).
     #[cfg(feature = "udp-listen")]
@@ -2531,7 +2547,10 @@ unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
         .sealed()
-        .map_err(datagram_fault::<S>)
+        .map_err(|error| SocketFault {
+            lost: Some(S::unsealed_cause_of(&error)),
+            lost_datagram: None,
+        })
 }
 
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
@@ -2549,6 +2568,12 @@ unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> 
 unsafe fn datagram_may_hold_unread<S: DatagramSocket>(place: &SocketPlace, starved: bool) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.may_hold_unread(starved)
+}
+
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_behind_another<S: DatagramSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.behind_another()
 }
 
 #[cfg(all(wz_room_promises, feature = "app-link"))]

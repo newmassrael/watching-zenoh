@@ -659,12 +659,71 @@ type Bundle = (
 
 /// A new session's action bundle over a [`CountingLink`], and the link, for the test to read.
 fn bundle() -> Bundle {
+    bundle_of(params())
+}
+
+/// [`bundle`] of a session opened with `params`.
+fn bundle_of(params: SessionInitParams) -> Bundle {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let actions =
-        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// [`params`] of a session that paces its keep-alives by `pace` (`keep-alive-pace`): the build's
+/// default is one pace or the other, by what the build carries, so a test of when a KeepAlive
+/// leaves, or of what the lease leaves a send, states the one it reads.
+fn params_paced_by(pace: crate::policy::KeepAlivePace) -> SessionInitParams {
+    let mut params = params();
+    params
+        .policy
+        .select_keep_alive_pace(pace)
+        .expect("the build allows the pace");
+    params
+}
+
+/// Every `keep-alive-pace` the build allows.
+#[cfg(any(feature = "transport-keepalive", feature = "codec-open-body"))]
+fn paces() -> impl Iterator<Item = crate::policy::KeepAlivePace> {
+    use crate::policy::KeepAlivePace;
+    [KeepAlivePace::Tick, KeepAlivePace::AfterLastSend]
+        .into_iter()
+        .filter(|pace| {
+            <KeepAlivePace as crate::policy_binding::PolicyValue>::DOMAIN.contains(*pace)
+        })
+}
+
+/// An established bundle whose keepalive worker runs, as the machine's `Established` entry leaves
+/// it, in a session that paces its keep-alives by `pace`, and the session's keepalive interval. The
+/// still clock stands at 0, the establishment with it. Under `tick` the opening tick is judged, so
+/// the one after it ends at the interval; under `after-last-send` nothing is due before then.
+#[cfg(feature = "transport-keepalive")]
+fn keeping_alive_by(
+    pace: crate::policy::KeepAlivePace,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+    u64,
+) {
+    use crate::lease::KeepAliveCheckOutcome;
+    let (actions, link) = bundle_of(params_paced_by(pace));
+    // A build whose link writes every frame in its ring's record writes its KeepAlive there.
+    #[cfg(wz_ring_place)]
+    link.lends.store(true, Ordering::SeqCst);
+    actions.enter_established();
+    actions.link.arm_keepalive();
+    assert_eq!(
+        crate::drive::check_keepalive_deadline(&*actions, 0),
+        match pace {
+            crate::policy::KeepAlivePace::Tick => KeepAliveCheckOutcome::Emitted,
+            crate::policy::KeepAlivePace::AfterLastSend => KeepAliveCheckOutcome::WithinInterval,
+        },
+        "CONTROL: only an opening tick ends at the establishment"
+    );
+    let interval = actions.keepalive_interval_ms();
+    (actions, link, interval)
 }
 
 /// Parameters written where the kernel lies before it is made (`SessionCore::params_place`) are
@@ -2660,7 +2719,7 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
 #[test]
 fn an_established_links_write_waits_within_what_the_lease_leaves() {
     for wait_before_close_us in [crate::session_init_params::WAIT_BEFORE_CLOSE_US, 1_000] {
-        let mut params = params();
+        let mut params = params_paced_by(crate::policy::KeepAlivePace::Tick);
         params.tx_queue.wait_before_close_us = wait_before_close_us;
         params.tx_queue.no_progress_us = None;
         let link = Arc::new(CountingLink::default());
@@ -5952,6 +6011,79 @@ mod lent_frame_refusal {
                 "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
                 value.len()
             );
+        }
+    }
+
+    /// A put written ahead and sent later, by its parts and by the head a take kept, leaves as the
+    /// frame a put of the key's whole text makes, with every field a body carries and with none, and
+    /// is not written into less room than it is told it needs. Turned red by a key left named by its
+    /// id, or by a field of the header or of how it rides dropped on the way
+    /// (`SessionLinkActions::write_kept_put`, `crate::lent_push::name_whole`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_put_written_ahead_leaves_as_the_literal_put() {
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
+        let long = [0x5a_u8; 200];
+        let text = "home/head/of/a/key";
+        for (raw, id) in [
+            (crate::sample::QosLevel::DEFAULT.raw, 1),
+            (0x1a, 0x80),
+            (0x05, crate::wire_id::ExprId::MAX),
+        ] {
+            let qos = crate::sample::QosLevel::from_raw(raw);
+            let send = super::super::SendAs {
+                reliable: raw & 1 == 0,
+                express: raw & 2 != 0,
+                priority: qos.priority(),
+            };
+            let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+            let key =
+                crate::named_key::NamedKey::under(text, crate::named_key::Prefix::of(mapped, text))
+                    .expect("a key under its declaration");
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(qos),
+                ..Default::default()
+            };
+            for value in [&b""[..], &long[..]] {
+                let parts = || super::super::PushParts {
+                    kind: crate::sample::SampleKind::Put,
+                    value: crate::byte_run::RunRef::of(value),
+                    meta: &meta,
+                };
+                let literal = crate::named_key::NamedKey::literal(text).expect("a key");
+                let want = one_frame(&|actions| {
+                    actions
+                        .send_put(literal, parts(), send, PushAsk::Send(EgressAsk::Admission))
+                        .map(|sent| sent.map(|_| ()))
+                });
+                let by_parts = one_frame(&|actions| {
+                    let mut room = [0u8; 300];
+                    let written =
+                        actions.write_put(key, parts(), send, |len| room.get_mut(..len))?;
+                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                });
+                assert_eq!(
+                    by_parts,
+                    want,
+                    "parts, qos {raw:#04x}, {} bytes",
+                    value.len()
+                );
+                let kept = parts().kept_head(key).expect("a key an id names whole");
+                let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
+                let put = HeadPut::of(kept, parts().value);
+                let put = KeptPut::of(kept_key, &put, &None, send, ());
+                let by_head = one_frame(&|actions| {
+                    let mut room = [0u8; 300];
+                    let written = actions.write_kept_put(text, &put, |len| room.get_mut(..len))?;
+                    assert_eq!(
+                        actions.write_kept_put(text, &put, |_| None),
+                        None,
+                        "no room for it"
+                    );
+                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                });
+                assert_eq!(by_head, want, "head, qos {raw:#04x}, {} bytes", value.len());
+            }
         }
     }
 
@@ -10241,7 +10373,8 @@ mod facts_lock {
     #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
     #[test]
     fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
-        let (actions, _link) = bundle();
+        let (actions, _link) =
+            super::bundle_of(super::params_paced_by(crate::policy::KeepAlivePace::Tick));
         let session_us = super::params().tx_queue.wait_before_close_us;
         assert!(
             actions.lease_left_us() < session_us,
@@ -10497,29 +10630,42 @@ mod facts_lock {
     }
 
     /// A line that spoke just after its keep-alive's tick began is silent two intervals before its
-    /// KeepAlive is due, and a message that may not be dropped then keeps that KeepAlive behind
-    /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
-    /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
-    /// advertised (`SessionLinkActions::paced_lease_of`), at the session's default times and
-    /// where the peer's is the shorter. CONTROL: the session's wait is longer than what each lease
-    /// leaves past two intervals. Turned red by a wait bounded by the session's parameters alone, or
-    /// by a lease as a whole.
+    /// KeepAlive is due, and one paced after its last send is silent one; a message that may not be
+    /// dropped then keeps that KeepAlive behind its whole wait for room (`wait_before_close`). The
+    /// two together stay inside the lease the peer may hold a dialled link for, the smaller of its
+    /// own and the one the peer's OpenAck advertised (`SessionLinkActions::paced_lease_of`), at the
+    /// session's own lease and where the peer's is the shorter, by each pace. Turned red by a wait
+    /// bounded by the session's parameters alone, by a lease as a whole, or by the other pace's
+    /// silence.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease_the_peer_holds() {
+        use crate::policy::KeepAlivePace;
         let own = super::params().lease_ms;
-        let wait_us = super::params().tx_queue.wait_before_close_us;
-        for advertised in [own * 2 / 5, own] {
-            let (actions, _link) = bundle();
+        for (advertised, pace) in [own * 2 / 5, own]
+            .into_iter()
+            .flat_map(|lease| super::paces().map(move |pace| (lease, pace)))
+        {
+            let mut params = super::params_paced_by(pace);
+            // Longer than any lease leaves, so the lease alone bounds the wait.
+            params.tx_queue.wait_before_close_us = own * 1_000;
+            let (actions, _link) = super::bundle_of(params);
             assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
             let held_us = advertised.min(own) * 1_000;
             let interval_us = actions.keepalive_interval_ms() * 1_000;
-            assert!(wait_us > held_us - 2 * interval_us, "CONTROL: {advertised}");
+            let quiet_us = match pace {
+                KeepAlivePace::Tick => 2 * interval_us,
+                KeepAlivePace::AfterLastSend => interval_us,
+            };
             let waited_us = actions.blocking_wait_us();
-            let silent_us = 2 * interval_us - 1 + waited_us;
+            let silent_us = quiet_us - 1 + waited_us;
             assert!(
                 silent_us < held_us,
-                "silent {silent_us} us where the peer holds the link {held_us} us"
+                "{pace:?}: silent {silent_us} us where the peer holds the link {held_us} us"
+            );
+            assert!(
+                waited_us >= interval_us,
+                "CONTROL: {pace:?}: a wait of an interval at least"
             );
         }
     }
@@ -10714,6 +10860,48 @@ mod facts_lock {
         }
     }
 
+    /// Each Init of a session opened with a dictionary ends with its digest, the header of what came
+    /// before saying that it follows, and one of a session opened with none is the Init it always
+    /// was. Turned red by a digest announced where the session holds no dictionary.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-init-body",
+        feature = "alloc"
+    ))]
+    #[test]
+    fn an_init_announces_the_dictionary_only_where_the_session_holds_one() {
+        use crate::ext_chain_role::ExtChainRole;
+        use crate::extkeytable::DICTIONARY_EXT_HEADER;
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        for (is_ack, role) in [
+            (false, ExtChainRole::InitSyn),
+            (true, ExtChainRole::InitAck),
+        ] {
+            let (actions, _link) = bundle();
+            let init = || {
+                actions
+                    .encode_init_with_role(is_ack, None, role)
+                    .expect("the Init encodes")
+            };
+            let bare = init();
+            for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+                actions.install_link_keys(LinkKeys::new(None, form, 1));
+                assert_eq!(init(), bare, "ack {is_ack}: no dictionary");
+            }
+            let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
+            let digest = ids.digest().expect("an entry");
+            actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Declared, 1));
+            let mut entry = alloc::vec![DICTIONARY_EXT_HEADER];
+            let mut vle = [0; wz_codecs::vle::VLE_LEN];
+            let used = wz_codecs::vle::encode_zint(&mut vle, digest);
+            entry.extend_from_slice(&vle[..used]);
+            let told = init();
+            assert_eq!(told.len(), bare.len() + entry.len(), "ack {is_ack}");
+            assert!(told.ends_with(&entry), "ack {is_ack}: {told:02x?}");
+        }
+    }
+
     /// How a link names a key is read with the peer's role in one hold of the facts: a peer that
     /// announced no role is told the dictionary's id, and a router the declared form, the CONTROL
     /// that the role is read at all. Turned red by a role read in a hold of its own.
@@ -10724,7 +10912,7 @@ mod facts_lock {
         use crate::shared_key_ids::{KeyIds, KeyWire, LinkKeys};
         let (actions, _link) = bundle();
         let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
-        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1).agreed());
         let mut wire = KeyWire::Literal;
         let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
         assert_eq!(holds, 1, "the keys and the role in one hold");
@@ -10768,7 +10956,8 @@ mod facts_lock {
         let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
         actions.enter_established();
-        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
+        actions
+            .install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1).agreed());
         let written = || link.written.load(Ordering::SeqCst);
 
         let before = written();
@@ -10799,7 +10988,7 @@ mod facts_lock {
 
         let (actions, link) = bundle();
         actions.enter_established();
-        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1).agreed());
         actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
         let written = || link.written.load(Ordering::SeqCst);
         let before = written();
@@ -10833,7 +11022,8 @@ mod facts_lock {
         let (actions, link) = bundle();
         actions.enter_established();
         actions.keep_no_keyexprs();
-        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
+        actions
+            .install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1).agreed());
         assert!(actions.names_by_shared_ids());
         let written = || link.written.load(Ordering::SeqCst);
         let before = written();
@@ -11028,7 +11218,7 @@ fn a_link_of_the_shared_form_keeps_a_name_by_the_dictionarys_id() {
     let ids = KeyIds::new([(40, "lab/rig"), (41, text)]).expect("a valid dictionary");
     for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
         let (actions, _link) = bundle();
-        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 1));
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 1).agreed());
         for name in names {
             let expected = if form == KeyWireForm::Shared {
                 by_entry
@@ -11544,42 +11734,44 @@ mod link_stamps {
             fn takes_units(&mut self, _begun: bool) {}
         }
 
-        let (actions, link, interval) = keeping_alive();
-        let mut engine = machine(&actions);
-        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
-        let mut sink = Held {
-            held: true,
-            asked: 0,
-        };
-        let before = link.written.load(Ordering::SeqCst);
-        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
-        assert_eq!(
-            sink.asked, 1,
-            "CONTROL: the link was asked for, once a turn"
-        );
-        assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
-        assert!(actions.keep_alive_kept_out(), "for the send that held it");
-        let asked = sink.asked;
-        assert_eq!(
-            timers.due_ms(&mut engine, &*actions, interval),
-            Some(interval),
-            "due again at once"
-        );
-        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
-        assert!(sink.asked > asked, "the next turn asks for the link again");
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            before,
-            "nothing is written beside the send"
-        );
-        sink.held = false;
-        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            before + 1,
-            "one KeepAlive once the link is let go of"
-        );
-        assert!(!actions.owes_keep_alive(), "and none owed");
+        for pace in super::paces() {
+            let (actions, link, interval) = super::keeping_alive_by(pace);
+            let mut engine = machine(&actions);
+            let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+            let mut sink = Held {
+                held: true,
+                asked: 0,
+            };
+            let before = link.written.load(Ordering::SeqCst);
+            timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+            assert_eq!(
+                sink.asked, 1,
+                "CONTROL: the link was asked for, once a turn"
+            );
+            assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
+            assert!(actions.keep_alive_kept_out(), "for the send that held it");
+            let asked = sink.asked;
+            assert_eq!(
+                timers.due_ms(&mut engine, &*actions, interval),
+                Some(interval),
+                "due again at once"
+            );
+            timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+            assert!(sink.asked > asked, "the next turn asks for the link again");
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                before,
+                "nothing is written beside the send"
+            );
+            sink.held = false;
+            timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                before + 1,
+                "one KeepAlive once the link is let go of"
+            );
+            assert!(!actions.owes_keep_alive(), "and none owed");
+        }
     }
 
     /// A KeepAlive kept out by a send that has it due as it lets go is not asked for until then: the
@@ -11618,37 +11810,39 @@ mod link_stamps {
             fn takes_units(&mut self, _begun: bool) {}
         }
 
-        let (actions, link, interval) = keeping_alive();
-        let mut engine = machine(&actions);
-        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
-        let mut sink = Told {
-            held: true,
-            asked: 0,
-        };
-        let before = link.written.load(Ordering::SeqCst);
-        // The turn that ends the tick has the deadlines read anew, and the one after holds them.
-        for _ in 0..2 {
+        for pace in super::paces() {
+            let (actions, link, interval) = super::keeping_alive_by(pace);
+            let mut engine = machine(&actions);
+            let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+            let mut sink = Told {
+                held: true,
+                asked: 0,
+            };
+            let before = link.written.load(Ordering::SeqCst);
+            // The turn that ends the tick has the deadlines read anew, and the one after holds them.
+            for _ in 0..2 {
+                timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+            }
+            assert!(sink.asked > 0, "CONTROL: the link was asked for");
+            assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+            assert_eq!(
+                timers.due_ms(&mut engine, &*actions, interval),
+                Some(2 * interval),
+                "due at the next tick"
+            );
+            let asked = sink.asked;
             timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+            assert_eq!(sink.asked, asked, "nothing asked for before the let go");
+            sink.held = false;
+            actions.due_as_let_in();
+            timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+            assert_eq!(
+                link.written.load(Ordering::SeqCst),
+                before + 1,
+                "one KeepAlive as the send lets go"
+            );
+            assert!(!actions.owes_keep_alive(), "and none owed");
         }
-        assert!(sink.asked > 0, "CONTROL: the link was asked for");
-        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
-        assert_eq!(
-            timers.due_ms(&mut engine, &*actions, interval),
-            Some(2 * interval),
-            "due at the next tick"
-        );
-        let asked = sink.asked;
-        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
-        assert_eq!(sink.asked, asked, "nothing asked for before the let go");
-        sink.held = false;
-        actions.due_as_let_in();
-        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
-        assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            before + 1,
-            "one KeepAlive as the send lets go"
-        );
-        assert!(!actions.owes_keep_alive(), "and none owed");
     }
 
     /// The bundle the timers are handed, and the machine over it.
@@ -12592,29 +12786,14 @@ mod link_stamps {
         );
     }
 
-    /// An established bundle whose keepalive worker runs, as the machine's `Established` entry
-    /// leaves it, and the session's keepalive interval, its opening tick judged. The still clock
-    /// stands at 0, the establishment with it, so the tick after the opening one ends at the
-    /// interval.
+    /// [`super::keeping_alive_by`] of a session paced by `tick`, whose opening tick is judged.
     #[cfg(feature = "transport-keepalive")]
     fn keeping_alive() -> (
         alloc::sync::Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
         alloc::sync::Arc<super::CountingLink>,
         u64,
     ) {
-        let (actions, link) = bundle();
-        // A build whose link writes every frame in its ring's record writes its KeepAlive there.
-        #[cfg(wz_ring_place)]
-        link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
-        actions.enter_established();
-        actions.link.arm_keepalive();
-        assert_eq!(
-            crate::drive::check_keepalive_deadline(&*actions, 0),
-            crate::lease::KeepAliveCheckOutcome::Emitted,
-            "CONTROL: the opening tick ends at the establishment"
-        );
-        let interval = actions.keepalive_interval_ms();
-        (actions, link, interval)
+        super::keeping_alive_by(crate::policy::KeepAlivePace::Tick)
     }
 
     /// The first tick ends at the establishment, as zenoh-pico's keep-alive task first turns as
@@ -12625,7 +12804,8 @@ mod link_stamps {
     #[test]
     fn the_first_keepalive_tick_ends_at_the_establishment() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, link) = bundle();
+        let (actions, link) =
+            super::bundle_of(super::params_paced_by(crate::policy::KeepAlivePace::Tick));
         super::lend_for_own_messages(&link);
         actions.enter_established();
         actions.link.arm_keepalive();
@@ -12755,7 +12935,7 @@ mod link_stamps {
                 link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
                 let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> =
                     link.clone();
-                let mut params = super::params();
+                let mut params = super::params_paced_by(crate::policy::KeepAlivePace::Tick);
                 params.lease_ms = lease;
                 params.keep_alive = KeepAliveConf::new(per_lease.into());
                 let interval = lease / u64::from(per_lease);
@@ -12818,7 +12998,8 @@ mod link_stamps {
     #[test]
     fn a_frame_sent_at_the_establishment_holds_back_the_opening_keepalive() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, link) = bundle();
+        let (actions, link) =
+            super::bundle_of(super::params_paced_by(crate::policy::KeepAlivePace::Tick));
         super::lend_for_own_messages(&link);
         actions.enter_established();
         actions.link.arm_keepalive();
@@ -12922,41 +13103,43 @@ mod link_stamps {
     #[test]
     fn a_keepalive_its_link_had_no_room_for_is_sent_at_the_first_turn_with_room() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, link, interval) = keeping_alive();
-        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
-        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
-        let before = written();
-        assert!(!actions.owes_keep_alive(), "CONTROL: nothing owed at first");
-        link.refuses
-            .store(true, core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(
-            check(interval),
-            K::WithinInterval,
-            "the KeepAlive found no room"
-        );
-        assert!(actions.owes_keep_alive(), "and is owed");
-        assert!(
-            !actions.keep_alive_kept_out(),
-            "for room, so no step at once is asked for it"
-        );
-        assert_eq!(check(interval + 1), K::WithinInterval, "still no room");
-        assert!(actions.owes_keep_alive(), "still owed");
-        assert_eq!(written(), before, "nothing left");
-        link.refuses
-            .store(false, core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(
-            check(interval + 2),
-            K::Emitted,
-            "the turn with room pays it"
-        );
-        assert_eq!(written(), before + 1, "one KeepAlive");
-        assert!(!actions.owes_keep_alive(), "nothing owed after it");
-        assert_eq!(
-            check(interval + 3),
-            K::WithinInterval,
-            "and none sent again"
-        );
-        assert_eq!(written(), before + 1);
+        for pace in super::paces() {
+            let (actions, link, interval) = super::keeping_alive_by(pace);
+            let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+            let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+            let before = written();
+            assert!(!actions.owes_keep_alive(), "CONTROL: nothing owed at first");
+            link.refuses
+                .store(true, core::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                check(interval),
+                K::WithinInterval,
+                "the KeepAlive found no room"
+            );
+            assert!(actions.owes_keep_alive(), "and is owed");
+            assert!(
+                !actions.keep_alive_kept_out(),
+                "for room, so no step at once is asked for it"
+            );
+            assert_eq!(check(interval + 1), K::WithinInterval, "still no room");
+            assert!(actions.owes_keep_alive(), "still owed");
+            assert_eq!(written(), before, "nothing left");
+            link.refuses
+                .store(false, core::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                check(interval + 2),
+                K::Emitted,
+                "the turn with room pays it"
+            );
+            assert_eq!(written(), before + 1, "one KeepAlive");
+            assert!(!actions.owes_keep_alive(), "nothing owed after it");
+            assert_eq!(
+                check(interval + 3),
+                K::WithinInterval,
+                "and none sent again"
+            );
+            assert_eq!(written(), before + 1);
+        }
     }
 
     /// An owed KeepAlive is answered by the line's speech after it: the frame that spoke reset
@@ -12966,20 +13149,22 @@ mod link_stamps {
     #[test]
     fn an_owed_keepalive_is_answered_by_the_speech_after_it() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, link, interval) = keeping_alive();
-        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
-        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
-        link.refuses
-            .store(true, core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(check(interval), K::WithinInterval);
-        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
-        link.refuses
-            .store(false, core::sync::atomic::Ordering::SeqCst);
-        let before = written();
-        actions.link.tx.transmitted.mark();
-        assert_eq!(check(interval + 1), K::WithinInterval, "nothing sent");
-        assert_eq!(written(), before);
-        assert!(!actions.owes_keep_alive(), "the speech paid it");
+        for pace in super::paces() {
+            let (actions, link, interval) = super::keeping_alive_by(pace);
+            let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+            let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+            link.refuses
+                .store(true, core::sync::atomic::Ordering::SeqCst);
+            assert_eq!(check(interval), K::WithinInterval);
+            assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+            link.refuses
+                .store(false, core::sync::atomic::Ordering::SeqCst);
+            let before = written();
+            actions.link.tx.transmitted.mark();
+            assert_eq!(check(interval + 1), K::WithinInterval, "nothing sent");
+            assert_eq!(written(), before);
+            assert!(!actions.owes_keep_alive(), "the speech paid it");
+        }
     }
 
     /// A KeepAlive leaves behind the batch the session staged before it, whichever judge sends it:
@@ -12997,73 +13182,75 @@ mod link_stamps {
     fn a_keepalive_leaves_behind_the_batch_staged_before_it_whichever_judge_sends_it() {
         use crate::lease::KeepAliveCheckOutcome as K;
         use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE};
-        let (actions, link, interval) = keeping_alive();
-        // A session that writes in lent slots alone stages its batch in one.
-        link.lends.store(
-            cfg!(feature = "tx-lend-only"),
-            core::sync::atomic::Ordering::SeqCst,
-        );
-        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
-        let stage = |key: &str| {
-            let key = crate::named_key::NamedKey::literal(key).expect("a key");
-            let send = crate::session_actions::SendAs {
-                reliable: true,
-                express: false,
-                priority: crate::qos::Priority::DEFAULT,
-            };
-            assert_eq!(
-                actions.send_plain_put_qos(key, b"v", None, send),
-                Some(Ok(()))
+        for pace in super::paces() {
+            let (actions, link, interval) = super::keeping_alive_by(pace);
+            // A session that writes in lent slots alone stages its batch in one.
+            link.lends.store(
+                cfg!(feature = "tx-lend-only"),
+                core::sync::atomic::Ordering::SeqCst,
             );
-        };
-        let kinds_since = |from: usize| -> alloc::vec::Vec<u8> {
-            link.frames.lock().expect("the writes")[from..]
-                .iter()
-                .map(|frame| frame[0] & 0x1F)
-                .collect()
-        };
-        assert_eq!(actions.batch_start(), Ok(()));
+            let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+            let stage = |key: &str| {
+                let key = crate::named_key::NamedKey::literal(key).expect("a key");
+                let send = crate::session_actions::SendAs {
+                    reliable: true,
+                    express: false,
+                    priority: crate::qos::Priority::DEFAULT,
+                };
+                assert_eq!(
+                    actions.send_plain_put_qos(key, b"v", None, send),
+                    Some(Ok(()))
+                );
+            };
+            let kinds_since = |from: usize| -> alloc::vec::Vec<u8> {
+                link.frames.lock().expect("the writes")[from..]
+                    .iter()
+                    .map(|frame| frame[0] & 0x1F)
+                    .collect()
+            };
+            assert_eq!(actions.batch_start(), Ok(()));
 
-        let from = link.frames.lock().expect("the writes").len();
-        stage("home/tick");
-        assert!(
-            kinds_since(from).is_empty(),
-            "CONTROL: the put waits in the open batch"
-        );
-        assert_eq!(
-            check(interval),
-            K::Emitted,
-            "the silent tick ends in a KeepAlive"
-        );
-        assert_eq!(
-            kinds_since(from),
-            [T_MID_FRAME, T_MID_KEEP_ALIVE],
-            "the tick's"
-        );
+            let from = link.frames.lock().expect("the writes").len();
+            stage("home/tick");
+            assert!(
+                kinds_since(from).is_empty(),
+                "CONTROL: the put waits in the open batch"
+            );
+            assert_eq!(
+                check(interval),
+                K::Emitted,
+                "the silent tick ends in a KeepAlive"
+            );
+            assert_eq!(
+                kinds_since(from),
+                [T_MID_FRAME, T_MID_KEEP_ALIVE],
+                "the tick's"
+            );
 
-        link.refuses
-            .store(true, core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(check(2 * interval), K::WithinInterval);
-        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
-        link.refuses
-            .store(false, core::sync::atomic::Ordering::SeqCst);
-        let from = link.frames.lock().expect("the writes").len();
-        stage("home/owed");
-        assert!(
-            kinds_since(from).is_empty(),
-            "CONTROL: the put waits in the open batch"
-        );
-        assert_eq!(
-            check(2 * interval + 1),
-            K::Emitted,
-            "the turn with room pays it"
-        );
-        assert_eq!(
-            kinds_since(from),
-            [T_MID_FRAME, T_MID_KEEP_ALIVE],
-            "the owed one's"
-        );
-        assert!(!actions.owes_keep_alive(), "nothing owed after it");
+            link.refuses
+                .store(true, core::sync::atomic::Ordering::SeqCst);
+            assert_eq!(check(2 * interval), K::WithinInterval);
+            assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+            link.refuses
+                .store(false, core::sync::atomic::Ordering::SeqCst);
+            let from = link.frames.lock().expect("the writes").len();
+            stage("home/owed");
+            assert!(
+                kinds_since(from).is_empty(),
+                "CONTROL: the put waits in the open batch"
+            );
+            assert_eq!(
+                check(2 * interval + 1),
+                K::Emitted,
+                "the turn with room pays it"
+            );
+            assert_eq!(
+                kinds_since(from),
+                [T_MID_FRAME, T_MID_KEEP_ALIVE],
+                "the owed one's"
+            );
+            assert!(!actions.owes_keep_alive(), "nothing owed after it");
+        }
     }
 
     /// A frame holds back the keepalive of its own tick and of no other: the next tick, silent,
@@ -13232,7 +13419,8 @@ mod link_stamps {
     #[test]
     fn what_the_link_sent_before_its_worker_is_no_speech_in_the_first_tick() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, link) = bundle();
+        let (actions, link) =
+            super::bundle_of(super::params_paced_by(crate::policy::KeepAlivePace::Tick));
         super::lend_for_own_messages(&link);
         actions.enter_established();
         let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
@@ -13370,7 +13558,7 @@ mod link_stamps {
         let actions =
             super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
                 sink,
-                super::params(),
+                super::params_paced_by(crate::policy::KeepAlivePace::Tick),
                 super::StillClock,
             )
             .expect("the heap has room");
@@ -13468,7 +13656,7 @@ mod link_stamps {
         let actions =
             super::SessionLinkActions::<super::PlainRuntime, super::HandClock>::new_generic(
                 sink,
-                super::params(),
+                super::params_paced_by(crate::policy::KeepAlivePace::Tick),
                 super::HandClock(Arc::clone(&now_us)),
             )
             .expect("the heap has room");
@@ -13498,41 +13686,8 @@ mod link_stamps {
 /// The session's `keep-alive-pace`: when a link's KeepAlive leaves, judged by its tick or by its
 /// last send, and the build that carries only the tick.
 mod keep_alive_pace {
-    /// An established bundle whose keepalive worker runs, as `link_stamps`' `keeping_alive` makes
-    /// it, whose session paces its keep-alives by `pace` (`keep-alive-pace`).
     #[cfg(feature = "carries-keep-alive-after-send")]
-    fn keeping_alive_by(
-        pace: crate::policy::KeepAlivePace,
-    ) -> (
-        alloc::sync::Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
-        alloc::sync::Arc<super::CountingLink>,
-        u64,
-    ) {
-        let link = alloc::sync::Arc::new(super::CountingLink::default());
-        // A build whose link writes every frame in its ring's record writes its KeepAlive there.
-        #[cfg(wz_ring_place)]
-        link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
-        let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
-        let mut params = super::params();
-        params
-            .policy
-            .select_keep_alive_pace(pace)
-            .expect("a build that carries the capability allows every value");
-        let actions =
-            super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
-                sink,
-                params,
-                super::StillClock,
-            )
-            .expect("the heap has room");
-        actions.enter_established();
-        actions.link.arm_keepalive();
-        // Under `tick` the opening tick ends at the establishment; under `after-last-send` no due
-        // is there yet.
-        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
-        let interval = actions.keepalive_interval_ms();
-        (actions, link, interval)
-    }
+    use super::keeping_alive_by;
 
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
     #[cfg(feature = "carries-keep-alive-after-send")]
@@ -14679,6 +14834,226 @@ mod unicast_transport {
         assert_eq!(actions.handshake_loss(), None);
     }
 
+    /// What this end refuses while the handshake runs is told as an answer it refused, whether the
+    /// message does not read, is no message of the protocol or is out of its step, and what it cannot
+    /// read of an open session, or of one that closes, as a link ended over what the peer sent.
+    /// Turned red by an end told by its event alone, whichever step
+    /// the session stood in (`drive::step_session`), or by a refusal told ahead of the event as
+    /// another failure (`drive::note_refused`, `drive::step_verdict`).
+    #[cfg(all(
+        feature = "call-cause",
+        feature = "alloc",
+        feature = "codec-close",
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "rx-in-place"
+    ))]
+    #[test]
+    fn a_refused_answer_of_the_handshake_is_told_as_one() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::policy::HandshakeStrayMessage;
+        use wz_codecs::wire_const::{FLAG_T_INIT_A, T_MID_INIT, T_MID_KEEP_ALIVE};
+
+        /// A dialled session's handshake as far as the OpenAck it awaits.
+        const ANSWERED: &[E] = &[E::OutboundStart, E::LinkOpened, E::InitAckReceived];
+        let refused = LinkCause::new(LinkCauseKind::AnswerRefused, 0);
+        let unread = LinkCause::new(LinkCauseKind::Protocol, 0);
+        for (steps, unit, cause, of) in [
+            (
+                DIALLED,
+                &[T_MID_INIT | FLAG_T_INIT_A, 0x00][..],
+                refused,
+                "an InitAck cut short",
+            ),
+            (DIALLED, &[0x1F], refused, "no message of the protocol"),
+            (DIALLED, &[T_MID_KEEP_ALIVE], refused, "out of its step"),
+            (
+                ANSWERED,
+                &[T_MID_KEEP_ALIVE],
+                refused,
+                "an open session's, where the OpenAck was due",
+            ),
+            (OPEN, &[0x1F], unread, "the session stands open"),
+        ] {
+            let mut params = super::params();
+            params
+                .policy
+                .select_handshake_stray_message(HandshakeStrayMessage::Fail)
+                .expect("the value every upstream takes");
+            let link: Arc<dyn super::BoxedLinkDriver + Send + Sync> =
+                Arc::new(super::CountingLink::default());
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                link, params, StillClock,
+            )
+            .expect("the heap has room");
+            let mut engine = engine(&actions, steps);
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                unit,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(actions.end_cause(), cause, "{of}");
+        }
+        // The same of a unit the link itself could not read, by the state it was lost in.
+        for (steps, cause) in [(DIALLED, refused), (ANSWERED, refused), (OPEN, unread)] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions, steps);
+            let _ = crate::drive::dispatch_link_lost(
+                &mut engine,
+                crate::link::LostCause::Unreadable,
+                &mut crate::driver_loop::Unread,
+            );
+            assert_eq!(actions.end_cause(), cause, "a unit of no frame: {steps:?}");
+        }
+    }
+
+    /// A link this end lets go of over a `Frame`, one whose number leaves frames of the reliable
+    /// channel out or whose priority the session never agreed to, is told a cause. Turned red by
+    /// an end whose event alone is told (`drive::end_by`), which names none.
+    #[cfg(all(
+        feature = "call-cause",
+        feature = "codec-frame",
+        feature = "codec-open-body",
+        feature = "rx-in-place",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_link_ended_over_a_frame_is_told_why() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::policy::ReliableGapReconnect as Mode;
+        use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+        // The QoS extension at the priority of real time, on a session that agreed to none.
+        let prioritized = [T_MID_FRAME | FLAG_T_FRAME_R | 0x80, 0, 0x31, 1];
+        for (mode, unit, of) in [
+            (
+                Mode::Always,
+                &[T_MID_FRAME | FLAG_T_FRAME_R, 26][..],
+                "a jump of the numbers",
+            ),
+            (Mode::Off, &prioritized[..], "a priority not agreed to"),
+        ] {
+            let Some((actions, _link)) = super::bundle_gapping(mode, false) else {
+                // A build whose domain leaves out the mode that reacts: no gap ends a link there.
+                continue;
+            };
+            let mut engine = engine(&actions, OPEN);
+            assert!(actions.admit_open_ack(actions.kernel_peer(), 5, 0, Ok(None)));
+            assert_eq!(actions.end_cause(), LinkCause::UNSTATED, "CONTROL: {of}");
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                unit,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::Protocol, 0),
+                "{of}"
+            );
+        }
+    }
+
+    /// A link this end gave up on, a sender having waited out its time for the link's room, is told
+    /// as a time that ran out, and the link is told nothing of its peer, which is still there.
+    /// Turned red by an end that names no cause (`drive::check_out_of_band`), or by one noted as the
+    /// lease's, whose peer is gone.
+    #[cfg(all(feature = "call-cause", feature = "rx-in-place"))]
+    #[test]
+    fn a_link_given_up_on_for_want_of_room_is_told_as_timed_out() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let (actions, link) = bundle();
+        let mut engine = engine(&actions, OPEN);
+        actions.request_congestion_close();
+        assert!(crate::drive::check_out_of_band(
+            &*actions,
+            &mut engine,
+            &mut crate::driver_loop::Unread
+        ));
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
+        assert_eq!(
+            link.peers_gone.load(core::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    /// A dialled link whose peer's first declarations did not come in their time is told as a time
+    /// that ran out, by the watch of their progress and by the bound of the whole, and the link is
+    /// told nothing of its peer. Turned red by either end naming no cause (`drive::judge_lease`).
+    #[cfg(all(
+        feature = "call-cause",
+        feature = "alloc",
+        feature = "limit-selection",
+        feature = "policy-selection",
+        feature = "rx-in-place",
+        any(
+            feature = "declaration-sync-watch",
+            feature = "declaration-sync-lose-link"
+        )
+    ))]
+    #[test]
+    fn a_link_whose_peers_declarations_did_not_come_is_told_as_timed_out() {
+        use crate::lease::LeaseCheckOutcome;
+        use crate::link::{LinkCause, LinkCauseKind};
+
+        fn told_of(stated: fn(&mut super::SessionInitParams)) {
+            let mut params = super::params();
+            stated(&mut params);
+            let link = Arc::new(super::CountingLink::default());
+            let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            let mut engine = engine(&actions, OPEN);
+            // The engine notes what comes in, with which the watch begins.
+            actions.note_declare_finals_in(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+            assert_eq!(
+                crate::drive::check_lease_deadline(&*actions, &mut engine, u64::MAX - 1),
+                LeaseCheckOutcome::DeclarationsStalled
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::Timeout, 0)
+            );
+            assert_eq!(
+                link.peers_gone.load(core::sync::atomic::Ordering::SeqCst),
+                0
+            );
+        }
+        #[cfg(feature = "declaration-sync-watch")]
+        told_of(|params| {
+            params
+                .policy
+                .select_reliable_gap_reconnect(
+                    crate::policy::ReliableGapReconnect::UntilDeclarationsSynced,
+                )
+                .expect("a build that watches the declarations reacts to them");
+            params
+                .limits
+                .select_declaration_sync_rx_no_progress_ms(500)
+                .expect("a build that states its limits allows each");
+        });
+        #[cfg(feature = "declaration-sync-lose-link")]
+        told_of(|params| {
+            params
+                .policy
+                .select_declaration_sync_timeout(crate::policy::DeclarationSyncTimeout::LoseLink)
+                .expect("the feature carries the value");
+        });
+    }
+
     /// Under the `reliable-gap-reconnect` that ends a link at every jump of its reliable channel,
     /// a peer whose Open announced `initial_sn` 0 and whose first `Frame` is the reliable one at
     /// 26, as a listener's is on a link dialled to it again when it numbers its frames on from its
@@ -14890,7 +15265,14 @@ mod unicast_transport {
             ),
             "each KeepAlive is one control message, and it ends nothing"
         );
-        let framing = LinkCause::new(LinkCauseKind::Other, 0);
+        let framing = LinkCause::new(
+            if cfg!(feature = "call-cause") {
+                LinkCauseKind::Protocol
+            } else {
+                LinkCauseKind::Other
+            },
+            0,
+        );
         assert_eq!(
             read(&[T_MID_FRAME]),
             (
@@ -17554,35 +17936,51 @@ mod room_ask {
     #[test]
     fn an_owed_keep_alive_waits_for_no_room_where_sends_end_in_their_call() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let link = RoomLink::new(false);
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-        let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
-            sink,
-            params(),
-            StillClock,
-        )
-        .expect("the heap has room");
-        actions.enter_established();
-        actions.link.arm_keepalive();
-        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
-        for now_ms in [0, 1] {
-            assert_eq!(check(now_ms), K::WithinInterval, "no room at {now_ms}");
-            assert!(actions.owes_keep_alive(), "owed at {now_ms}");
+        use crate::policy::KeepAlivePace;
+        for pace in super::paces() {
+            let link = RoomLink::new(false);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+                sink,
+                super::params_paced_by(pace),
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.link.arm_keepalive();
+            let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+            // The first due: the opening tick's, or an interval after the establishment.
+            let due = match pace {
+                KeepAlivePace::Tick => 0,
+                KeepAlivePace::AfterLastSend => actions.keepalive_interval_ms(),
+            };
+            for now_ms in [due, due + 1] {
+                assert_eq!(
+                    check(now_ms),
+                    K::WithinInterval,
+                    "{pace:?}: no room at {now_ms}"
+                );
+                assert!(actions.owes_keep_alive(), "{pace:?}: owed at {now_ms}");
+            }
+            assert_eq!(link.asked(), [0, 0], "each turn asked for no wait");
+            assert!(link.sent().is_empty(), "nothing was written");
+            link.free();
+            assert_eq!(
+                check(due + 2),
+                K::Emitted,
+                "{pace:?}: the turn with room pays it"
+            );
+            assert_eq!(link.sent().len(), 1);
+            assert!(!actions.owes_keep_alive());
+            let asked = link.asked();
+            let sent = actions.send_keep_alive(&mut crate::driver_loop::Unread);
+            assert_eq!(sent, Ok(()), "CONTROL");
+            assert_eq!(
+                link.asked(),
+                asked,
+                "CONTROL: the program's own asks nothing"
+            );
         }
-        assert_eq!(link.asked(), [0, 0], "each turn asked for no wait");
-        assert!(link.sent().is_empty(), "nothing was written");
-        link.free();
-        assert_eq!(check(2), K::Emitted, "the turn with room pays it");
-        assert_eq!(link.sent().len(), 1);
-        assert!(!actions.owes_keep_alive());
-        let asked = link.asked();
-        let sent = actions.send_keep_alive(&mut crate::driver_loop::Unread);
-        assert_eq!(sent, Ok(()), "CONTROL");
-        assert_eq!(
-            link.asked(),
-            asked,
-            "CONTROL: the program's own asks nothing"
-        );
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
@@ -19430,7 +19828,7 @@ mod room_ask {
                 let actions = session(&link);
                 let ids = KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")])
                     .expect("a valid dictionary");
-                actions.install_link_keys(LinkKeys::new(Some(ids), form, 1));
+                actions.install_link_keys(LinkKeys::new(Some(ids), form, 1).agreed());
                 if router {
                     actions
                         .fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
@@ -22912,12 +23310,19 @@ mod retraction_naming {
     #[test]
     fn a_link_that_names_keys_in_its_own_form_keeps_no_pair() {
         use crate::policy::KeyWireForm;
-        use crate::shared_key_ids::LinkKeys;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
         let (actions, _link) = session(RetractionNaming::Declared).expect("in the build's domain");
-        actions.install_link_keys(LinkKeys::new(None, KeyWireForm::Declared, 1));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
+        let keys = |form| LinkKeys::new(Some(ids.clone()), form, 1);
+        actions.install_link_keys(keys(KeyWireForm::Declared).agreed());
         assert!(actions.keeps_together(8), "CONTROL");
+        actions.install_link_keys(keys(KeyWireForm::Shared));
+        assert!(
+            actions.keeps_together(8),
+            "CONTROL: a peer that told of none"
+        );
         for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
-            actions.install_link_keys(LinkKeys::new(None, form, 1));
+            actions.install_link_keys(keys(form).agreed());
             assert!(!actions.keeps_together(8), "{form:?}");
         }
     }

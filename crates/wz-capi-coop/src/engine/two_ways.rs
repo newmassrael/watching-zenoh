@@ -126,22 +126,23 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    /// The walk `fan` of a Push that came as `way` says on the face at place `at`, past the rows its
-    /// other copy was handed to, and what its caller holds until the calls of the walk returned.
+    /// Take the walk `fan` of a Push that came as `way` says on the face at place `at` past the rows
+    /// its other copy was handed to. Answers what its caller holds until the calls of the walk
+    /// returned.
     #[inline(always)]
-    pub(super) fn handed_once<'s, 'k>(
+    pub(super) fn handed_once<'s>(
         &'s self,
         held: &mut LiveCore<'_, L, C, Abi>,
-        fan: PinnedFanOut<'k>,
+        fan: &mut PinnedFanOut<'_>,
         (at, way): (usize, Way),
-    ) -> (PinnedFanOut<'k>, Option<Runs<'s, L, C, Abi>>) {
+    ) -> Option<Runs<'s, L, C, Abi>> {
         let (first, begun) = way.told_through(&mut held.0, at);
-        let runs = begun.then(|| Runs {
+        fan.told_through(first);
+        begun.then(|| Runs {
             session: self,
             at,
             in_group: way.in_group(),
-        });
-        (fan.told_through(first), runs)
+        })
     }
 }
 

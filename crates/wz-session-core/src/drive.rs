@@ -91,10 +91,13 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     sink: &mut dyn crate::driver_loop::EventSink,
 ) -> DriverLoopOutcome {
     // A Close goes only over a session that is up: a handshake or a close under way ends quiet.
-    let up = engine.get_current_state()
-        == crate::session_fsm_unicast::SessionFsmUnicastState::Established;
+    let state = engine.get_current_state();
+    let up = state == crate::session_fsm_unicast::SessionFsmUnicastState::Established;
     let actions = engine.policy().actions();
-    actions.note_end_cause(cause.link_cause());
+    let told = cause.link_cause();
+    #[cfg(feature = "call-cause")]
+    let told = told_in(state, told);
+    actions.note_end_cause(told);
     let event = failing_event(
         actions.params(),
         up && cause.may_tell_peer(),
@@ -102,6 +105,28 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     );
     step_session(engine, event, sink);
     DriverLoopOutcome::LinkLost(cause)
+}
+
+/// The link a dial waited for was not made, `cause` being why: the session's machine is told it is
+/// lost. No message of the session's left over it, so its handshake ended unanswered, as one whose
+/// link is never made does.
+pub fn link_not_made<R: SessionRuntime, T: TimeSource>(
+    engine: &mut SessionEngine<R, T>,
+    cause: crate::link::LostCause,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) {
+    #[cfg(feature = "call-cause")]
+    engine.policy().actions().note_end(
+        cause.link_cause(),
+        crate::transport_refusal::HandshakeLoss::Unanswered,
+    );
+    #[cfg(not(feature = "call-cause"))]
+    let _ = cause;
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+        sink,
+    );
 }
 
 /// The one place a failure of the link under a session is told to its machine: the event for a
@@ -348,6 +373,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         read_for
             .actions
             .admit_peer_key_table(chain.key_table_digest());
+        // What the peer says of the dictionary it was opened with, likewise: before it is taken the
+        // link's form alone says whether the peer holds this node's.
+        #[cfg(feature = "shared-key-ids")]
+        read_for
+            .actions
+            .admit_peer_dictionary(chain.dictionary_digest());
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -931,7 +962,6 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
     outcome: &DriverLoopOutcome,
     actions: &SessionLinkActions<R, T>,
 ) {
-    use crate::link::{LinkCause, LinkCauseKind};
     use crate::transport_refusal::HandshakeLoss;
     let how = match outcome {
         #[cfg(feature = "codec-init-body")]
@@ -943,7 +973,37 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
         DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
         _ => return,
     };
-    actions.note_end(LinkCause::new(LinkCauseKind::Other, 0), how);
+    actions.note_end(answer_refused(), how);
+}
+
+/// Why a link goes whose handshake this end ended over what the peer sent: an answer it refused,
+/// and another failure in a build that tells no such kind (`call-cause`).
+#[cfg(any(feature = "call-cause", feature = "codec-frame"))]
+const fn answer_refused() -> crate::link::LinkCause {
+    use crate::link::{LinkCause, LinkCauseKind};
+    let kind = if cfg!(feature = "call-cause") {
+        LinkCauseKind::AnswerRefused
+    } else {
+        LinkCauseKind::Other
+    };
+    LinkCause::new(kind, 0)
+}
+
+/// `cause` as an end of the session in `state` is told it: what the peer sent that this end could
+/// not take is an answer it refused while the handshake runs, and the end of a link that stood after.
+#[cfg(feature = "call-cause")]
+fn told_in(
+    state: crate::session_fsm_unicast::SessionFsmUnicastState,
+    cause: crate::link::LinkCause,
+) -> crate::link::LinkCause {
+    use crate::session_fsm_unicast::SessionFsmUnicastState as S;
+    if cause.kind == crate::link::LinkCauseKind::Protocol
+        && !matches!(state, S::Established | S::Closing | S::Closed)
+    {
+        answer_refused()
+    } else {
+        cause
+    }
 }
 
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
@@ -979,13 +1039,20 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
             // of its step: the first told is kept.
-            if step == LinkStep::Awaits(Message::OpenAck)
-                && matches!(got, Message::Data | Message::KeepAlive)
-            {
-                actions.note_end(
-                    crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0),
-                    crate::transport_refusal::HandshakeLoss::OpenAckLost,
-                );
+            if matches!(got, Message::Data | Message::KeepAlive) {
+                use crate::transport_refusal::HandshakeLoss;
+                let how = match step {
+                    LinkStep::Awaits(Message::OpenAck) => Some(HandshakeLoss::OpenAckLost),
+                    // Over a stream such a message is the answer of the node dialled: the stream is
+                    // this dial's alone.
+                    LinkStep::Awaits(Message::InitAck) if !actions.link.brings_each_once() => {
+                        Some(HandshakeLoss::SessionHeld)
+                    }
+                    _ => None,
+                };
+                if let Some(how) = how {
+                    actions.note_end(answer_refused(), how);
+                }
             }
             (
                 DriverLoopOutcome::HandshakeStrayRejected,
@@ -1082,22 +1149,55 @@ fn admit_head_in_place<
     head: HeadGates,
     on_event: &mut F,
 ) -> HeadAdmission {
+    let verdict = judge_head(read_for, &head);
+    if verdict == Some(crate::sn::RxAdmit::Accept) {
+        return HeadAdmission::Admitted { missing: 0 };
+    }
+    refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
+}
+
+/// The verdict of the gates on `head`, its unit counted and the link's receive stamp moved: none for
+/// a priority the session negotiated no QoS for.
+#[cfg(feature = "codec-frame")]
+#[inline(always)]
+fn judge_head<R: SessionRuntime, T: TimeSource>(
+    read_for: ReadFor<'_, R, T>,
+    head: &HeadGates,
+) -> Option<crate::sn::RxAdmit> {
     let HeadGates {
-        head,
-        received_ms,
-        unit,
-    } = head;
+        head, received_ms, ..
+    } = *head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(read_for.actions);
     read_for.actions.stamp_rx_activity_at(received_ms);
     let known = read_for.actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
-    let verdict = known.then(|| read_for.actions.admit_rx_head(read_for.peer, head));
-    if verdict == Some(crate::sn::RxAdmit::Accept) {
-        return HeadAdmission::Admitted { missing: 0 };
-    }
-    refuse_frame(read_for, engine, head, unit, verdict, on_event)
+    known.then(|| read_for.actions.admit_rx_head(read_for.peer, head))
+}
+
+/// [`admit_head_in_place`] of a reliable `Frame` that carries nothing. On a link that may lose a
+/// datagram it is the keep-alive of a peer that repeats the last number it used
+/// (`SessionLinkActions::send_repeated_number`): an old number is one that came, and nothing is
+/// refused, and a new one is that of a frame the link lost, judged as the jump past it would be. A
+/// link that brings each message once lost none, and the head is judged as any other.
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn admit_repeated<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    read_for: ReadFor<'_, R, T>,
+    engine: &mut SessionEngine<R, T>,
+    head: HeadGates,
+    on_event: &mut F,
+) -> HeadAdmission {
+    use crate::sn::RxAdmit;
+    let verdict = match judge_head(read_for, &head) {
+        verdict if read_for.actions.link.brings_each_once() => verdict,
+        Some(RxAdmit::Stale) => return HeadAdmission::Dropped,
+        Some(RxAdmit::Accept) => Some(RxAdmit::Gap { missing: 1 }),
+        verdict => verdict,
+    };
+    refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
 }
 
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
@@ -1983,6 +2083,18 @@ where
     )
 }
 
+/// Tell `on_event` that a chain dropped was an answer past the face's room, `answered` being whose.
+// Out of line: the event is then on no frame the message of a whole chain is walked on.
+#[cfg(feature = "reassembly")]
+#[cold]
+#[inline(never)]
+fn tell_overlong<F: crate::driver_loop::EventSink + ?Sized>(
+    on_event: &mut F,
+    answered: crate::network_message::Answered,
+) {
+    on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+}
+
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
@@ -2119,7 +2231,7 @@ where
         ));
     }
     if let Some(answered) = rejoined.overlong {
-        on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+        tell_overlong(on_event, answered);
     }
     if let Some(reason) = rejoined.dropped {
         on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -2263,10 +2375,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         step_session(engine, event, &mut sink);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    // What the step left the link reading the build's key table by is told after it, once the
+    // What the step left the link reading an undeclared id by is told after it, once the
     // engine took the message (an acceptor lets its agreement go with the InitAck it sent, and an
     // OpenSyn's cookie puts it back), so every reader of the link's records reads it alike.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
         on_event.event(crate::driver_loop::IterationEvent::KeyTable(
             read_for.actions.key_table_reading(),
@@ -2476,7 +2588,12 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (event, outcome) = match end {
         UnitEnd::Unread(parse_err) => (E::FramingError, DriverLoopOutcome::ParseError(parse_err)),
-        UnitEnd::Lost(cause) => (E::LinkLost, DriverLoopOutcome::LinkLost(cause)),
+        UnitEnd::Lost(cause) => {
+            // The event names no cause (`end_cause_of`).
+            #[cfg(feature = "call-cause")]
+            engine.policy().actions().note_end_cause(cause.link_cause());
+            (E::LinkLost, DriverLoopOutcome::LinkLost(cause))
+        }
     };
     step_session(
         engine,
@@ -2563,7 +2680,12 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             received_ms,
             unit: HeadOf::Frame,
         };
-        match admit_head_in_place(read_for, engine, gates, on_event) {
+        let admission = if crate::sn::GAPS_ARE_REACTED_TO && reliable && records_at >= unit.len() {
+            admit_repeated(read_for, engine, gates, on_event)
+        } else {
+            admit_head_in_place(read_for, engine, gates, on_event)
+        };
+        match admission {
             HeadAdmission::Admitted { .. } => {}
             // A frame the SN gate refused is dropped with its records, and the batch goes on
             // behind them: a frame of the other reliability may follow it in the same batch.
@@ -3072,6 +3194,8 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         .is_some_and(|deadline_ms| now_ms >= deadline_ms)
         && actions.expire_declaration_watch() == crate::declaration_sync::WatchExpiry::LosesLink
     {
+        #[cfg(feature = "call-cause")]
+        actions.note_given_up();
         step_session(engine, E::LinkLost, sink);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
@@ -3086,6 +3210,8 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         let event = if actions.link_accepted() {
             E::SessionClose
         } else {
+            #[cfg(feature = "call-cause")]
+            actions.note_given_up();
             E::LinkLost
         };
         step_session(engine, event, sink);
@@ -3184,6 +3310,8 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         actions.note_closed_whole();
+        #[cfg(feature = "call-cause")]
+        actions.note_given_up();
         step_session(engine, E::TxCongestionExhaust, sink);
         return true;
     }
@@ -3285,7 +3413,7 @@ fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
         DriverLoopOutcome::LinkRefused
     };
     sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
         sink.event(crate::driver_loop::IterationEvent::KeyTable(
             actions.key_table_reading(),
@@ -4227,6 +4355,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
         true,
         crate::thin_call::Step::new(&mut || {
             if let Some((cause, how)) = end_cause_of(event) {
+                #[cfg(feature = "call-cause")]
+                let cause = told_in(engine.get_current_state(), cause);
                 engine.policy().actions().note_end(cause, how);
             }
             let before = engine.get_current_state();
@@ -4267,6 +4397,9 @@ fn end_cause_of(
     use crate::transport_refusal::HandshakeLoss;
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
+        #[cfg(feature = "call-cause")]
+        E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Protocol, HandshakeLoss::LinkLost),
+        #[cfg(not(feature = "call-cause"))]
         E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
@@ -5086,8 +5219,8 @@ mod end_cause_tests {
     use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, a message this
-    /// side refused as another failure, and a deadline of the dialled handshake as a time run out
-    /// that no one answered in; an event that ends nothing of its own tells no cause, a
+    /// side refused as that (another failure without `call-cause`), and a deadline of the dialled
+    /// handshake as a time run out that no one answered in; an event that ends nothing of its own tells no cause, a
     /// loss and a lease's end being told where they are read. Turned red by an end told as
     /// another kind, or a mark on any end but the peer's Close.
     #[test]
@@ -5099,13 +5232,15 @@ mod end_cause_tests {
                 HandshakeLoss::ClosedByPeer
             ))
         );
+        let against = if cfg!(feature = "call-cause") {
+            LinkCauseKind::Protocol
+        } else {
+            LinkCauseKind::Other
+        };
         for refused in [E::FramingError, E::AdmissionToSelf] {
             assert_eq!(
                 end_cause_of(refused),
-                Some((
-                    LinkCause::new(LinkCauseKind::Other, 0),
-                    HandshakeLoss::LinkLost
-                )),
+                Some((LinkCause::new(against, 0), HandshakeLoss::LinkLost)),
                 "{refused:?}"
             );
         }
