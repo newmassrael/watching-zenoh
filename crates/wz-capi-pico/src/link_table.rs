@@ -1240,6 +1240,200 @@ pub(crate) mod tests {
             }
         }
 
+        /// An entity of each kind that states every link (`ZEXT_LINK_RULE_EVERY_LINK`) keeps none of
+        /// the set its row of the closed key set names; the CONTROL is the entity its door hands
+        /// options that state nothing, which takes the row's set. A subscriber on every link hears a
+        /// node behind a link that comes up after its declaration and that the row's set does not
+        /// name; the subscriber that takes the row's set, the CONTROL, hears it not. Turned red by an
+        /// `EntityLinks::with_set` that reads no rule.
+        #[cfg(feature = "entity-link-rules")]
+        #[test]
+        fn an_entity_that_states_every_link_keeps_no_set_of_its_row() {
+            use crate::link_sets::{
+                zext_declare_queryable, zext_liveliness_declare_token,
+                zext_liveliness_token_options_t, zext_queryable_options_t,
+            };
+            use crate::publication::{zext_declare_publisher, zext_publisher_options_t};
+            use crate::{z_put, Z_CONFIG_CONNECT_KEY};
+            use wz_session_core::link_restriction::LinkRule;
+
+            // The first connect row's slot: no link of a session that listens alone.
+            static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 }];
+            const KEY: &str = "demo/every";
+            let entities = [
+                (ZEXT_ENTITY_PUBLISHER, 1, KEY),
+                (ZEXT_ENTITY_SUBSCRIBER, 1, KEY),
+                (ZEXT_ENTITY_QUERYABLE, 1, KEY),
+                (ZEXT_ENTITY_QUERIER, 1, KEY),
+                (ZEXT_ENTITY_LIVELINESS_TOKEN, 1, KEY),
+            ];
+            // SAFETY: every pointer is to a live value of this frame, the sets outliving the
+            // sessions; each owned block starts null and is dropped once below.
+            unsafe {
+                let world = World::new();
+                configure_with(&world, c"on", &entities, &SETS, |_| ());
+                let session = world.listening();
+                let zs = z_session_loan(&*session);
+                let on = key(KEY);
+                for (link_rule, expected) in [
+                    (LinkRule::EVERY_LINK, (false, 0)),
+                    (0, (true, SETS[0].slots)),
+                ] {
+                    let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                    assert_eq!(
+                        zext_declare_publisher(
+                            zs,
+                            &mut publisher,
+                            &on,
+                            core::ptr::null(),
+                            &zext_publisher_options_t {
+                                link_rule,
+                                ..zext_publisher_options_t::default()
+                            },
+                        ),
+                        Z_OK
+                    );
+                    let read = read_set(|at| {
+                        zext_publisher_get_link_set(z_publisher_loan(&publisher), at)
+                    });
+                    assert_eq!(read, expected, "a publisher, rule {link_rule}");
+                    z_publisher_drop(z_publisher_move(&mut publisher));
+
+                    let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_closure_query(&mut closure, None, None, core::ptr::null_mut()),
+                        Z_OK
+                    );
+                    let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+                    assert_eq!(
+                        zext_declare_queryable(
+                            zs,
+                            &mut queryable,
+                            &on,
+                            z_closure_query_move(&mut closure),
+                            core::ptr::null(),
+                            &zext_queryable_options_t {
+                                link_rule,
+                                ..zext_queryable_options_t::default()
+                            },
+                        ),
+                        Z_OK
+                    );
+                    let read = read_set(|at| {
+                        zext_queryable_get_link_set(z_queryable_loan(&queryable), at)
+                    });
+                    assert_eq!(read, expected, "a queryable, rule {link_rule}");
+                    z_queryable_drop(z_queryable_move(&mut queryable));
+
+                    let mut querier: z_owned_querier_t = core::mem::zeroed();
+                    assert_eq!(
+                        zext_declare_querier(
+                            zs,
+                            &mut querier,
+                            &on,
+                            core::ptr::null_mut(),
+                            &zext_querier_options_t {
+                                link_rule,
+                                ..zext_querier_options_t::default()
+                            },
+                        ),
+                        Z_OK
+                    );
+                    let read =
+                        read_set(|at| zext_querier_get_link_set(z_querier_loan(&querier), at));
+                    assert_eq!(read, expected, "a querier, rule {link_rule}");
+                    z_querier_drop(z_querier_move(&mut querier));
+
+                    let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
+                    assert_eq!(
+                        zext_liveliness_declare_token(
+                            zs,
+                            &mut token,
+                            &on,
+                            core::ptr::null(),
+                            &zext_liveliness_token_options_t {
+                                link_rule,
+                                ..zext_liveliness_token_options_t::default()
+                            },
+                        ),
+                        Z_OK
+                    );
+                    let read = read_set(|at| {
+                        zext_liveliness_token_get_link_set(z_liveliness_token_loan(&token), at)
+                    });
+                    assert_eq!(read, expected, "a token, rule {link_rule}");
+                    assert_eq!(
+                        z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                        Z_OK
+                    );
+                }
+
+                let heard = [AtomicUsize::new(0), AtomicUsize::new(0)];
+                let mut subscribers: [z_owned_subscriber_t; 2] = core::mem::zeroed();
+                for ((subscriber, heard), link_rule) in subscribers
+                    .iter_mut()
+                    .zip(&heard)
+                    .zip([0, LinkRule::EVERY_LINK])
+                {
+                    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_closure_sample(
+                            &mut closure,
+                            Some(count_sample),
+                            None,
+                            core::ptr::from_ref(heard).cast_mut().cast(),
+                        ),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        zext_declare_subscriber(
+                            zs,
+                            subscriber,
+                            &on,
+                            z_closure_sample_move(&mut closure),
+                            core::ptr::null(),
+                            &zext_subscriber_options_t {
+                                link_rule,
+                                ..zext_subscriber_options_t::default()
+                            },
+                        ),
+                        Z_OK
+                    );
+                }
+                let read = |subscriber: &z_owned_subscriber_t| {
+                    read_set(|at| zext_subscriber_get_link_set(z_subscriber_loan(subscriber), at))
+                };
+                assert_eq!(
+                    subscribers.each_ref().map(read),
+                    [(true, SETS[0].slots), (false, 0)]
+                );
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+                world.turns_until(
+                    "the subscriber on every link to hear the later link",
+                    || {
+                        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                        assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+                        let _ = z_put(
+                            z_session_loan(&*dialler),
+                            &on,
+                            z_bytes_move(&mut payload),
+                            core::ptr::null(),
+                        );
+                        heard[1].load(Ordering::SeqCst) > 0
+                    },
+                );
+                assert_eq!(
+                    heard[0].load(Ordering::SeqCst),
+                    0,
+                    "CONTROL: the subscriber on the row's set"
+                );
+                for subscriber in &mut subscribers {
+                    z_subscriber_drop(z_subscriber_move(subscriber));
+                }
+                world.end([dialler, session]);
+            }
+        }
+
         /// The sets of a config's document are numbered as sets the program lends are, sets the
         /// program lends replace them, and with the policy off the document's sets are refused
         /// by the open as lent ones are. Turned red by an open that keeps only the lent sets
