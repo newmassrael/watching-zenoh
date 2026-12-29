@@ -11,6 +11,11 @@
 //! The caches of one memory share its bytes evenly: one keeps more than its share while a block is
 //! free, and where none is the one furthest past its share lets its oldest go.
 //!
+//! A session's borrows the bytes its subscribers have for holding samples back and none holds
+//! ([`SparePlaces`]) before any cache lets a sample go, and its shares are of those bytes too: a
+//! subscriber declared where the caches lie has its bytes at once ([`CacheMemory::hold_place`]), what the
+//! caches keep past their shares then going first, and gives them back as it goes.
+//!
 //! Under [`Overflow::RefuseNew`] a put the cache could keep only by letting a kept sample go is
 //! refused before it is sent, so what was kept is what was published, and a recovering subscriber
 //! never misses a sample the publisher kept for it.
@@ -20,10 +25,12 @@
 //! program may take its bytes back.
 
 use core::alloc::Layout;
+use core::cell::UnsafeCell;
 use core::ptr::NonNull;
 
 use wz_heap::tlsf::GRANULE;
 use wz_session_core::cache_arena::{table_bytes, CacheLate};
+use wz_session_core::held_place::SparePlaces;
 use wz_session_core::publish_options::PublishError;
 #[cfg(feature = "owed-answers")]
 use wz_session_core::query_sink::QueryRow;
@@ -60,7 +67,14 @@ pub struct CacheMemory {
     /// The arena over the bytes while they are the memory's: none once [`Self::let_go`] gave
     /// them back.
     table: Mutex<Option<CacheTable>>,
+    spare: Spare,
 }
+
+/// The places a memory's samples may borrow, read and written under its lock alone.
+struct Spare(UnsafeCell<Option<SparePlaces>>);
+
+// SAFETY: every reach of the places is made with the memory's lock held.
+unsafe impl Sync for Spare {}
 
 impl CacheMemory {
     /// The layout of a memory made in a place of its keeper's, before its arena
@@ -93,20 +107,26 @@ impl CacheMemory {
         let table = unsafe { records::lent_table(span) }?;
         Some(Self {
             table: Mutex::new(Some(table)),
+            spare: Spare(UnsafeCell::new(None)),
         })
     }
 
     /// Make a memory at the start of `place`, over the rest of it past [`Self::HEAD`], every block
     /// free: a memory of none where it holds none. Only the arena's control is written. A place
     /// committed as far as `late` says is committed on as its samples reach past that, under the
-    /// memory's lock.
+    /// memory's lock. Its samples may borrow the places of `spare`, whose lendings and give-backs are
+    /// told it from then on ([`Self::hold_place`], [`Self::give_place`]).
     ///
     /// # Safety
-    /// `place` is at least [`Self::HEAD`] long and aligned as it is, valid for reads and writes as
+    /// `spare`'s places stand while the memory does, in one allocation with `place`. `place` is at least [`Self::HEAD`] long and aligned as it is, valid for reads and writes as
     /// far as `late` says it is committed, which is past the arena's control and a least block, and
     /// nothing else reads or writes it while the memory made there stands. Nothing else grows the
     /// column `late` counts, and its block stands as long.
-    pub unsafe fn make_in(place: NonNull<[u8]>, late: CacheLate) -> NonNull<Self> {
+    pub unsafe fn make_in(
+        place: NonNull<[u8]>,
+        late: CacheLate,
+        spare: Option<SparePlaces>,
+    ) -> NonNull<Self> {
         let head = place.cast::<u8>();
         let table = place
             .len()
@@ -124,9 +144,49 @@ impl CacheMemory {
         unsafe {
             memory.write(Self {
                 table: Mutex::new(table),
+                spare: Spare(UnsafeCell::new(spare)),
+            });
+            let made = memory.as_ref();
+            made.with_table(|table| {
+                if let Some(spare) = &mut *made.spare.0.get() {
+                    table.borrow_from(NonNull::from(spare));
+                }
             });
         }
         memory
+    }
+
+    /// The session lent the place at `at`, one of those the caches may borrow, to a subscriber: its
+    /// bytes are the subscriber's from here on, committed as far as one that holds no sample back writes.
+    /// What the caches kept there lies elsewhere after, those that keep the most past their shares
+    /// letting their oldest go for it. `false`, the place no subscriber's, when the system has no page
+    /// to give or the puts under way were admitted to more than the rest holds.
+    pub fn hold_place(&self, at: NonNull<u8>) -> bool {
+        let mut table = self.table.lock_called();
+        if let Some(table) = table.as_mut() {
+            if let Some(blocks) = table.borrowed(at) {
+                if !records::clear(table, blocks) {
+                    return false;
+                }
+                // SAFETY: every block there is held for nobody.
+                unsafe { table.give_up(at) };
+                return true;
+            }
+        }
+        // SAFETY: the lock is held.
+        unsafe { &mut *self.spare.0.get() }
+            .as_mut()
+            .is_none_or(|spare| spare.hold(at))
+    }
+
+    /// The subscriber [`Self::hold_place`] gave the place at `at` reaches its bytes no more: the caches
+    /// may borrow them. Told before the session has the place back.
+    pub fn give_place(&self, at: NonNull<u8>) {
+        let _held = self.table.lock_called();
+        // SAFETY: the lock is held.
+        if let Some(spare) = unsafe { &mut *self.spare.0.get() } {
+            spare.give(at);
+        }
     }
 
     /// Call `with` with the memory's arena, under its lock; nothing once its bytes were let go
@@ -193,6 +253,12 @@ impl CacheIn {
     /// The cache `rows`, declared in `memory` ([`CacheMemory::declare`]).
     pub fn new(rows: CacheRows, memory: CacheMemoryAt) -> Self {
         Self { rows, memory }
+    }
+
+    /// The cache in its memory's arena.
+    #[cfg(test)]
+    pub(super) fn rows(&self) -> &CacheRows {
+        &self.rows
     }
 
     /// Admit `body`, asked before the put takes a time or a number: the room it will be kept in,
