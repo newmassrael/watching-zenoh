@@ -46,6 +46,7 @@ use wz_runtime_coop::udp_link::NoDatagram;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent, RecordKind};
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_parts::{GetParts, QueryParts};
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
@@ -425,13 +426,23 @@ impl<const S: usize> Rig<S> {
 
     /// Ask `key` of the node this one dialled, `count` times at once.
     fn ask(&self, key: &str, count: usize) {
+        self.ask_under(CongestionControl::Drop, key, count);
+    }
+
+    /// [`Self::ask`] of queries whose answers their link treats as `congestion` says where it has no
+    /// room.
+    fn ask_under(&self, congestion: CongestionControl, key: &str, count: usize) {
+        let query = QueryParts {
+            qos: QueryParts::PLAIN.qos.with_congestion(congestion),
+            ..QueryParts::PLAIN
+        };
         self.node.core().for_each_dialled(|_, session| {
             for _ in 0..count {
                 let actions = session.actions();
                 let asked = actions.send_get_parts(GetParts {
                     rid: actions.alloc_next_request_id(),
                     key: WireKey::literal(key).expect("a key"),
-                    query: &QueryParts::PLAIN,
+                    query: &query,
                 });
                 assert_eq!(asked, Ok(()), "the link takes the query");
             }
@@ -584,15 +595,20 @@ fn every_query_of_one_read_is_answered_whole_however_little_the_link_takes() {
     let each = b.s.heard.replies();
     assert!(each > 0, "CONTROL: the admin space answers its own key");
 
-    b.ask(&key, ASKED as usize);
-    run(&mut a, &mut b, "every query of the read ends", |_, b| {
-        b.s.heard.finals() == 1 + ASKED
-    });
-    assert_eq!(
-        b.s.heard.replies(),
-        each * (1 + ASKED),
-        "every query has all its replies"
-    );
+    // An answer that may not be dropped is waited for as one that may, and closes nothing.
+    let mut asked = 1;
+    for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+        b.ask_under(congestion, &key, ASKED as usize);
+        asked += ASKED;
+        run(&mut a, &mut b, "every query of the read ends", |_, b| {
+            b.s.heard.finals() == asked
+        });
+        assert_eq!(
+            b.s.heard.replies(),
+            each * asked,
+            "every query has all its replies: {congestion:?}"
+        );
+    }
     assert_eq!(
         (a.established(), b.established()),
         ((1, 0), (0, 1)),

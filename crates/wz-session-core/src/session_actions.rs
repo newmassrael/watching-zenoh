@@ -13636,6 +13636,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         return Ok(Dispatched::NoRoom);
                     }
                 }
+                // An answer its query's link holds the query for is made again once the link has
+                // room: nothing is lost, so nothing is counted, and no wait of a blocking one is
+                // spent, whose expiry would close the session.
+                #[cfg(all(wz_requests_stay, not(feature = "alloc")))]
+                if told == crate::transport_tx::LossAnswer::Always {
+                    return Err(SendWireError::NoRoom);
+                }
                 answer_no_room!(
                     self,
                     *route,
@@ -20953,19 +20960,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            self.dispatch_answer(
-                DispatchStage::FRESH,
-                crate::transport_tx::OutboundMessage::response_final(
-                    qos,
-                    true,
-                    len,
-                    crate::tx_buf::WireWriter::of(
-                        &response_final,
-                        crate::lent_control::ResponseFinalOf::write_wire,
-                    ),
+            let message = crate::transport_tx::OutboundMessage::response_final(
+                qos,
+                true,
+                len,
+                crate::tx_buf::WireWriter::of(
+                    &response_final,
+                    crate::lent_control::ResponseFinalOf::write_wire,
                 ),
-            )
-            .map(|_| ())
+            );
+            // Told as the replies before it are, where its link hands the query again for it.
+            #[cfg(wz_requests_stay)]
+            let message = crate::transport_tx::OutboundMessage {
+                told: crate::transport_tx::LossAnswer::Always,
+                ..message
+            };
+            self.dispatch_answer(DispatchStage::FRESH, message)
+                .map(|_| ())
         };
         #[cfg(not(feature = "codec-response-final"))]
         let sent = {
