@@ -6475,9 +6475,10 @@ open_count = true
 driven = "remote"
 on_heap = "advisory"
 # As many as the gets a host's session waits for at once (`MAX_PENDING_QUERIES`), so a node that is
-# asked by one keeps them all. A row is 84 bytes, 64 of them the prints of the replies it was refused:
-# 84 KiB a host's session reserves and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
-# would cost every answer of a program that keeps them.
+# asked by one keeps them all. A row is 16 bytes, and 68 lie apart for the replies refused of it: 84 KiB
+# a host's session reserves, the first 16 written only as queries are kept and the rest only as a reply is
+# refused. A reply finds its query by a walk of the rows kept, so more would cost every answer of a
+# program that keeps them.
 default = 1024
 storage = "both"
 scope = "session"
@@ -13802,7 +13803,8 @@ that do not come up then close the session, a step, a read or a run of the
 program's answering what the open would have, and the time the config gives its
 connection counts from the first step: in zenoh-pico's API a client or a peer
 whose config states neither connect key dials without end, as no open waits for
-the node it dials. A session never stepped, as one whose
+the node it dials, and one that states a connect timeout above 0 does too, that
+timeout being an open's to wait; one of 0 dials each endpoint once. A session never stepped, as one whose
 task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
