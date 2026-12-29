@@ -459,7 +459,8 @@ fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
 }
 
 /// The session's own get is told once that its answer was cut, as it ends, where the program that kept
-/// its query gave the answer up, and what waits for that end is told so too. The CONTROL is the answer
+/// its query gave the answer up, as it waits for the end or before it (`Session::give_up_answer`), and
+/// what waits for that end is told so too. The CONTROL is the answer
 /// the program ends whole, which is told nothing. Turned red by an Err told as the answer is given up
 /// and once more as it ends, or by a wait that reads such an answer as whole
 /// (`Session::run_own_answered`).
@@ -469,7 +470,11 @@ fn an_own_get_is_told_once_of_an_answer_given_up() {
     use wz_capi_port::{AfterAnswer, Awaited};
     unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
     each_seed(|seed| {
-        for awaited in [Awaited::OverShort, Awaited::Over] {
+        for (awaited, gives_up) in [
+            (Awaited::OverShort, false),
+            (Awaited::Over, true),
+            (Awaited::Over, false),
+        ] {
             let node = AfterAnswer::awaiting(nothing, core::ptr::null_mut(), awaited);
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
@@ -492,15 +497,22 @@ fn an_own_get_is_told_once_of_an_answer_given_up() {
             // SAFETY: the node outlives the session, which runs it as the answer ends below.
             let waits = unsafe { engine.after_answer(held, core::ptr::NonNull::from(&node)) };
             assert_eq!(waits, Ok(()));
+            if gives_up {
+                engine.give_up_answer(held);
+            }
             engine.release_query(held);
             sim.rest(&engine);
-            let cut = awaited == Awaited::OverShort;
+            let cut = gives_up || awaited == Awaited::OverShort;
             assert_eq!(node.was_cut(), cut, "what the wait is told");
             let leg = leg.lock().unwrap();
             assert!(leg.ended, "the get ended");
             let kinds: Vec<_> = leg.replies.iter().map(|(kind, ..)| *kind).collect();
             let told = [ReplyKind::Put, ReplyKind::Err];
-            assert_eq!(kinds, told[..1 + usize::from(cut)], "{awaited:?}");
+            assert_eq!(
+                kinds,
+                told[..1 + usize::from(cut)],
+                "{awaited:?}, {gives_up}"
+            );
         }
     });
 }

@@ -125,6 +125,41 @@ unsafe fn ask(session: &Node) -> Arc<Mutex<Handed>> {
     handed
 }
 
+/// A publisher on [`PUBLISHED`] of the session `serving`, whose cache is full of samples of `bytes` each.
+unsafe fn publish(serving: &Node, bytes: usize) -> ze_owned_advanced_publisher_t {
+    let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+    ze_advanced_publisher_options_default(&mut options);
+    options.cache.is_enabled = true;
+    options.cache.max_samples = KEPT;
+    let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+    let key = view(PUBLISHED);
+    let declared = ze_declare_advanced_publisher(
+        z_session_loan(&**serving),
+        &mut publisher,
+        z_view_keyexpr_loan(&key),
+        &options,
+    );
+    assert_eq!(declared, Z_OK);
+    for at in 0..KEPT {
+        let bytes = sample(at, bytes);
+        let mut payload = std::mem::zeroed();
+        let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+        assert_eq!(copied, Z_OK);
+        // Made while no one subscribes, each answers that it was sent to none, and is kept.
+        let _ = ze_advanced_publisher_put(
+            ze_advanced_publisher_loan(&publisher),
+            z_bytes_move(&mut payload),
+            std::ptr::null_mut(),
+        );
+    }
+    publisher
+}
+
+unsafe fn retract(publisher: &mut ze_owned_advanced_publisher_t) {
+    let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher));
+    assert_eq!(retracted, Z_OK);
+}
+
 /// A publisher whose full cache answers, two sessions that may ask it, each over a link of its own, and
 /// the index of the publisher's transport.
 struct Pair {
@@ -144,31 +179,7 @@ impl Pair {
         let streams = Streams::new();
         let answers = streams.next_session();
         let serving = streams.open_listening(&world, &mut config());
-        let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
-        ze_advanced_publisher_options_default(&mut options);
-        options.cache.is_enabled = true;
-        options.cache.max_samples = KEPT;
-        let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
-        let key = view(PUBLISHED);
-        let declared = ze_declare_advanced_publisher(
-            z_session_loan(&*serving),
-            &mut publisher,
-            z_view_keyexpr_loan(&key),
-            &options,
-        );
-        assert_eq!(declared, Z_OK);
-        for at in 0..KEPT {
-            let bytes = sample(at, bytes);
-            let mut payload = std::mem::zeroed();
-            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
-            assert_eq!(copied, Z_OK);
-            // Made while no link stands, each answers that it was sent to none, and is kept.
-            let _ = ze_advanced_publisher_put(
-                ze_advanced_publisher_loan(&publisher),
-                z_bytes_move(&mut payload),
-                std::ptr::null_mut(),
-            );
-        }
+        let publisher = publish(&serving, bytes);
         // A client dials its node again once the link to it is lost.
         let dials = [
             (Z_CONFIG_MODE_KEY, c"client"),
@@ -229,9 +240,7 @@ impl Pair {
     }
 
     unsafe fn retract(&mut self) {
-        let retracted =
-            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut self.publisher));
-        assert_eq!(retracted, Z_OK);
+        retract(&mut self.publisher);
     }
 
     unsafe fn close(self) {
@@ -273,6 +282,66 @@ fn a_caches_long_answer_goes_on_past_its_callback_and_its_final_comes_last() {
             pair.retract();
             pair.close();
         }
+    }
+}
+
+/// Two that ask a cache late, both answers stopped for want of their links' room at once, are each told no
+/// error, however many gets the one made before the other's first. Turned red by a refusal of one answer
+/// remembered in a place the other's takes, whose whole answer then ends with an error.
+#[test]
+fn two_late_askers_of_a_cache_are_each_answered_whole() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let mut pair = Pair::keeping(LONG);
+        for ahead in 0..5 {
+            let first = pair.fill(|| ask(&pair.asker));
+            let second = ask(&pair.other);
+            pair.world.for_ms(50);
+            pair.trickle("both answers", || {
+                [&first, &second]
+                    .iter()
+                    .all(|asked| asked.lock().unwrap().done)
+            });
+            for handed in [first, second] {
+                let handed = handed.lock().unwrap();
+                assert_eq!(handed.errors, 0, "{ahead} gets ahead");
+                assert!(handed.whole(), "{ahead}: {:?}", handed.samples);
+            }
+            // One get more of the one than of the other for the next turn.
+            pair.is_answered_whole(&pair.other);
+        }
+        pair.retract();
+        pair.close();
+    }
+}
+
+/// A get that two caches answer, each stopped for want of the link's room and gone on with, is handed
+/// every sample of both and told no error. The CONTROL is that both answered: each sample came twice.
+/// Turned red by a refusal of the second cache's that its own sample, sent later, does not take back.
+#[test]
+fn a_get_of_two_caches_over_a_slow_link_is_answered_whole() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let mut pair = Pair::keeping(LONG);
+        let mut beside = publish(&pair.serving, LONG);
+        let handed = pair.fill(|| ask(&pair.asker));
+        pair.trickle("the answer", || handed.lock().unwrap().done);
+        {
+            let mut handed = handed.lock().unwrap();
+            assert_eq!((handed.errors, handed.broken), (0, 0));
+            handed.samples.sort_unstable();
+            let twice = (0..KEPT).flat_map(|at| [at, at]);
+            assert!(
+                handed.samples.iter().copied().eq(twice),
+                "{:?}",
+                handed.samples
+            );
+        }
+        retract(&mut beside);
+        pair.retract();
+        pair.close();
     }
 }
 

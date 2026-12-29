@@ -3370,6 +3370,126 @@ fn a_query_ends_with_an_error_unless_the_reply_refused_it_goes_after_all() {
     });
 }
 
+/// What the router hears of each of the queries `rids` of one link, each answered by as many
+/// queryables as `makers`, every one of which is refused a reply for want of room in one callback and
+/// makes it again once there is room: the Errs and the Finals of each query, in order. With `leaves`
+/// the last refused is not made again.
+#[cfg(wz_owes_answers)]
+fn ends_of_refused_beside(
+    seed: u64,
+    rids: &[u32],
+    makers: u8,
+    leaves: bool,
+) -> Vec<(usize, usize)> {
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    let sim = Sim::new(seed);
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf7),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
+    let kept: Arc<Mutex<Vec<(QueryRow, [u8; 512])>>> = Arc::default();
+    let all = rids.len() * usize::from(makers);
+    for maker in 0..makers {
+        let slots = kept.clone();
+        declare(&engine, "demo/beside/**", move |engine, query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
+            let rows = {
+                let mut slots = slots.lock().unwrap();
+                let mut payload = [0x5a; 512];
+                payload[0] = slots.len() as u8;
+                payload[1] = maker;
+                slots.push((held.expect("a query to keep"), payload));
+                slots.clone()
+            };
+            if rows.len() < all {
+                return;
+            }
+            // The last call fills the link, and is refused a reply to each query from each of its makers.
+            let filled = (0..REPLIES_AT_MOST)
+                .take_while(|_| reply_own(engine, query, row, &rows[all - 1].1).is_ok())
+                .count();
+            assert!(filled < REPLIES_AT_MOST, "CONTROL: the link fills");
+            for (row, payload) in rows {
+                let told = reply_kept(engine, row, "demo/beside/a", &payload);
+                assert_eq!(told, Err(ReplyError::NoRoom), "CONTROL: each is refused");
+            }
+        });
+    }
+    sim.steps_until(&engine, 0, "the router to see the queryables", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    sim.rest(&engine);
+    for (at, &rid) in rids.iter().enumerate() {
+        if at + 1 == rids.len() {
+            sim.withhold_room(STAND_IN_AT);
+        }
+        router.send(Command::Query(rid, "demo/beside/a"));
+        let so_far = (at + 1) * usize::from(makers);
+        sim.steps_until(&engine, 0, "the callbacks to keep the query", || {
+            kept.lock().unwrap().len() >= so_far
+        });
+    }
+    sim.give_room(STAND_IN_AT);
+    sim.rest(&engine);
+    let rows = core::mem::take(&mut *kept.lock().unwrap());
+    let again = all - usize::from(leaves);
+    for (row, payload) in &rows[..again] {
+        reply_kept(&engine, *row, "demo/beside/a", payload).expect("a link with room");
+    }
+    for (row, _) in rows {
+        engine.release_query(row);
+    }
+    sim.rest(&engine);
+    rids.iter()
+        .map(|&rid| {
+            let (_, errs, finals) = heard_of(&router, rid);
+            (errs, finals)
+        })
+        .collect()
+}
+
+/// Each query whose refused reply goes after all ends by its Final alone, whatever was refused of the
+/// others of its link meanwhile. The CONTROL is the one whose reply is not made again, an Err before its
+/// Final, beside the others that end whole. Turned red by a refusal remembered in a place another query's
+/// takes (`FinalHolds::refuse_reply`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn queries_refused_beside_one_another_each_end_whole_once_their_replies_go() {
+    each_seed(|seed| {
+        let rids = [5, 6, 7, 8, 9, 13];
+        let mut ends = [(0, 1); 6];
+        assert_eq!(ends_of_refused_beside(seed, &rids, 1, false), ends);
+        ends[5] = (1, 1);
+        assert_eq!(
+            ends_of_refused_beside(seed, &rids, 1, true),
+            ends,
+            "CONTROL"
+        );
+    });
+}
+
+/// A query that two queryables answer, each refused a reply for want of room, ends by its Final alone
+/// once both made theirs again. The CONTROL is the answer one of the two leaves out, an Err before its
+/// Final. Turned red by a second refusal that no reply takes back (`FinalHolds::reply_went`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn a_query_of_two_queryables_ends_whole_once_both_their_refused_replies_go() {
+    each_seed(|seed| {
+        assert_eq!(ends_of_refused_beside(seed, &[5], 2, false), [(0, 1)]);
+        assert_eq!(
+            ends_of_refused_beside(seed, &[5], 2, true),
+            [(1, 1)],
+            "CONTROL"
+        );
+    });
+}
+
 /// A program that waits for the room to make a reply again, once it was refused it, ends its answer by
 /// the Final alone: the reply is made late, and none is missing. The CONTROL is the same answer whose
 /// other reply was refused before it, which nobody made again: an Err leaves before its Final. Turned
