@@ -14,9 +14,17 @@
 //! the session until a test does. The replies a program's transport has no room for run over that
 //! transport, whose link asks the room of each message (`DatagramSocket::ROOM_IS_ASKED`).
 
-#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-send-hold",
+    any(not(wz_place_turns), wz_put_marks)
+))]
 use std::cell::Cell;
-#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-send-hold",
+    any(not(wz_place_turns), wz_put_marks)
+))]
 use std::rc::Rc;
 
 use wz_capi_port::{FanoutError, SessionDrive, WireKey};
@@ -36,6 +44,14 @@ use crate::EngineHold;
 
 #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
 mod owed;
+#[cfg(all(
+    wz_place_turns,
+    not(wz_put_marks),
+    feature = "threads",
+    feature = "model",
+    feature = "multicast-send-hold"
+))]
+mod turns;
 
 /// What a droppable put waits for room, at most, in microseconds.
 const DROP_WAIT: u64 = 20_000;
@@ -69,8 +85,18 @@ fn open_filling_with(
     select: impl FnOnce(&mut SessionPolicy),
 ) -> (Sim, EngineHold<MemberEngine>) {
     let sim = Sim::new(seed);
-    let member = open_member_under(
-        &sim,
+    let member = filling_member_of(&sim, tune, select);
+    (sim, member)
+}
+
+/// The member [`open_filling_with`] opens, of the world `sim`.
+fn filling_member_of(
+    sim: &Sim,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> EngineHold<MemberEngine> {
+    open_member_under(
+        sim,
         SESSION_HOST,
         1,
         |config| {
@@ -85,8 +111,7 @@ fn open_filling_with(
             tune(config);
         },
         select,
-    );
-    (sim, member)
+    )
 }
 
 /// A datagram the host refuses one member of a group is lost alone: the put is answered dropped,
@@ -175,11 +200,23 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
-    open_filling(seed, |policy| {
-        policy
-            .select_multicast_send_hold(MulticastSendHold::On)
-            .expect("a build carrying multicast-send-hold admits it on");
-    })
+    let sim = Sim::new(seed);
+    let member = hold_member_of(&sim);
+    (sim, member)
+}
+
+/// The member [`open_holding`] opens, of the world `sim`.
+#[cfg(feature = "multicast-send-hold")]
+fn hold_member_of(sim: &Sim) -> EngineHold<MemberEngine> {
+    filling_member_of(
+        sim,
+        |_| {},
+        |policy| {
+            policy
+                .select_multicast_send_hold(MulticastSendHold::On)
+                .expect("a build carrying multicast-send-hold admits it on");
+        },
+    )
 }
 
 /// Put [`PAYLOAD`] on the group with `congestion`, which its socket or the driver takes, and how
@@ -582,8 +619,14 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// session as a link's does. The droppable put is made inside the blocking put's wait, which then
 /// waits its whole `wait_before_close`.
 // The session is held by a put of another thread, which only a session of several threads has,
-// waiting behind a held frame, which only the hold makes.
-#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+// waiting behind a held frame, which only the hold makes. A build whose droppable put waits for its
+// turn (`wz_place_turns`) would wait here for the thread it runs on: `turns` runs the two on threads
+// of their own.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-send-hold",
+    any(not(wz_place_turns), wz_put_marks)
+))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
     each_seed(|seed| {
