@@ -12019,6 +12019,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             return Ok(());
         }
+        #[cfg(all(test, feature = "query", feature = "std"))]
+        if let Some(run) = self.takes.opening_settles.take() {
+            run();
+        }
         #[cfg(feature = "listen")]
         {
             let (pending, short) = self.live().map_or((true, false), |live| {
