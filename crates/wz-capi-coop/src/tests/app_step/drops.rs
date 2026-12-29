@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a put of a session its program drives answers, and what its links count, where the
+//! program's stack of a link is full: a put that may be dropped answers as it does in a session the
+//! library drives, sent where a link took it and dropped where none did, and each link that did not
+//! take it counts it. The clock stands still, so a put that waited would end no test here.
+
+use wz_capi_port::FanoutError;
+use wz_session_core::policy::HeldPublishDrop;
+use wz_session_core::qos::CongestionControl;
+
+use super::*;
+
+/// More puts than a full link keeps, each told by its first byte.
+const PUTS: u8 = 200;
+
+/// The bytes of each put, which one frame carries.
+const PUT: usize = 1_000;
+
+/// The session reported on under `value` of `held-publish-drop` and `peers` peers that dialled it,
+/// with what each of them hears.
+fn world(value: HeldPublishDrop, peers: usize) -> (World, Vec<Arc<Mutex<Vec<u8>>>>) {
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_held_publish_drop(value)
+        .expect("the test build's domain holds every value");
+    let world = World::new(peers, client_config().limits, policy, true);
+    let heard = world.peers.iter().map(|peer| hears(&peer.engine)).collect();
+    world.settles("the declarations to cross", |_| true);
+    (world, heard)
+}
+
+/// The link of the session reported on to the peer `at`.
+fn link_to(world: &World, at: usize) -> LinkHandle {
+    let far = world.net.far.lock().unwrap();
+    far.iter()
+        .find(|((of, _), (to, _))| *of == SUBJECT && *to == SUBJECT + 1 + at)
+        .map(|((_, link), _)| *link)
+        .expect("the peer's link")
+}
+
+/// Have the program's stack take no write of the links to `peers`.
+fn fill(world: &World, peers: &[usize]) {
+    let links = peers.iter().map(|at| (SUBJECT, link_to(world, *at)));
+    world.net.full.lock().unwrap().extend(links);
+}
+
+/// Have the program's stack take the writes of every link again, and say so.
+fn empty(world: &World) {
+    let full = core::mem::take(&mut *world.net.full.lock().unwrap());
+    for (session, link) in full {
+        let _ = world
+            .net
+            .transport(session)
+            .event(link, ProgramEvent::Writable);
+    }
+}
+
+/// [`PUTS`] puts under `congestion`, every session stepped after each: what each answered.
+fn puts(world: &World, congestion: CongestionControl) -> Vec<Result<usize, FanoutError>> {
+    let options = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(congestion);
+    (0..PUTS)
+        .map(|at| {
+            let sent = world.subject.engine.publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &[at; PUT],
+                &options,
+            );
+            world.settles("the put to be read", |_| true);
+            sent
+        })
+        .collect()
+}
+
+fn lost(world: &World) -> usize {
+    let counts = world.subject.engine.session_link_counts();
+    usize::try_from(counts.messages_lost_this_life).expect("a count of these puts")
+}
+
+/// Beside a peer whose link is full, each droppable put another peer took answers as sent, reaches
+/// that one, and is counted lost where the full link kept none of it, under either value of
+/// `held-publish-drop`: no send of the session waits for the room that `every-face` drops a put
+/// behind. What the full link kept its peer hears once the link takes writes again. Turned red by a
+/// put answered as dropped that a peer hears, or by one a link lost and does not count.
+#[test]
+fn a_droppable_put_a_peer_took_is_sent_and_lost_on_the_full_link_alone() {
+    for value in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+        let (world, heard) = world(value, 2);
+        fill(&world, &[1]);
+        let said = puts(&world, CongestionControl::Drop);
+        assert!(said.iter().all(Result::is_ok), "{value:?}: {said:?}");
+        let every: Vec<u8> = (0..PUTS).collect();
+        assert_eq!(*heard[0].lock().unwrap(), every, "{value:?}");
+        let lost_there = lost(&world);
+        assert_ne!(lost_there, 0, "CONTROL: {value:?}: the link is full");
+        empty(&world);
+        world.settles("what the full link kept", |_| true);
+        let kept = every.len() - lost_there;
+        assert_eq!(*heard[1].lock().unwrap(), every[..kept], "{value:?}");
+        assert_eq!(lost(&world), lost_there, "{value:?}");
+    }
+}
+
+/// A droppable put no link took is told dropped at once and heard by no peer, and each link counts
+/// it, one link or two. Turned red by a refusal no link counts, by one answered as sent, or by one a
+/// peer hears.
+#[test]
+fn a_droppable_put_no_link_took_is_told_and_counted_on_each() {
+    for (value, peers) in [
+        (HeldPublishDrop::HeldFaces, 1),
+        (HeldPublishDrop::HeldFaces, 2),
+        (HeldPublishDrop::EveryFace, 2),
+    ] {
+        let case = format!("{value:?}, {peers} links");
+        let (world, heard) = world(value, peers);
+        fill(&world, &(0..peers).collect::<Vec<_>>());
+        let said = puts(&world, CongestionControl::Drop);
+        let told: Vec<u8> = (0..PUTS)
+            .zip(&said)
+            .filter(|(_, said)| said.is_err())
+            .map(|(at, said)| {
+                assert_eq!(*said, Err(FanoutError::HeldConduit), "{case}");
+                at
+            })
+            .collect();
+        assert!(!told.is_empty(), "CONTROL: {case}: no link has room");
+        let lost_there = lost(&world);
+        empty(&world);
+        world.settles("what the links kept", |_| true);
+        let mut unheard = 0;
+        for heard in &heard {
+            let heard = heard.lock().unwrap();
+            assert!(told.iter().all(|at| !heard.contains(at)), "{case}");
+            unheard += usize::from(PUTS) - heard.len();
+        }
+        assert_eq!(lost_there, unheard, "{case}");
+    }
+}
+
+/// CONTROL of the two above: a blocking put that found a link full is refused though another peer
+/// took it, and no link counts it, as its program is the one to make it again. Turned red by a
+/// blocking put answered or counted as one that may be dropped.
+#[test]
+fn a_blocking_put_beside_a_full_link_is_refused_and_not_counted() {
+    let (world, heard) = world(HeldPublishDrop::HeldFaces, 2);
+    fill(&world, &[1]);
+    let said = puts(&world, CongestionControl::Block);
+    let refused = said.iter().filter(|said| said.is_err()).count();
+    assert_ne!(refused, 0, "the link is full");
+    assert!(
+        said.iter()
+            .all(|said| said.is_ok() || *said == Err(FanoutError::TookInPart)),
+        "{said:?}"
+    );
+    assert_eq!(heard[0].lock().unwrap().len(), usize::from(PUTS));
+    assert_eq!(lost(&world), 0);
+}
