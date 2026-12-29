@@ -135,6 +135,7 @@ pub mod group {
     use wz_runtime_posix::group::GroupSockets;
     use wz_runtime_posix::multicast::{lay_link, MulticastError, SocketConfig};
     use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket};
+    use wz_session_core::group_locator::SendKeys;
     use wz_session_core::transport_refusal::LinkOpenError;
     use wz_session_mcu::slot_group::{GroupBind, GROUP_BATCH_BYTES};
 
@@ -164,7 +165,10 @@ pub mod group {
     impl GroupBind<HostGroupTransport> for PosixGroupBind {
         fn bind(&mut self) -> Result<HostGroupTransport, LinkOpenError> {
             let config = SocketConfig {
-                ttl: self.ttl.map(u32::from),
+                sends: SendKeys {
+                    ttl: self.ttl.map(u32::from),
+                    ..SendKeys::default()
+                },
                 ..SocketConfig::default()
             };
             lay_link::<PosixUdpSocket>(self.group, self.port, &config)

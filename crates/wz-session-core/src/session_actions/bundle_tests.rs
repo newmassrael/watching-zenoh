@@ -2137,8 +2137,8 @@ fn reset_for_reopen_preserves_shared_sn_while_a_link_is_live() {
 
 /// An Init states the widths its session's parameters carry and a batch no wider than its link
 /// receives, as zenoh caps its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @
-/// `.min(link_unicast.config.batch.mtu)`), and an InitAck is held to the batch stated, not to the
-/// one configured. Turned red by an Init that writes one width whatever the parameters say, or the
+/// `.min(link_unicast.config.batch.mtu)`), and a peer's larger batch leaves the session the one it
+/// stated. Turned red by an Init that writes one width whatever the parameters say, or the
 /// configured 1024, which a peer would send and the link could not receive.
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
 #[test]
@@ -2147,7 +2147,6 @@ fn an_init_states_its_sessions_widths_and_the_batch_its_link_receives() {
     for code in 0..=3u8 {
         let mut params = params();
         params.seq_num_res = crate::policy::SnResolution::from_wire_code(code);
-        params.link_rx.wider_init_ack_batch = crate::peer_init_caps::WiderInitAckBatch::Refuse;
         let link: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
             256,
             ("near", "far"),
@@ -2172,12 +2171,11 @@ fn an_init_states_its_sessions_widths_and_the_batch_its_link_receives() {
                 "{role:?} of width {code}"
             );
         }
-        for (batch, held) in [(256, true), (257, false)] {
-            assert_eq!(
-                actions.init_ack_caps_acceptable(Some((widths, batch))),
-                held
-            );
-        }
+        assert!(actions.init_ack_caps_acceptable(Some(widths)));
+        actions.set_peer_init_caps(Some(crate::peer_init_caps::PeerInitCaps::from_init_body(
+            Some((widths, u16::MAX)),
+        )));
+        assert_eq!(actions.negotiated_batch_mtu(), 256);
     }
 }
 
@@ -11337,6 +11335,7 @@ mod link_stamps {
             "CONTROL: the link was asked for, once a turn"
         );
         assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
+        assert!(actions.keep_alive_kept_out(), "for the send that held it");
         let asked = sink.asked;
         assert_eq!(
             timers.due_ms(&mut engine, &*actions, interval),
@@ -11356,6 +11355,75 @@ mod link_stamps {
             link.written.load(Ordering::SeqCst),
             before + 1,
             "one KeepAlive once the link is let go of"
+        );
+        assert!(!actions.owes_keep_alive(), "and none owed");
+    }
+
+    /// A KeepAlive kept out by a send that has it due as it lets go is not asked for until then: the
+    /// link's due after the turn that asked is the next tick's, and a turn before it asks for
+    /// nothing. Once the send let go the next turn sends it, its tick far off. CONTROL: it is owed
+    /// meanwhile, nothing written. Turned red by one that is due again at once however the host
+    /// answered (`send_keep_alive` telling every refusal as one to ask again), or by a let go that
+    /// leaves the link's due as held (`due_as_let_in`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_its_holder_lets_in_is_asked_for_as_it_lets_go_and_no_sooner() {
+        use crate::driver_loop::{EventSink, IterationEvent};
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+
+        /// A host whose link another send holds while `held`, which has what it kept out due as it
+        /// lets go, and the steps asked of it.
+        struct Told {
+            held: bool,
+            asked: usize,
+        }
+
+        impl EventSink for Told {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
+                self.asked += 1;
+                assert!(!waits || !self.held, "a step waits for the send");
+                if !self.held {
+                    step.call();
+                }
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let (actions, link, interval) = keeping_alive();
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut sink = Told {
+            held: true,
+            asked: 0,
+        };
+        let before = link.written.load(Ordering::SeqCst);
+        // The turn that ends the tick has the deadlines read anew, and the one after holds them.
+        for _ in 0..2 {
+            timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        }
+        assert!(sink.asked > 0, "CONTROL: the link was asked for");
+        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+        assert_eq!(
+            timers.due_ms(&mut engine, &*actions, interval),
+            Some(2 * interval),
+            "due at the next tick"
+        );
+        let asked = sink.asked;
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert_eq!(sink.asked, asked, "nothing asked for before the let go");
+        sink.held = false;
+        actions.due_as_let_in();
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before + 1,
+            "one KeepAlive as the send lets go"
         );
         assert!(!actions.owes_keep_alive(), "and none owed");
     }
@@ -12623,6 +12691,10 @@ mod link_stamps {
             "the KeepAlive found no room"
         );
         assert!(actions.owes_keep_alive(), "and is owed");
+        assert!(
+            !actions.keep_alive_kept_out(),
+            "for room, so no step at once is asked for it"
+        );
         assert_eq!(check(interval + 1), K::WithinInterval, "still no room");
         assert!(actions.owes_keep_alive(), "still owed");
         assert_eq!(written(), before, "nothing left");
@@ -13302,7 +13374,11 @@ mod keep_alive_pace {
         for pace in [AfterLastSend, Tick] {
             let (actions, link, interval) = keeping_alive_by(pace);
             let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
-            let end = |now_ms| crate::drive::end_group_tick(&*actions, now_ms, interval, NEXT_MS);
+            let end = |now_ms| {
+                let tick = crate::drive::end_group_tick(&*actions, now_ms, interval, NEXT_MS);
+                assert!(!tick.refused, "{pace:?}: the link takes what it is sent");
+                tick.next_ms
+            };
             let spoke = interval + interval / 2;
             send_at(&actions, spoke);
             let before = written();
@@ -15059,7 +15135,7 @@ mod unicast_transport {
                 self.handed.push(record.kind());
             }
 
-            fn leaves_request(&mut self) -> bool {
+            fn leaves_request(&mut self, _wire: usize) -> bool {
                 self.leaves
             }
 
@@ -15177,7 +15253,7 @@ mod unicast_transport {
                 self.told.push(End);
             }
 
-            fn leaves_request(&mut self) -> bool {
+            fn leaves_request(&mut self, _wire: usize) -> bool {
                 self.leaves
             }
 
@@ -17223,6 +17299,46 @@ mod room_ask {
                 "nothing is handed back ({named:?})"
             );
         }
+    }
+
+    /// The KeepAlive a tick owes waits for no room in a session whose sends end in their call: its
+    /// link is asked for no wait, one with none leaves it owed and unwritten, and the first turn with
+    /// room sends it. CONTROL: a KeepAlive its program asks for asks the link nothing, its write
+    /// waiting for the room. Turned red by an owed KeepAlive written with no question
+    /// (`SessionLinkActions::write_keep_alive` not reading `waits`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn an_owed_keep_alive_waits_for_no_room_where_sends_end_in_their_call() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let link = RoomLink::new(false);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+            sink,
+            params(),
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        for now_ms in [0, 1] {
+            assert_eq!(check(now_ms), K::WithinInterval, "no room at {now_ms}");
+            assert!(actions.owes_keep_alive(), "owed at {now_ms}");
+        }
+        assert_eq!(link.asked(), [0, 0], "each turn asked for no wait");
+        assert!(link.sent().is_empty(), "nothing was written");
+        link.free();
+        assert_eq!(check(2), K::Emitted, "the turn with room pays it");
+        assert_eq!(link.sent().len(), 1);
+        assert!(!actions.owes_keep_alive());
+        let asked = link.asked();
+        let sent = actions.send_keep_alive(&mut crate::driver_loop::Unread);
+        assert_eq!(sent, Ok(()), "CONTROL");
+        assert_eq!(
+            link.asked(),
+            asked,
+            "CONTROL: the program's own asks nothing"
+        );
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
@@ -22679,27 +22795,28 @@ mod retraction_naming {
     }
 }
 
-/// The peer's initial declarations are watched on a link this node accepted and on one it dialled
-/// to a peer, or to a node that said nothing of its role yet, until the peer's final; a link it
-/// dialled to a router or a client is settled from its start, so a jump of its reliable channel
-/// ends nothing under `reliable-gap-reconnect`. Turned red by a settle that reads no role of the
-/// peer (`SessionLinkActions::peer_declarations_settled`), or one that exempts an accepted link.
+/// The initial declarations of a peer, or of a node that said nothing of its role yet, are watched
+/// until its final, whichever side dialled; a link to a router or a client, which sends no final,
+/// is settled from its start, so a jump of its reliable channel ends nothing under
+/// `reliable-gap-reconnect`. Turned red by a settle that reads no role of the peer
+/// (`SessionLinkActions::peer_declarations_settled`), or one that reads which side dialled.
 #[cfg(all(
     feature = "alloc",
     feature = "codec-init-body",
     any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[test]
-fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declarations() {
+fn only_a_link_to_a_peer_waits_for_the_peers_declarations() {
     use crate::WhatAmI;
     for (accepted, role, watched) in [
         (false, Some(WhatAmI::Router), false),
         (false, Some(WhatAmI::Client), false),
         (false, Some(WhatAmI::Peer), true),
         (false, None, true),
-        (true, Some(WhatAmI::Router), true),
-        (true, Some(WhatAmI::Client), true),
+        (true, Some(WhatAmI::Router), false),
+        (true, Some(WhatAmI::Client), false),
         (true, Some(WhatAmI::Peer), true),
+        (true, None, true),
     ] {
         let (actions, _link) = bundle();
         actions.note_link_role(accepted);

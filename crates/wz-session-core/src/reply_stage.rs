@@ -383,9 +383,11 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
 
-    /// The payload of the Err that answers a query refused for want of a row ([`Self::refusal`]).
+    /// The payload of the Err that answers a query refused at a limit of the session
+    /// ([`Self::refusal`]): the rows of the queries it keeps, or the longest key it reads. Its log
+    /// names which.
     #[cfg(feature = "query-reply-err")]
-    pub const REFUSAL_PAYLOAD: &'static [u8] = b"too many queries kept";
+    pub const REFUSAL_PAYLOAD: &'static [u8] = b"query past the limits";
 
     /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
     #[cfg(feature = "query-reply-err")]
@@ -452,6 +454,26 @@ impl<'a> ReplyParts<'a> {
     pub fn err_in_place(self, form: crate::policy::ErrForm) -> Option<Self> {
         let kind = *self.kind.err_in_place(form)?;
         Some(Self { kind, ..self })
+    }
+
+    /// The Err that stands in the place of this reply where a session refuses it for its length: of
+    /// the same request, key and QoS, and of no responder, whose own length may be the one refused.
+    /// Its payload says that the answer was cut short, so the query's requester does not take what
+    /// came for the whole. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut_in_place(&self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self {
+            responder: None,
+            kind: PartsKind::Err {
+                error: &ErrParts {
+                    encoding: None,
+                    payload: Self::CUT_PAYLOAD,
+                },
+            },
+            ..*self
+        });
+        #[cfg(not(feature = "query-reply-err"))]
+        None
     }
 
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,

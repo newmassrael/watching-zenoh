@@ -99,6 +99,10 @@ wz-command-seal = { path = "../wz-command-seal" }
 wz-quic = { path = "../wz-quic", features = ["conformance"] }
 # The index of an archive, read by the tests that state what the installed library defines.
 wz-cdylib-build = { path = "../wz-cdylib-build" }
+# The records of a refused handshake (`tests/refusal_told.rs`), written and read as a program's
+# logger is handed them.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["log"] }
+log = { version = "0.4", features = ["std"] }
 wz-test-panics = { path = "../wz-test-panics" }
 
 # What a record of 1 KB costs, sealed and opened (benches/record_cost.rs): the instrument a change
@@ -139,7 +143,8 @@ model = ["host-lock", "wz-host-sync/model"]
 # RSA keys and signatures, beside the P-256 ones: a certificate authority's chain as the stock
 # zenoh-pico examples and zenoh's own tests carry it is RSA-2048 (signed with
 # `sha256WithRSAEncryption`, its keys `RSA PRIVATE KEY`), measured in Layer E (step T4 of L6), and
-# TLS 1.3 signs a handshake with an RSA key by RSA-PSS. It is the host's: the code and the larger
+# TLS 1.3 signs a handshake with an RSA key by RSA-PSS. With it come the hashes and the curve such
+# an authority's certificates may be of beside those: SHA-384, SHA-512 and P-384. It is the host's: the code and the larger
 # public key buffer it needs are not what the kit image budgets, which compiles the channel by its
 # own Kconfig and never sets this, so the kit's image is byte for byte what it was. Needs
 # `vendored`, which is what builds the configuration this reads.

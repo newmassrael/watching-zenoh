@@ -196,9 +196,7 @@ pub use wz_session_core::session_init_params::SessionInitParams;
 /// caller that fills one from its own input and reports the refusal in its own words.
 pub use wz_session_core::session_init_params::TxQueueConfError;
 /// R2924 — the outbound queue configuration a [`SessionInitParams`] carries.
-pub use wz_session_core::session_init_params::{
-    KeepAliveConf, LinkRxConf, TxQueueConf, WiderInitAckBatch,
-};
+pub use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 /// The type of [`SessionInitParams::zid`], named where the bundle is.
 pub use wz_session_core::session_zid::{SessionZid, ZidError};
 // Re-exported alongside `SessionInitParams` so a caller naming the param
