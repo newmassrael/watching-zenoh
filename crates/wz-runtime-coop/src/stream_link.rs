@@ -11248,6 +11248,12 @@ mod tests {
             None,
             "CONTROL: the receive has read nothing yet"
         );
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            link.failed_for(),
+            LostCause::OsError(BROKEN_NUMBER).link_cause(),
+            "the link says why before its receive tells its end"
+        );
         assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));

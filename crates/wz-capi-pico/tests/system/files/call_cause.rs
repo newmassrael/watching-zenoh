@@ -135,6 +135,7 @@ mod refused_opens {
 #[cfg(feature = "link-tcp")]
 pub(super) mod stand_ins {
     use std::ffi::{CStr, CString};
+    use std::io::ErrorKind;
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
@@ -234,7 +235,8 @@ pub(super) mod stand_ins {
 
     /// A blocking put waits for the room of a link whose peer reads nothing, and the peer resets the
     /// link in that wait: the put says so, by the link's slot and the host's number, whichever of the
-    /// session's threads met the reset, and whether a write or a read of the link met it. Turned red
+    /// session's threads met the reset, and whether a write or a read of the link met it: a host tells
+    /// the reset to the first that asks, and a write behind that one finds the pipe broken. Turned red
     /// by a put that tells a loss its own write did not meet as one of a cause unknown.
     #[test]
     fn a_put_whose_link_is_reset_in_its_wait_for_room_tells_the_reset() {
@@ -275,6 +277,7 @@ pub(super) mod stand_ins {
                 // SAFETY: the session is let go of once.
                 unsafe { z_session_drop(z_session_move(&mut session)) };
                 let host = std::io::Error::from_raw_os_error(told.native).kind();
+                let host = matches!(host, ErrorKind::ConnectionReset | ErrorKind::BrokenPipe);
                 (
                     refused,
                     told.serial.wrapping_sub(before),
@@ -287,7 +290,7 @@ pub(super) mod stand_ins {
             Some(Z_ERR_TRANSPORT_TX_FAILED),
             1,
             (ZEXT_LINK_CAUSE_RESET, dialled(), 1),
-            std::io::ErrorKind::ConnectionReset,
+            true,
         );
         let rows: Vec<_> = MODES
             .iter()

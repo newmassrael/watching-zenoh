@@ -183,6 +183,34 @@ fn a_refused_open_tells_why_its_endpoint_came_to_no_link() {
     }
 }
 
+/// An open whose endpoints all came to no link tells what the last of them that answered said, by that
+/// endpoint's slot, and is told as out of time only where none answered. What the open refuses for stays
+/// the last endpoint's. Turned red by an endpoint left unanswered whose timeout is told over the
+/// answer of the one before it (`EndpointRefusal::or_answered`).
+#[test]
+fn an_open_tells_the_last_answer_over_an_endpoint_that_gave_none() {
+    let refuses = format!("tcp/{NOBODY}");
+    let silent = format!("udp/{NOBODY}");
+    for (dial, last, kind, of) in [
+        (vec![&silent], 0, LinkCauseKind::Timeout, 0),
+        (vec![&refuses, &silent], 1, LinkCauseKind::Refused, 0),
+        (vec![&silent, &refuses], 1, LinkCauseKind::Refused, 1),
+    ] {
+        let sim = Sim::new(1);
+        sim.spend_idle_waits();
+        let config = client_config().dial(dial.iter().map(|&text| text.clone()).collect());
+        let Err(OpenError::Unreachable(refused)) = opened(&sim, config) else {
+            panic!("{dial:?} is reached, or refused as no endpoint of the config");
+        };
+        assert_eq!(refused.endpoint.slot(), LinkSlot::dial(last), "{dial:?}");
+        assert_eq!(
+            (refused.cause.kind, refused.slot),
+            (kind, LinkSlot::dial(of)),
+            "{dial:?}"
+        );
+    }
+}
+
 /// An endpoint whose datagrams nothing answers is told as out of time: what a node that is not
 /// there, and one that takes no word of a peer with another key, come to alike. Turned red by a
 /// handshake given up that is told by no kind (`Refusal::link_cause`).
