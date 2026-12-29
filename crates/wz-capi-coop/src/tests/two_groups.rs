@@ -190,12 +190,13 @@ fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them(
     }
 }
 
-/// A group whose endpoint states a lease of a second and ten keepalives in it, beside one that states
+/// A group whose endpoint states a lease of a second and five keepalives in it, beside one that states
 /// neither, is held by its member through quiet leases: nothing is sent but keepalives for five
 /// seconds, and at every turn the member of each group lists the session. The CONTROL is the
 /// session gone silent, which the member of the stated group loses within its lease and the other
-/// still lists then. Turned red by keepalives sent at the session's pace on a group that stated a
-/// shorter lease, or by the other group's member told that lease.
+/// still lists then. Turned red by keepalives paced by the session's lease on a group that stated a
+/// shorter one, whose five are two of the stated leases apart (ten would be one apart, which the
+/// member bears), or by the other group's member told that lease.
 #[test]
 #[cfg(feature = "link-times")]
 fn a_member_holds_a_group_that_states_its_lease_and_keepalives_while_it_is_quiet() {
@@ -208,7 +209,7 @@ fn a_member_holds_a_group_that_states_its_lease_and_keepalives_while_it_is_quiet
     let stated = LinkSettings::default()
         .with_lease_ms(Some(LEASE_MS))
         .with_join_interval_ms(Some(60_000))
-        .with_group_keep_alive(Some(10));
+        .with_group_keep_alive(Some(5));
     statements
         .state(FIRST, stated)
         .expect("a lease, a beacon and a count");
