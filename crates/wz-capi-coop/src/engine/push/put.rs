@@ -279,6 +279,19 @@ pub(in crate::engine) struct PutOn<'a> {
 }
 
 impl<'a> PutOn<'a> {
+    /// The bytes the put carries, its payload and its attachment.
+    #[cfg(not(any(wz_send_lock, wz_one_link)))]
+    fn carries(&self) -> usize {
+        let attachment = match self.by {
+            PutBy::Options(opts) => opts.attachment,
+            PutBy::Bare(..) => self.by.body().and_then(|body| body.attachment),
+            PutBy::Plain(_) => None,
+        };
+        self.payload
+            .len()
+            .saturating_add(attachment.map_or(0, <[u8]>::len))
+    }
+
     /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
     /// sent; `None` for a plain put and for options that state none.
     #[cfg(wz_write_reports)]
@@ -2049,7 +2062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asked = Asked::new();
             // The put's one wait, which every pass of its legs spends.
             #[cfg(not(wz_dial_alone))]
-            let wait = SendWait::of(droppable);
+            let wait = SendWait::of(droppable).carrying(put.carries());
             let sent = if remote {
                 self.put_legs(
                     put,
@@ -2776,7 +2789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // held, by passes of the face's place (`Self::on_dial_unheld`).
         #[cfg(wz_dial_alone)]
         {
-            let wait = SendWait::of(droppable);
+            let wait = SendWait::of(droppable).carrying(put.carries());
             #[cfg(all(wz_link_pipeline, wz_send_waits))]
             wait.goes_first(put.by.block_first());
             self.on_dial_unheld(
@@ -3149,7 +3162,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let put = HeadPut::of(head, payload);
         let whole = put.saying(own.body);
         let put = KeptPut::of(named, &put, &whole, rides, report);
-        let sent = self.send_prepared(Leg::Kept(&put), reached, droppable)?;
+        let beside = match own.body {
+            Some(KeptBody::Said(body)) => body.attachment.map_or(0, <[u8]>::len),
+            Some(KeptBody::Laid(laid)) => laid.len(),
+            None => 0,
+        };
+        let carries = payload.len().saturating_add(beside);
+        let sent = self.send_prepared(Leg::Kept(&put), reached, droppable, carries)?;
         #[cfg(test)]
         {
             #[cfg(feature = "std")]
@@ -3208,8 +3227,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: Leg<'_, '_>,
         reached: &DroppedOn,
         droppable: bool,
+        carries: usize,
     ) -> Option<Result<usize, FanoutError>> {
-        let wait = SendWait::of(droppable);
+        let wait = SendWait::of(droppable).carrying(carries);
         let sent = wait.answer(self.legs_unheld(leg, reached, &wait).map_or(Ok(0), Err));
         (!self.lost_first(&sent, &wait, reached)).then_some(sent)
     }
@@ -3750,7 +3770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(core);
         // The put's one wait, which every pass of its legs spends and the groups beside its faces
         // are told of as its faces are.
-        let wait = SendWait::of(droppable);
+        let wait = SendWait::of(droppable).carrying(put.carries());
         // Every end of the put is told through here, its links' loss read once whatever it states.
         let told = |answer, sent| {
             #[cfg(wz_puts_let_go)]
