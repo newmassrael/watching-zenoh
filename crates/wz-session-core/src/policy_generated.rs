@@ -3776,6 +3776,11 @@ pub struct SessionPolicy {
     /// (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `bail!("Forbidden multicast endpoint in connect list!")`).
     connect_joins_group: ConnectJoinsGroupBound,
+    /// `group-link-once`. Upstream: Hands its program each message each transport brings, a
+    /// node reached by a link and by a group both copies: a sequence number is a
+    /// transport's and none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `fn trigger_callback(`).
+    group_link_once: GroupLinkOnceBound,
     /// `govern-multicast`. Upstream: Installs no access control, downsampling, low-pass or
     /// QoS overwrite on a multicast group, in either direction
     /// (`zenoh/src/net/routing/interceptor/access_control.rs` @
@@ -4081,6 +4086,7 @@ impl SessionPolicy {
             multicast_send_hold: Bound::build_default(),
             group_tx_coalesce: Bound::build_default(),
             connect_joins_group: Bound::build_default(),
+            group_link_once: Bound::build_default(),
             govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
             link_takeover: Bound::build_default(),
@@ -5485,6 +5491,20 @@ impl SessionPolicy {
         value: ConnectJoinsGroup,
     ) -> Result<(), OutsideDomain<ConnectJoinsGroup>> {
         self.connect_joins_group = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `group-link-once` as this snapshot holds it: `true` for `on`.
+    pub const fn group_link_once(&self) -> bool {
+        self.group_link_once.get().is_on()
+    }
+
+    /// Selects `group-link-once`, when the build's domain holds `value`.
+    pub fn select_group_link_once(
+        &mut self,
+        value: GroupLinkOnce,
+    ) -> Result<(), OutsideDomain<GroupLinkOnce>> {
+        self.group_link_once = Bound::select(value)?;
         Ok(())
     }
 
@@ -14728,6 +14748,131 @@ impl PolicyField for ConnectJoinsGroup {
     }
 }
 
+/// `group-link-once` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupLinkOnce {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl GroupLinkOnce {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_GROUP_LINK_ONCE");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for GroupLinkOnce {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<GroupLinkOnce> for bool {
+    fn from(value: GroupLinkOnce) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for GroupLinkOnce {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `group-link-once` is held: in no byte when its domain is one value.
+type GroupLinkOnceBound = Bound<GroupLinkOnce, { GroupLinkOnce::HELD }>;
+
+impl PolicyValue for GroupLinkOnce {
+    const POLICY: &'static str = "group-link-once";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "group-link-once\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-group-link-once"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GroupLinkOnce {
+    /// The domain the build states of `group-link-once`, read as though it carried
+    /// `carries-group-link-once`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    GroupLinkOnce::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GroupLinkOnce>(GroupLinkOnce::DEFAULT as usize),
+    "the default of group-link-once is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-group-link-once")]
+impl PolicyField for GroupLinkOnce {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GroupLinkOnce);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_group_link_once(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.group_link_once.get()
+    }
+}
+
 /// `govern-multicast` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GovernMulticast {
@@ -18650,7 +18795,7 @@ impl PolicyField for LeaseBesideRead {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 51] = [
+const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -18686,6 +18831,7 @@ const CARRIED: [bool; 51] = [
     cfg!(feature = "carries-multicast-send-hold"),
     cfg!(feature = "carries-group-tx-coalesce"),
     cfg!(feature = "carries-connect-joins-group"),
+    cfg!(feature = "carries-group-link-once"),
     cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-link-takeover"),
@@ -18837,6 +18983,8 @@ pub enum SnapshotField {
     GroupTxCoalesce,
     #[cfg(feature = "carries-connect-joins-group")]
     ConnectJoinsGroup,
+    #[cfg(feature = "carries-group-link-once")]
+    GroupLinkOnce,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast,
     #[cfg(feature = "carries-link-admission")]
@@ -19029,6 +19177,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(GroupTxCoalesce, group_tx_coalesce),
     #[cfg(feature = "carries-connect-joins-group")]
     field_held!(ConnectJoinsGroup, connect_joins_group),
+    #[cfg(feature = "carries-group-link-once")]
+    field_held!(GroupLinkOnce, group_link_once),
     #[cfg(feature = "carries-access-acl-multicast")]
     field_held!(GovernMulticast, govern_multicast),
     #[cfg(feature = "carries-link-admission")]
@@ -19204,6 +19354,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-group-tx-coalesce")]
     0b11,
     #[cfg(feature = "carries-connect-joins-group")]
+    0b11,
+    #[cfg(feature = "carries-group-link-once")]
     0b11,
     #[cfg(feature = "carries-access-acl-multicast")]
     0b11,
@@ -19382,6 +19534,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     GroupTxCoalesce::NAMES,
     #[cfg(feature = "carries-connect-joins-group")]
     ConnectJoinsGroup::NAMES,
+    #[cfg(feature = "carries-group-link-once")]
+    GroupLinkOnce::NAMES,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast::NAMES,
     #[cfg(feature = "carries-link-admission")]
@@ -19571,6 +19725,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<GroupTxCoalesce>(),
     #[cfg(feature = "carries-connect-joins-group")]
     PolicyEntry::of::<ConnectJoinsGroup>(),
+    #[cfg(feature = "carries-group-link-once")]
+    PolicyEntry::of::<GroupLinkOnce>(),
     #[cfg(feature = "carries-access-acl-multicast")]
     PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
@@ -19632,7 +19788,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 114] = [
+pub const STATABLE_POLICY_NAMES: [&str; 115] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -19713,6 +19869,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     MulticastSendHold::NAMES,
     GroupTxCoalesce::NAMES,
     ConnectJoinsGroup::NAMES,
+    GroupLinkOnce::NAMES,
     GovernMulticast::NAMES,
     LinkAdmission::NAMES,
     LinkTakeover::NAMES,
@@ -19872,6 +20029,8 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "off"),
         #[cfg(feature = "carries-connect-joins-group")]
         Statement::new("connect-joins-group", "off"),
+        #[cfg(feature = "carries-group-link-once")]
+        Statement::new("group-link-once", "off"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -20049,6 +20208,8 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "off"),
         #[cfg(feature = "carries-connect-joins-group")]
         Statement::new("connect-joins-group", "on"),
+        #[cfg(feature = "carries-group-link-once")]
+        Statement::new("group-link-once", "off"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
@@ -20110,7 +20271,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 118] = [
+const OWN_ZENOH_PICO: [OwnValue; 119] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20508,6 +20669,11 @@ const OWN_ZENOH_PICO: [OwnValue; 118] = [
         <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "group-link-once",
+        "off",
+        <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -20784,6 +20950,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("connect-joins-group", "off"),
+        Statement::new("group-link-once", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "off"),
         Statement::new("link-takeover", "keep-held"),
@@ -20823,7 +20990,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 118] = [
+const OWN_ZENOH_C: [OwnValue; 119] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21219,6 +21386,11 @@ const OWN_ZENOH_C: [OwnValue; 118] = [
         "connect-joins-group",
         "off",
         <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-link-once",
+        "off",
+        <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "govern-multicast",
@@ -21497,6 +21669,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("connect-joins-group", "off"),
+        Statement::new("group-link-once", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),
@@ -21536,7 +21709,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 118] = [
+const OWN_ZENOH: [OwnValue; 119] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21934,6 +22107,11 @@ const OWN_ZENOH: [OwnValue; 118] = [
         <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "group-link-once",
+        "off",
+        <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -22210,6 +22388,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "on"),
         Statement::new("connect-joins-group", "off"),
+        Statement::new("group-link-once", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),

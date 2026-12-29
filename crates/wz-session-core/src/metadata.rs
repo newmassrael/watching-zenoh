@@ -48,9 +48,24 @@ pub struct PushMetadata<'a> {
     /// publishes starts and the nodes that route and receive add to.
     #[cfg(feature = "pubsub-ts-stack")]
     pub ts_stack: Option<crate::ts_stack::TsStack>,
+    /// Outer-level number of a publication its session sends both on a link and to a group (Push
+    /// extension ext_id=0x0b ENC_ZINT, wz's own): the session's to give, once it knows both ways
+    /// take it ([`crate::way_number`]).
+    #[cfg(feature = "group-link-once")]
+    pub way_number: Option<u32>,
 }
 
 impl PushMetadata<'_> {
+    /// `true` when nothing rides the Push's outer chain but the QoS: no timestamp stack and no
+    /// number, each of which a build without its feature has no slot for.
+    pub(crate) fn outer_chain_is_qos_alone(&self) -> bool {
+        #[cfg(feature = "group-link-once")]
+        if self.way_number.is_some() {
+            return false;
+        }
+        self.carries_no_ts_stack()
+    }
+
     /// `true` when the metadata starts no timestamp stack, which a build without
     /// `pubsub-ts-stack` has no slot for.
     pub(crate) fn carries_no_ts_stack(&self) -> bool {
@@ -73,7 +88,7 @@ impl PushMetadata<'_> {
             && self.source_info.is_none()
             && self.attachment.is_none()
             && self.qos.is_none()
-            && self.carries_no_ts_stack()
+            && self.outer_chain_is_qos_alone()
     }
 
     /// `true` when no slot but the QoS byte is set: a Put of this metadata is the bare Put
@@ -86,7 +101,7 @@ impl PushMetadata<'_> {
             && self.encoding.is_none()
             && self.source_info.is_none()
             && self.attachment.is_none()
-            && self.carries_no_ts_stack()
+            && self.outer_chain_is_qos_alone()
     }
 
     /// `true` when the QoS layer requests express delivery (the
