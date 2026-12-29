@@ -1679,11 +1679,14 @@ pub struct State {
     /// above meanwhile, so what is live is held back for it as for one that is out.
     #[cfg(feature = "engine-host")]
     history_owed: bool,
-    /// Whether a get of every publisher's history found no node to ask: it is owed once there is
-    /// one ([`Self::node_came`]), and not counted above until then, as what is live meanwhile is
-    /// this node's own.
+    /// Whether a get of every publisher's history found no node to ask, or one that went before it
+    /// answered: it is owed once another comes ([`Self::node_came`]), and not counted above until
+    /// then, as what is live meanwhile is of the nodes that answered or this node's own.
     #[cfg(feature = "engine-host")]
     history_awaits_node: bool,
+    /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
+    #[cfg(feature = "engine-host")]
+    nodes_at_ask: u32,
     /// Whether the first live sample of a numbered source no get was asked of stops for its host
     /// ([`Handed::First`]), as its publisher's token may still be on its way.
     #[cfg(feature = "engine-host")]
@@ -1790,6 +1793,8 @@ impl State {
             #[cfg(feature = "engine-host")]
             history_awaits_node: false,
             #[cfg(feature = "engine-host")]
+            nodes_at_ask: 0,
+            #[cfg(feature = "engine-host")]
             stops_at_first: false,
             #[cfg(feature = "engine-host")]
             links_at_first: 0,
@@ -1888,6 +1893,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             left_empty(core::ptr::addr_of_mut!((*at).history_owed));
             left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
+            left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
             left_empty(core::ptr::addr_of_mut!((*at).stops_at_first));
             left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
@@ -1916,6 +1922,7 @@ impl State {
                 global_pending_queries: _,
                 history_owed: _,
                 history_awaits_node: _,
+                nodes_at_ask: _,
                 stops_at_first: _,
                 links_at_first: _,
                 recoveries_owed: _,
@@ -2922,8 +2929,22 @@ impl State {
         run
     }
 
-    /// The get of every publisher's history about to be asked finds no node: it is asked again once
-    /// there is one, however long that takes, as no node was asked for what it holds.
+    /// The engine came to reach `nodes` nodes so far, as a get of every publisher's history is
+    /// about to be asked: one that comes after is what such a get may wait for.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_nodes(&mut self, nodes: u32) {
+        self.nodes_at_ask = nodes;
+    }
+
+    /// What the last [`Self::note_nodes`] noted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn nodes_at_ask(&self) -> u32 {
+        self.nodes_at_ask
+    }
+
+    /// The get of every publisher's history finds no node, or lost one before it answered: it is
+    /// asked again once another comes, however long that takes, as nobody answered for what the
+    /// node holds.
     #[cfg(feature = "engine-host")]
     pub(super) fn await_node(&mut self) {
         self.history_awaits_node = true;

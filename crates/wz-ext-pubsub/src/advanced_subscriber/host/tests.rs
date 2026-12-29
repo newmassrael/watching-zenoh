@@ -9,7 +9,7 @@
 
 use std::convert::Infallible;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Barrier, Condvar, Mutex, Weak};
 use std::time::Duration;
@@ -18,8 +18,8 @@ use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::{
     BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    ListenerAsk, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi, SubId,
-    SubscriberSink, Tick, TickerId, WireKey,
+    GetOutcome, ListenerAsk, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback,
+    SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -121,10 +121,12 @@ struct GetRecord {
     over: Arc<Mutex<mpsc::Receiver<Infallible>>>,
 }
 
-/// The one callback of a get: let go of in its fields' order, the callback, then the end of a line
-/// nothing is sent on, whose hanging up tells a waiting cancellation that the callback is gone.
+/// The one callback of a get: let go of in its fields' order, the callback, whose drop is the get's
+/// end, then the column that owns the get, then the end of a line nothing is sent on, whose hanging
+/// up tells a waiting cancellation that the callback is gone.
 struct GetCallback {
     callback: ReplyCallback,
+    _column: Option<Arc<ScriptColumn>>,
     _line: mpsc::Sender<Infallible>,
 }
 
@@ -134,13 +136,6 @@ impl Deref for GetCallback {
     fn deref(&self) -> &ReplyCallback {
         &self.callback
     }
-}
-
-/// A get's callback as the script holds it for a column that owns the get: let go of in its fields'
-/// order, the callback, whose drop is the get's end, then the column.
-struct HeldGet {
-    callback: ReplyCallback,
-    _column: Arc<ScriptColumn>,
 }
 
 /// An engine that records and hands over.
@@ -166,6 +161,8 @@ pub(crate) struct Script {
     /// Whether the session reaches no node, whose gets have no leg, and tells its columns once it
     /// does.
     lone: AtomicBool,
+    /// The nodes the session came to reach past the first, which it reaches while not `lone`.
+    came: AtomicU32,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
@@ -347,6 +344,12 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().take();
         drop(callback);
+    }
+
+    /// End leg `leg` of get `get`, its last, as its link's end does.
+    fn cut_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Cut);
+        self.end_leg(get, leg);
     }
 
     /// A share of the callback of leg `leg` of get `get`, as a call of it that runs holds one.
@@ -730,23 +733,12 @@ impl wz_capi_port::SessionApi for Script {
         let owner = query.owner;
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
-        let callback = match self.column_at(callback.owned_context().map(|at| at as usize)) {
-            Some(column) => {
-                let held = HeldGet {
-                    callback,
-                    _column: column,
-                };
-                ReplyCallback::shared(move |reply| {
-                    let held = &held;
-                    held.callback.call(reply);
-                })
-            }
-            None => callback,
-        };
+        let column = self.column_at(callback.owned_context().map(|at| at as usize));
         // The get's callback goes with its last share: a get of no leg is over as this returns.
         let (line, over) = mpsc::channel();
         let callback = Arc::new(GetCallback {
             callback,
+            _column: column,
             _line: line,
         });
         let kept = Arc::downgrade(&callback);
@@ -792,6 +784,10 @@ impl wz_capi_port::SessionApi for Script {
 
     fn awaits_node(&self) -> bool {
         self.lone.load(Ordering::SeqCst)
+    }
+
+    fn nodes_came(&self) -> u32 {
+        self.came.load(Ordering::SeqCst) + u32::from(!self.lone.load(Ordering::SeqCst))
     }
 
     fn links_moved(&self) -> u64 {
@@ -3824,6 +3820,74 @@ fn a_history_with_no_node_to_ask_is_asked_once_there_is_one() {
     assert_eq!(*delivered.lock().unwrap(), [13, 14]);
     tell_room(&script, false);
     assert_eq!(script.get_count(), 2, "nothing is owed any more");
+}
+
+/// A history get cut short of a node that went before it answered hands on what the node said and is
+/// owed to the next node that comes, however late: its first live sample is held for it, so what
+/// the first answer lacked comes before it and none of it is told missed. Asked once, and no more
+/// once it is answered. Turned red by a cut get taken for an answered one (`await_next_node`).
+#[test]
+fn a_history_cut_short_is_asked_of_the_next_node_that_comes() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.reply(0, 0, &reply(3, 13));
+    script.cut_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13], "what the node said");
+    tell_room(&script, false);
+    tell_room(&script, true);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came since");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(keys_asked(&script)[1], "demo/data/@adv/**");
+    assert_eq!(*delivered.lock().unwrap(), [13], "held for the history");
+    for sn in 3..=5 {
+        script.reply(1, 0, &reply(sn, 10 + sn as u8));
+    }
+    for get in 1..script.get_count() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+    let asked = script.get_count();
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), asked, "nothing is owed any more");
+}
+
+/// A node that came while the get was out may be the one that went, back again: the cut get's
+/// history is asked at once, and once more of the next node, as the one that went may be that one.
+/// What is live is held until the first of the two ends. Turned red by a wait that counts the nodes
+/// from the get's end, or by one that ends with the get asked at once.
+#[test]
+fn a_node_back_before_the_cut_gets_end_is_asked_at_once() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = told_of_room(&script);
+    script.came.fetch_add(1, Ordering::SeqCst);
+    script.callback(0)(&sample(5, 15).record());
+    script.cut_leg(0, 0);
+    let of_every = || {
+        let keys = keys_asked(&script);
+        keys.iter()
+            .filter(|key| *key == "demo/data/@adv/**")
+            .count()
+    };
+    assert_eq!(of_every(), 2, "asked at once");
+    assert!(delivered.lock().unwrap().is_empty(), "held for it");
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [15]);
+    tell_room(&script, false);
+    assert_eq!(of_every(), 2, "CONTROL: no node came since");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(of_every(), 3, "the next one is asked");
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(of_every(), 3, "nothing is owed any more");
 }
 
 /// A live sample that comes before the engine told of its node asks the history itself and is held
