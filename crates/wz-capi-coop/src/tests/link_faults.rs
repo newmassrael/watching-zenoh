@@ -814,7 +814,9 @@ fn the_replies_refused_of_several_kept_queries_are_counted_lost_once() {
                 sim.turns_to_rest();
             }
             let let_go = lost(&client) - before;
-            let all = u64::from(REPLIES) * ASKS as u64;
+            // The Final of each let go of while the link stood is one message more.
+            let each = u64::from(REPLIES) + u64::from(lets_go_first);
+            let all = each * ASKS as u64;
             assert_eq!((ended, let_go), (all, all), "{case}");
         });
     }
