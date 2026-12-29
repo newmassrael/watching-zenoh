@@ -2825,6 +2825,12 @@ impl<
         unsafe { self.slot.members().read() }
     }
 
+    /// EXPLORATION
+    #[cfg(test)]
+    pub(super) fn dump(&self) -> Option<&MemberTable> {
+        self.table()
+    }
+
     /// How many rows the group's member table has, held or free; none before a session built it.
     pub(super) fn member_rows(&self) -> usize {
         self.table().map_or(0, MemberTable::rows)
@@ -4989,18 +4995,19 @@ impl<
         Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
     }
 
-    /// The tag of the member what the node `zid` declared at an address that ended goes on as
-    /// (`MulticastDispatcher::heir_of`). Under the session's lock.
-    pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
-        member_tag(self.member_table()?.heir_of(zid)?)
+    /// The tag of the member that sends from `addr`. Under the session's lock.
+    pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        member_tag(self.member_table()?.row_of(addr)?)
     }
 
-    /// The member tagged `sender` holds what its node declared at an address that ended, and is
-    /// owed asking for (`MulticastDispatcher::note_unread`). Under the session's lock.
-    pub(super) fn note_handed(&self, sender: u64) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_unread(row);
-        }
+    /// The tag of the member what the node `zid` declared at an address that ended goes on as
+    /// (`MulticastDispatcher::heir_of`). Under the session's lock.
+    pub(super) fn heir_of(
+        &self,
+        zid: &wz_session_core::session_zid::SessionZid,
+    ) -> Option<(u64, bool)> {
+        let (row, whole) = self.member_table()?.heir_of(zid)?;
+        Some((member_tag(row)?, whole))
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
@@ -5089,11 +5096,22 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say, or holds what its node declared at an address that ended
+    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` declared a token by the id of
+    /// another it held, or goes on where its node said nothing of what it holds
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_owed(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_owed(row);
         }
     }
 

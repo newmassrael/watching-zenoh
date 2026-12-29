@@ -14906,6 +14906,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if asked {
             if let Some(place) = self.faces.get_mut(at) {
                 use wz_session_core::declare::remote::DeclKind;
+                #[cfg(feature = "liveliness")]
+                if tokens.taken == 0 {
+                    place.row.peer.remote_mut().mark_entities_unheard();
+                    return true;
+                }
                 let mut asks = |kind, _key: Option<&str>| match kind {
                     #[cfg(feature = "liveliness")]
                     DeclKind::Token => {
@@ -21302,6 +21307,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn subscriber_rows(&self) -> usize {
         tables(&self.lock().0.app).subscribers().len()
+    }
+
+    /// EXPLORATION
+    #[cfg(all(test, feature = "std", feature = "group", feature = "liveliness"))]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn group_print(
+        &self,
+    ) -> (
+        Vec<(u16, Option<u8>, u8, u8, u8, u64, u64)>,
+        Vec<(u64, String, bool, bool)>,
+        (u8, u16),
+    ) {
+        let held = self.lock();
+        let core = &held.0;
+        let mut out = (Vec::new(), Vec::new(), (0, 0));
+        for (at, place) in core.faces.held_places() {
+            let Some(group) = group_at(&core.faces, at) else {
+                continue;
+            };
+            if let Some(table) = group.dump() {
+                out.0 = table
+                    .debt_dump()
+                    .into_iter()
+                    .map(|r| (r.0, r.1, r.2, r.3, r.4, u64::from(r.5), r.6))
+                    .collect();
+                out.2 = table.asked_dump();
+            }
+            let tokens = place.row.peer.tokens();
+            out.1 = tokens
+                .iter()
+                .map(|(id, key)| {
+                    let holds = tokens.holds(id, key, wz_session_core::wire_id::EntityId::MAX);
+                    (id, key.to_owned(), holds, tokens.unheard_dump(id))
+                })
+                .collect();
+            out.1.sort();
+        }
+        out
+    }
+
+    /// EXPLORATION
+    #[cfg(all(test, feature = "std", feature = "group", feature = "liveliness"))]
+    pub(crate) fn group_words(&self) -> Vec<bool> {
+        let held = self.lock();
+        let core = &held.0;
+        let mut out = Vec::new();
+        for (at, _) in core.faces.held_places() {
+            if let Some(table) = group_at(&core.faces, at).and_then(|group| group.dump()) {
+                out.extend(table.debt_dump().into_iter().map(|r| r.7));
+            }
+        }
+        out
     }
 
     /// `read` of the session's tables as they stand, whether or not the session is closed: what a
