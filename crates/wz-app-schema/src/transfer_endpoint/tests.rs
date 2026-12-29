@@ -1622,8 +1622,6 @@ fn has_room(_: usize) -> Outcome {
 /// link, and the nodes, each an endpoint that receives.
 struct Fan {
     sender: Endpoint<'static, 'static>,
-    /// Whether the session puts to one node.
-    addresses: bool,
     /// Each node's number, its endpoint, its link, and how many puts the link was asked to take.
     nodes: Vec<(u64, Endpoint<'static, 'static>, Link, usize)>,
     /// Each put taken: whether it was to one node, and the node it reached.
@@ -1631,10 +1629,9 @@ struct Fan {
 }
 
 impl Fan {
-    fn of(plan: TransferPlan<'static>, addresses: bool, links: &[(u64, Link)]) -> Self {
+    fn of(plan: TransferPlan<'static>, links: &[(u64, Link)]) -> Self {
         let mut fan = Self {
             sender: endpoint(plan, options(1), 1, (1, 200)),
-            addresses,
             nodes: Vec::new(),
             taken: Vec::new(),
         };
@@ -1672,8 +1669,7 @@ impl Fan {
         let of = |outcome| came.iter().any(|(_, link)| *link == outcome);
         let outcome = Outcome::of_put(of(Outcome::Sent), true, of(Outcome::Later));
         let links = &mut came.into_iter();
-        self.sender
-            .settle_links(outcome, self.addresses, links, now_ms);
+        self.sender.settle_links(outcome, links, now_ms);
         true
     }
 
@@ -1727,7 +1723,7 @@ fn a_piece_a_link_had_no_room_for_is_put_again_to_its_node_alone() {
         _ => Outcome::Sent,
     };
     for plan in [plan(TOLD), plan(ARRIVING), arriving_to_a_last()] {
-        let mut fan = Fan::of(plan, true, &[(2, full), (3, has_room)]);
+        let mut fan = Fan::of(plan, &[(2, full), (3, has_room)]);
         let sent = fan.sender.send(whole(40), 0, None, &unknowns(&[2, 3]));
         assert_eq!(sent, Ok(0));
         fan.drive(0);
@@ -1764,7 +1760,7 @@ fn a_node_given_up_is_put_no_more_of_the_message_and_is_told_of() {
                 (receivers(&[2, 3]), [(2, End::Stalled), (3, End::Sent)]),
                 (unknowns(&[2, 3]), [(2, End::Stalled), (3, End::Stalled)]),
             ] {
-                let mut fan = Fan::of(plan, true, &[(2, link), (3, has_room)]);
+                let mut fan = Fan::of(plan, &[(2, link), (3, has_room)]);
                 assert_eq!(fan.sender.send(whole(40), 0, None, &to), Ok(0));
                 fan.run(2_000);
                 assert_eq!(fan.handed(2), None);
@@ -1777,28 +1773,6 @@ fn a_node_given_up_is_put_no_more_of_the_message_and_is_told_of() {
     }
 }
 
-/// Where the session puts to no one node, a piece that says no place and that one link had no room
-/// for ends the message for all: put to the key, the pieces that follow would be taken for the
-/// whole by the node that missed it. One that says its place goes on to the others. The sender is
-/// told in either case. Turned red by `addresses` left out of `Endpoint::after_loss`.
-#[test]
-fn a_session_that_puts_to_no_one_node_hands_on_no_message_with_a_hole() {
-    let full: Link = |put| match put {
-        1 => Outcome::Later,
-        _ => Outcome::Sent,
-    };
-    for (plan, goes_on) in [(plan(TOLD), true), (arriving_to_a_last(), false)] {
-        let mut fan = Fan::of(plan, false, &[(2, full), (3, has_room)]);
-        let sent = fan.sender.send(whole(40), 0, None, &unknowns(&[2, 3]));
-        assert_eq!(sent, Ok(0));
-        fan.run(1_000);
-        assert_eq!(fan.handed(2), None);
-        assert_eq!(fan.handed(3).is_some(), goes_on);
-        assert!(fan.taken.iter().all(|(to, _)| *to == To::Key));
-        assert_eq!(fan.ends(), [(2, End::Stalled), (3, End::Stalled)]);
-    }
-}
-
 /// A node that comes on the key after the first piece is not put the last of pieces that say no
 /// place, so it hands on no message without its beginning, and the others have theirs. Turned red
 /// by a last piece put to the key (`Endpoint::address`).
@@ -1806,7 +1780,7 @@ fn a_session_that_puts_to_no_one_node_hands_on_no_message_with_a_hole() {
 fn a_node_that_comes_after_the_first_piece_is_handed_no_message() {
     let plan = arriving_to_a_last();
     for before in 1..4 {
-        let mut fan = Fan::of(plan, true, &[(2, has_room), (3, has_room)]);
+        let mut fan = Fan::of(plan, &[(2, has_room), (3, has_room)]);
         let sent = fan.sender.send(whole(40), 0, None, &unknowns(&[2, 3]));
         assert_eq!(sent, Ok(0));
         fan.sender.poll(0);
@@ -1827,7 +1801,7 @@ fn a_node_that_comes_after_the_first_piece_is_handed_no_message() {
 /// and its receiver is gone. Turned red by `Endpoint::listeners_gone` left out.
 #[test]
 fn a_node_whose_link_comes_up_again_is_put_no_more_of_the_message() {
-    let mut fan = Fan::of(arriving_to_a_last(), true, &[(2, has_room), (3, has_room)]);
+    let mut fan = Fan::of(arriving_to_a_last(), &[(2, has_room), (3, has_room)]);
     let sent = fan.sender.send(whole(40), 0, None, &receivers(&[2, 3]));
     assert_eq!(sent, Ok(0));
     fan.sender.poll(0);
@@ -1858,7 +1832,7 @@ fn a_link_of_no_named_node_that_missed_a_piece_is_told_of() {
             assert_eq!(to, (To::Node, Some(node(2))));
         }
         let mut links = [(Some(node(2)), Outcome::Sent), (None, unnamed)].into_iter();
-        sender.settle_links(Outcome::Sent, true, &mut links, 0);
+        sender.settle_links(Outcome::Sent, &mut links, 0);
     }
     assert_eq!(sender.pending(&mut out), None);
     for receiver in [2, 3] {
