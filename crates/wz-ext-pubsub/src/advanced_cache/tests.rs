@@ -1002,36 +1002,59 @@ fn a_cache_in_the_arena_replies_its_newest_samples_oldest_first() {
     );
 }
 
-/// A cache lets go of its own samples alone: a put of a cache with nothing of its own to let go
-/// of goes on unkept when the arena is full of another cache's samples, which all stay; a put of the cache that fills the table lets its own oldest go. A cache retracted gives
-/// its blocks back to the others. Turned red by a put that takes another cache's blocks, or a
-/// retraction that leaves its samples' blocks taken.
+/// A cache declared once another has filled the arena keeps its samples: the first, which holds more
+/// than its share, lets its own oldest go for them down to that share and no further, and each is then
+/// left its newest. A cache retracted gives its blocks back to the others. Turned red by a put kept by
+/// nobody because its cache has nothing of its own to let go of, by a cache that loses a sample
+/// within its share, or by a retraction that leaves its samples' blocks taken.
 #[test]
-fn a_cache_never_loses_a_sample_to_another_caches_put() {
+fn a_cache_that_filled_the_arena_makes_room_for_a_later_one_down_to_its_share() {
     let mut span = Span::of(2 * QUEUE + 4 * PLAIN);
     let (first, second) = (declared(&mut span, 10), declared(&mut span, 10));
     for sn in 0..4 {
         assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
     }
-    assert_eq!(
-        rows_put(&second, &mut span, 10, plain_body(10)),
-        Ok(()),
-        "nothing of its own to let go of, and the put goes on"
-    );
-    assert_eq!(
-        sns(&rows_answered(&first, &mut span, None)),
-        vec![0, 1, 2, 3]
-    );
-    assert_eq!(second.live(span.table()), 0);
+    assert_eq!(first.live(span.table()), 4, "CONTROL: the arena is its own");
+    for (sn, kept) in [
+        (10, [vec![1, 2, 3], vec![10]]),
+        (11, [vec![2, 3], vec![10, 11]]),
+        (12, [vec![2, 3], vec![11, 12]]),
+    ] {
+        assert_eq!(rows_put(&second, &mut span, sn, plain_body(sn)), Ok(()));
+        let held = [&first, &second].map(|rows| sns(&rows_answered(rows, &mut span, None)));
+        assert_eq!(held, kept, "after put {sn}");
+    }
     assert_eq!(rows_put(&first, &mut span, 4, plain_body(4)), Ok(()));
     assert_eq!(
         sns(&rows_answered(&first, &mut span, None)),
-        vec![1, 2, 3, 4],
-        "its own oldest went"
+        vec![3, 4],
+        "at its share its own oldest went"
     );
-    first.retract(span.table());
-    assert_eq!(rows_put(&second, &mut span, 10, plain_body(10)), Ok(()));
-    assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![10]);
+    second.retract(span.table());
+    for sn in 5..7 {
+        assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    assert_eq!(
+        sns(&rows_answered(&first, &mut span, None)),
+        vec![3, 4, 5, 6],
+        "the arena is its own again"
+    );
+}
+
+/// A cache is declared in an arena another's samples fill to the last byte: the one that holds most
+/// lets its oldest go for the new one's queue. Turned red by a declaration refused there.
+#[test]
+fn a_cache_is_declared_in_an_arena_another_fills() {
+    let mut span = Span::of(QUEUE + 3 * PLAIN);
+    let first = declared(&mut span, 10);
+    for sn in 0..3 {
+        assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    assert_eq!(span.table().free_bytes(), 0, "CONTROL: full");
+    let second = declared(&mut span, 10);
+    assert_eq!(rows_put(&second, &mut span, 9, plain_body(9)), Ok(()));
+    assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![9]);
+    assert_eq!(sns(&rows_answered(&first, &mut span, None)), vec![2]);
 }
 
 /// A cache answers the newest samples of its own depth whatever another cache of the session
