@@ -46,6 +46,7 @@ use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
+use crate::session::{zp_batch_flush, zp_batch_start};
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 use crate::{z_bytes_copy_from_buf, z_bytes_drop};
@@ -699,11 +700,13 @@ enum Sends {
     Undeclares(Kind),
     /// A get.
     Get,
+    /// The flush of a batch that holds a put.
+    Flush,
 }
 
 /// A call whose message is the first over a link the network reset, before the session read the
 /// link's end, tells the reset and its number, as a put does: every kind's declaration and
-/// undeclaration, and a get. The CONTROL is the same call made before the reset, which the link
+/// undeclaration, a get, and the flush of a batch. The CONTROL is the same call made before the reset, which the link
 /// takes. Turned red by a refusal that is told as another failure with no number.
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -719,7 +722,7 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
         .map(Sends::Declares)
         .into_iter()
         .chain(undeclares.map(Sends::Undeclares))
-        .chain([Sends::Get]);
+        .chain([Sends::Get, Sends::Flush]);
     let mut untold = Vec::new();
     for call in calls {
         let world = World::new();
@@ -732,6 +735,7 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
             match (call, of) {
                 (Sends::Declares(kind), _) => declare(kind, zs, on).0,
                 (Sends::Undeclares(_), Some(made)) => made.undeclare(zs),
+                (Sends::Flush, _) => zp_batch_flush(zs),
                 _ => {
                     let mut closure: z_owned_closure_reply_t = zeroed();
                     assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
@@ -747,11 +751,23 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
                 assert_eq!(code, Z_OK);
                 Some(made)
             }
+            Sends::Flush => {
+                // SAFETY: as above; the put takes its payload.
+                unsafe {
+                    let zs = z_session_loan(client.place());
+                    let mut payload = one_byte();
+                    assert_eq!(zp_batch_start(zs), Z_OK);
+                    let put = z_put(zs, &key(on), z_bytes_move(&mut payload), null());
+                    assert_eq!(put, Z_OK);
+                }
+                None
+            }
             _ => None,
         };
-        let (first, second) = (held("demo/first"), held("demo/second"));
+        let first = held("demo/first");
         world.turns_to_rest();
         assert_eq!(make(first, "demo/first"), Z_OK, "CONTROL: {call:?}");
+        let second = held("demo/second");
         world.turns_to_rest();
         world.refuse_dials();
         world.fault(&client, Fault::Reset);
