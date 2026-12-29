@@ -16820,24 +16820,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         #[cfg(feature = "group-link-once")]
-        let mut bare = None;
-        #[cfg(feature = "group-link-once")]
-        let parts = PushParts {
-            meta: self.numbered_meta(
-                (0, Some(key.text())),
-                parts.kind,
-                &parts.value,
-                parts.meta,
-                send.reliable,
-                &mut bare,
-            ),
-            ..parts
-        };
+        let sent = self.numbered_meta(
+            (0, Some(key.text())),
+            parts.kind,
+            &parts.value,
+            parts.meta,
+            send.reliable,
+        );
+        #[cfg(not(feature = "group-link-once"))]
+        let sent = parts.meta.into();
         let write = PushWire {
             named: (0, Some(key.text())),
             value: &parts.value,
             qos: push_qos(parts.meta.qos),
-            form: parts.form()?,
+            form: PushForm::of(parts.kind, sent)?,
         };
         let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
         let out = room(crate::tx_buf::encoded_len(encode))?;
