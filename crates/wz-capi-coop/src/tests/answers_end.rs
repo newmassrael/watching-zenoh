@@ -282,22 +282,34 @@ fn a_watch_is_told_an_answer_goes_with_its_interest() {
     use wz_capi_port::DeclWatchSink;
     use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
 
+    /// What the watch was told of a declaration.
+    #[derive(Debug, PartialEq)]
+    struct Told {
+        declared: bool,
+        id: u64,
+        key: String,
+        names_peer: bool,
+    }
+
     let world = World::new();
-    let told: Arc<Mutex<Vec<(bool, u64, String, bool)>>> = Arc::default();
+    let told: Arc<Mutex<Vec<Told>>> = Arc::default();
     let into = Arc::clone(&told);
     let sink = DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
-        let row = match event {
+        let (declared, id, key, names_peer) = match event {
             DeclWatchEvent::Declared {
                 id, keyexpr, peer, ..
-            } => (true, id, keyexpr, peer.is_some()),
+            } => (true, id, keyexpr.to_owned(), peer.is_some()),
             DeclWatchEvent::Undeclared {
                 id, keyexpr, peer, ..
-            } => (false, id, keyexpr, peer.is_some()),
+            } => (false, id, keyexpr.to_owned(), peer.is_some()),
             _ => return,
         };
-        into.lock()
-            .unwrap()
-            .push((row.0, row.1, row.2.to_owned(), row.3));
+        into.lock().unwrap().push(Told {
+            declared,
+            id,
+            key,
+            names_peer,
+        });
     });
     world
         .engine
@@ -306,7 +318,12 @@ fn a_watch_is_told_an_answer_goes_with_its_interest() {
     let plane = FilterPlane::Subscribers;
     let (filter, interest) = world.filter(plane, KEY, false);
     world.says(plane, 5, KEY, Some(interest));
-    let row = |declared| (declared, 5, KEY.to_owned(), true);
+    let row = |declared| Told {
+        declared,
+        id: 5,
+        key: KEY.to_owned(),
+        names_peer: true,
+    };
     assert_eq!(*told.lock().unwrap(), [row(true)], "CONTROL");
     world.engine.undeclare_write_filter(filter);
     assert_eq!(*told.lock().unwrap(), [row(true), row(false)]);
