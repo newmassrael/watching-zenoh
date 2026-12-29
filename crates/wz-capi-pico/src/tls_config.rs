@@ -1777,12 +1777,24 @@ mod tests {
     /// a found node's dial taken for one the config states.
     #[test]
     fn a_session_that_scouts_opens_past_an_unreadable_file() {
-        let mut keys = UNREADABLE.to_vec();
-        keys.push((Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64));
-        for keys in [&UNREADABLE[..], &keys] {
+        use wz_platform::tls_material::SessionDial;
+
+        let half = [
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
+            (Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"),
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, NO_FILE),
+        ];
+        for keys in [&UNREADABLE, &half] {
             let tls = session_tls(&config(keys)).expect("no endpoint leans on the file");
             assert!(!tls.states_material());
+            assert_eq!(tls.dial, SessionDial::Unread);
         }
+        let read = session_tls(&config(&half[..1])).expect("readable keys");
+        assert_eq!(
+            read.session.root_ca_pem.as_deref(),
+            Some(b"SESSION".as_slice())
+        );
+        assert_eq!(read.dial, SessionDial::Found, "CONTROL");
     }
 
     /// A `quic/` link is made of the session's material whatever its locator states, so one
