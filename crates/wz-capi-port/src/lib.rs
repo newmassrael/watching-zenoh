@@ -137,8 +137,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    EngineHolder, FilterLinks, GetOf, GetOrder, OpeningNode, RedeclareRefusal, Retraction,
-    SessionApi, Tickers, TokenState,
+    EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, Retraction, SessionApi,
+    Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
