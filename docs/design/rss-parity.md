@@ -594,9 +594,9 @@ The heap figure is `heap_peak.c`'s, the blocks of the C library's allocator, so 
 session's arena or the process pools: on a host both are the system's fresh pages
 (`HostPages`, `crates/wz-capi-pico/src/session.rs` @ `PRESET_MEMORY`, and
 `crates/wz-capi-pico/src/process_pool.rs` @ `REGION_MEMORY`), mapped and not allocated, and a
-config is a slot of those pools (`ConfigState::place`). What the code takes of the allocator is the
-TLS library's arena, 4 MiB at the first TLS start (`crates/wz-capi-coop/src/tls/mbedtls.rs` @
-`HOST_ARENA`), which a run over TCP does not take, the pools of a program's own stated counts
+config is a slot of those pools (`ConfigState::place`). The TLS library's arena is of the host's
+pages too, reserved at the first TLS start (`crates/wz-capi-coop/src/tls/mbedtls.rs` @
+`HOST_ROOM`), which a run over TCP does not make. What the code takes of the allocator is the pools of a program's own stated counts
 (`stated_memory`), a `zext/e2e` profile and its CRC table (`Arc<SessionE2e>`, `Crc::boxed`), and
 the drive thread's start (`OwnerPool::drive_owners`). None of these is 1.45 MB in a run that
 states no TLS, no pool counts and no profile, so the code alone does not name the blocks: they are

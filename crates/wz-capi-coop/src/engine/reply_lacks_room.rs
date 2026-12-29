@@ -77,7 +77,7 @@ where
             reply.waits.set(true);
             let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
                 // The room the link makes is that of a send ahead of this one in its line.
-                #[cfg(all(wz_behind_waiters, not(wz_plans)))]
+                #[cfg(wz_replies_in_line)]
                 {
                     let keeps = || {
                         let sender = reply.sender();
@@ -88,7 +88,7 @@ where
                         return;
                     }
                 }
-                #[cfg(not(all(wz_behind_waiters, not(wz_plans))))]
+                #[cfg(not(wz_replies_in_line))]
                 let _ = again;
                 reply.went.set(None);
                 reply.lacks.set(false);
@@ -102,7 +102,7 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::past_the_store(at, alone),
+                &SendWait::past_the_store(alone.then_some(at)),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
@@ -141,10 +141,7 @@ where
             return None;
         }
         // Nor on a link that is gone, whose place lends none.
-        let acked = self.acked_by(answer.at);
-        if acked == 0 {
-            return None;
-        }
+        let rests = self.peer_rests(answer.at)?;
         if !self.reads_here() {
             return Some(LeavesReads {
                 #[cfg(wz_owners)]
@@ -158,8 +155,8 @@ where
         if self.answered.stands_at(answer.at, answer.generation) {
             return None;
         }
-        // Nor on a link that stands stopped.
-        if acked == self.replies_stopped(answer.at) {
+        // Nor on a link whose peer rests.
+        if rests {
             return None;
         }
         self.leaves_reads()

@@ -942,8 +942,8 @@ mod after_a_loss {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::WhatAmI;
 
-    use super::super::sim::SESSION_HOST;
-    use super::super::{client_config, Command};
+    use super::super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::super::{client_config, CatchAll, Command, ROUTER_ZID};
     use super::*;
     use crate::EngineHold;
 
@@ -954,9 +954,20 @@ mod after_a_loss {
         scheme: &str,
         whatami: WhatAmI,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        let gap = ReliableGapReconnect::UntilDeclarationsSynced;
+        dialled_by_under(gap, seed, scheme, whatami)
+    }
+
+    /// [`dialled_by`], the session under `gap`.
+    fn dialled_by_under(
+        gap: ReliableGapReconnect,
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
         let mut policy = SessionPolicy::defaults();
         policy
-            .select_reliable_gap_reconnect(ReliableGapReconnect::UntilDeclarationsSynced)
+            .select_reliable_gap_reconnect(gap)
             .expect("a test build carries every value");
         let mut limits = SessionLimits::defaults();
         limits
@@ -983,6 +994,27 @@ mod after_a_loss {
             peer.established() && engine.faces_up() == 1
         });
         (sim, engine, peer)
+    }
+
+    /// A client under `gap` of a router it dialled over `scheme`, and that router.
+    fn client_under(
+        gap: ReliableGapReconnect,
+        seed: u64,
+        scheme: &str,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_reliable_gap_reconnect(gap)
+            .expect("a test build carries every value");
+        let sim = Sim::new(seed);
+        let router = match scheme {
+            "udp" => sim.stand_in(CatchAll::None),
+            _ => sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None),
+        };
+        let config = client_config().dial(vec![format!("{scheme}/{STAND_IN_AT}")]);
+        let engine = sim.open_ip_under(config, policy);
+        sim.rest(&engine);
+        (sim, engine, router)
     }
 
     /// While a peer has not ended its initial declarations, a jump of its reliable channel ends the
@@ -1019,6 +1051,113 @@ mod after_a_loss {
                 "over {scheme}: pushes heard past the jump and links up"
             );
             SessionDrive::close(&*engine);
+        }
+    }
+
+    /// A peer that ended its initial declarations and whose later ones a datagram link lost, one or
+    /// all of them, with nothing after them to show it, is sent every put, and a querier's filter
+    /// holds no get back from it, whether it ended its answer to the filters' Interests too or
+    /// answers none, whatever the session does at a gap, and whether it is a peer or a client of the
+    /// node; no matching listener is told of a match.
+    /// CONTROL: over a stream, which loses nothing, the same node declared nothing, and every put is
+    /// held back. Turned red by a `registry::face_told_all` that reads either end over a link that
+    /// may lose a declaration, or by a link that is not said to (`FaceRow::loses_unseen`).
+    #[test]
+    fn a_silent_peer_whose_last_declarations_were_lost_is_sent_every_put() {
+        const PUTS: usize = 90;
+        let ask = || InterestAsk {
+            mapping_id: 0,
+            suffix: Some(KEY),
+            aggregate: false,
+        };
+        let gaps = [
+            ReliableGapReconnect::Off,
+            ReliableGapReconnect::UntilDeclarationsSynced,
+        ];
+        for (gap, (scheme, sent)) in gaps
+            .into_iter()
+            .flat_map(|gap| [("udp", PUTS), ("tcp", 0)].map(|link| (gap, link)))
+        {
+            for (own, lost, answers) in [
+                (WhatAmI::Peer, 1, true),
+                (WhatAmI::Peer, 1, false),
+                (WhatAmI::Peer, PUTS, true),
+                (WhatAmI::Peer, PUTS, false),
+                (WhatAmI::Client, 1, true),
+                (WhatAmI::Client, 1, false),
+                (WhatAmI::Client, PUTS, true),
+                (WhatAmI::Client, PUTS, false),
+            ] {
+                let what = format!(
+                    "{own:?} under {gap:?}, over {scheme}, {lost} lost, answers: {answers}"
+                );
+                let (sim, engine, peer) = match own {
+                    WhatAmI::Client => client_under(gap, 11, scheme),
+                    _ => dialled_by_under(gap, 11, scheme, WhatAmI::Peer),
+                };
+                if !answers {
+                    peer.send(Command::MuteInterests);
+                }
+                let [filter, queryables] = [
+                    FilterPlane::Subscribers,
+                    FilterPlane::Queryables {
+                        complete_required: false,
+                    },
+                ]
+                .map(|plane| {
+                    engine
+                        .declare_write_filter(
+                            plane,
+                            KEY,
+                            &WireKey::literal(),
+                            Some(ask()),
+                            Locality::Remote,
+                            None,
+                        )
+                        .expect("a session with ids left declares")
+                        .id
+                });
+                let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+                let into = Arc::clone(&told);
+                engine
+                    .declare_filter_matching_listener(
+                        filter,
+                        MatchingSink::shared(move |matching: bool| {
+                            into.lock().unwrap().push(matching)
+                        }),
+                    )
+                    .expect("a row is free");
+                peer.send(Command::FinishInitial);
+                sim.rest(&engine);
+                for _ in 0..lost {
+                    peer.send(Command::SkipReliable);
+                }
+                sim.rest(&engine);
+                let before = peer.seen(|seen| seen.pushes);
+                for _ in 0..PUTS {
+                    let _ = engine.publish_filtered(
+                        filter,
+                        b"x",
+                        FilteredWrite::Options(&PublishOptions::put()),
+                    );
+                    sim.rest(&engine);
+                }
+                assert_eq!(
+                    (
+                        peer.seen(|seen| seen.pushes) - before,
+                        engine.holds_back(queryables),
+                        engine.faces_up(),
+                    ),
+                    (sent, sent == 0, 1),
+                    "puts the node was sent, whether a get is held back and links up, {what}"
+                );
+                assert_eq!(
+                    *told.lock().unwrap(),
+                    [],
+                    "nothing is known to match, {what}"
+                );
+                SessionDrive::close(&*engine);
+            }
         }
     }
 

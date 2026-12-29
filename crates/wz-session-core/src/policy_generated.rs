@@ -6,9 +6,8 @@
 
 //! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the
 //! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are
-//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,
-//! zenoh-pico's own value, where it states none, and a test names another value with the
-//! field's `select_*`.
+//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default
+//! where it states none, and a test names another value with the field's `select_*`.
 //!
 //! A reader that names a policy by its id, as the open-stage document does, dispatches on the
 //! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document
@@ -3161,12 +3160,13 @@ impl Default for PeerEndsAsksOnPeers {
 /// `keep-alive-pace`: When a link sends a KeepAlive to keep its peer's lease of it. tick:
 /// at the end of each keep-alive interval the link sent nothing in, as zenoh-pico does, so
 /// a link that sent just after an interval began is silent for up to two intervals; that
-/// stays within the peer's lease where the lease holds more than two. after-last-send: one
-/// interval after the link last sent anything, as zenoh does, so the link is never silent
-/// for longer than an interval, whatever the lease's division. A blocking send waits for a
-/// full link within what the lease leaves past that silence, and at least one interval:
-/// where the pace alone uses the lease up, a wait of nothing would keep no lease and only
-/// fail the send. A build without the keep-alive-after-send capability has only tick.
+/// stays within the peer's lease where the lease holds more than two, and an open refuses a
+/// count of keepalives that divides it by two or less. after-last-send: one interval after
+/// the link last sent anything, as zenoh does, so the link is never silent for longer than
+/// an interval, whatever the lease's division. A blocking send waits for a full link within
+/// what the lease leaves past that silence, and at least one interval: where the pace alone
+/// uses the lease up, a wait of nothing would keep no lease and only fail the send. A build
+/// without the keep-alive-after-send capability has only tick.
 /// Upstream: zenoh's link writer restarts its keep-alive at each batch it writes and sends
 /// a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval.
@@ -3195,7 +3195,12 @@ impl KeepAlivePace {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_KEEP_ALIVE_PACE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Tick)
+        let unstated = if cfg!(feature = "carries-keep-alive-after-send") {
+            Self::AfterLastSend
+        } else {
+            Self::Tick
+        };
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)
     }
 }
 
@@ -3355,8 +3360,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
-    ("keep-alive-pace", Original::ZenohC, "after-last-send"),
-    ("keep-alive-pace", Original::Zenoh, "after-last-send"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -4194,7 +4197,6 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
-            keep_alive_pace: Bound::inside(KeepAlivePace::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4385,7 +4387,6 @@ impl SessionPolicy {
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
         )?;
-        pick.select(self, Self::select_keep_alive_pace, KeepAlivePace::STATED)?;
         Ok(())
     }
 
@@ -18627,24 +18628,10 @@ impl PolicyValue for KeepAlivePace {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-keep-alive-after-send"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Tick,
+        None => Self::AfterLastSend,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18673,35 +18660,8 @@ impl KeepAlivePace {
 
 impl KeepAlivePace {
     /// Whether the build's environment states `keep-alive-pace` (`WZ_POLICY_KEEP_ALIVE_PACE`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_KEEP_ALIVE_PACE").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::AfterLastSend,
-            Original::Zenoh => Self::AfterLastSend,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -19959,10 +19919,11 @@ pub const STATABLE_POLICY_NAMES: [&str; 115] = [
     LeaseBesideRead::NAMES,
 ];
 
-/// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
-/// explicitly, so a document that names it behaves as the core's default build whatever the
-/// build states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-/// one wz had before the policy existed.
+/// The profile `standard`: Every policy at its default, stated explicitly, so a document
+/// that names it behaves as the core's default build whatever the build states as its
+/// defaults. A default is zenoh-pico's own value, or what the policy says of itself where
+/// it has another; where zenoh-pico has no such behaviour, it is the one wz had before the
+/// policy existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
@@ -20129,7 +20090,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "off"),
     ]),
@@ -20307,7 +20268,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "off"),
     ]),

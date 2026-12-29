@@ -50,8 +50,11 @@ const CONNECTION: TcpConnection = TcpConnection {
 
 /// What the test's stream counts of its peer.
 #[cfg(feature = "keeps-rest")]
-const COUNTED: crate::session_drive::PeerCounts =
-    crate::session_drive::PeerCounts { acked: 7, came: 9 };
+const COUNTED: crate::session_drive::PeerCounts = crate::session_drive::PeerCounts {
+    acked: 7,
+    came: 9,
+    held: 5,
+};
 
 /// The host's number a failure of the test's sockets carries.
 const BROKEN_NUMBER: i32 = 104;
