@@ -90,6 +90,20 @@ impl<Told, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS>
         at.checked_sub(EVENTS).unwrap_or(at)
     }
 
+    /// What the room holds is handed to the row at `row` no more: its watch went, and another may take
+    /// it.
+    ///
+    /// # Safety
+    /// The lock the room lies under is held.
+    pub unsafe fn leave_row(&self, row: usize) {
+        for place in &self.places {
+            // SAFETY: the caller's contract, under which alone the rows of a place are reached.
+            if let Some(reached) = unsafe { &mut *place.reached.get() }.get_mut(row) {
+                *reached = false;
+            }
+        }
+    }
+
     /// The place the next event is held in: none while the room is full, or while a call reads that
     /// place (`read`, as [`Self::hold`] is handed it).
     #[inline]

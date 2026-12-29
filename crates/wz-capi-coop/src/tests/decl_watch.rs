@@ -436,6 +436,93 @@ mod watched {
         assert!(left.load(Ordering::SeqCst) > 0, "CONTROL: one was left");
     }
 
+    /// Whatever two peers change while a watch is told what they held, every schedule of the two: the
+    /// watch is told each declaration once, the retraction of one it was told and of no other, and
+    /// none is lost, so what it was told is what the peers hold at the end. The older link's peer
+    /// takes back what it held and declares another as the catch-up walks both links. CONTROL: some
+    /// schedule tells the retraction, the declaration told before it. Turned red by a watch that
+    /// hears nothing till it is caught up, or everything (`Watch::hears`).
+    #[cfg(all(wz_leaves_declares, feature = "model", feature = "listen"))]
+    #[test]
+    fn what_peers_change_beside_a_catch_up_is_told_once_in_every_schedule() {
+        use super::super::sim::every_schedule;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wz_host_sync::model::{scope, switch_point};
+
+        const NEWER_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+        const NEWER_ZID: u8 = 0xc4;
+        const HOLDS: [u64; 3] = [6, 7, 8];
+        let retracted = Arc::new(AtomicUsize::new(0));
+        let ever = Arc::clone(&retracted);
+        every_schedule(move |sim| {
+            let older = sim.stand_in(CatchAll::None);
+            let newer = sim.stand_in_as(NEWER_AT, NEWER_ZID, CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            engine
+                .attach_face(&format!("udp/{NEWER_AT}"))
+                .expect("the newer link's peer is dialled");
+            sim.reads_until(&engine, "both links", || engine.faces_up() == 2);
+            older.send(Command::DeclareQueryable(5, "demo/w/gone", false));
+            newer.send(Command::DeclareQueryable(6, "demo/w/a", false));
+            newer.send(Command::DeclareQueryable(7, "demo/w/b", false));
+            sim.rest(&engine);
+            older.send(Command::UndeclareQueryable(5));
+            older.send(Command::DeclareQueryable(8, "demo/w/late", false));
+            sim.turns_until("the changes to wait in the link", || {
+                sim.waiting_for_the_session() > 0
+            });
+            let told = Log::new();
+            let into = Arc::clone(&told.sink);
+            let slow: SharedCall = Arc::new(move |event: DeclWatchEvent<'_>| {
+                switch_point();
+                into(event);
+            });
+            let session: &IpEngine = &engine;
+            scope(|threads| {
+                let watching = threads.spawn(move || {
+                    session
+                        .declare_decl_watch(
+                            DeclPlane::Queryables,
+                            DeclWatchKey::default(),
+                            DeclWatchSink::Shared(slow),
+                        )
+                        .expect("a watch of a kind this build hears");
+                });
+                let mut reads = 0;
+                sim.reads_until(session, "a few reads beside the declaration", || {
+                    reads += 1;
+                    reads > 4
+                });
+                watching.join();
+            });
+            sim.rest(&engine);
+            let events = told.events();
+            let mut holds = Vec::new();
+            for event in &events {
+                match event {
+                    Seen::Declared(id, _) => {
+                        assert!(!holds.contains(id), "told once: {events:?}");
+                        holds.push(*id);
+                    }
+                    Seen::Undeclared(id) => {
+                        assert!(holds.contains(id), "told before: {events:?}");
+                        holds.retain(|held| held != id);
+                        ever.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Seen::Synced => {}
+                    Seen::Lost(_) => panic!("lost: {events:?}"),
+                }
+            }
+            holds.sort_unstable();
+            assert_eq!(holds, HOLDS, "{events:?}");
+        });
+        assert!(
+            retracted.load(Ordering::SeqCst) > 0,
+            "CONTROL: a retraction was told"
+        );
+    }
+
     /// A watch of queryables is told the router's queryable live, with the router as its peer; a
     /// second watch declared after is told it first, from what the router holds; both are told the
     /// next one and its retraction; a watch of subscribers is told none of it.

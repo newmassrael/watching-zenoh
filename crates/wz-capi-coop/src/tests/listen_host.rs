@@ -2552,6 +2552,125 @@ fn a_slow_watch_is_told_each_of(count: usize) {
     drop(peers);
 }
 
+/// While a declaration watch is told what two peers held, during the call of the newer link's first
+/// queryable, the peer of the older link declares one, or takes back the one the watch was told
+/// already: the catch-up went past that link, so the watch is told either as it is heard, between
+/// the held ones, each once and none lost. CONTROL: the listener read the change before the call
+/// returned. Turned red by a watch that hears nothing till it is caught up (`Watch::hears`).
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+#[test]
+fn what_an_older_link_changes_behind_a_catch_up_is_told_the_watch() {
+    let (roof, held) = ("demo/walk/roof", ["demo/walk/a", "demo/walk/b"]);
+    for taken_back in [false, true] {
+        let told = told_beside_a_catch_up(roof, held, taken_back);
+        let [a, b] = held.map(|key| format!("declared {key}"));
+        let declared = format!("declared {roof}");
+        let sent = if taken_back {
+            vec![declared, a, format!("undeclared {roof}"), b]
+        } else {
+            vec![a, declared, b]
+        };
+        assert_eq!(told, sent, "taken back: {taken_back}");
+    }
+}
+
+/// What a watch of queryables is told of the test above, up to the last held one and what one more
+/// declaration after it finds told.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+fn told_beside_a_catch_up(
+    roof: &'static str,
+    held: [&'static str; 2],
+    taken_back: bool,
+) -> Vec<String> {
+    use wz_capi_port::DeclWatchSink;
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    const LAST: &str = "demo/walk/last";
+
+    let declares = |peer: &Stepped, key: &str| {
+        peer.declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            ),
+        )
+        .expect("the peer declares the queryable")
+    };
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let older = client(&endpoint, 0xc1);
+    until("the older link", || listener.faces_up() == 1);
+    let newer = client(&endpoint, 0xc2);
+    until("the newer link", || listener.faces_up() == 2);
+    let row = taken_back.then(|| declares(&older, roof));
+    for key in held {
+        declares(&newer, key);
+    }
+    until("what the peers hold", || {
+        held.iter().all(|key| listener.peers_answering(key) == 1)
+            && listener.peers_answering(roof) == usize::from(taken_back)
+    });
+
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (into, session) = (told.clone(), EngineHold::downgrade(&listener.0));
+    let (in_call, called) = std::sync::mpsc::channel();
+    let first = held[0];
+    let sink = DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
+        let (what, held_first) = match event {
+            DeclWatchEvent::Declared { keyexpr, .. } => {
+                (format!("declared {keyexpr}"), keyexpr == first)
+            }
+            DeclWatchEvent::Undeclared { keyexpr, .. } => (format!("undeclared {keyexpr}"), false),
+            DeclWatchEvent::Lost { count } => (format!("lost {count}"), false),
+            DeclWatchEvent::Synced { .. } => return,
+        };
+        into.lock().unwrap().push(what);
+        if let Some(engine) = session.upgrade().filter(|_| held_first) {
+            let _ = in_call.send(());
+            until("CONTROL: the older link's change to be read", || {
+                engine.peers_answering(roof) == usize::from(!taken_back)
+            });
+        }
+    });
+    let has = |what: &str| told.lock().unwrap().iter().any(|one: &String| one == what);
+    std::thread::scope(|threads| {
+        // The declaration tells what the peers hold on the thread that makes it.
+        threads.spawn(|| {
+            listener
+                .declare_decl_watch(DeclPlane::Queryables, DeclWatchKey::default(), sink)
+                .expect("a watch of a kind this build hears");
+        });
+        called.recv().expect("the call of the first held one");
+        match row {
+            Some(row) => assert!(matches!(
+                older.undeclare_entity(row.id),
+                wz_capi_port::Retraction::Retracted
+            )),
+            None => drop(declares(&older, roof)),
+        }
+        let last_held = format!("declared {}", held[1]);
+        until("the last held one", || has(&last_held));
+    });
+    declares(&newer, LAST);
+    let after = format!("declared {LAST}");
+    until("one declared after them", || has(&after));
+    let mut told = told.lock().unwrap().clone();
+    assert_eq!(told.pop(), Some(after), "told last");
+    told
+}
+
 /// A link left behind a get's running call keeps neither the session nor its own sends: a put made
 /// meanwhile, which takes both, reaches both peers before the call returns, as the KeepAlives of every
 /// link do. CONTROL: the link is left as the put is made. Turned red by a read that keeps either while
