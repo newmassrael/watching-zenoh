@@ -3718,6 +3718,77 @@ mod stalled_link {
         });
     }
 
+    /// A session at its bound of subscribers changes them all at once beside a peer that reads
+    /// nothing: as many as the table has slots idle are retracted and declared again before the peer
+    /// is told any of it, and once its link has room it is told the retractions and then the
+    /// declarations, each once. CONTROL: at the bound one more is refused, before the change and
+    /// after it. Turned red by a retracted row counted under the subscribers' bound until its
+    /// retraction is told (`SessionTables::crowded_room`): the first declared again is refused.
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_full_set_of_subscribers_is_changed_at_once_beside_a_peer_that_reads_nothing() {
+        use wz_session_core::{caps::MAX_SUBSCRIPTIONS, limits::SessionLimits};
+
+        // The slots of the one table a session at its bound of subscribers leaves idle: those of
+        // each other kind the build keeps rows of.
+        let rows = crate::arena::table_rows(&SessionLimits::BUILD).expect("the build's own");
+        let idle = rows.queryable_rows()
+            + rows.tokens
+            + rows.liveliness_subscribers
+            + rows.matching_listeners;
+        let changed = MAX_SUBSCRIPTIONS.min(idle);
+        assert_ne!(changed, 0, "CONTROL: the table has idle slots");
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc5);
+            let rows = told_subscribers(&sim, &sender, MAX_SUBSCRIPTIONS);
+            let full = |when: &str| {
+                assert_eq!(
+                    subscribe(&sender, "demo/stall/past").err(),
+                    Some(wz_capi_port::Refusal::TableFull),
+                    "CONTROL: one past the bound {when} (seed {seed:#x})"
+                );
+            };
+            full("before");
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscriber_changes.len());
+            for row in rows.into_iter().take(changed) {
+                assert_eq!(
+                    sender.undeclare_entity(row),
+                    wz_capi_port::Retraction::Retracted,
+                    "each is retracted with no room (seed {seed:#x})"
+                );
+            }
+            for n in 0..changed {
+                let again = subscribe(&sender, &format!("demo/stall/again/{n:02}"));
+                assert!(
+                    again.is_ok(),
+                    "subscriber {n} of {changed} is declared again: {again:?} (seed {seed:#x})"
+                );
+            }
+            full("after");
+            assert_eq!(
+                peer.seen(|seen| seen.subscriber_changes.len()),
+                before,
+                "CONTROL: the peer is told none of it yet (seed {seed:#x})"
+            );
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+            let told: Vec<bool> = peer.seen(|seen| {
+                seen.subscriber_changes[before..]
+                    .iter()
+                    .map(|(declared, _)| *declared)
+                    .collect()
+            });
+            let expected: Vec<bool> = [false, true]
+                .iter()
+                .flat_map(|declared| std::iter::repeat_n(*declared, changed))
+                .collect();
+            assert_eq!(told, expected, "each once, in order (seed {seed:#x})");
+        });
+    }
+
     /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
     /// made later on another thread: the room for one write that comes during the wait is the
     /// waiting publish's, and the peer hears every publish made before the later one. Both leave

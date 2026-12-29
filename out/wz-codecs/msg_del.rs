@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: f4f69caf98a41fc5cc0d70525ad5842c6b50a51314c79d493e9ebd6ad8d334e1
+// source-hash: b77d569fded0ae54079239c32d7c6a0ed2aa5685c73400067acc84d65f4e1dbb
 // source: msg_del.scxml
 // SCE-MAP: msg_del.scxml:76 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xf4f69caf98a41fc5;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb77d569fded0ae54;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -697,12 +697,12 @@ impl MsgDelWire {
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };

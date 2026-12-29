@@ -532,9 +532,9 @@ fn the_engines_own_tables_keep_their_heads_alone() {
 #[test]
 fn the_tables_of_the_write_filters_end_the_engine() {
     let tables = [
-        (offset_of!(Engine, verdicts), size_of::<FilterVerdicts>()),
+        (offset_of!(Engine, verdicts), size_of::<Verdicts>()),
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        (offset_of!(Engine, ways), size_of::<FilterWays>()),
+        (offset_of!(Engine, ways), size_of::<Ways>()),
         #[cfg(wz_prepared_puts)]
         (offset_of!(Engine, prepared), size_of::<PreparedPuts>()),
     ];

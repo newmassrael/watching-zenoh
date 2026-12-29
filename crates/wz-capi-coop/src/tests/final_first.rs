@@ -28,6 +28,8 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::replay_pacing::ReplayPacing;
+#[cfg(not(feature = "threads"))]
+use wz_session_core::session_init_params::KeepAliveConf;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -855,14 +857,12 @@ fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
 }
 
 /// With no thread to read beside it, a put that waits longer for the end than a peer's lease sends
-/// the other peers their KeepAlives, more than one a lease, and they keep their links. The CONTROL is that
-/// the wait outlasts the lease. Turned red by a wait that says nothing to them
-/// (`Session::keep_in_wait`).
+/// the other peers their KeepAlives, one an interval and none later by more than a look of the wait,
+/// and they keep their links. The CONTROL is that the wait outlasts the lease. Turned red by a wait that
+/// says nothing to them or looks at them late (`Session::keep_in_wait`).
 #[cfg(not(feature = "threads"))]
 #[test]
 fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
-    /// The header of a `KeepAlive`, its flags left out.
-    const KEEP_ALIVE: u8 = 0x04;
     /// The lease of the test's sessions (`client_config`).
     const LEASE_MS: u64 = 10_000;
     each_seed(|seed| {
@@ -878,12 +878,12 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
         assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
         let took_ms = (world.sim.clock().now_us() - started) / 1_000;
         assert!(took_ms > LEASE_MS, "CONTROL: {took_ms} ms");
-        let streams = world.sim.recorded_writes();
-        let alive = framed(streams.first().expect("the told link's stream"))
-            .into_iter()
-            .filter(|batch| batch.first().is_some_and(|head| head & 0x1f == KEEP_ALIVE))
-            .count() as u64;
-        assert!(alive * LEASE_MS > took_ms, "seed {seed:#x}: {alive}");
+        let interval_us = KeepAliveConf::PICO.interval_ms(LEASE_MS) * 1_000;
+        let silent_us = world.sim.longest_silence_us(0, started);
+        assert!(
+            silent_us <= interval_us + Sim::KEEP_LATE_US,
+            "seed {seed:#x}: {silent_us} us"
+        );
         world.sim.rest(&world.engine);
         world.judged();
         let puts = [long];

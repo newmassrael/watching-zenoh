@@ -10,6 +10,11 @@ use wz_session_core::transfer_procedure::{
     Peer, PeerEvent, PeerState, Sending, SendingEvent, SendingState,
 };
 
+mod links;
+
+pub use links::ListenerSlot;
+
+use self::links::{Links, Rest};
 use super::receiving::given_up_by;
 use super::{End, Endpoint, Event, Heard, Node, Outcome, Owed, Receiver, Says, SendRefused, Slots};
 use crate::transfer_message::{
@@ -30,6 +35,8 @@ pub struct MessageSlot<'w> {
     offset: usize,
     /// The first receiver the next piece has not been put to.
     cursor: usize,
+    /// What the links its pieces were put to the key on came to.
+    links: Links,
 }
 
 /// One receiver of a message being sent.
@@ -200,6 +207,8 @@ fn said_by(message: &Message<'_>) -> Option<u64> {
 enum Next {
     /// One is put, to this receiver or to the key's subscribers.
     Piece(Option<usize>),
+    /// One that went to the key's subscribers is put to this listener alone.
+    Rest(usize),
     /// The receivers left to put the round's piece to came to their end, stalled or gone.
     RoundOver,
     /// None is to be put now.
@@ -279,6 +288,7 @@ impl<'w> Endpoint<'_, 'w> {
             piece: self.piece_bytes,
             offset: 0,
             cursor: 0,
+            links: Links::default(),
         });
         let mut empty = self.receivers.iter_mut().filter(|slot| slot.is_none());
         for (one, slot) in to.iter().zip(&mut empty) {
@@ -406,7 +416,7 @@ impl<'w> Endpoint<'_, 'w> {
     /// The piece of the message at `at` that was written, if one was, is no longer the one it
     /// comes to: what comes of putting it says nothing of where the message is.
     fn unwrite_piece(&mut self, at: usize) {
-        if matches!(self.written, Some(Owed::Piece(of, _)) if of == at) {
+        if matches!(self.written, Some(Owed::Piece(of, _) | Owed::Rest(of, _)) if of == at) {
             self.written = None;
         }
     }
@@ -433,7 +443,8 @@ impl<'w> Endpoint<'_, 'w> {
                 to == of || (!self.names_receiver(class) && self.is_of(to, at))
             }
             Some(Owed::Piece(on, to)) => on == at && to.is_none_or(|to| to == of),
-            Some(Owed::Reply) | None => false,
+            Some(Owed::Rest(on, _)) => on == at,
+            Some(Owed::Reply(_) | Owed::Word(..)) | None => false,
         };
         let never_put = match receiver.peer.state() {
             PeerState::Offering => receiver.asked == 0 && receiver.owed.has(Peer::SEND_OFFER),
@@ -443,7 +454,7 @@ impl<'w> Endpoint<'_, 'w> {
                     && self
                         .messages
                         .held(at)
-                        .is_some_and(|m| m.offset == 0 && m.cursor <= of)
+                        .is_some_and(|m| m.offset == 0 && m.cursor <= of && !m.links.any())
             }
             _ => false,
         };
@@ -605,6 +616,7 @@ impl<'w> Endpoint<'_, 'w> {
             message.piece = piece;
             message.offset = 0;
             message.cursor = 0;
+            message.links = Links::default();
         }
     }
 
@@ -640,6 +652,7 @@ impl<'w> Endpoint<'_, 'w> {
             }
             match self.next_of(at, to_node) {
                 Next::Piece(to) => return Some(Owed::Piece(at, to)),
+                Next::Rest(listener) => return Some(Owed::Rest(at, listener)),
                 // The message is looked at again, at its next round or past its pieces.
                 Next::RoundOver => {
                     self.end_round(at);
@@ -676,7 +689,11 @@ impl<'w> Endpoint<'_, 'w> {
             }
         }
         match (to_node, takes) {
-            (false, _) => Next::Piece(None),
+            (false, _) => match self.rest_of(at) {
+                Rest::Key => Next::Piece(None),
+                Rest::Listener(listener) => Next::Rest(listener),
+                Rest::Waits => Next::Nothing,
+            },
             (true, true) => Next::RoundOver,
             (true, false) => Next::Nothing,
         }
@@ -842,6 +859,8 @@ impl<'w> Endpoint<'_, 'w> {
         if message.offset >= message.whole.len() {
             message.offset = message.whole.len();
             self.pieces_sent(at);
+        } else if message.links.any() {
+            self.address(at);
         }
     }
 
@@ -1086,11 +1105,16 @@ impl<'w> Endpoint<'_, 'w> {
     fn receiver_event(&mut self, of: usize) -> Option<Event> {
         let confirms = self.plan.class(Class::EndAnswer).is_some();
         let slot = self.receivers.held_mut(of)?;
+        let message = self.messages.held(slot.message)?;
         let end = match End::of(slot.peer.state())? {
+            // Nothing the protocol says tells which of the receivers is at the node that was lost.
+            End::Sent | End::Unconfirmed if !confirms && message.links.may_have_lost(slot) => {
+                End::Stalled
+            }
             End::Unconfirmed if !confirms => End::Sent,
             end => end,
         };
-        let message = self.messages.held(slot.message)?.handle;
+        let message = message.handle;
         slot.told = true;
         Some(Event::ReceiverEnded {
             message,

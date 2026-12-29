@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4362a6825294359d3685f2dcdeddd491b913ef89d939cf379730923ccccb282a
+// source-hash: 28940aece6db21456ac7d807befc421b8bb90762c0d9157bd7fe5dff8d273309
 // source: transport_close.scxml
 // SCE-MAP: transport_close.scxml:23 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x4362a6825294359d;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x28940aece6db2145;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -183,7 +183,7 @@ unsafe impl<S: TransportCloseStated> ::sce_forge_runtime::table::TableType for T
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x4362a6825294359d,
+                document: 0x28940aece6db2145,
                 codec: "transport_close",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -673,7 +673,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseParts<'a
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x4362a6825294359d,
+                document: 0x28940aece6db2145,
                 codec: "transport_close",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -687,12 +687,12 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseParts<'a
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -1069,7 +1069,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseView<'a>
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x4362a6825294359d,
+                document: 0x28940aece6db2145,
                 codec: "transport_close",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },
