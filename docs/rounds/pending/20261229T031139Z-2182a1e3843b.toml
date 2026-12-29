@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A udp link that ends while another thread reads its port gives its peer's row back.
+'''
+changes = '''
+- a link of a `udp/` listener that went, and a port that closed, took the lock of the book the stack's ports share only if no other thread held it, and went on without a word if one did: the peer's row stayed for good, so an `InitSyn` from the peer's old address was queued for a link that is gone, and each such end was one new peer fewer the node's ports ever took, `port_peers` rows being all there are
+- both wait for the lock now: a hold of the book walks its rows, takes no other lock, calls neither the program nor a waker and lets go of no link, so nothing waits on the waiter
+- the take that could be skipped (`UdpPort::try_with_book`) is gone, as no reader of the book may pass it by
+'''
+verification = '''
+- wz-runtime-coop, two threads under the model checker, red before each: a link let go of beside another link's read and its peer come back from the same address; a peer come back from a new port once more than the book has rows; a port closed beside a read of another port
+- wz-runtime-coop udp_link with `model` and `udp-listen`, 158 tests; clippy of the crate in its default form and in that one; the shipped forms of both thread models compile
+'''
+carry = '''
+- two ports read at once may both see the last free slot and drop the datagram that lost it: a read that claims its slot before it takes the datagram is the next item
+'''
