@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A reply its link had no room for, and the session no place to hold (`owed`): waited with in the
-//! callback of its query, or refused to its maker (docs/design/reader-stops-for-room.md, section 6, "A
-//! reply longer than the store").
+//! A reply its link had no room for, and the session no place to hold (`owed`): waited with where it is
+//! made, or refused to its maker (docs/design/reader-stops-for-room.md, section 6, "A reply longer than
+//! the store").
 //!
 //! A callback of a query runs on the session's reader, which waits for no room: two sessions whose
 //! readers wait on each other's would both stand. A reply made there waits all the same where another
 //! thread reads every other link meanwhile, or the session has no other: the link it waits on is the
 //! asker's own, whose peer reads the answer it asked for. Nothing of the session or of a face is held
 //! while it waits, and a chain of it goes on from the fragment that found no room.
+//!
+//! A reply the program makes outside a callback waits as every send of that thread does. In a form that
+//! writes no plan it is offered to its link in the take that decided it, so its wait is made here too.
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
@@ -24,8 +27,8 @@ use super::{
 };
 use super::{CoopLinks, QueryPlace, Session};
 
-/// What a reply that waits in its callback holds: the mark of the owner whose turn the callback runs
-/// in, so another reads its other links meanwhile; none where the session has no other link.
+/// What a reply that waits holds: the mark of the owner whose turn its callback runs in, so another
+/// reads its other links meanwhile; none where the session has no other link, or its maker reads none.
 #[cfg(wz_replies_wait)]
 struct LeavesReads {
     #[cfg(wz_owners)]
@@ -57,10 +60,11 @@ where
         #[cfg(wz_replies_wait)]
         if let Some(_reads) = self.reply_waits(answer) {
             let at = answer.at;
-            // On this link's own reader no other answer goes on while this one waits, and a chain kept
-            // of one would hold it up: it gives way.
+            // Where no other thread makes one go on, no other answer goes on while this one waits, and a
+            // chain kept of one would hold it up: it gives way.
+            let alone = !cfg!(feature = "threads") || self.reads_here();
             #[cfg(wz_answers_go_on)]
-            {
+            if alone {
                 use wz_session_core::tx_deadline::{answer_sender, names_an_answer};
                 let mine = answer_sender(answer.rid);
                 let held = self.answers_owed.first_at(at);
@@ -69,7 +73,21 @@ where
                 self.give_chain_on(answer.generation, &others, 0);
             }
             reply.waits.set(true);
-            let mut pass = |spent: bool, _: Option<&Again>, no_room: &mut DroppedOn| {
+            let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+                // The room the link makes is that of a send ahead of this one in its line.
+                #[cfg(all(wz_behind_waiters, not(wz_plans)))]
+                {
+                    let keeps = || {
+                        let sender = reply.sender();
+                        sender.is_some_and(|sender| self.keeps_chain_at(at, sender))
+                    };
+                    if self.passes_over_owing(at, again, || self.face_owes(at), keeps) {
+                        no_room.insert(at);
+                        return;
+                    }
+                }
+                #[cfg(not(all(wz_behind_waiters, not(wz_plans))))]
+                let _ = again;
                 reply.went.set(None);
                 reply.lacks.set(false);
                 reply.spent.set(spent);
@@ -82,12 +100,15 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::in_a_callback(at),
+                &SendWait::past_the_store(at),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
             );
-            self.owed_waits_anew(at);
+            // No other thread read the link meanwhile, a read its peer may have waited for as long.
+            if alone {
+                self.owed_waits_anew(at);
+            }
         }
         if stale != Some(false) || !reply.lacked() {
             return stale;
@@ -107,22 +128,36 @@ where
         stale
     }
 
-    /// Whether the maker of a reply of `answer` waits for its link's room: the session's reader, in the
-    /// callback of the query, on a link its peer still takes bytes from, where the wait leaves every
-    /// other link read. Not where a node of the program stands for the link, whose run comes back with
-    /// what it was refused.
+    /// Whether the maker of a reply of `answer` waits for its link's room: a thread of the program's
+    /// outside every callback, as each send of its own waits, and the session's reader in the callback
+    /// of the query, on a link its peer still takes bytes from, where the wait leaves every other link
+    /// read. The reader does not where a node of the program stands for the link, whose run comes back
+    /// with what it was refused.
     #[cfg(wz_replies_wait)]
     fn reply_waits(&self, answer: &Answer) -> Option<LeavesReads> {
-        if !answer.in_call || self.program_drives() || !self.reads_here() || self.comes_back() {
+        if self.program_drives() || self.comes_back() {
+            return None;
+        }
+        // Nor on a link that is gone, whose place lends none.
+        let acked = self.acked_by(answer.at);
+        if acked == 0 {
+            return None;
+        }
+        if !self.reads_here() {
+            return Some(LeavesReads {
+                #[cfg(wz_owners)]
+                _mark: None,
+            });
+        }
+        if !answer.in_call {
             return None;
         }
         #[cfg(feature = "replay-cache")]
         if self.answered.stands_at(answer.at, answer.generation) {
             return None;
         }
-        // Nor on a link that is gone, whose place lends none, nor on one that stands stopped.
-        let acked = self.acked_by(answer.at);
-        if acked == 0 || acked == self.replies_stopped(answer.at) {
+        // Nor on a link that stands stopped.
+        if acked == self.replies_stopped(answer.at) {
             return None;
         }
         self.leaves_reads()
