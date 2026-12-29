@@ -21053,8 +21053,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut spent = FacesSpent::NONE;
         for (at, face) in self.direct.slots().enumerate() {
             if let Some(face) = face {
-                if direct::DirectRow::lend_actions(face, |actions| room_waited(actions))
-                    == Some(false)
+                if direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
+                    room_waited(actions)
+                }) == Some(false)
                 {
                     spent.set(at);
                 }
@@ -22217,7 +22218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
         // Read with the link lent: the place's hold orders a link's placing after its number.
-        direct::DirectRow::lend_actions(face, |actions| {
+        direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
             direct::SessionRow::reached_by(face, reached, at).then(|| step(actions))
         })
         .flatten()
@@ -25478,7 +25479,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
         );
         if let Some(face) = self.direct.get(at) {
-            let _ = direct::DirectRow::lend_actions(face, |actions| own.send_to(actions));
+            let _ =
+                direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
+                    own.send_to(actions)
+                });
         }
         drop(sending);
         drop(send);
