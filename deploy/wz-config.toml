@@ -13246,8 +13246,10 @@ the request to the end of its wait, or refusing it, and "Reply lost" where a rep
 that came while the callback ran for another had no room to be kept, and came by
 no link whose read could stop before it: of the session's own queryables or
 tokens, of a member of a group, or passed on by a router; or where a reply was
-longer than the longest message the session rejoins. One is told: the
-deadline's where it ended the get, else the first of the other three that came.
+longer than the longest message the session rejoins, and "Not linked yet" where
+the get was made while the session's links were still to be opened, as an open
+that returned before them leaves them (`link-activation`). One is told: the
+deadline's where it ended the get, else the first of the other four that came.
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its
@@ -13478,7 +13480,10 @@ the node it dials. A session never stepped, as one whose
 task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
-dials, and as on one whose listener waits for a peer where it only listens.
+dials, and as on one whose listener waits for a peer where it only listens. A
+get made before the session's dials and groups have come up or been given up is
+told so by an error reply at its end (`get-tells-cut-short`), under
+`dials-at-first-run` too.
 `dials-at-first-run` has the open bind the listeners and join the groups, and
 fail where one it requires does not come up, and leaves the dials to the first
 step, as `at-first-run` leaves all three: a peer reaches the session and a write
