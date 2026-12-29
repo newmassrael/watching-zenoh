@@ -30,6 +30,7 @@ use crate::query_sink::ReplyError;
 use crate::sample::QosLevel;
 #[cfg(feature = "alloc")]
 use crate::sample::TimestampHint;
+use crate::text_hash::{fnv_byte, mix, FNV_OFFSET};
 
 /// A reply's encoding as borrowed parts: the wire `packed_id` and the optional schema, read
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
@@ -383,6 +384,68 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
 
+    /// The payload of the Err that answers a query refused at a limit of the session
+    /// ([`Self::refusal`]): the rows of the queries it keeps, or the longest key it reads. Its log
+    /// names which.
+    #[cfg(feature = "query-reply-err")]
+    pub const REFUSAL_PAYLOAD: &'static [u8] = b"query past the limits";
+
+    /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const CUT_PAYLOAD: &'static [u8] = b"the answer was cut short";
+
+    /// The Err that answers the query `rid`, of `qos`, which a session refused for want of a row
+    /// to hold it by: it names no key, as the Err zenoh's router answers a query it ends itself
+    /// with names none (`zenoh/src/net/routing/dispatcher/queries.rs` @
+    /// `wire_expr: WireExpr::empty(),`), and no responder. `None` in a build that writes no Err
+    /// (`query-reply-err`).
+    pub const fn refusal(rid: crate::wire_id::RequestId, qos: QosLevel) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self::of_session(
+            rid,
+            qos,
+            &ErrParts {
+                encoding: None,
+                payload: Self::REFUSAL_PAYLOAD,
+            },
+        ));
+        #[cfg(not(feature = "query-reply-err"))]
+        {
+            let _ = (rid, qos);
+            None
+        }
+    }
+
+    /// The Err a session sends before the Final of the query `rid`, of `qos`, whose answer it could
+    /// not send whole, so its requester does not take what came for the whole: it names what
+    /// [`Self::refusal`] names. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut(rid: crate::wire_id::RequestId, qos: QosLevel) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self::of_session(
+            rid,
+            qos,
+            &ErrParts {
+                encoding: None,
+                payload: Self::CUT_PAYLOAD,
+            },
+        ));
+        #[cfg(not(feature = "query-reply-err"))]
+        {
+            let _ = (rid, qos);
+            None
+        }
+    }
+
+    /// The Err of the session's own to the query `rid`, of `qos`: no key and no responder.
+    #[cfg(feature = "query-reply-err")]
+    const fn of_session(
+        rid: crate::wire_id::RequestId,
+        qos: QosLevel,
+        error: &'a ErrParts<'a>,
+    ) -> Self {
+        Self::new(rid, "", None, qos, PartsKind::Err { error })
+    }
+
     /// The Err that stands in the place of this reply where its own bytes cannot be written: of
     /// the same envelope (request, key, responder, QoS), its payload
     /// `Self::UNWRITABLE_PAYLOAD`, so the query's requester reads a failure rather than a reply
@@ -392,6 +455,69 @@ impl<'a> ReplyParts<'a> {
     pub fn err_in_place(self, form: crate::policy::ErrForm) -> Option<Self> {
         let kind = *self.kind.err_in_place(form)?;
         Some(Self { kind, ..self })
+    }
+
+    /// The Err that stands in the place of this reply where a session refuses it for its length: of
+    /// the same request, key and QoS, and of no responder, whose own length may be the one refused.
+    /// Its payload says that the answer was cut short, so the query's requester does not take what
+    /// came for the whole. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut_in_place(&self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self {
+            responder: None,
+            kind: PartsKind::Err {
+                error: &ErrParts {
+                    encoding: None,
+                    payload: Self::CUT_PAYLOAD,
+                },
+            },
+            ..*self
+        });
+        #[cfg(not(feature = "query-reply-err"))]
+        None
+    }
+
+    /// What tells this reply from another its responder makes, whichever turn it makes it in: a digest
+    /// of its key, its kind and all it states, by which a session knows one it refused as it is made
+    /// again ([`crate::query_rows::FinalHolds::reply_went`]). A stamp the session minted for it is
+    /// none of it, each turn being given one of its own.
+    pub fn digest(&self) -> u32 {
+        let mut of = Digest(FNV_OFFSET);
+        of.bytes(self.keyexpr.as_bytes());
+        of.number(u32::from(self.qos.raw));
+        match &self.kind {
+            PartsKind::Reply { answer, .. } => {
+                of.number(0);
+                of.run(answer.body.payload());
+                of.run(answer.attachment);
+                #[cfg(feature = "storage-profile")]
+                {
+                    if let Some(encoding) = &answer.encoding {
+                        of.number(encoding.packed_id);
+                        of.run(encoding.schema);
+                    }
+                    if let Some(stamp) = &answer.timestamp {
+                        of.bytes(&stamp.time.to_le_bytes());
+                        of.bytes(stamp.zid);
+                    }
+                    if let Some(source) = answer.source_info {
+                        of.bytes(source.zid());
+                        of.number(source.eid());
+                        of.number(source.sn());
+                    }
+                }
+            }
+            #[cfg(feature = "query-reply-err")]
+            PartsKind::Err { error } => {
+                of.number(1);
+                of.bytes(error.payload);
+                if let Some((id, schema)) = error.encoding {
+                    of.number(id);
+                    of.run(schema.map(ReplyRun::of));
+                }
+            }
+        }
+        mix(of.0) as u32
     }
 
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
@@ -418,6 +544,33 @@ impl<'a> ReplyParts<'a> {
                 error: ErrParts { payload, .. },
             } => (payload.len(), 0),
         }
+    }
+}
+
+/// What a reply's digest is folded from ([`ReplyParts::digest`]): its fields, each behind what tells it
+/// from the next.
+struct Digest(u64);
+
+impl Digest {
+    fn number(&mut self, number: u32) {
+        self.0 = number
+            .to_le_bytes()
+            .iter()
+            .fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
+    }
+
+    /// `run`, behind its length, and nothing told apart from an empty one.
+    fn run(&mut self, run: Option<ReplyRun<'_>>) {
+        self.number(run.map_or(u32::MAX, |run| run.len() as u32));
+        if let Some(run) = run {
+            run.each(crate::thin_call::OnBytes::new(&mut |bytes| {
+                self.0 = bytes.iter().fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
+            }));
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.run(Some(ReplyRun::of(bytes)));
     }
 }
 
@@ -463,11 +616,13 @@ pub trait RequestFinals {
     fn forget(&mut self, rid: crate::wire_id::RequestId);
 
     /// The request `rid`, whose `Final` would carry `qos`, was refused ([`Self::arrive`]
-    /// answered `false`): a keeper that answers a refused query with its `Final` alone keeps it
-    /// here ([`Arrival::answering`]). Provided as nothing: the query is refused unanswered, as
-    /// zenoh-pico refuses one it cannot build.
-    fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+    /// answered `false`): whether the dispatch goes on with it ([`Arrival::answering`]), for a
+    /// keeper that answers it once its key was read and what it reaches is known. It holds no
+    /// row, and is told owing or closed as one taken is. Provided as `false`: the query is refused
+    /// unanswered, as zenoh-pico refuses one it cannot build.
+    fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) -> bool {
         let _ = (rid, qos);
+        false
     }
 }
 
@@ -491,7 +646,8 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
     }
 
     /// [`Self::of`] for a request whose `Final` would carry `qos`: one refused is told to
-    /// `finals` with that QoS ([`RequestFinals::refused`]), for a keeper that answers it.
+    /// `finals` with that QoS ([`RequestFinals::refused`]), and arrives all the same for a keeper
+    /// that answers it.
     pub fn answering(
         finals: &'f mut F,
         rid: crate::wire_id::RequestId,
@@ -509,8 +665,7 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
         accept: Option<crate::reply_acceptance::ReplyKeyExpr>,
         qos: QosLevel,
     ) -> Option<Self> {
-        if !finals.arrive_asked(rid, accept, qos) {
-            finals.refused(rid, qos);
+        if !finals.arrive_asked(rid, accept, qos) && !finals.refused(rid, qos) {
             return None;
         }
         Some(Self { finals, rid })
@@ -679,6 +834,83 @@ mod tests {
         )
     }
 
+    /// A reply made twice has one digest, the stamp minted for it aside, and any field of it that is
+    /// another another digest. Turned red by a digest that leaves out one of them, or that reads the
+    /// minted stamp.
+    #[test]
+    fn a_reply_is_told_from_another_by_each_thing_it_states() {
+        let stamped = |answer, time| {
+            let stamp = ReplyStamp::new(time, &[1]).expect("a zid of one byte");
+            let mut parts = put(answer, None);
+            parts.kind = PartsKind::Reply {
+                answer,
+                stamp: Some(&stamp),
+            };
+            parts.digest()
+        };
+        let of = put(OK, None).digest();
+        assert_eq!(of, stamped(OK, 1), "made again, its stamp another");
+        assert_eq!(stamped(OK, 1), stamped(OK, 2));
+        let mut others = std::vec![of];
+        let mut elsewhere = put(OK, None);
+        elsewhere.keyexpr = "a/c";
+        others.push(elsewhere.digest());
+        let mut express = put(OK, None);
+        express.qos.raw ^= 0x10;
+        others.push(express.digest());
+        let with = |change: &dyn Fn(&mut AnswerParts<'static>)| {
+            let mut answer = *OK;
+            change(&mut answer);
+            put(&answer, None).digest()
+        };
+        others.push(with(&|a| a.body = PartsBody::Put(ReplyRun::of(b"on"))));
+        others.push(with(&|a| a.body = PartsBody::Put(ReplyRun::of(b""))));
+        others.push(with(&|a| a.body = PartsBody::Del));
+        others.push(with(&|a| a.attachment = Some(ReplyRun::of(b""))));
+        others.push(with(&|a| {
+            a.body = PartsBody::Put(ReplyRun::of(b"o"));
+            a.attachment = Some(ReplyRun::of(b"k"));
+        }));
+        #[cfg(feature = "storage-profile")]
+        {
+            const ZID: &[u8] = &[1];
+            let typed = |schema| ReplyEncoding {
+                packed_id: 4,
+                schema,
+            };
+            others.push(with(&|a| a.encoding = Some(typed(None))));
+            others.push(with(&|a| {
+                a.encoding = Some(typed(Some(ReplyRun::of(b"s"))))
+            }));
+            for time in [1, 2] {
+                others.push(with(&|a| {
+                    a.timestamp = Some(TimestampParts { time, zid: ZID });
+                }));
+            }
+            let sources = [(1, 1), (1, 2), (2, 1)];
+            let sources = sources.map(|(eid, sn)| crate::sample::SourceInfo::new(ZID, eid, sn));
+            for source in &sources {
+                let mut answer = *OK;
+                answer.source_info = Some(source);
+                others.push(put(&answer, None).digest());
+            }
+        }
+        #[cfg(feature = "query-reply-err")]
+        for encoding in [None, Some((4, None)), Some((4, Some(&b"s"[..])))] {
+            let error = ErrParts {
+                encoding,
+                payload: b"ok",
+            };
+            let mut parts = put(OK, None);
+            parts.kind = PartsKind::Err { error: &error };
+            others.push(parts.digest());
+        }
+        let count = others.len();
+        others.sort_unstable();
+        others.dedup();
+        assert_eq!(others.len(), count, "each is told from the rest");
+    }
+
     /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking
     /// and not express whatever the query asked, under `query` at the query's; a reply that is not
     /// an Err goes at the query's under either. A value the build's domain leaves out is read as
@@ -845,8 +1077,11 @@ mod tests {
     #[derive(Default)]
     struct Told {
         rows: usize,
+        /// Whether a request refused is gone on with.
+        answers: bool,
         arrived: alloc::vec::Vec<crate::wire_id::RequestId>,
         refused: alloc::vec::Vec<(crate::wire_id::RequestId, QosLevel)>,
+        closed: alloc::vec::Vec<crate::wire_id::RequestId>,
     }
 
     impl RequestFinals for Told {
@@ -860,12 +1095,15 @@ mod tests {
 
         fn owe_final(&mut self, _rid: crate::wire_id::RequestId, _qos: QosLevel) {}
 
-        fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+        fn close(&mut self, rid: crate::wire_id::RequestId) {
+            self.closed.push(rid);
+        }
 
         fn forget(&mut self, _rid: crate::wire_id::RequestId) {}
 
-        fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+        fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) -> bool {
             self.refused.push((rid, qos));
+            self.answers
         }
     }
 
@@ -905,6 +1143,43 @@ mod tests {
         assert!(Arrival::asked(&mut finals, 2, Some(ReplyKeyExpr::MatchingQuery), block).is_none());
         assert_eq!(finals.arrived, [1]);
         assert_eq!(finals.refused, [(2, block)], "told once, with its QoS");
+    }
+
+    /// A request refused by a keeper that answers it arrives all the same, told to the keeper once
+    /// and ended there as one taken is; `Arrival::of`, which tells no keeper, takes none so. Turned
+    /// red by a refusal that ends the dispatch whatever its keeper said.
+    #[test]
+    fn a_refused_request_goes_on_where_its_keeper_answers_it() {
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        let mut finals = Told {
+            answers: true,
+            ..Told::default()
+        };
+        Arrival::answering(&mut finals, 7, block)
+            .expect("gone on with")
+            .close();
+        assert!(Arrival::of(&mut finals, 8).is_none(), "CONTROL: told none");
+        assert!(finals.arrived.is_empty(), "no row was taken");
+        assert_eq!(finals.refused, [(7, block)]);
+        assert_eq!(finals.closed, [7]);
+    }
+
+    /// The Err of a refused query, and of an answer cut short, names its request and its QoS, no key
+    /// and no responder, and is written so whichever key the session's Errs name, each with its own
+    /// cause. Turned red by one that names a key, or that tells the other's cause.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_of_the_sessions_names_its_request_alone() {
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        for (err, cause) in [
+            (ReplyParts::refusal(7, block), ReplyParts::REFUSAL_PAYLOAD),
+            (ReplyParts::cut(7, block), ReplyParts::CUT_PAYLOAD),
+        ] {
+            let err = err.expect("a build that writes an Err");
+            assert_eq!((err.rid, err.qos, err.responder), (7, block, None));
+            assert!(matches!(err.kind, PartsKind::Err { error } if error.payload == cause));
+            assert!(WireReply::of(&err).is_keyless_err());
+        }
     }
 
     /// The bound a `static` session slot holds is zero bytes until the slot's open states the

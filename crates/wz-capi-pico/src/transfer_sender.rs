@@ -31,7 +31,8 @@ use crate::e2e::{
 use crate::e2e_sender::{take_sender, zext_moved_e2e_sender_t};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
-use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
+use crate::piece_put::PiecePuts;
+use crate::pubsub::z_loaned_publisher_t;
 use crate::refusal_slot::tell_refusal;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
@@ -374,7 +375,8 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
 ///
 /// `result` and `refusal` may be null. Returns `Z_OK` when every frame was put; `Z_EINVAL` when the
 /// message was refused before any segment (no number used) or a frame could not be protected once
-/// the transfer started; the code of the put that failed, after `result.sent` frames; `Z_ERR_NULL`
+/// the transfer started; the code of the put that failed, after `result.sent` frames; the code of the
+/// first frame a peer missed that another took, every frame sent (`crate::piece_put`); `Z_ERR_NULL`
 /// for a null sender or publisher, the gravestone, or a null message with a length. A `result` short
 /// of its struct is refused with `Z_EINVAL` before anything is sent, nothing written to it.
 ///
@@ -406,6 +408,7 @@ pub unsafe extern "C" fn zext_transfer_sender_put(
             }
             return Z_ERR_NULL;
         }
+        let pieces = PiecePuts::new();
         let put = |frame: &[u8]| -> Result<(), ZResult> {
             // All zero is the gravestone, which the copy fills.
             let mut payload: z_owned_bytes_t = core::mem::zeroed();
@@ -413,12 +416,16 @@ pub unsafe extern "C" fn zext_transfer_sender_put(
             if copied != Z_OK {
                 return Err(copied);
             }
-            match z_publisher_put(publisher, z_bytes_move(&mut payload), core::ptr::null()) {
-                Z_OK => Ok(()),
-                code => Err(code),
-            }
+            pieces.put(publisher, z_bytes_move(&mut payload), core::ptr::null())
         };
-        send_reporting(this_, message, len, result.as_ref(), refusal, put)
+        pieces.answer(send_reporting(
+            this_,
+            message,
+            len,
+            result.as_ref(),
+            refusal,
+            put,
+        ))
     })
 }
 
@@ -611,6 +618,26 @@ pub unsafe extern "C" fn zext_internal_transfer_sender_check(
     crate::abi::owned_row!(check zext_owned_transfer_sender_t, zext_internal_transfer_sender_check);
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
+
+// The puts of each door that cuts a message, its own beside the replay publisher's and the segment
+// sender's. Named, as both libraries compile this file from a path.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "segment-sender",
+    feature = "replay-cache",
+    feature = "link-facts",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+#[path = "transfer_sender/piece_put_world.rs"]
+mod piece_put_world;
 
 #[cfg(test)]
 mod tests {

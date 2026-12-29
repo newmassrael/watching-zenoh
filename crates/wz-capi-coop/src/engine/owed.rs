@@ -12,14 +12,20 @@
 //! walks the marks, and the store counts the marked faces, so that look costs nothing while none
 //! is.
 //!
-//! The store ([`UnsentReplies`]) is fixed when the session opens: the bytes of one reply of the largest the session
+//! A store ([`UnsentReplies`]) is fixed when the session opens: the bytes of one reply of the largest the session
 //! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
-//! `MAX_PENDING_REPLIES` replies held one after another, and none where no reply may be held. A
+//! `UNSENT_ROWS` replies held one after another, and none where no reply may be held. A
 //! link that owes dispatches no Request
-//! until it owes none, so the store holds what is left of one callback's replies, so one reply of any size the session allows is always held where
-//! nothing else is, and smaller ones share the same bytes. A reply past it is refused to its
-//! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
-//! had no place for.
+//! until it owes none, so what one link has held is what is left of one callback's replies: one reply
+//! of any size the session allows is held where nothing else is, and smaller ones share the same
+//! bytes. A reply past it waits in its callback for its link's room, or is refused to it and counted
+//! (`reply_lacks_room`, [`OwedAnswers::unheld`]), as is a refused Request's Final a link's row had no
+//! place for.
+//!
+//! Where the session's block is the system's pages (`wz_replies_by_link`) each place of the faces has a
+//! store of its own ([`LinkStores`]), so a peer that reads nothing has no reply to another refused: the
+//! open reserves their addresses, and a store's pages are touched by the first reply held in it.
+//! Everywhere else the session has the one, which its links share.
 
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 use crate::atomic::AtomicUsize;
@@ -32,30 +38,65 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 #[cfg(wz_owes_answers)]
-use super::table_rows::{RowsHeld, UnmadeRows};
-#[cfg(wz_owes_answers)]
-use wz_session_core::caps;
-#[cfg(wz_owes_answers)]
 use wz_session_core::query_plane::UnsentFinal;
 #[cfg(wz_owes_answers)]
 use wz_session_core::query_sink::ReplyError;
 #[cfg(wz_owes_answers)]
 use wz_session_core::session_actions::WrittenReply;
 #[cfg(wz_owes_answers)]
-use wz_session_core::unsent_replies::{UnsentReplies, UnsentReply, UNSENT_BYTES};
+use wz_session_core::unsent_replies::UnsentReplies;
 
-/// The rows the replies held lie in, which the open leaves unwritten.
-#[cfg(wz_owes_answers)]
-pub(super) struct OwedRows {
-    pub(super) rows: ReplyRows,
-    pub(super) bytes: ByteRows,
+/// The bytes of one link's store of replies, a constant of the build.
+#[cfg(wz_replies_by_link)]
+pub(crate) const STORE_BYTES: usize = core::mem::size_of::<UnsentReplies>();
+
+/// The stores of a session each of whose links has its own: one for each place of the faces, side by
+/// side in the session's arena, which the open leaves as they were taken.
+#[cfg(wz_replies_by_link)]
+pub(super) struct LinkStores {
+    first: core::ptr::NonNull<UnsentReplies>,
+    places: usize,
 }
-/// The rows of the replies held.
-#[cfg(wz_owes_answers)]
-pub(super) type ReplyRows = UnmadeRows<UnsentReply, { caps::MAX_PENDING_REPLIES }>;
-/// The rows of the bytes they share.
-#[cfg(wz_owes_answers)]
-pub(super) type ByteRows = UnmadeRows<u8, UNSENT_BYTES>;
+
+// SAFETY: the stores are reached through this handle alone (`Self::laid`), and each is `Send`: plain
+// bytes and counts.
+#[cfg(wz_replies_by_link)]
+unsafe impl Send for LinkStores {}
+
+#[cfg(wz_replies_by_link)]
+impl LinkStores {
+    /// The stores of `places` places at `at` of `laid`, where the session's plan laid
+    /// [`STORE_BYTES`] out for each. None is written.
+    pub(super) fn laid(
+        laid: &wz_session_core::bounded::Laid,
+        at: wz_session_core::bounded::At,
+        places: usize,
+    ) -> Self {
+        const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
+        const {
+            empty_at_zero::<UnsentReplies>();
+            assert!(
+                core::mem::align_of::<UnsentReplies>() <= wz_session_core::bounded::ARENA_ALIGN
+            );
+        }
+        let bytes = places.saturating_mul(STORE_BYTES);
+        Self {
+            first: laid.zeroed_span(at, bytes).cast(),
+            places,
+        }
+    }
+
+    /// The store of the place `at` of the faces.
+    fn of(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+        if at >= self.places {
+            return None;
+        }
+        // SAFETY: the plan laid the span out for `places` stores on an arena's alignment, zero, which
+        // is a store that holds none (`ZeroEmpty`); its memory is the session's block, which outlives
+        // the engine, the one holder of this handle, whose borrow is the store's.
+        Some(unsafe { &mut *self.first.as_ptr().add(at) })
+    }
+}
 
 /// What a send of one owed answer came to.
 #[cfg(wz_owes_answers)]
@@ -77,9 +118,27 @@ pub(super) enum Sent {
 /// sent past their wait.
 #[cfg(wz_owes_answers)]
 struct Held {
-    replies: UnsentReplies<RowsHeld>,
+    #[cfg(wz_replies_by_link)]
+    replies: LinkStores,
+    #[cfg(not(wz_replies_by_link))]
+    replies: UnsentReplies,
     unheld: u64,
     expired: u64,
+}
+
+#[cfg(wz_owes_answers)]
+impl Held {
+    /// The store the replies of the place `at` of the faces are held in: its own, or the session's one.
+    #[inline(always)]
+    fn replies_at(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+        #[cfg(wz_replies_by_link)]
+        return self.replies.of(at);
+        #[cfg(not(wz_replies_by_link))]
+        {
+            let _ = at;
+            Some(&mut self.replies)
+        }
+    }
 }
 
 /// The word of a face's mark and its cell: as wide as the places of the Finals kept need, and,
@@ -111,7 +170,9 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// turn asks neither place that keeps them: `ANSWER` while the read owes a peer's Interest the rest
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
 /// spent. `ROOM` marks an answer its program goes on with once the link was looked at again
-/// (`Session::ask_room`), taken and set again as `ROW` is. `PUTS` marks a put held back for an answer
+/// (`Session::ask_room`), taken and set again as `ROW` is. `LATE` marks a Final left in its row past its
+/// wait for room, which waits on as long as the link lives (`Session::send_owed_at`), taken and set
+/// again as `ROW` is and apart from the debts, as nothing is held back for it any more. `PUTS` marks a put held back for an answer
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`):
 /// apart from the debts, as it is no answer. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
@@ -175,19 +236,20 @@ const ANSWER: MarkWord = 128;
 /// (`DirectFace::mark_owed`).
 #[cfg(wz_owes_answers)]
 const WAITS: MarkWord = 256;
-/// The bit of a face's mark set while the read of its link left the last fragment of a Request too
-/// long to keep in the stream (`parked::too_long`). No bit in a build that rejoins none so long.
+/// The bit of a face's mark set while the read of its link left a Request where the link holds it,
+/// there being no room for it among those kept (`parked::KeptRequests::room_for`).
 #[cfg(wz_owes_answers)]
-const LONG: Option<MarkWord> = if caps::REJOINS_PAST_A_STORE {
-    Some(512)
-} else {
-    None
-};
+const LEFT: MarkWord = 512;
+/// The bit of a face's mark set while a Final owed to the face's place, or the Err before it, waits
+/// past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
+/// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
+#[cfg(wz_owes_answers)]
+const LATE: usize = LEFT << 1;
 /// The bit of a face's mark set while a queryable's program waits for the face's room to go on with
 /// its answer (`Session::ask_room`). No bit in a build no program asks it in.
 #[cfg(wz_owes_answers)]
 pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
-    1 << (9 + LONG.is_some() as u32)
+    LATE << 1
 } else {
     0
 };
@@ -196,34 +258,103 @@ pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
 /// undispatched, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
 const PUTS: usize = ROOM << 1;
+/// The bit of a face's mark set beside [`PUTS`] where the put waits for a look alone, its link's room
+/// being none it lacked: no wait for that room brings the look. Set and taken with that one.
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+const AT_ONCE: usize = PUTS << 1;
+/// Where the bit past the debts' lies ([`AMID`]).
+#[cfg(wz_owes_answers)]
+const AMID_SHIFT: u32 = 11 + 3 * cfg!(feature = "replay-cache") as u32;
+#[cfg(all(wz_holds_chains, not(wz_owes_answers)))]
+const AMID_SHIFT: u32 = 9;
+/// The bit of a face's mark set while its link owes its peer the end of the declarations it is
+/// told as it comes up (`Session::hold_chains_of`). Apart from `OWES`: its link has room, and it
+/// ends with the replay's turns. No bit in a build whose links hold nothing for that end.
+#[cfg(any(wz_owes_answers, wz_holds_chains))]
+const AMID: MarkWord = if cfg!(wz_holds_chains) {
+    1 << AMID_SHIFT
+} else {
+    0
+};
+/// The read left an answer where its link holds it, there being no room for the answer to wait for
+/// the running call of its get ([`OwesMark::leave_answer`]). Apart from [`LEFT`], whose Request
+/// waits for the peer to read what it is owed: this one waits for the program alone, so what the
+/// link holds unread is heard from its peer.
+#[cfg(all(wz_leaves_answers, wz_owes_answers))]
+const BEHIND: MarkWord = 1 << (AMID_SHIFT + cfg!(wz_holds_chains) as u32);
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(wz_leaves_answers, not(wz_owes_answers)))]
+const BEHIND: MarkWord = 1;
+/// The bit of a face's mark set while a write its link's read owes, a KeepAlive or a block-first
+/// message, was kept out by another send's hold of the link (`DirectSink::sends`). Apart from
+/// `OWES`: it is no answer, and the link has room for it.
+#[cfg(all(wz_close_waits_place, wz_owes_answers))]
+const KEPT_OUT: MarkWord =
+    1 << (AMID_SHIFT + cfg!(wz_holds_chains) as u32 + cfg!(wz_leaves_answers) as u32);
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(wz_close_waits_place, not(wz_owes_answers)))]
+const KEPT_OUT: MarkWord = 2;
+/// The bit of a face's mark set while its link, a new one of a peer another link of which holds
+/// input still, is read no further until that one ran dry (`Session::turn_behind_older`).
+#[cfg(all(feature = "listen", wz_owes_answers))]
+const BEHIND_OLDER: MarkWord = 1 << LINKS_SHIFT;
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(feature = "listen", not(wz_owes_answers)))]
+const BEHIND_OLDER: MarkWord = 8;
+/// The bit of a face's mark set while a new link of its peer waits for this one to run dry, taken by
+/// the step that finds it dry.
+#[cfg(all(feature = "listen", wz_owes_answers))]
+const AHEAD: MarkWord = BEHIND_OLDER << 1;
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(feature = "listen", not(wz_owes_answers)))]
+const AHEAD: MarkWord = 16;
 /// Every bit whose face the look for what the links are owed visits, counted while any is set.
 #[cfg(wz_owes_answers)]
-const LOOKED: usize = OWES | PUTS;
+const LOOKED: usize = OWES | LATE | PUTS;
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
-/// its read owes, and the Request it left in the link's stream.
+/// its read owes, the Request it left in the link's stream, the end of the declarations it
+/// owes its peer, and the write of its read a send kept out.
 const LINKS_OWN: MarkWord = {
     let own = OVER;
     #[cfg(feature = "interest-answer")]
     let own = own | ANSWER;
     #[cfg(wz_owes_answers)]
-    let own = match LONG {
-        Some(long) => own | long,
-        None => own,
-    };
+    let own = own | LEFT;
+    #[cfg(wz_holds_chains)]
+    let own = own | AMID;
+    #[cfg(wz_leaves_answers)]
+    let own = own | BEHIND;
+    #[cfg(wz_close_waits_place)]
+    let own = own | KEPT_OUT;
+    #[cfg(feature = "listen")]
+    let own = own | BEHIND_OLDER | AHEAD;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
-/// declarations it is owed, the Requests kept, the rest of an Interest's answer, and a wait for
-/// room to end. A build in which a face can owe none of them has no such bits.
-#[cfg(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer"))]
+/// declarations it is owed, the Requests kept or left, the rest of an Interest's answer, a wait
+/// for room to end, and the write another send kept out. A build in which a face can owe none of them has no such bits.
+#[cfg(any(
+    wz_owes_answers,
+    not(wz_told_at_once),
+    feature = "interest-answer",
+    wz_leaves_answers,
+    wz_close_waits_place,
+    feature = "listen"
+))]
 const SERVED: MarkWord = {
     let served = 0;
     #[cfg(wz_owes_answers)]
-    let served = served | LOOKED | KEPT | WAITS;
+    let served = served | LOOKED | KEPT | WAITS | LEFT;
     #[cfg(not(wz_told_at_once))]
     let served = served | TOLD;
     #[cfg(feature = "interest-answer")]
     let served = served | ANSWER;
+    #[cfg(wz_leaves_answers)]
+    let served = served | BEHIND;
+    #[cfg(wz_close_waits_place)]
+    let served = served | KEPT_OUT;
+    #[cfg(feature = "listen")]
+    let served = served | BEHIND_OLDER | AHEAD;
     served
 };
 /// Every bit that says the face owes answers.
@@ -232,7 +363,13 @@ const OWES: usize = FINAL | REPLIES | ROW | ROOM;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32 + 2 * cfg!(feature = "replay-cache") as u32;
+const HEAD_SHIFT: u32 = LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32;
+/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`).
+#[cfg(wz_owes_answers)]
+const LINKS_SHIFT: u32 = AMID_SHIFT
+    + cfg!(wz_holds_chains) as u32
+    + cfg!(wz_leaves_answers) as u32
+    + cfg!(wz_close_waits_place) as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -259,7 +396,8 @@ const _: () = {
             && TAIL_SHIFT >= HEAD_SHIFT + 3
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
-    assert!(DROPS_SHIFT + 4 <= usize::BITS);
+    // The count of the drops goes no further than its bits hold (`OwesMark::count_drop`).
+    assert!(DROPS_SHIFT + 3 <= usize::BITS);
 };
 
 /// What a face's mark said when it was read ([`OwesMark::word`]): a read of the face asks it of
@@ -291,14 +429,58 @@ impl Debts {
     /// which a face that owes nothing is asked nothing more of what it owes.
     #[inline(always)]
     pub(super) fn serves(self) -> bool {
-        #[cfg(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer"))]
+        #[cfg(any(
+            wz_owes_answers,
+            not(wz_told_at_once),
+            feature = "interest-answer",
+            wz_leaves_answers,
+            wz_close_waits_place,
+            feature = "listen"
+        ))]
         {
             self.0 & SERVED != 0
         }
-        #[cfg(not(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer")))]
+        #[cfg(not(any(
+            wz_owes_answers,
+            not(wz_told_at_once),
+            feature = "interest-answer",
+            wz_leaves_answers,
+            wz_close_waits_place,
+            feature = "listen"
+        )))]
         {
             false
         }
+    }
+
+    /// Whether the read left an answer that waits for the running call of its get
+    /// ([`OwesMark::leave_answer`]).
+    #[cfg(wz_leaves_answers)]
+    #[inline(always)]
+    pub(super) fn behind(self) -> bool {
+        self.0 & BEHIND != 0
+    }
+
+    /// Whether another send kept a write of the read's out ([`OwesMark::keep_out`]).
+    #[cfg(wz_close_waits_place)]
+    #[inline(always)]
+    pub(super) fn kept_out(self) -> bool {
+        self.0 & KEPT_OUT != 0
+    }
+
+    /// Whether the face's link is read behind an older one of its peer
+    /// ([`OwesMark::wait_older`]).
+    #[cfg(feature = "listen")]
+    #[inline(always)]
+    pub(super) fn behind_older(self) -> bool {
+        self.0 & BEHIND_OLDER != 0
+    }
+
+    /// Whether a new link of the peer waits for the face's to run dry ([`OwesMark::go_ahead`]).
+    #[cfg(feature = "listen")]
+    #[inline(always)]
+    pub(super) fn ahead(self) -> bool {
+        self.0 & AHEAD != 0
     }
 
     /// Whether the read owes a peer's Interest the rest of its answer
@@ -324,11 +506,45 @@ impl Debts {
         self.0 & OWES != 0
     }
 
+    /// Whether a Request of the face's link waited for its dispatch: the face owed answers, or its
+    /// link the end of the declarations. That end goes before any answer: an answer longer than a
+    /// batch may not go before it, and none of its length is known before its query is dispatched.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn requests_wait(self) -> bool {
+        self.0 & (OWES | AMID) != 0
+    }
+
+    /// Whether the face's link owed its peer the end of the declarations
+    /// ([`OwesMark::tell_amid`]).
+    #[cfg(wz_holds_chains)]
+    #[inline(always)]
+    pub(super) fn amid(self) -> bool {
+        self.0 & AMID != 0
+    }
+
     /// Whether a put waited for the face's room to come again ([`OwedAnswers::ask_puts`]).
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     #[inline(always)]
     pub(super) fn puts_wait(self) -> bool {
         self.0 & PUTS != 0
+    }
+
+    /// Whether such a put waits for the look alone ([`AT_ONCE`]).
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[inline(always)]
+    pub(super) fn puts_at_once(self) -> bool {
+        self.0 & AT_ONCE != 0
+    }
+
+    /// Whether an answer of the face is left to send, within its wait for room or past it.
+    #[cfg(all(
+        wz_owes_answers,
+        any(all(test, feature = "std"), feature = "replay-cache")
+    ))]
+    #[inline(always)]
+    pub(super) fn answers_left(self) -> bool {
+        self.0 & (OWES | LATE) != 0
     }
 
     /// Whether the look for what the links are owed visits the face.
@@ -353,11 +569,11 @@ impl Debts {
         self.0 & KEPT != 0
     }
 
-    /// Whether the read left a Request too long to keep in the stream ([`OwesMark::tell_long`]).
+    /// Whether the read left a Request where the link holds it ([`OwesMark::tell_left`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    pub(super) fn leaves_long(self) -> bool {
-        LONG.is_some_and(|long| self.0 & long != 0)
+    pub(super) fn leaves_one(self) -> bool {
+        self.0 & LEFT != 0
     }
 
     /// Whether the face was owed changes of the declarations ([`OwesMark::owes_told`]).
@@ -416,10 +632,27 @@ impl OwesMark {
     }
 
     /// The face goes on past the end of its own link, over those that joined it: a request to end
-    /// it stands.
+    /// it stands, and so does the end of the declarations its peer is owed.
     #[cfg(wz_face_joins)]
     pub(super) fn outlive_link(&self) {
-        self.take(LINKS_OWN & !ASKED);
+        let ends = LINKS_OWN & !ASKED;
+        #[cfg(wz_holds_chains)]
+        let ends = ends & !AMID;
+        self.take(ends);
+    }
+
+    /// Say whether the face's link owes its peer the end of the declarations, by the one writer of
+    /// that fact (`Session::hold_chains_of`). A word that says so already is left alone.
+    #[cfg(wz_holds_chains)]
+    pub(super) fn tell_amid(&self, amid: bool) {
+        if self.word().amid() == amid {
+            return;
+        }
+        if amid {
+            self.note(AMID);
+        } else {
+            self.take(AMID);
+        }
     }
 
     /// Say whether the read owes a peer's Interest the rest of its answer, by the holder of the
@@ -435,6 +668,66 @@ impl OwesMark {
         } else {
             self.take(ANSWER);
         }
+    }
+
+    /// Say the read left an answer where its link holds it, by the read and under the session's lock,
+    /// which the end of what the answer waits for takes before it tells the links left
+    /// ([`Self::take_behind`]).
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn leave_answer(&self) {
+        self.note(BEHIND);
+    }
+
+    /// Have the link read on from the answer its read left: whether it left one.
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn take_behind(&self) -> bool {
+        self.word().behind() && self.take(BEHIND) & BEHIND != 0
+    }
+
+    /// Whether the read's link is left behind an answer still, asked after the read said when its
+    /// row is due next: a write of the word, so one who takes the mark after it
+    /// ([`Self::take_behind`]) finds that due written, and what it makes due stands.
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn still_behind(&self) -> bool {
+        self.note(0) & BEHIND != 0
+    }
+
+    /// Have the face's link read once every older one of its peer that goes ahead ran dry, by the
+    /// holder of the face's read slot.
+    #[cfg(feature = "listen")]
+    pub(super) fn wait_older(&self) {
+        self.note(BEHIND_OLDER);
+    }
+
+    /// The face's link waits for none of its peer's any more, by the holder of the read slot.
+    #[cfg(feature = "listen")]
+    pub(super) fn read_after_older(&self) {
+        self.take(BEHIND_OLDER);
+    }
+
+    /// Have the face's link tell once it ran dry, by the read of a new link of its peer.
+    #[cfg(feature = "listen")]
+    pub(super) fn go_ahead(&self) {
+        self.note(AHEAD);
+    }
+
+    /// The face's link ran dry after it was asked to go ahead, by the holder of its read slot.
+    #[cfg(feature = "listen")]
+    pub(super) fn ran_dry(&self) {
+        self.take(AHEAD);
+    }
+
+    /// Say another send's hold kept a write of the read's out, by the read.
+    #[cfg(wz_close_waits_place)]
+    pub(super) fn keep_out(&self) {
+        self.note(KEPT_OUT);
+    }
+
+    /// Say the write kept out is asked for again, by the read, whose step sets the bit again where
+    /// the link is held still.
+    #[cfg(wz_close_waits_place)]
+    pub(super) fn let_in(&self) {
+        self.take(KEPT_OUT);
     }
 
     /// Say the face's wait for room began, by the holder of its read slot.
@@ -456,17 +749,17 @@ impl OwesMark {
         self.note(KEPT);
     }
 
-    /// Say whether the read left the last fragment of a Request too long to keep where its link holds
-    /// it: by the read, at each such fragment it comes to.
+    /// Say whether the read left a Request where its link holds it: by the read, at each Request it
+    /// may leave there.
     #[cfg(wz_owes_answers)]
-    pub(super) fn tell_long(&self, left: bool) {
-        let Some(long) = LONG else {
+    pub(super) fn tell_left(&self, leaves: bool) {
+        if self.word().leaves_one() == leaves {
             return;
-        };
-        if left {
-            self.note(long);
-        } else if self.word().leaves_long() {
-            self.take(long);
+        }
+        if leaves {
+            self.note(LEFT);
+        } else {
+            self.take(LEFT);
         }
     }
 
@@ -562,6 +855,21 @@ impl OwesMark {
         Ok(was)
     }
 
+    /// Say the Err of the first Final kept left ([`UnsentFinal::is_refusal`]), so the Final alone is
+    /// sent once the link has room: by the sender that read it ([`Self::first_refused`]), under the
+    /// face's send place still.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    pub(super) fn refusal_told(&self) {
+        let head = ring_at(self.word.load(Ordering::Acquire), HEAD_SHIFT);
+        if let Some(cell) = self.refused.get(head % REFUSED_FINALS) {
+            // SAFETY: the caller read this slot, so it was written whole, its ready bit is set and
+            // no read writes it before the head moves past it, which only the holder of the face's
+            // send place does, as it is the one that reads it.
+            unsafe { (*cell.get()).assume_init_mut() }.refusal_told();
+        }
+    }
+
     /// The first Final kept, written whole, for the sender of the face's answers, under the face's
     /// send place: `None` where none is kept, and where the first is still being written, which
     /// its read has the face's answers sent after (`DirectSink::keep_refused`).
@@ -649,7 +957,7 @@ const fn with_ring_at(word: usize, shift: u32, to: usize) -> usize {
 /// The answers the session's reader owes its links, and how many faces are marked as owing
 /// ([`OwesMark`]), read with no lock.
 ///
-/// Its heads and bytes are rows of the engine's own (`table_rows`), which the open leaves unwritten.
+/// No byte of a store is written as the session opens.
 #[cfg(wz_owes_answers)]
 pub(super) struct OwedAnswers {
     held: wz_platform::os::Mutex<Held>,
@@ -658,12 +966,15 @@ pub(super) struct OwedAnswers {
 
 #[cfg(wz_owes_answers)]
 impl OwedAnswers {
-    /// No answer owed, made in `at` field by field over `rows`, none of which is written.
+    /// No answer owed, made in `at` field by field, over `stores` where each link has its own.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The store is not moved from `at` until it is dropped there.
-    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>, rows: OwedRows) {
+    pub(super) unsafe fn init_at(
+        at: core::ptr::NonNull<Self>,
+        #[cfg(wz_replies_by_link)] stores: LinkStores,
+    ) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once; the held answers are written in the
@@ -674,8 +985,9 @@ impl OwedAnswers {
                 core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).held)),
                 |place: &mut MaybeUninit<Held>| {
                     let held = place.as_mut_ptr();
-                    addr_of_mut!((*held).replies)
-                        .write(UnsentReplies::over(rows.rows.table(), rows.bytes.table()));
+                    #[cfg(not(wz_replies_by_link))]
+                    let stores = UnsentReplies::none_held();
+                    addr_of_mut!((*held).replies).write(stores);
                     addr_of_mut!((*held).unheld).write(0);
                     addr_of_mut!((*held).expired).write(0);
                     place.assume_init_mut()
@@ -705,10 +1017,11 @@ impl OwedAnswers {
     }
 
     /// Hold a reply to the query `to` names, which `write` writes into the free bytes it is
-    /// handed, `mark` the mark of the face of its place. Refused for room and counted
-    /// ([`Self::unheld`]) where every head is taken or `write` found none (the reply does not fit
-    /// the bytes left, or is not written from its parts); refused as `write` refused it, and not
-    /// counted here, where its own bytes cannot be written.
+    /// handed, `mark` the mark of the face of its place. Refused for room where every head of the
+    /// place's store is taken or `write` found none (the reply does not fit the bytes left there, or
+    /// is not written from its parts), its maker's to wait with or to count
+    /// (`Session::reply_lacks_room`); refused as `write` refused it where its own bytes cannot be
+    /// written.
     pub(super) fn hold(
         &self,
         to: UnsentFinal,
@@ -716,13 +1029,14 @@ impl OwedAnswers {
         write: impl FnOnce(&mut [u8]) -> Result<WrittenReply, ReplyError>,
     ) -> Result<(), ReplyError> {
         let mut held = self.held.lock();
-        match held.replies.hold(to, write) {
+        let kept = match held.replies_at(to.place()) {
+            Some(replies) => replies.hold(to, write),
+            None => Err(ReplyError::NoRoom),
+        };
+        match kept {
             Ok(()) => {}
             Err(ReplyError::Unwritable) => return Err(ReplyError::Unwritable),
-            Err(_) => {
-                held.unheld = held.unheld.saturating_add(1);
-                return Err(ReplyError::NoRoom);
-            }
+            Err(_) => return Err(ReplyError::NoRoom),
         }
         self.marking(|| mark.note(REPLIES));
         Ok(())
@@ -771,9 +1085,34 @@ impl OwedAnswers {
     /// read under one lock (`QueryPlane::with_holds`): a sender that read them before this Final
     /// took the bit before that lock, which the maker then took after it.
     pub(super) fn mark_row(&self, mark: &OwesMark) {
-        if mark.word.load(Ordering::Acquire) & ROW == 0 {
-            self.marking(|| mark.note(ROW));
+        self.set(mark, ROW);
+    }
+
+    /// Mark `mark`'s face as owed a Final left in its query's row past its wait for room, by the
+    /// sender that left it there, as `Self::mark_row` marks one within it.
+    pub(super) fn mark_late(&self, mark: &OwesMark) {
+        self.set(mark, LATE);
+    }
+
+    /// Set `bit` of `mark`, its face counted, where it is not set already.
+    fn set(&self, mark: &OwesMark, bit: usize) {
+        if mark.word.load(Ordering::Acquire) & bit == 0 {
+            self.marking(|| mark.note(bit));
         }
+    }
+
+    /// Take `bit` of `mark`, its face counted no more where it owes nothing else: whether it was
+    /// set.
+    fn unset(&self, mark: &OwesMark, bit: usize) -> bool {
+        if mark.word.load(Ordering::Acquire) & bit == 0 {
+            return false;
+        }
+        let was = mark.take(bit);
+        if was & bit == 0 {
+            return false;
+        }
+        self.unmarked(was, bit);
+        true
     }
 
     /// Take the mark of the Finals left in the rows of `mark`'s face, by the sender of the
@@ -781,15 +1120,13 @@ impl OwedAnswers {
     /// left after the take marks the face again, and the sender marks it again for one it leaves
     /// (`Self::mark_row`).
     pub(super) fn take_row(&self, mark: &OwesMark) -> bool {
-        if mark.word.load(Ordering::Acquire) & ROW == 0 {
-            return false;
-        }
-        let was = mark.take(ROW);
-        if was & ROW == 0 {
-            return false;
-        }
-        self.unmarked(was, ROW);
-        true
+        self.unset(mark, ROW)
+    }
+
+    /// Take the mark of a Final left past its wait (`Self::mark_late`), as `Self::take_row` takes
+    /// the other: whether it was set.
+    pub(super) fn take_late(&self, mark: &OwesMark) -> bool {
+        self.unset(mark, LATE)
     }
 
     /// Mark `mark`'s face as asked for its room by a program that goes on with an answer over it,
@@ -797,42 +1134,32 @@ impl OwedAnswers {
     /// waits looks once it is taken.
     #[cfg(feature = "replay-cache")]
     pub(super) fn ask_room(&self, mark: &OwesMark) {
-        if !mark.asks_room() {
-            self.marking(|| mark.note(ROOM));
-        }
+        self.set(mark, ROOM);
     }
 
     /// Take the ask for the room of `mark`'s face, by the sender of the place's answers with the
     /// place held: whether it was set.
     #[cfg(feature = "replay-cache")]
     pub(super) fn take_room(&self, mark: &OwesMark) -> bool {
-        if !mark.asks_room() {
-            return false;
-        }
-        let was = mark.take(ROOM);
-        if was & ROOM == 0 {
-            return false;
-        }
-        self.unmarked(was, ROOM);
-        true
+        self.unset(mark, ROOM)
     }
 
-    /// Mark `mark`'s face as one a put waits for to come again, counted as [`Self::ask_room`] counts
-    /// one.
+    /// Mark `mark`'s face as one a put waits for to come again, for a look alone where `at_once`, counted
+    /// as [`Self::ask_room`] counts one.
     #[cfg(feature = "replay-cache")]
-    pub(super) fn ask_puts(&self, mark: &OwesMark) {
-        self.marking(|| mark.note(PUTS));
+    pub(super) fn ask_puts(&self, mark: &OwesMark, at_once: bool) {
+        let bits = if at_once { PUTS | AT_ONCE } else { PUTS };
+        self.marking(|| mark.note(bits));
     }
 
     /// Take the mark [`Self::ask_puts`] set: the face was looked at, or its link went.
     #[cfg(feature = "replay-cache")]
     pub(super) fn take_puts(&self, mark: &OwesMark) {
-        if !mark.word().puts_wait() {
-            return;
-        }
-        let was = mark.take(PUTS);
-        if was & PUTS != 0 {
-            self.unmarked(was, PUTS);
+        if mark.word().puts_wait() {
+            let was = mark.take(PUTS | AT_ONCE);
+            if was & PUTS != 0 {
+                self.unmarked(was, PUTS);
+            }
         }
     }
 
@@ -844,13 +1171,16 @@ impl OwedAnswers {
     /// Whether a reply of the query `of` names is held: its Final, and a reply made after them,
     /// leave after it. Asked where the mark of its face holds replies ([`OwesMark::holds_replies`]).
     pub(super) fn holds_for(&self, of: &UnsentFinal) -> bool {
-        self.held.lock().replies.holds_for(of)
+        let mut held = self.held.lock();
+        held.replies_at(of.place())
+            .is_some_and(|replies| replies.holds_for(of))
     }
 
     /// The query the oldest reply held for place `at` answers.
     pub(super) fn first_at(&self, at: usize) -> Option<UnsentFinal> {
-        let held = self.held.lock();
-        held.replies.first_at(at).map(|(to, _, _)| *to)
+        let mut held = self.held.lock();
+        let (to, _, _) = held.replies_at(at)?.first_at(at)?;
+        Some(*to)
     }
 
     /// Hand `send` the oldest reply held for place `at` where it still answers the query `of`
@@ -867,12 +1197,13 @@ impl OwedAnswers {
         send: impl FnOnce(&WrittenReply, &[u8]) -> Sent,
     ) -> Option<Sent> {
         let mut held = self.held.lock();
-        let (to, written, bytes) = held.replies.first_at(at)?;
+        let replies = held.replies_at(at)?;
+        let (to, written, bytes) = replies.first_at(at)?;
         if !to.same_query(of) {
             return None;
         }
         let sent = send(written, bytes);
-        if sent != Sent::NoRoom && !held.replies.let_go_first_at(at) {
+        if sent != Sent::NoRoom && !replies.let_go_first_at(at) {
             self.unmarked(mark.take(REPLIES), REPLIES);
         }
         Some(sent)
@@ -912,23 +1243,39 @@ mod tests {
     use super::*;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::stats::NetworkStatsClass;
+    use wz_session_core::unsent_replies::{UNSENT_BYTES, UNSENT_ROWS};
 
     /// A store made in a box, as the engine's place makes it.
     fn store() -> alloc::boxed::Box<OwedAnswers> {
         store_over(0)
     }
 
-    /// A store made as [`store`] makes one, over rows of the byte `fill`.
+    /// The stores of the places [`store`] is made over, where each has its own: of zero bytes, as an
+    /// arena lends them, and standing for the rest of the test's process.
+    #[cfg(wz_replies_by_link)]
+    fn stores() -> LinkStores {
+        const PLACES: usize = 5;
+        let stores: alloc::boxed::Box<[MaybeUninit<UnsentReplies>]> =
+            (0..PLACES).map(|_| MaybeUninit::zeroed()).collect();
+        LinkStores {
+            first: core::ptr::NonNull::from(alloc::boxed::Box::leak(stores)).cast(),
+            places: PLACES,
+        }
+    }
+
+    /// A store made as [`store`] makes one, in a place of the byte `fill`.
     fn store_over(fill: u8) -> alloc::boxed::Box<OwedAnswers> {
-        let rows = OwedRows {
-            rows: UnmadeRows::for_a_test(fill),
-            bytes: UnmadeRows::for_a_test(fill),
-        };
         let mut place = alloc::boxed::Box::<OwedAnswers>::new_uninit();
+        // SAFETY: the box's place is valid for the bytes of a store.
+        unsafe { place.as_mut_ptr().write_bytes(fill, 1) };
         // SAFETY: the box's place is valid and aligned for a store, holds nothing, and the store
         // stays in it.
         unsafe {
-            OwedAnswers::init_at(core::ptr::NonNull::from(&mut *place).cast(), rows);
+            OwedAnswers::init_at(
+                core::ptr::NonNull::from(&mut *place).cast(),
+                #[cfg(wz_replies_by_link)]
+                stores(),
+            );
             place.assume_init()
         }
     }
@@ -945,7 +1292,7 @@ mod tests {
         }
     }
 
-    /// A store over rows of other bytes holds nothing, hands its first writer bytes of its own, and
+    /// A store made in a place of other bytes holds nothing, hands its first writer bytes of its own, and
     /// the reply held reads back as it was written. Turned red by a row read before it is written,
     /// or by a hold that hands the writer bytes it never wrote.
     #[test]
@@ -966,6 +1313,43 @@ mod tests {
         });
         assert_eq!(sent, Some(Sent::Took));
         assert_eq!(seen, Some(Some(alloc::vec![0xa1, 0xa1])));
+    }
+
+    /// A place whose link takes nothing keeps no reply of another place out, where each place has a
+    /// store of its own: two places each hold a reply of every byte of one, and each place's second is
+    /// refused and counted. Where the places share the one store the second place's first is refused.
+    /// CONTROL: a reply of a place past those the session has is refused. Turned red by a store two
+    /// places share where each has its own (`LinkStores::of`).
+    #[test]
+    fn a_place_that_takes_nothing_refuses_no_reply_of_another() {
+        let owed = store();
+        let (three, four) = (OwesMark::new(), OwesMark::new());
+        let to = |at| UnsentFinal::of(1, 7, at, QosLevel::DEFAULT);
+        assert!(owed.hold(to(3), &three, reply(UNSENT_BYTES, 3)).is_ok());
+        let other = owed.hold(to(4), &four, reply(UNSENT_BYTES, 4));
+        assert_eq!(other.is_ok(), cfg!(wz_replies_by_link));
+        assert_eq!(four.holds_replies(), cfg!(wz_replies_by_link));
+        for (at, mark) in [(3, &three), (4, &four)] {
+            let second = owed.hold(to(at), mark, reply(1, 9));
+            assert_eq!(second, Err(ReplyError::NoRoom), "place {at} is full");
+        }
+        #[cfg(wz_replies_by_link)]
+        {
+            let past = OwesMark::new();
+            let none = owed.hold(to(99), &past, reply(1, 9));
+            assert_eq!(none, Err(ReplyError::NoRoom), "CONTROL: no such place");
+            assert!(!past.owes() && owed.first_at(99).is_none());
+        }
+        for (at, mark) in [(3, &three), (4, &four)] {
+            let mut first = None;
+            let _ = owed.send_first_at(at, mark, &to(at), |_, bytes| {
+                first = bytes.first().copied();
+                Sent::Took
+            });
+            let held = at == 3 || cfg!(wz_replies_by_link);
+            assert_eq!(first, held.then_some(at as u8), "place {at}'s own");
+        }
+        assert!(!owed.owing_any());
     }
 
     /// Replies held for a place leave in the order they were held, and the first that finds no
@@ -1031,7 +1415,7 @@ mod tests {
 
     /// Replies share the store's bytes in the order held: one let go of from the middle moves
     /// those after it down whole, and the bytes it took are held again; a reply past the bytes
-    /// left is refused and counted though a head is free. The CONTROL is a reply of every byte of
+    /// left is refused though a head is free. The CONTROL is a reply of every byte of
     /// the store, held alone. Turned red by bytes of a reply read from where another lay, by the
     /// bytes let go of not held again, or by a reply held past the bytes left.
     #[test]
@@ -1047,18 +1431,19 @@ mod tests {
             owed.hold(to, &three, reply(1, 0x12)) == Err(ReplyError::NoRoom),
             "no byte left"
         );
-        assert_eq!(owed.unheld(), 1);
         let owed = store();
         let three = OwesMark::new();
         let (first, other) = (to, UnsentFinal::of(1, 9, 4, QosLevel::DEFAULT));
         assert!(owed.hold(first, &three, reply(2, 0xa1)).is_ok());
         assert!(owed.hold(other, &four, reply(3, 0xb1)).is_ok());
         assert!(owed.hold(first, &three, reply(4, 0xa2)).is_ok());
+        // The middle one shares the bytes only where the places share the store.
+        let used = if cfg!(wz_replies_by_link) { 6 } else { 9 };
         assert!(
-            owed.hold(first, &three, reply(UNSENT_BYTES - 8, 0xa3)) == Err(ReplyError::NoRoom),
+            owed.hold(first, &three, reply(UNSENT_BYTES - used + 1, 0xa3))
+                == Err(ReplyError::NoRoom),
             "one byte past those left"
         );
-        assert_eq!(owed.unheld(), 1);
         assert_eq!(
             owed.send_first_at(4, &four, &other, |_, _| Sent::Took),
             Some(Sent::Took),
@@ -1085,23 +1470,22 @@ mod tests {
         );
     }
 
-    /// A reply past the heads or the bytes is refused for room and counted, and marks nothing; one
-    /// its writer cannot write is refused as unwritable, marks nothing and is not counted as one
-    /// with no room. Turned red by a hold that takes a head twice, a refusal of room that is not
-    /// counted, a mark set for a reply not held, or an unwritable reply told as one with no room.
+    /// A reply past the heads or the bytes is refused for room and marks nothing; one its writer
+    /// cannot write is refused as unwritable and marks nothing; neither is counted, as its maker may
+    /// come back with it. Turned red by a hold that takes a head twice, a refusal the store counts, a
+    /// mark set for a reply not held, or an unwritable reply told as one with no room.
     #[test]
-    fn answers_past_the_store_are_refused_and_counted() {
+    fn answers_past_the_store_are_refused() {
         let owed = store();
         let mark = OwesMark::new();
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        for index in 0..caps::MAX_PENDING_REPLIES {
+        for index in 0..UNSENT_ROWS {
             assert!(owed.hold(to, &mark, reply(1, 0)).is_ok(), "place {index}");
         }
         assert!(
             owed.hold(to, &mark, reply(1, 0)) == Err(ReplyError::NoRoom),
             "every head taken"
         );
-        assert_eq!(owed.unheld(), 1);
         let owed = store();
         let mark = OwesMark::new();
         assert!(
@@ -1109,7 +1493,6 @@ mod tests {
             "past the bytes"
         );
         assert!(!mark.owes() && !owed.owing_any(), "nothing is held of it");
-        assert_eq!(owed.unheld(), 1);
         assert_eq!(
             owed.hold(to, &mark, |_| Err(ReplyError::Unwritable)),
             Err(ReplyError::Unwritable)
@@ -1118,7 +1501,7 @@ mod tests {
             !mark.owes() && !owed.owing_any(),
             "nor of an unwritable one"
         );
-        assert_eq!(owed.unheld(), 1, "which had room");
+        assert_eq!(owed.unheld(), 0, "a reply is its maker's to count");
     }
 
     /// How many faces the store counts as owing.
@@ -1178,6 +1561,26 @@ mod tests {
         assert_eq!(owed.unheld(), 1);
     }
 
+    /// The Err of a refused query is owed until it left, and once it did the Final before which it
+    /// went is owed alone, first still, with the next one's Err owed as it was. Turned red by an
+    /// Err told as left that is read as owed again, which a link with no room for the Final then
+    /// sends twice, or by one that marks another's (`OwesMark::refusal_told`).
+    #[test]
+    fn an_err_that_left_leaves_its_final_owed_alone() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let of = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, of(1).refusal(), true);
+        owed.keep_refused(&mark, of(2).refusal(), true);
+        assert_eq!(mark.first_refused(), Some(of(1).refusal()));
+        mark.refusal_told();
+        assert_eq!(mark.first_refused(), Some(of(1)), "its Final alone");
+        owed.pop_refused(&mark);
+        assert_eq!(mark.first_refused(), Some(of(2).refusal()));
+        owed.pop_refused(&mark);
+        assert!(!mark.owes());
+    }
+
     /// A face a put waits for is visited by the look and counted once for it, beside whatever it owes,
     /// and owes nothing for it: its Requests are dispatched and no answer's room is asked. Turned red
     /// by a put taken for an answer owed, by a mark a second take counts back again, or by one that
@@ -1198,15 +1601,48 @@ mod tests {
         };
         owed.take_puts(&mark);
         assert_eq!(stands(), (false, false, false, 0), "CONTROL: a new mark");
-        owed.ask_puts(&mark);
-        owed.ask_puts(&mark);
+        owed.ask_puts(&mark, false);
+        assert!(!mark.word().puts_at_once());
+        owed.ask_puts(&mark, true);
         assert_eq!(stands(), (true, true, false, 1));
+        assert!(mark.word().puts_at_once());
         owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
         assert_eq!(stands(), (true, true, true, 1), "one face");
         owed.pop_refused(&mark);
         assert_eq!(stands(), (true, true, false, 1), "the put waits still");
         owed.take_puts(&mark);
         owed.take_puts(&mark);
+        assert_eq!(stands(), (false, false, false, 0));
+        assert!(!mark.word().puts_at_once(), "taken together");
+    }
+
+    /// A face with a Final left past its wait is visited by the look and counted once for it, beside
+    /// whatever it owes, and owes nothing for it: its Requests are dispatched and its read goes on.
+    /// Turned red by a late Final taken for an answer owed, by one the look does not visit, which
+    /// nothing then sends, or by a mark that goes with a Final owed within its wait.
+    #[test]
+    fn a_face_with_a_late_final_is_looked_for_and_owes_nothing() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let stands = || {
+            let word = mark.word();
+            (
+                word.looked_for(),
+                word.answers_left(),
+                mark.owes(),
+                owing(&owed),
+            )
+        };
+        assert!(!owed.take_late(&mark), "CONTROL: nothing to take");
+        assert_eq!(stands(), (false, false, false, 0), "CONTROL: a new mark");
+        owed.mark_late(&mark);
+        owed.mark_late(&mark);
+        assert_eq!(stands(), (true, true, false, 1));
+        owed.mark_row(&mark);
+        assert_eq!(stands(), (true, true, true, 1), "one face");
+        assert!(owed.take_row(&mark));
+        assert_eq!(stands(), (true, true, false, 1), "the late one waits still");
+        assert!(owed.take_late(&mark) && !owed.take_late(&mark), "once");
         assert_eq!(stands(), (false, false, false, 0));
     }
 
@@ -1358,29 +1794,116 @@ mod tests {
         assert!(!mark.word().keeps_requests(), "cleared with none held");
     }
 
-    /// A Request left too long to keep is no answer owed, moves none of the Finals kept beside it, is
-    /// cleared by the read that takes it, and goes with the link that carried it. The CONTROL is a
-    /// new mark; a build that rejoins none so long holds no bit of it. Turned red by `LONG` laid over
-    /// the places of the Finals, or left out of `LINKS_OWN`.
+    /// A Request left where its link holds it is no answer owed, moves none of the Finals kept beside
+    /// it, is cleared by the read that takes it, and goes with the link that carried it. The CONTROL
+    /// is a new mark. Turned red by `LEFT` laid over the places of the Finals, or left out of
+    /// `LINKS_OWN`.
     #[test]
-    fn a_request_left_for_its_length_is_a_bit_of_its_own_and_its_links() {
-        use wz_session_core::caps::REJOINS_PAST_A_STORE;
+    fn a_request_left_in_its_link_is_a_bit_of_its_own_and_its_links() {
         let owed = store();
         let mark = OwesMark::new();
-        assert!(!mark.word().leaves_long(), "CONTROL");
-        mark.tell_long(true);
-        assert_eq!(mark.word().leaves_long(), REJOINS_PAST_A_STORE);
+        assert!(!mark.word().leaves_one(), "CONTROL");
+        mark.tell_left(true);
+        assert!(mark.word().leaves_one());
         assert!(!mark.word().owes() && !mark.word().keeps_requests());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, to, false);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
-        assert_eq!(mark.word().leaves_long(), REJOINS_PAST_A_STORE);
-        mark.tell_long(false);
-        assert!(!mark.word().leaves_long(), "taken by its read");
-        mark.tell_long(true);
+        assert!(mark.word().leaves_one());
+        mark.tell_left(false);
+        assert!(!mark.word().leaves_one(), "taken by its read");
+        mark.tell_left(true);
         mark.ready_link();
-        assert!(!mark.word().leaves_long(), "gone with its link");
+        assert!(!mark.word().leaves_one(), "gone with its link");
+    }
+
+    /// An answer left behind a get's call is no answer owed and no Request left, moves none of the Finals
+    /// kept beside it, is taken once, by the one who has the link read on, and goes with the link. The
+    /// CONTROL is a new mark. Turned red by `BEHIND` laid over another bit, or left out of `SERVED` or
+    /// `LINKS_OWN`.
+    #[cfg(wz_leaves_answers)]
+    #[test]
+    fn an_answer_left_behind_a_call_is_a_bit_of_its_own_and_its_links() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(!mark.word().behind() && !mark.take_behind(), "CONTROL");
+        mark.leave_answer();
+        assert!(mark.word().behind() && mark.still_behind() && mark.word().serves());
+        assert!(!mark.word().owes() && !mark.word().leaves_one() && !mark.word().requests_wait());
+        assert!(!mark.word().looked_for() && !mark.word().link_over());
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        assert!(mark.word().behind());
+        assert!(mark.take_behind());
+        assert!(!mark.take_behind() && !mark.still_behind(), "taken once");
+        mark.leave_answer();
+        mark.ready_link();
+        assert!(!mark.word().behind(), "gone with its link");
+    }
+
+    /// The order of two links of one peer is no answer owed: each bit stands alone, has the row
+    /// served, moves none of the Finals kept beside it, and goes with the link. The CONTROL is a new
+    /// mark. Turned red by either bit laid over another, or left out of `SERVED` or `LINKS_OWN`.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_order_of_a_peers_links_is_two_bits_of_their_own_and_their_links() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().behind_older() && !mark.word().ahead(),
+            "CONTROL"
+        );
+        mark.wait_older();
+        assert!(mark.word().behind_older() && !mark.word().ahead() && mark.word().serves());
+        mark.go_ahead();
+        assert!(!mark.word().owes() && !mark.word().link_over() && !mark.word().looked_for());
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        mark.read_after_older();
+        assert!(!mark.word().behind_older() && mark.word().ahead() && mark.word().serves());
+        mark.ran_dry();
+        assert!(!mark.word().ahead() && !mark.word().serves());
+        mark.wait_older();
+        mark.go_ahead();
+        mark.ready_link();
+        assert!(
+            !mark.word().behind_older() && !mark.word().ahead(),
+            "gone with its link"
+        );
+    }
+
+    /// The end of the declarations a link owes has its Requests wait and is no answer owed: the
+    /// face is not looked for, the Finals kept beside the bit stand, and it goes with the link. The
+    /// CONTROL is a new mark. Turned red by `AMID` in `OWES`, laid over the places of the Finals,
+    /// or left out of `LINKS_OWN` or of what a Request waits for.
+    #[cfg(wz_holds_chains)]
+    #[test]
+    fn the_end_a_link_owes_has_its_requests_wait_and_is_no_answer_owed() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().amid() && !mark.word().requests_wait(),
+            "CONTROL"
+        );
+        mark.tell_amid(true);
+        mark.tell_amid(true);
+        assert!(mark.word().amid() && mark.word().requests_wait());
+        assert!(!mark.word().owes() && !mark.word().serves() && !owed.owing_any());
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        assert!(mark.word().amid(), "the Finals' marks keep it");
+        mark.tell_amid(false);
+        assert!(!mark.word().amid() && !mark.word().requests_wait());
+        mark.tell_amid(true);
+        mark.ready_link();
+        assert!(!mark.word().amid(), "gone with its link");
     }
 
     /// A mark beside what clears it, every schedule of the two threads and every stale read the
@@ -1795,6 +2318,16 @@ mod link_end_tests {
             assert!(mark.word().serves(), "the rest of an Interest's answer");
             mark.tell_answer(false);
             assert!(!mark.word().serves());
+        }
+        #[cfg(wz_close_waits_place)]
+        {
+            mark.keep_out();
+            assert!(mark.word().serves() && mark.word().kept_out());
+            mark.let_in();
+            assert!(!mark.word().serves(), "a write kept out, asked for again");
+            mark.keep_out();
+            mark.ready_link();
+            assert!(!mark.word().kept_out(), "it goes with its link");
         }
     }
 

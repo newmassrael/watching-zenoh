@@ -22,9 +22,17 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
+#[cfg(feature = "udp-listen")]
+use super::config_zid;
+#[cfg(feature = "udp-listen")]
+use super::sim::SESSION_HOST;
 use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn};
 use super::{client_config, CatchAll, Command, Stated};
+#[cfg(feature = "udp-listen")]
+use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, OpenError, OpenUntil, Session};
+#[cfg(feature = "udp-listen")]
+use wz_session_core::WhatAmI;
 
 /// Where the peer the session dials listens.
 const PEER_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
@@ -92,6 +100,74 @@ fn an_open_reads_each_answer_whenever_it_comes() {
                 );
             });
         }
+    }
+}
+
+/// An open that waits over datagrams, one of whose handshake's four messages is lost, dials its peer
+/// again a second after it over a link of its own, and is made: whichever of the four was lost, and
+/// with no more than its one link up at the peer. CONTROL: with none lost the open spends none of its
+/// time. Turned red by an open that waits for one answer all of its time
+/// (`UnicastLink::ask_in_turns`), which ends unanswered.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn an_open_over_datagrams_dials_again_where_a_message_of_its_handshake_was_lost() {
+    const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let dialler = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    for lost in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let named = lost.map(|at: usize| HANDSHAKE[at]);
+        each_seed(|seed| {
+            let cell = format!("seed {seed:#x}, lost {named:?}");
+            let sim = Sim::new(seed);
+            let peer = sim.open_ip(
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .listen(vec![format!("udp/{listener}")]),
+            );
+            // As its read task steps it: again at once while its step leaves it due now, which a
+            // step that took a new link does, before the world is read for a rest.
+            let read = peer.clone();
+            let turned = sim.beside_stepping(
+                &peer,
+                Rc::new(move || {
+                    for _ in 0..8 {
+                        match read.step_reported(0) {
+                            Ok(report) if report.next_due_ms == 0 => {}
+                            _ => return,
+                        }
+                    }
+                }),
+            );
+            sim.spend_idle_waits();
+            sim.waits_block();
+            if let Some(before) = lost {
+                sim.lose_datagram(before);
+            }
+            let from_us = sim.clock().now_us();
+            let engine = sim.open_ip_on(
+                dialler,
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(PEER),
+                        ..config
+                    })
+                    .dial(vec![format!("udp/{listener}")]),
+            );
+            assert_eq!(engine.faces_up(), 1, "{cell}");
+            let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
+            if lost.is_none() {
+                assert_eq!(spent_ms, 0, "CONTROL: {cell}");
+            }
+            assert!(spent_ms <= 1_010, "{cell}: {spent_ms} ms");
+            drop(turned);
+            sim.turns_to_rest();
+            sim.reads_until(&peer, &cell, || peer.faces_up() == 1);
+            SessionDrive::close(&*engine);
+            SessionDrive::close(&*peer);
+        });
     }
 }
 
@@ -217,7 +293,10 @@ fn steps_to_hear<L: CoopLinks + 'static>(
 ) -> usize {
     assert!(engine.holds_input(), "{case}: held behind the answer");
     let heard = stood.unwrap_or_else(|| heard_by(engine));
-    assert_eq!(*heard.lock().unwrap(), [], "{case}: handed out by the open");
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "{case}: handed out by the open"
+    );
     let mut steps = 0;
     while heard.lock().unwrap().len() < puts {
         steps += 1;

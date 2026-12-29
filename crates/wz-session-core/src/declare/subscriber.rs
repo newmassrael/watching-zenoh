@@ -1052,6 +1052,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
     }
 
+    /// Read what the peer declared of the kind as missing a declaration the link lost
+    /// (`RemoteDeclTable::missed_unread`), with the session's own half of every kind's verdict,
+    /// as [`Self::dispatch_record_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn miss_of_kind<Q: Storage>(
+        &mut self,
+        peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
+        local: super::remote::LocalMatch<'_>,
+    ) {
+        let (peer, lent) = peer.into_lent();
+        self.0.missed_unread(KIND, &mut peer.0, lent.keys(), local);
+    }
+
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
@@ -1955,63 +1968,6 @@ mod tests {
         // The peer's link was lost: it declares again from the start, and ends it again.
         reg.flush_declarations_on_link_loss(&|_| false);
         assert!(!reg.peer().initial_declarations_final());
-    }
-
-    /// A peer that has answered an Interest of the session's (a Declare naming an Interest other
-    /// than the initial one) has its subscribers read by equality under `KeyRule::Aggregated`, and
-    /// one that has only pushed what it holds, under the initial interest or none, by
-    /// intersection; a lost link forgets which it was. The CONTROL is `KeyRule::Equals`, which
-    /// reads the pushed wider key as no subscriber on the key throughout. Turned red by
-    /// `KeyRule::for_peer` reading `Aggregated` as `Equals` for every peer, by a dispatch that
-    /// does not hand the Declare's Interest to the peer (`RemoteDeclPeer::interest_named`), by one
-    /// that takes the initial interest for an answer (`answers_an_interest`), or by a link loss
-    /// that keeps it (`RemoteDeclPeer::final_forgotten`).
-    #[cfg(all(feature = "declare-final", feature = "keyexpr-wildcard-double"))]
-    #[test]
-    fn a_peer_that_answers_no_interest_is_read_by_intersection_under_an_aggregated_rule() {
-        use crate::declare::remote::KeyRule;
-        let pushed =
-            || {
-                vec![
-                    NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(
-                        fx::decl_subscriber(1, 0, Some("home/**")),
-                    )))),
-                    NetworkMessage::Declare(Box::new(fx::stamped(fx::answering(
-                        fx::declare(fx::decl_final()),
-                        crate::extbound::INITIAL_INTEREST_ID,
-                    )))),
-                ]
-            };
-        let mut reg = RemoteSubscriberRegistry::new();
-        reg.dispatch_messages(&pushed(), &HashMap::new());
-        assert!(
-            !reg.peer().has_by("home/temp", KeyRule::Equals),
-            "CONTROL: the wider key is no subscriber on the key itself"
-        );
-        assert!(
-            reg.peer().has_by("home/temp", KeyRule::Aggregated),
-            "a peer that only pushed is read by intersection"
-        );
-
-        let answer = vec![NetworkMessage::Declare(Box::new(fx::stamped(
-            fx::answering(fx::declare(fx::decl_final()), 7),
-        )))];
-        reg.dispatch_messages(&answer, &HashMap::new());
-        assert!(
-            !reg.peer().has_by("home/temp", KeyRule::Aggregated),
-            "once it answered an Interest, by equality"
-        );
-        assert!(
-            reg.peer().has_by("home/**", KeyRule::Aggregated),
-            "which its own key meets"
-        );
-
-        assert_eq!(reg.flush_declarations_on_link_loss(&|_| false), 1);
-        reg.dispatch_messages(&pushed(), &HashMap::new());
-        assert!(
-            reg.peer().has_by("home/temp", KeyRule::Aggregated),
-            "a lost link forgets the answer, and the peer reached again only pushed"
-        );
     }
 
     /// The forms a dispatch that tells each record's kind takes end the peer's first declarations

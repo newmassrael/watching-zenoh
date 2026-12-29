@@ -505,7 +505,7 @@ impl SegmentSender {
         chunk_bytes: usize,
         emit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Handed {
-        self.next = self.after(transfer);
+        self.next = self.number_after(transfer);
         self.hand_out_from(Cut { transfer, sent: 0 }, message, chunk_bytes, emit)
     }
 
@@ -634,7 +634,7 @@ impl SegmentSender {
     /// field's largest, and past it the first number under [`Rollover::Restart`] or none under
     /// [`Rollover::Refuse`]. The rule is the generated `counter_after`, which the end-to-end
     /// stream sender shares; a reader tells a transfer from the one before by its number changing.
-    fn after(&self, sent: u64) -> Option<u64> {
+    pub fn number_after(&self, sent: u64) -> Option<u64> {
         crate::sending_counter::counter_after(
             sent,
             self.transfer_max(),

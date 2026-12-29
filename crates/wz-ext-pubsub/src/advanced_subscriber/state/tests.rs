@@ -30,8 +30,15 @@ fn no_jobs() -> HostOut {
     unsafe fn refuse(_at: *const (), _job: JobOut) -> bool {
         false
     }
-    // SAFETY: `refuse` reads nothing.
-    unsafe { HostOut::new(core::ptr::null(), refuse) }
+    /// Told of no block's jobs: none is started.
+    unsafe fn told(
+        _at: *const (),
+        _block: usize,
+        _jobs: core::ptr::NonNull<crate::advanced_subscriber::host::SourceJob>,
+    ) {
+    }
+    // SAFETY: neither reads anything.
+    unsafe { HostOut::new(core::ptr::null(), refuse, told) }
 }
 
 /// The [`Miss`] a source of `zid`/`eid` reports for `nb` skipped samples.
@@ -101,7 +108,9 @@ fn silent(retransmission: bool) -> State {
 #[cfg(feature = "advanced-recovery")]
 fn source_at(last_delivered: Option<u32>) -> SourceState {
     let mut state = SourceState::new(NOW);
-    state.last_delivered = last_delivered.map(u64::from);
+    if let Some(sn) = last_delivered {
+        state.deliver(u64::from(sn));
+    }
     state
 }
 
@@ -263,11 +272,11 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
     // Declared before the state's place, so they stand until the state is dropped.
-    let mut span = Box::new(PendingSpan::empty());
+    let span = zero_span();
     let mut share = Box::new(None);
-    // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
-    // while the state does.
-    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
+    // SAFETY: the span is the test's, zero, reached by nothing but the share, and both stand while
+    // the state does.
+    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
@@ -346,6 +355,13 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     );
 }
 
+/// A span of the build's for a hold-back, zero.
+#[cfg(feature = "advanced-recovery")]
+fn zero_span() -> crate::advanced_subscriber::held::Leaked<PendingSpan> {
+    // SAFETY: zeroes are a span.
+    unsafe { crate::advanced_subscriber::held::Leaked::zeroed(|_| ()) }
+}
+
 /// The periodic requests `state` hands, in the order it hands them.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
@@ -353,15 +369,11 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     not(feature = "periodic-jobs-per-source")
 ))]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
-    let mut requests = Vec::new();
-    state.periodic_requests(Job::Periodic, |request| {
-        requests.push(request);
-        true
-    });
-    requests
+    let mut from = 0;
+    core::iter::from_fn(|| state.periodic_next(Job::Periodic, &mut from)).collect()
 }
 
-/// R311y83 periodic-trigger unit (no session): `periodic_requests` re-asks
+/// R311y83 periodic-trigger unit (no session): `periodic_next` re-asks
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
 #[cfg(feature = "advanced-recovery")]
@@ -408,8 +420,8 @@ fn periodic_requests_reask_each_source_once() {
 }
 
 /// A get the host could not send leaves its source unmarked, so the next period asks it again, as
-/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
-/// whose mark stays: the source is then never asked again.
+/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused get whose
+/// end leaves the mark: the source is then never asked again.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
@@ -419,12 +431,10 @@ fn periodic_requests_reask_each_source_once() {
 fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
     put(&mut state, src(&[0x01], 1), source_at(Some(4)));
-    let mut refused = 0;
-    state.periodic_requests(Job::Periodic, |_| {
-        refused += 1;
-        false
-    });
-    assert_eq!(refused, 1, "the source was asked");
+    let refused = periodic(&mut state);
+    assert_eq!(refused.len(), 1, "the source was asked");
+    // The end a host makes of a get it could not send.
+    state.finish_recovery(refused[0].tag);
     let again = periodic(&mut state);
     assert_eq!(
         again
@@ -440,16 +450,15 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     );
 }
 
-/// A period's list holds a request for every row of a full table of sources, in the order met.
-/// Turned red by a list shorter than the table: the request past it would be dropped, its source
-/// left unasked for a period.
+/// A period asks every source of a full table, in the order met, whichever block its row lies in.
+/// Turned red by a walk of the rows that stops before the last: its source would go unasked.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
     not(feature = "periodic-jobs-per-source")
 ))]
 #[test]
-fn a_periods_list_holds_every_source_of_a_full_table() {
+fn a_period_asks_every_source_of_a_full_table() {
     let mut state = silent(true);
     let rows = caps::MAX_ADVANCED_SOURCES;
     for eid in 0..rows {
@@ -457,7 +466,7 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
         let [.., high, low] = eid.to_be_bytes();
         put(&mut state, src(&[0x01, high, low], eid), source_at(Some(0)));
     }
-    let list = state.periodic_list(Job::Periodic);
+    let list = periodic(&mut state);
     assert_eq!(
         list.iter().map(|r| r.source.eid()).collect::<Vec<_>>(),
         (0..rows)
@@ -465,8 +474,8 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
             .collect::<Vec<_>>()
     );
     assert!(
-        state.periodic_list(Job::Periodic).is_empty(),
-        "every listed source has its get in flight"
+        periodic(&mut state).is_empty(),
+        "every source asked has its get in flight"
     );
 }
 
@@ -767,29 +776,100 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
     assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).pending_queries, 1);
 }
 
-/// Under zenoh-pico a source nothing of which was delivered asks on every beacon, a get of it
-/// out or not, each ask one more get counted; once something of it is delivered, a beacon with
-/// a get out asks nothing, as under zenoh.
-#[cfg(feature = "advanced-recovery")]
+/// A source nothing of which was delivered is asked for by a beacon only with nothing out that
+/// brings it: under zenoh-pico neither while a history get is out, whether the source was met by a
+/// sample held for it or not, nor while a get of its own is, and once by the first beacon after. Its
+/// sample is handed on as the history and the get it asked itself end. Turned red by a beacon that
+/// asks under a get that is out: the sample then waits for that one's end too.
+#[cfg(feature = "advanced-history")]
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
-fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
-    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
-    let first = state
+fn a_beacon_asks_nothing_more_of_a_source_whose_history_is_out_under_zenoh_pico() {
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |sample: Sample| sink.lock().unwrap().push(sample.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    )
+    .with_contract(crate::advanced_contract::AdvancedContract::ZenohPico);
+    let own = state
+        .ingest(sequenced(5, 0xA5), true, NOW)
+        .expect("the first sample asks its source");
+    assert!(has(&state, &src(&[0x02], 7)), "CONTROL: met by its sample");
+    for hb in [5, 6, 7] {
+        assert!(state.handle_heartbeat(&[0x02], 7, hb, NOW).is_none());
+    }
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "CONTROL: held for the history"
+    );
+    state.finish_recovery(own.tag);
+    assert!(
+        state.handle_heartbeat(&[0x02], 7, 8, NOW).is_none(),
+        "its own get over, the history still brings it"
+    );
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [0xA5]);
+
+    let asked = state
         .handle_heartbeat(&[0x10], 3, 5, NOW)
         .expect("nothing out, the beacon asks from no number");
-    assert_eq!((first.from_sn, first.to_sn), (None, Some(5)));
-    let second = state
-        .handle_heartbeat(&[0x10], 3, 6, NOW)
-        .expect("nothing delivered, the beacon asks with the first get out");
-    assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
-    assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
-
-    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2u64);
+    assert_eq!((asked.from_sn, asked.to_sn), (None, Some(5)));
+    assert!(state.handle_heartbeat(&[0x10], 3, 6, NOW).is_none());
+    state.finish_recovery(asked.tag);
     assert!(
-        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
-        "something delivered, a get out holds the beacon back"
+        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_some(),
+        "its get over with nothing brought, the next beacon asks"
     );
+}
+
+/// A step that stops at a source's first live sample decides nothing of it but its source's job,
+/// asked for once: admitted again it goes on as any first sample does, or is held where a get of
+/// the source was asked meanwhile. A sample after it stops no more, and neither does one while a
+/// history is out. Turned red by a stop that starts no job, or by one that stands after the first.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
+    let first = sequenced(4, 0xA4);
+    for asked in [false, true] {
+        let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
+        let seen = Arc::clone(&jobs);
+        let mut state = silent(true).with_source_jobs(Box::new(move |job| {
+            seen.lock().unwrap().push(job);
+            true
+        }));
+        state.stop_at_first(0);
+        let record = first.record();
+        let run = state.admit(Delivery(&record), true, NOW);
+        assert!(run.stopped_at_first());
+        assert!(!state.lent_goes(&run).1);
+        assert_eq!(jobs.lock().unwrap().len(), 1);
+        if asked {
+            let source = SourceKey::Sequenced(src(&[0x02], 7));
+            assert!(state.late_source(&source, NOW).is_some());
+        }
+        let run = state.admit_first(Delivery(&record), NOW);
+        assert!(!run.stopped_at_first());
+        assert_eq!(state.lent_goes(&run).1, !asked);
+        assert_eq!(jobs.lock().unwrap().len(), 1, "one job");
+        let next = sequenced(5, 0xA5);
+        let next = next.record();
+        assert!(!state.admit(Delivery(&next), true, NOW).stopped_at_first());
+    }
+    let mut state = machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    state.stop_at_first(0);
+    let record = first.record();
+    let run = state.admit(Delivery(&record), true, NOW);
+    assert!(!run.stopped_at_first(), "held for the history");
 }
 
 /// A machine walked with no engine's column hands each job's start and stop to its host's
@@ -821,7 +901,9 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     let [JobOut::Start(word)] = started[..] else {
         panic!("one start for the source met, under the history: {started:?}");
     };
-    assert!(seq_mut(&mut state, &src(&[0x02], 7)).job);
+    assert!(seq_mut(&mut state, &src(&[0x02], 7))
+        .marks
+        .has(SourceState::JOB));
 
     state.finish_history();
     assert_eq!(
@@ -831,8 +913,8 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     );
 
     let empty = SourceTag::of_word(word).slot() + 1;
-    let list = state.periodic_list(Job::Source(empty as u64));
-    assert!(list.is_empty());
+    let asked = state.periodic_next(Job::Source(empty as u64), &mut 0);
+    assert!(asked.is_none());
     assert_eq!(jobs.lock().unwrap()[2..], [JobOut::Stop(empty as u64)]);
 
     taking.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -841,7 +923,9 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     let _ = state.ingest(other, true, NOW);
     assert!(matches!(jobs.lock().unwrap()[3..], [JobOut::Start(_)]));
     assert!(
-        !seq_mut(&mut state, &src(&[0x03], 7)).job,
+        !seq_mut(&mut state, &src(&[0x03], 7))
+            .marks
+            .has(SourceState::JOB),
         "a start the host did not take is no job"
     );
 }
@@ -1176,6 +1260,193 @@ fn recovery_completing_mid_history_defers_flush() {
     );
 }
 
+/// A recovering machine that delivered 0 of the source `[0x02]/7` and has met its history's end,
+/// with the first bytes it delivers and the misses it tells.
+#[cfg(feature = "advanced-history")]
+#[allow(clippy::type_complexity)]
+fn past_its_first() -> (State, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Miss>>>) {
+    let (delivered, misses) = <(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Miss>>>)>::default();
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    (state, delivered, misses)
+}
+
+/// The hole the bounded history of a publisher met again leaves, 20 of the 100 it put meanwhile,
+/// is asked for at that get's end and told to nobody; the 20 answered again are handed on once.
+/// Turned red by a drain that gives up a hole nobody asked for (`SourceState::unasked`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_a_bounded_history_leaves_is_asked_for_and_not_told() {
+    for live_first in [false, true] {
+        let (mut state, delivered, misses) = past_its_first();
+        let tag = state
+            .handle_late_publisher(&[0x02], 7, NOW)
+            .expect("the token asks the history");
+        for sn in 81..=100u8 {
+            assert!(state.ingest(sequenced(sn.into(), sn), false, NOW).is_none());
+        }
+        if live_first {
+            assert!(
+                state.ingest(sequenced(101, 101), true, NOW).is_none(),
+                "the history get is out"
+            );
+        }
+        let request = state
+            .finish_recovery(tag)
+            .expect("the hole is asked for at the history's end");
+        assert_eq!((request.from_sn, request.to_sn), (Some(1), None));
+        assert_eq!(*delivered.lock().unwrap(), [0], "what follows it waits");
+        for sn in 1..=100u8 {
+            let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+        }
+        assert!(state.finish_recovery(request.tag).is_none());
+        let _ = state.ingest(sequenced(101, 101), true, NOW);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            (0..=101).collect::<Vec<u8>>(),
+            "each once and in order, live first {live_first}"
+        );
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// What a hole's own recovery did not bring is told once and asked for no more. Turned red by an
+/// asked hole asked for again, or by one held for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_asked_for_and_gone_is_told_once() {
+    let (mut state, delivered, misses) = past_its_first();
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    let _ = state.ingest(sequenced(5, 5), false, NOW);
+    let request = state.finish_recovery(tag).expect("1..=4 are asked for");
+    let _ = state.ingest(sequenced(4, 4), false, NOW);
+    assert!(state.finish_recovery(request.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 4, 5]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 3)]);
+    assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 4, 5, 6]);
+    assert_eq!(misses.lock().unwrap().len(), 1);
+}
+
+/// A recovery whose answer brought the start of its hole and no more asks for the rest, as an
+/// answer cut short on its way does, and what that one brings none of is told once. Turned red by
+/// one get taken to have asked for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_rest_of_a_hole_answered_in_part_is_asked_for_again() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(6, 6), true, NOW)
+        .expect("the gap asks for 1..=5");
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    let rest = state.finish_recovery(first.tag).expect("3..=5 are asked");
+    assert_eq!((rest.from_sn, rest.to_sn), (Some(3), None));
+    assert!(misses.lock().unwrap().is_empty());
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    let rest = state.finish_recovery(rest.tag).expect("4 and 5 are asked");
+    assert!(state.finish_recovery(rest.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
+/// A hole that opened while a recovery was out, past what was held as it was asked, is asked for
+/// at its end, and the one it asked for is told. Turned red by a get taken to have asked past what
+/// its asker knew the publisher put.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_past_what_a_recovery_asked_for_is_asked_for_next() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(2, 2), true, NOW)
+        .expect("the gap asks for 1");
+    assert!(state.ingest(sequenced(4, 4), true, NOW).is_none());
+    let next = state.finish_recovery(first.tag).expect("3 is asked for");
+    assert_eq!((next.from_sn, next.to_sn), (Some(3), None));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+    assert!(state.finish_recovery(next.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 4]);
+    assert_eq!(misses.lock().unwrap().len(), 2);
+}
+
+/// A beacon's get asks up to the beacon's number and no further: a hole that runs past it is asked
+/// for whole, though it begins where the beacon's get did. Turned red by a hole judged by its first
+/// number alone.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_past_a_beacons_get_is_asked_for() {
+    let (mut state, delivered, misses) = past_its_first();
+    let beacon = state
+        .handle_heartbeat(&[0x02], 7, 3, NOW)
+        .expect("a beacon ahead asks");
+    assert_eq!((beacon.from_sn, beacon.to_sn), (Some(1), Some(3)));
+    assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+    let next = state
+        .finish_recovery(beacon.tag)
+        .expect("4 and 5 are asked");
+    assert_eq!((next.from_sn, next.to_sn), (Some(1), None));
+    assert!(misses.lock().unwrap().is_empty());
+    assert!(state.finish_recovery(next.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 5)]);
+}
+
+/// The holes every publisher's history leaves are asked for one source after another once the last
+/// such get ended, and none before. Turned red by a history's end that gives them up, or by a walk
+/// (`State::next_hole`) that asks while a history is out.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_holes_a_history_of_all_leaves_are_asked_for_at_its_end() {
+    let (mut state, delivered, misses) = past_its_first();
+    state.open_global_history_slot();
+    state.open_global_history_slot();
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    state.finish_history();
+    assert!(state.next_hole(&mut 0).is_none(), "one is still out");
+    state.finish_history();
+    let mut from = 0;
+    let request = state.next_hole(&mut from).expect("1 and 2 are asked for");
+    assert_eq!((request.from_sn, request.to_sn), (Some(1), None));
+    assert!(state.next_hole(&mut from).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0]);
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    assert!(state.finish_recovery(request.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A subscriber that recovers no hole asks for none at a history's end: what the get brought goes
+/// on and the hole is told. Turned red by an end that holds back for a recovery it never asks.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_subscriber_with_no_recovery_gives_up_the_hole_at_its_historys_end() {
+    let (mut state, delivered, misses) = past_its_first();
+    state.retransmission = false;
+    seq_mut(&mut state, &src(&[0x02], 7)).delivers = false;
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    for sn in [2, 5] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    assert!(state.finish_recovery(tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 5]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
 /// Every token of a late publisher asks its history, a get of it out or not, as both upstreams'
 /// liveliness callbacks count one more get for each; independent of `retransmission` (a history
 /// trigger). Turned red by a token that asks nothing while a get of its source is out.
@@ -1322,89 +1593,51 @@ fn from_publisher(eid: u32, sn: u32, payload: Vec<u8>) -> Sample {
     s
 }
 
-/// A source met while every row is taken takes the row of the idle source met longest ago, and
-/// the others keep theirs; while every row is busy (a get in flight), the new source's sample is
-/// delivered as it came and takes no row.
-///
-/// # Control
-///
-/// A table that took the row met most recently (`max_by_key` for `min_by_key` in
-/// `Sources::entry`) lets source 0 go, which reds the second assertion; one that took a busy row
-/// reds the last two.
+/// A source met while every row is taken has none and its samples go on as they come, twice where
+/// they come twice, and every source that has a row keeps it and its order: a late or a repeated
+/// sample of the first still goes no further, and a hole of the last is still told. Turned red by a
+/// new source that takes the row of another, which the sources past the table would then each do
+/// to the next.
 #[cfg(feature = "advanced-recovery")]
 #[test]
-fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
+fn a_source_past_the_table_takes_the_row_of_none() {
     let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
-    assert!(rows >= 2, "the test meets two sources at least");
-    let delivered = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let delivered = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid())),
-        MissHandlers::default(),
-        true,
+        Box::new(move |s: Sample| {
+            let source = s.source_info.unwrap();
+            d.lock().unwrap().push((source.eid(), source.sn()));
+        }),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
         0,
         usize::MAX,
     );
-    for eid in 0..rows {
-        assert!(state
-            .handle_recovered(&from_publisher(eid, 0, vec![0]).record(), NOW)
-            .is_none());
-    }
-    // Source 0 is met again, so source 1 is the one met longest ago.
-    assert!(state
-        .handle_recovered(&from_publisher(0, 1, vec![0]).record(), NOW)
-        .is_none());
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
-        .is_none());
-    assert!(has(&state, &src(&[0x02], rows)));
-    assert!(
-        has(&state, &src(&[0x02], 0)),
-        "the source met again keeps its row"
-    );
-    assert!(
-        !has(&state, &src(&[0x02], 1)),
-        "the source met longest ago gave its row"
-    );
-
-    // Every row busy: a new source has none, and its sample still goes on.
-    for (_, _, row) in state.sources.iter_mut() {
-        row.pending_queries = 1;
+    for sn in 0..2 {
+        for eid in 0..rows {
+            let _ = state.handle_live(&from_publisher(eid, sn, vec![0]).record(), NOW);
+        }
     }
     delivered.lock().unwrap().clear();
-    assert!(state
-        .handle_recovered(&from_publisher(rows + 1, 0, vec![0]).record(), NOW)
-        .is_none());
-    assert_eq!(*delivered.lock().unwrap(), vec![rows + 1]);
-    assert!(
-        !has(&state, &src(&[0x02], rows + 1)),
-        "no busy row is taken"
-    );
-}
-
-/// While a get of every publisher's history is out, a source something of which was delivered keeps
-/// its row, idle as it is: forgotten, that get's replies would hand its history on once more. The
-/// CONTROL is the same table once the history is in. Turned red by a row given to a new source
-/// while the history is out.
-#[cfg(feature = "advanced-history")]
-#[test]
-fn a_delivered_source_keeps_its_row_while_every_history_is_asked_for() {
-    let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
-    let mut state = silent(true);
-    for eid in 0..rows {
-        put(&mut state, src(&[0x02], eid), source_at(Some(0)));
+    for (eid, sn) in [
+        (rows, 0),
+        (rows + 1, 5),
+        (rows, 0),
+        (0, 1),
+        (0, 0),
+        (rows - 1, 3),
+    ] {
+        let _ = state.handle_live(&from_publisher(eid, sn, vec![0]).record(), NOW);
     }
-    state.open_global_history_slot();
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
-        .is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [(rows, 0), (rows + 1, 5), (rows, 0), (rows - 1, 3)]
+    );
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], rows - 1, 1)]);
     assert!(!has(&state, &src(&[0x02], rows)));
     assert!((0..rows).all(|eid| has(&state, &src(&[0x02], eid))));
-    state.finish_history();
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 1, vec![0]).record(), NOW)
-        .is_none());
-    assert!(has(&state, &src(&[0x02], rows)), "CONTROL");
 }
 
 /// A gap's samples are held in the subscriber's ring until one finds no room; then what the
@@ -1618,7 +1851,7 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
-    let mut span = PendingSpan::empty();
+    let span = zero_span();
     let mut share = None;
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
@@ -1627,7 +1860,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut drained = source_at(Some(4));
     // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the share
     // and the span outlive.
-    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
+    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut out = Outlet {
         held,
         overflow: Overflow::EvictOldest,
@@ -1668,7 +1901,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     assert_eq!(holes, [None, Some(1)], "6 is the hole before 7");
     assert_eq!(drained.held.len(), 0, "nothing of the source is left held");
     assert_eq!(
-        drained.last_delivered,
+        drained.last_delivered(),
         Some(7),
         "the last handed on is the last delivered"
     );
@@ -1926,6 +2159,275 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A lent machine of the tests below, over a span of `records` records of `like`'s size that lets
+/// the oldest wait go when full, handed to `run` with what it delivers and the holes it tells.
+#[cfg(feature = "engine-host")]
+fn full_of(records: usize, like: &Sample, run: impl FnOnce(&mut State, &Told<u32>, &Told<Miss>)) {
+    let bytes = bytes_of_records(records, &like.record());
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut share = None;
+    let mut place = Box::<State>::new_zeroed();
+    // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::EvictOldest,
+            &delivered,
+            &misses,
+        )
+    };
+    run(state, &delivered, &misses);
+    // SAFETY: the state was written in the place above, and is dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A sample a full hold-back has no room for gives up the oldest hole alone: what follows that hole
+/// goes on, and a later one waits on for the get that is out, which fills it. Turned red by every
+/// hole given up at once (sn 3 told missed, and then dropped as late once it comes).
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_full_hold_back_gives_up_its_oldest_hole_alone() {
+    full_of(3, &sequenced(0, 0), |state, delivered, misses| {
+        assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+        let request = state
+            .ingest(sequenced(2, 2), true, NOW)
+            .expect("the gap is asked for");
+        for sn in [4, 5] {
+            assert!(state.ingest(sequenced(sn, 0), true, NOW).is_none());
+        }
+        assert_eq!(*delivered.lock().unwrap(), [0], "sn 2, 4 and 5 fill it");
+        assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+        let _ = state.ingest(sequenced(3, 3), false, NOW);
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [0, 2, 3, 4, 5, 6]);
+        assert_eq!(misses.lock().unwrap().len(), 1, "sn 1 alone was given up");
+    });
+}
+
+/// A hole met while another publisher's samples fill the hold-back is asked for: the publisher that
+/// holds the most gives up its oldest hole for the room. Turned red by the sample past the new hole
+/// handed on at once, its hole told missed with nobody asked.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_hole_met_while_another_publisher_fills_the_hold_back_is_asked_for() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    full_of(3, &of(7, 0), |state, delivered, misses| {
+        assert!(state.ingest(of(8, 10), true, NOW).is_none());
+        assert!(state.ingest(of(7, 0), true, NOW).is_none());
+        for sn in 2..5 {
+            let _ = state.ingest(of(7, sn), true, NOW);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 0]);
+        let request = state
+            .ingest(of(8, 12), true, NOW)
+            .expect("the hole is asked for");
+        assert_eq!(
+            (request.source, request.from_sn),
+            (src(&[0x02], 8), Some(11))
+        );
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 2, 3, 4]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+        let _ = state.ingest(of(8, 11), false, NOW);
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 2, 3, 4, 11, 12]);
+        assert_eq!(misses.lock().unwrap().len(), 1);
+    });
+}
+
+/// A sample longer than the whole hold-back goes on past its hole, told, and no other publisher
+/// gives up a wait for it. Turned red by the others' waits given up, whose room never holds it.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_sample_longer_than_the_hold_back_gives_up_no_other_publishers_wait() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    let long = bytes_of_records(3, &of(7, 0).record());
+    full_of(3, &of(7, 0), |state, delivered, misses| {
+        for (eid, sn) in [(8, 10), (7, 0), (7, 2)] {
+            let _ = state.ingest(of(eid, sn), true, NOW);
+        }
+        let _ = state.ingest(from_publisher(8, 12, vec![0; long]), true, NOW);
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 12]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 8, 1)]);
+        let _ = state.ingest(of(7, 1), false, NOW);
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 12, 1, 2]);
+    });
+}
+
+/// A history longer than the hold-back is handed on whole, beside a live sample that came before
+/// it: an answer the full hold-back has no room for goes on after what comes before it, and the
+/// live one waits on. Turned red by the live one handed on for the room, which drops the rest of the
+/// answer as late.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_history_longer_than_the_hold_back_goes_on_whole_beside_a_live_sample() {
+    full_of(3, &sequenced(0, 0), |state, delivered, misses| {
+        state.global_pending_queries = 1;
+        let request = state
+            .ingest(sequenced(9, 9), true, NOW)
+            .expect("the held sample's source is asked for");
+        for sn in 1..9 {
+            assert!(state.ingest(sequenced(sn, 0), false, NOW).is_none());
+        }
+        state.finish_history();
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert!(misses.lock().unwrap().is_empty());
+    });
+}
+
+/// An answer a full hold-back has no room for, which comes before all its publisher has held, goes
+/// on past the hole the answer left, told, and what is held waits on. Turned red by what is held
+/// handed on for the room, which drops the answer as late.
+#[cfg(feature = "engine-host")]
+#[test]
+fn an_answer_before_all_that_a_full_hold_back_holds_goes_on() {
+    full_of(2, &sequenced(0, 0), |state, delivered, misses| {
+        assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+        let request = state
+            .ingest(sequenced(6, 6), true, NOW)
+            .expect("the gap is asked for");
+        assert!(state.ingest(sequenced(7, 7), true, NOW).is_none());
+        for sn in 3..6 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [0, 3, 4, 5, 6, 7]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+    });
+}
+
+/// A subscriber that recovers no hole, whose history's depth handed its first samples on while the
+/// history is out, hands on what it still holds before a later live sample. Turned red by the live one
+/// handed on at once, which leaves the held one behind it, never handed on.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn what_a_bounded_history_still_holds_goes_on_before_a_later_live_sample() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
+        1,
+        2,
+    );
+    for sn in [10, 20, 21] {
+        assert!(state
+            .ingest(sequenced(u32::from(sn), sn), true, NOW)
+            .is_none());
+    }
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 21]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 9)]);
+}
+
+/// An answer that comes before the first sample handed on of its publisher, which the history's depth
+/// let go while the history was out, is told missed with what lies between, once: one told already,
+/// one handed on, and a late live sample are not. Turned red by the answer dropped with no word.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn an_answer_before_the_first_handed_on_is_told_missed() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
+        1,
+        2,
+    );
+    for sn in [10, 11] {
+        let _ = state.ingest(sequenced(u32::from(sn), sn), true, NOW);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 11], "the depth is passed");
+    for (sn, live) in [
+        (6, true),
+        (7, false),
+        (8, false),
+        (7, false),
+        (10, false),
+        (5, false),
+    ] {
+        let _ = state.ingest(sequenced(u32::from(sn), sn), live, NOW);
+    }
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [10, 11]);
+    let told = [3, 2].map(|nb| miss_of(&[0x02], 7, nb));
+    assert_eq!(*misses.lock().unwrap(), told, "7 to 9, then 5 and 6");
+}
+
+/// What a full hold-back lets go of a publisher nothing of which went on leaves the history that
+/// comes after it told missed. Turned red as the test above.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_history_a_full_hold_back_did_not_wait_for_is_told_missed() {
+    full_of(2, &sequenced(0, 0), |state, delivered, misses| {
+        state.global_pending_queries = 1;
+        for sn in 10..13 {
+            let _ = state.ingest(sequenced(sn, 0), true, NOW);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+        for sn in 7..13 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 3)]);
+    });
+}
+
+/// A publisher whose history is on its way has its first samples waited for, and one the span has no
+/// room for that comes before all that waits goes on at once, whatever the span does when full, with
+/// what waits kept and handed on in its turn. Turned red by one refused, or by the later ones handed on
+/// before it: either loses the publisher's oldest with no miss told.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_first_sample_a_full_hold_back_has_no_room_for_goes_on_before_what_waits() {
+    for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
+        let bytes = bytes_of_records(2, &sequenced(0, 0).record());
+        let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+        let span = span_of(&mut words, bytes);
+        let (delivered, misses) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let mut share = None;
+        let mut place = Box::<State>::new_zeroed();
+        // SAFETY: as the test above's.
+        let state =
+            unsafe { over_lent(&mut place, &mut share, span, overflow, &delivered, &misses) };
+        let request = state
+            .handle_heartbeat(&[0x02], 7, 4, NOW)
+            .expect("the beacon asks for a history");
+        for sn in [3, 4] {
+            assert!(state.ingest(sequenced(sn, 0), true, NOW).is_none());
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "both wait");
+        assert!(
+            state.handle_heartbeat(&[0x02], 7, 5, NOW).is_none(),
+            "a beacon asks no more while they wait"
+        );
+        for sn in 0..3 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        state.finish_recovery(request.tag);
+        assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4], "{overflow:?}");
+        assert!(misses.lock().unwrap().is_empty(), "{overflow:?}");
+        // SAFETY: as the test above's.
+        unsafe { place.assume_init_drop() };
+    }
+}
+
 /// A machine whose lent ring refuses new samples keeps what it holds when full: the new sample is
 /// neither held nor delivered, and is a hole its source's recovery fills. Turned red by a refusal
 /// that flushes what is held (sn 2 and 3 delivered before sn 1) or delivers the refused sample.
@@ -2145,8 +2647,8 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
-    let mut inline = Box::new(PendingSpan::empty());
-    let span = PendingSpan::at(NonNull::from(&mut *inline));
+    let inline = zero_span();
+    let span = PendingSpan::at(inline.at());
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
     assert_eq!(Some(span.len()), span_aligned(built));
     let zid = [6; 16];
@@ -2164,7 +2666,8 @@ fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
                 wz_session_core::sample::SampleKind::Put,
                 wz_session_core::reliability::Reliability::Reliable,
             )
-        };
+        }
+        .stating_link_peer(Some([8; 16].into()));
         let beside = "demo/data".len() + "schema".len() + "att".len();
         let bytes = hold_back_bytes(samples, beside + payload.len()).expect("a span");
         let mut words = vec![u64::MAX; bytes.div_ceil(8)];
@@ -2343,4 +2846,299 @@ fn a_first_sample_held_for_the_history_asks_its_source_from_no_number() {
     );
     state.finish_recovery(request.tag);
     assert_eq!(*delivered.lock().unwrap(), [0xF5, 0xF6]);
+}
+
+/// The NTP64 time of the millisecond `ms` of a test's clock.
+fn ntp64(ms: u64) -> u64 {
+    ((ms / 1000) << 32) | (((ms % 1000) << 32) / 1000)
+}
+
+/// Sample `sn` of the publisher `(0x02, 7)`, put at the millisecond `ms` of its clock.
+fn put_at(sn: u32, ms: u64, v: u8) -> Sample {
+    let mut s = Sample::new_put("demo/data", vec![v]);
+    s.source_info = Some(wz_session_core::sample::SourceInfo::new(&[0x02], 7, sn));
+    s.timestamp = Some(wz_session_core::sample::TimestampHint::new(ntp64(ms), &[0x02u8]).unwrap());
+    s
+}
+
+/// What a machine handed on, by its payload, and the holes it told, by their size.
+type Told<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
+
+/// A machine of one live subscription, what it hands on and the holes it tells.
+fn telling() -> (State, Told<u8>, Told<u32>) {
+    let (delivered, misses) = (Told::<u8>::default(), Told::<u32>::default());
+    let (d, m) = (delivered.clone(), misses.clone());
+    let mut handlers = MissHandlers::default();
+    handlers.register(Box::new(move |miss: Miss| {
+        m.lock().unwrap().push(miss.nb())
+    }));
+    let state = State::new(
+        owned_samples(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        handlers,
+    );
+    #[cfg(feature = "advanced-recovery")]
+    let state = state.with_retransmission(true);
+    #[cfg(feature = "advanced-history")]
+    let state = state.with_history(0, usize::MAX);
+    (state, delivered, misses)
+}
+
+/// Hand the live `sample` to `state`, whatever the build.
+fn live(state: &mut State, sample: &Sample) {
+    #[cfg(feature = "advanced-recovery")]
+    let _ = state.handle_live(&sample.record(), 1_000);
+    #[cfg(not(feature = "advanced-recovery"))]
+    state.handle(&sample.record(), 1_000);
+}
+
+/// A publisher that starts again under its session's fixed id counts from zero, and is heard from
+/// its first sample on: a live number at or behind the last, put a second or more after it. The
+/// controls, late samples of the one life, are put no later than the last and stay dropped, and so
+/// does one put less than a second after it, which two threads of one publisher send out of order.
+/// Turned red by the numbers compared alone (`SourceState::life_of`).
+#[test]
+fn a_restarted_publisher_is_heard_from_its_first_sample_on() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000 + u64::from(sn), sn));
+    }
+    live(&mut state, &put_at(3, 100_003, 3));
+    live(&mut state, &put_at(5, 100_005, 5));
+    live(&mut state, &put_at(4, 100_900, 4));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5],
+        "CONTROL: late samples of one life"
+    );
+    for sn in 0..=1u8 {
+        live(
+            &mut state,
+            &put_at(sn.into(), 160_000 + u64::from(sn), 0x10 + sn),
+        );
+    }
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 0x10, 0x11]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher that put one sample in each of its lives is heard in each: the number is the same
+/// and the time is not. Turned red by a number equal to the last read as the sample itself.
+#[test]
+fn a_restarted_publishers_only_sample_is_heard() {
+    let (mut state, delivered, _misses) = telling();
+    live(&mut state, &put_at(0, 100_000, 1));
+    live(&mut state, &put_at(0, 160_000, 2));
+    assert_eq!(*delivered.lock().unwrap(), [1, 2]);
+}
+
+/// A sample of the life before that comes late, by another link, is dropped and moves no count,
+/// one put after the last that was handed on too: what follows is still heard. Turned red by a
+/// larger number alone read as the next (`Life::Before`).
+#[test]
+fn a_restarted_publisher_is_heard_past_a_late_sample_of_its_life_before() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000, sn));
+    }
+    live(&mut state, &put_at(0, 160_000, 0x10));
+    live(&mut state, &put_at(5, 100_000, 5));
+    live(&mut state, &put_at(9, 130_000, 9));
+    live(&mut state, &put_at(1, 160_100, 0x11));
+    live(&mut state, &put_at(2, 160_200, 0x12));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5, 0x10, 0x11, 0x12]
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher heard for years after it started again is still heard: the start its samples are
+/// compared with is let go of before the comparison goes round. Turned red by a start kept for good
+/// (`SourceState::deliver`).
+#[test]
+fn a_restarted_publisher_is_heard_for_years_after() {
+    /// A year of the test's clock, in milliseconds.
+    const YEAR: u64 = 365 * 86_400_000;
+    let (mut state, delivered, _misses) = telling();
+    live(&mut state, &put_at(5, 100_000, 1));
+    live(&mut state, &put_at(0, 160_000, 2));
+    for year in 1..=6u8 {
+        live(
+            &mut state,
+            &put_at(year.into(), 160_000 + u64::from(year) * YEAR, 2 + year),
+        );
+    }
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// What the subscriber held back of the life before goes on first, its hole told, and then the life
+/// that began. Turned red by a count begun again with the chain still full
+/// (`State::admit`): the held sample would go on after the new ones, or never.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_restarted_publishers_samples_held_before_go_on_first() {
+    let (mut state, delivered, misses) = telling();
+    live(&mut state, &put_at(0, 100_000, 0));
+    let request = state
+        .handle_live(&put_at(2, 100_002, 2).record(), NOW)
+        .expect("the gap asks");
+    live(&mut state, &put_at(0, 160_000, 0x10));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+    state.finish_recovery(request.tag);
+    live(&mut state, &put_at(1, 160_001, 0x11));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 0x10, 0x11]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
+/// A publisher whose token came again and that only answers its history is heard: the history of
+/// its new life is handed on whole, with no live sample, and what the answer brings of the life
+/// before is not handed on again, whether it was heard or not. Turned red by a reply that begins no
+/// life (`renewed` unread), or by an old answer admitted with the new.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publishers_history_is_handed_on_and_none_of_its_life_before() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000 + u64::from(sn), sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    for (sn, ms, v) in [
+        (4, 100_004, 4),
+        (5, 100_005, 5),
+        (0, 160_000, 0x10),
+        (1, 160_100, 0x11),
+        (5, 100_005, 5),
+        (8, 130_000, 8),
+        (2, 160_200, 0x12),
+    ] {
+        let _ = state.ingest(put_at(sn, ms, v), false, NOW);
+    }
+    state.finish_recovery(tag);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5, 0x10, 0x11, 0x12]
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A live sample that begins a life while its history is asked for is held for it, and goes on
+/// after what was put before it. Turned red by the sample handed on at once, past which the history
+/// is a duplicate.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publishers_live_sample_waits_for_its_history() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000, sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &put_at(3, 160_300, 0x13));
+    for (sn, ms, v) in [
+        (2, 100_000, 2),
+        (9, 130_000, 9),
+        (1, 160_100, 0x11),
+        (2, 160_200, 0x12),
+    ] {
+        let _ = state.ingest(put_at(sn, ms, v), false, NOW);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5]);
+    state.finish_recovery(tag);
+    live(&mut state, &put_at(4, 160_400, 0x14));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5, 0x11, 0x12, 0x13, 0x14]
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// The same publisher on a new link is not one that started again: its token comes anew, its
+/// history is what was heard, and a put that waited may come behind the one after it. None goes on
+/// twice. Turned red by a token that alone, or with a number behind, begins a life though the
+/// sample was put before the last (`SourceState::life_of`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_publisher_on_a_new_link_is_not_a_restarted_one() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=3u8 {
+        live(&mut state, &put_at(sn.into(), 100_000 + u64::from(sn), sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &put_at(2, 100_002, 2));
+    live(&mut state, &put_at(3, 100_003, 3));
+    for sn in 0..=3u8 {
+        let _ = state.ingest(put_at(sn.into(), 100_000 + u64::from(sn), sn), false, NOW);
+    }
+    state.finish_recovery(tag);
+    live(&mut state, &put_at(4, 107_000, 4));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher that stamps nothing is known to have started again by its token come anew and a live
+/// number behind the last, which goes on at once: what its history answers cannot be told from what
+/// was heard, so none of it goes on after. Without the token, the CONTROL, and for a number equal
+/// to the last, nothing tells it from a late sample. Turned red by an unstamped sample that begins no
+/// life, or one begun with no token.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publisher_that_stamps_nothing_is_known_by_its_token() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &sequenced(sn.into(), sn));
+    }
+    live(&mut state, &sequenced(2, 0x12));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5], "CONTROL");
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &sequenced(5, 5));
+    live(&mut state, &sequenced(2, 0x12));
+    let _ = state.ingest(sequenced(1, 1), false, NOW);
+    state.finish_recovery(tag);
+    live(&mut state, &sequenced(3, 0x13));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 0x12, 0x13]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// What the history of a publisher that starts again and stamps nothing answers may have been heard in
+/// its life before, so none of it is told missed. Turned red by the first number of the life before
+/// kept for the new one.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn an_answer_that_may_have_been_heard_in_a_life_before_is_not_told_missed() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 3..=5u8 {
+        live(&mut state, &sequenced(sn.into(), sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &sequenced(2, 0x12));
+    let _ = state.ingest(sequenced(1, 1), false, NOW);
+    state.finish_recovery(tag);
+    assert_eq!(*delivered.lock().unwrap(), [3, 4, 5, 0x12]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A token's word is over once its history is in and a sample went on past the last: a late one
+/// behind it begins no life. Turned red by a word kept for good (`renewed` never taken back).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publishers_token_says_so_until_its_first_sample_past_the_last() {
+    let (mut state, delivered, _misses) = telling();
+    live(&mut state, &sequenced(0, 0));
+    live(&mut state, &sequenced(1, 1));
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    state.finish_recovery(tag);
+    live(&mut state, &sequenced(2, 2));
+    live(&mut state, &sequenced(0, 0));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2]);
 }

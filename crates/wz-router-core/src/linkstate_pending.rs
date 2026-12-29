@@ -78,7 +78,7 @@
 
 use alloc::vec::Vec;
 
-use wz_session_core::wire_id::RequestId;
+use wz_session_core::wire_id::{RequestId, RequestIdBits};
 
 use crate::face::FaceId;
 use crate::hash::LocalKeyMap;
@@ -313,7 +313,19 @@ impl PendingQueries {
     /// `pending_queries.insert(qid, (query.clone(), ..))`. `None`, and no branch, for one past what
     /// the query asked for where no other is free: two faces up at once to one node, which the
     /// route names once.
-    pub fn allocate(&mut self, out_face: FaceId, query: &OpenQuery) -> Option<RequestId> {
+    ///
+    /// The id is of the size `bits` the face's link agreed on, and none a branch out on that face
+    /// still carries: upstream's counts past the size
+    /// (`zenoh/src/net/routing/dispatcher/queries.rs` @
+    /// `outface_mut.next_qid = outface_mut.next_qid.wrapping_add(1);`). `None` too once a branch
+    /// carries each of them.
+    pub fn allocate(
+        &mut self,
+        out_face: FaceId,
+        query: &OpenQuery,
+        bits: RequestIdBits,
+    ) -> Option<RequestId> {
+        let qid = self.free_qid(out_face, bits)?;
         let spare = self.free() > 0;
         let row = self.queries.at_mut(query.0);
         if row.room > 0 {
@@ -323,9 +335,7 @@ impl PendingQueries {
             return None;
         }
         row.live += 1;
-        let last = self.last_qid.entry(out_face).or_default();
-        *last = last.wrapping_add(1);
-        let qid = *last;
+        self.last_qid.insert(out_face, qid);
         let place = self.branches.insert(BranchRow {
             query: query.0,
             out_face,
@@ -334,6 +344,16 @@ impl PendingQueries {
         });
         self.by_name.enter(&mut self.branches, place);
         Some(qid)
+    }
+
+    /// The id after the last one given on `out_face`, of those of `bits` no branch there carries.
+    fn free_qid(&self, out_face: FaceId, bits: RequestIdBits) -> Option<RequestId> {
+        let mut qid = self.last_qid.get(&out_face).copied().unwrap_or(0);
+        // One more than the branches held is past every id they carry, and the 0 stepped over.
+        (0..self.branches.len().saturating_add(2)).find_map(|_| {
+            qid = qid.wrapping_add(1) & bits.highest();
+            (qid != 0 && self.branch(out_face, qid).is_none()).then_some(qid)
+        })
     }
 
     /// Hold a query `out_faces` were sent before this table was made, each under the number `to`
@@ -546,7 +566,10 @@ mod tests {
         let query = open(pq, to, deadline, outs.len());
         let qids = outs
             .iter()
-            .map(|out| pq.allocate(*out, &query).expect("room"))
+            .map(|out| {
+                pq.allocate(*out, &query, RequestIdBits::Wide)
+                    .expect("room")
+            })
             .collect();
         assert!(!pq.release(query), "its branches are live");
         qids
@@ -572,6 +595,35 @@ mod tests {
         // A DIFFERENT out face has its own independent counter.
         assert_eq!(sent_one(&mut pq, to(face(0), 200), t, face(11)), 1);
         assert_eq!(pq.len(), 3);
+    }
+
+    /// A face whose link agreed on eight-bit request ids is sent none past them: an id comes round
+    /// again after every other, past those a branch still carries, and a branch is refused once each
+    /// is carried, taking none of its query's room. CONTROL: a face that agreed on 32 bits is
+    /// numbered past 255. Turned red by a count that is not cut, or cut onto a waiting branch's.
+    #[test]
+    fn a_face_is_sent_no_request_id_past_the_size_its_link_agreed_on() {
+        let mut pq = PendingQueries::new();
+        let t = never(Tick(0));
+        let many = pq.open(to(face(3), 1), t, 600).expect("room");
+        let eight = |pq: &mut PendingQueries| pq.allocate(face(10), &many, RequestIdBits::Eight);
+        for qid in 1..=255 {
+            assert_eq!(eight(&mut pq), Some(qid));
+        }
+        assert_eq!(eight(&mut pq), None, "a branch carries each");
+        let (wide, room) = (face(11), 600 - 255);
+        for qid in 1..=room {
+            let given = pq.allocate(wide, &many, RequestIdBits::Wide);
+            assert_eq!(given, Some(qid), "CONTROL: the refusal took no room");
+        }
+        for qid in [7, 9] {
+            assert!(pq.take(face(10), qid).is_some());
+        }
+        let more = pq.open(to(face(3), 2), t, 2).expect("room");
+        let again = [(); 2].map(|()| pq.allocate(face(10), &more, RequestIdBits::Eight));
+        assert_eq!(again, [Some(7), Some(9)]);
+        assert!(!pq.release(more));
+        assert!(!pq.release(many));
     }
 
     #[test]
@@ -662,7 +714,9 @@ mod tests {
         // left, is the one that owes the querier the closing final.
         let mut pq = PendingQueries::new();
         let query = open(&mut pq, to(face(3), 99), never(Tick(0)), 1);
-        let qid = pq.allocate(face(10), &query).expect("room");
+        let qid = pq
+            .allocate(face(10), &query, RequestIdBits::Wide)
+            .expect("room");
         assert_eq!(
             pq.take(face(10), qid),
             Some((to(face(3), 99), false)),
@@ -702,7 +756,10 @@ mod tests {
         for order in orders {
             let mut pq = PendingQueries::new();
             let query = open(&mut pq, to(face(3), 99), never(Tick(0)), 2);
-            let qids = [10, 11].map(|out| pq.allocate(face(out), &query).expect("room"));
+            let qids = [10, 11].map(|out| {
+                pq.allocate(face(out), &query, RequestIdBits::Wide)
+                    .expect("room")
+            });
             let mut held = Some(query);
             let lasts: Vec<bool> = order
                 .iter()
@@ -918,7 +975,9 @@ mod tests {
         let none = open(&mut pq, to(face(3), 4), t, 0);
         assert!(pq.release(none), "one that goes nowhere needs none");
 
-        let qid = pq.allocate(face(10), &first).expect("asked for");
+        let qid = pq
+            .allocate(face(10), &first, RequestIdBits::Wide)
+            .expect("asked for");
         assert!(!pq.release(first), "a branch is live");
         assert!(pq.release(second));
         let third = open(&mut pq, to(face(3), 5), t, 3);
@@ -940,11 +999,21 @@ mod tests {
         let t = never(Tick(0));
         let query = open(&mut pq, to(face(3), 1), t, 1);
         let other = open(&mut pq, to(face(3), 2), t, 1);
-        assert!(pq.allocate(face(10), &query).is_some(), "asked for");
-        assert!(pq.allocate(face(11), &query).is_some(), "free");
-        assert_eq!(pq.allocate(face(12), &query), None, "the other's");
+        assert!(
+            pq.allocate(face(10), &query, RequestIdBits::Wide).is_some(),
+            "asked for"
+        );
+        assert!(
+            pq.allocate(face(11), &query, RequestIdBits::Wide).is_some(),
+            "free"
+        );
         assert_eq!(
-            pq.allocate(face(12), &other),
+            pq.allocate(face(12), &query, RequestIdBits::Wide),
+            None,
+            "the other's"
+        );
+        assert_eq!(
+            pq.allocate(face(12), &other, RequestIdBits::Wide),
             Some(1),
             "and no qid was spent"
         );
@@ -967,8 +1036,8 @@ mod tests {
         assert!(pq.is_empty() && pq.queries.is_empty());
         let ended = crate::test_heap::refused(|| {
             let query = pq.open(to(face(3), 2), t, outs.len())?;
-            let first = pq.allocate(outs[0], &query)?;
-            let second = pq.allocate(outs[1], &query)?;
+            let first = pq.allocate(outs[0], &query, RequestIdBits::Wide)?;
+            let second = pq.allocate(outs[1], &query, RequestIdBits::Wide)?;
             let early = pq.release(query);
             let owed = pq.peek(outs[0], first)?;
             Some((
@@ -992,7 +1061,7 @@ mod tests {
             crate::test_heap::kept_by(|| {
                 for rid in from..until {
                     let query = pq.open(to(face(3), rid), t, 1).expect("room");
-                    assert!(pq.allocate(face(10), &query).is_some());
+                    assert!(pq.allocate(face(10), &query, RequestIdBits::Wide).is_some());
                     assert!(!pq.release(query));
                 }
             })

@@ -558,9 +558,10 @@ const STANDING_WRITES: [Write; 8] = [
 /// (`vendor/zenoh-pico/src/api/api.c` @ `} else if (closure.drop != NULL) {`), and a batch door the
 /// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`). A publisher's put is the failed send
-/// where its router opened its write filter before the loss, which leaves the filter as it
-/// stood, and held back as `Z_OK` where nothing opened it
-/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`).
+/// whether or not its router opened its write filter before the loss: pico keeps the filter as it
+/// stood and answers `Z_OK` to a put it drops where nothing opened it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`),
+/// and wz answers no write as sent for what a peer that is gone had said.
 /// Under accept a put, a delete and a publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
 /// closed session's code: upstream's put, delete and batch doors read no session check and still
 /// send on the transport its close leaves standing, answering `Z_OK`; wz's `z_close` ends the
@@ -676,15 +677,14 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
     );
 }
 
-/// A publisher's put on a client whose link was lost, its dial again refused, is held back and
-/// answered `Z_OK` where nothing opened its write filter before the loss, as zenoh-pico's
-/// publisher answers a put its filter holds back whatever its transport. The CONTROL is the same
-/// put where the listening session's subscriber opened the filter, the failed send, and a put of
-/// the session, which no filter holds back, the failed send too. Turned red by a client's
-/// filters judged anew once its link is lost (`Declarations::publish_verdicts` not writing each
-/// word back as it stood), or by a session with no transport that holds nothing back.
+/// A publisher's put on a client whose link was lost, its dial again refused, answers the failed
+/// send where nothing opened its write filter before the loss too: no peer is left to judge the
+/// write by, and it reached nobody. The CONTROL is the same put where the listening session's
+/// subscriber opened the filter, and a put of the session, which no filter holds back. Turned red
+/// by a session with no transport that judges a write by what its last link left
+/// (`Declarations::write_verdicts_at`), which answers it `Z_OK` with nobody told.
 #[test]
-fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
+fn a_publisher_put_nothing_opened_is_refused_once_the_link_is_lost() {
     let (opened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, true, false);
     assert_eq!(
         opened, Z_ERR_TRANSPORT_TX_FAILED,
@@ -695,8 +695,11 @@ fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
         put, Z_ERR_TRANSPORT_TX_FAILED,
         "CONTROL: a put of the session with no transport"
     );
-    let (held, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
-    assert_eq!(held, Z_OK, "a put its filter holds back");
+    let (unopened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
+    assert_eq!(
+        unopened, Z_ERR_TRANSPORT_TX_FAILED,
+        "a put of a publisher nothing opened the filter for"
+    );
 }
 
 /// Under `send-without-link = accept` a put, a delete and a publisher's put on a session that
@@ -1394,5 +1397,84 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
         assert_eq!(engine_held(handle).take_writes_not_sent(), 1);
         writers.let_go();
         world.end([driven, listening]);
+    }
+}
+
+/// A put that may not be dropped is given up once its peer took nothing of the session's for the
+/// `wait_before_close` the config's document states, and no more than an eighth of it later: at two
+/// waits, so the bound is the document's. The CONTROLS are the puts the link took before it was full,
+/// each answered at once. Turned red by an open that reads no wait of the document, which waits
+/// zenoh's five seconds, or one that reads it in another unit.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "segment-sender",
+    feature = "transfer-sender",
+    feature = "replay-cache",
+    feature = "link-facts",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "config-document"
+))]
+#[test]
+fn a_put_on_a_stopped_peer_ends_at_the_documents_wait() {
+    use crate::config_policy::zext_config_apply_document;
+    /// More puts than a link of the build holds unsent.
+    const FILL_AT_MOST: usize = 256;
+    /// How far the world's time moves at each look, and the looks a put makes beside its wait.
+    const STEP_MS: u64 = 1;
+    const LOOKS_MS: u64 = 20;
+    for wait_ms in [500, 200] {
+        let world = World::moving(STEP_MS);
+        let text = std::format!(
+            "{{ transport: {{ link: {{ tx: {{ queue: {{ congestion_control: {{ \
+             block: {{ wait_before_close: {} }} }} }} }} }} }} }}",
+            wait_ms * 1_000
+        );
+        let text = std::ffi::CString::new(text).expect("no NUL in the document");
+        world.configure_next_open(move |config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let taken = unsafe { zext_config_apply_document(config, text.as_ptr()) };
+            assert_eq!(taken, Z_OK, "the document is read");
+        });
+        let sending = world.listening();
+        let stopped = world.dialling();
+        world.turns_to_rest();
+        world.stop_reading(&stopped, 0);
+        // SAFETY: the options and each payload are live values of this frame, and the session is the
+        // world's.
+        let blocking = || unsafe {
+            let mut options: crate::pubsub::z_put_options_t = core::mem::zeroed();
+            crate::pubsub::z_put_options_default(&mut options);
+            options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+            let mut bytes = payload();
+            let from_ms = world.now_ms();
+            let code = z_put(
+                z_session_loan(sending.place()),
+                &key(),
+                z_bytes_move(&mut bytes),
+                &options,
+            );
+            (code, world.now_ms() - from_ms)
+        };
+        let mut taken = Vec::new();
+        let (code, took_ms) = (0..FILL_AT_MOST)
+            .find_map(|_| match blocking() {
+                (Z_OK, took_ms) => {
+                    taken.push(took_ms);
+                    None
+                }
+                refused => Some(refused),
+            })
+            .expect("a full link refuses a put");
+        assert!(
+            taken.iter().all(|took_ms| *took_ms < wait_ms / 8),
+            "CONTROL: {taken:?}"
+        );
+        assert!(
+            (wait_ms..=wait_ms + wait_ms / 8 + LOOKS_MS).contains(&took_ms),
+            "stated {wait_ms} ms: refused with {code} after {took_ms} ms"
+        );
+        world.read_again();
+        world.end([stopped, sending]);
     }
 }

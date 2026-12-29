@@ -185,7 +185,7 @@ os-host = [
     "wz-capi-coop/runtime-plan",
     # zenoh's keep-alives go from each link's transmit task, apart from the task that calls the
     # callbacks, so a session's keep-alives are sent beside its read (`SessionHandle`'s lease task).
-    "wz-capi-coop/lease-beside-read",
+    "wz-capi-coop/paced-window",
     "dep:wz-runtime-posix",
     "wz-session-core/limits-zenoh",
     # A put's and a publisher's source info, which zenoh-c's options carry.
@@ -570,6 +570,8 @@ advanced = [
     # The encoding and the attachment a put's options state, sent as well as kept.
     "wz-ext-pubsub/pubsub-encoding",
     "wz-ext-pubsub/pubsub-attachment",
+    # The priority, the congestion control and the express flag a publisher's options state.
+    "wz-ext-pubsub/pubsub-qos",
     # A chunk of the shared-memory arm put through an advanced publisher (`ShmChunk`, which a
     # provider's buffer implements in `wz-shm-host`), on the arm alone.
     "wz-shm-host?/advanced-publisher",

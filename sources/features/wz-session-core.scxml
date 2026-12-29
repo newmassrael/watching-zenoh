@@ -42,6 +42,7 @@
   <sce:feature name="carries-interest-future"/>
   <sce:feature name="carries-keep-alive-after-send" requires="transport-keepalive"/>
   <sce:feature name="carries-keyexpr-declare-on-interest"/>
+  <sce:feature name="carries-lease-beside-read"/>
   <sce:feature name="carries-link-admission"/>
   <sce:feature name="carries-link-takeover"/>
   <sce:feature name="carries-listen-in-background"/>

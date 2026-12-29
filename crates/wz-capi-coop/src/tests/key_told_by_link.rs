@@ -15,6 +15,7 @@ use wz_session_core::policy::{
     DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy, WriteFilterScope,
 };
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
@@ -122,7 +123,11 @@ fn told(peer: &StandIn) -> (Vec<u64>, Vec<u64>) {
 /// How each put that reached `peer` named its key.
 fn named(peer: &StandIn) -> Vec<(u16, Option<String>)> {
     peer.seen(|s| {
-        assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
+        assert_eq!(
+            s.undeclared_pushes,
+            [] as [ExprId; 0],
+            "a put the peer cannot resolve"
+        );
         s.push_keys.clone()
     })
 }
@@ -220,7 +225,7 @@ fn a_key_is_told_to_the_links_whose_peer_declared_it_alone() {
         let later = dials(&sim, &listener, to, 5, 3);
         assert_eq!(
             told(&later).0,
-            [],
+            [] as [u64; 0],
             "a link that comes up later is told none"
         );
         puts(&sim, &listener, &wire);
@@ -342,11 +347,12 @@ fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
 
 /// A publisher declared where its one peer's subscriber stands, and asked for its filter's verdict,
 /// asks that peer's declarations once, the verdict and its key told off the one answer, as under
-/// `at-declare`, whose verdict asks them once too. It asks them a second time only where the verdict's answer is no: once the
-/// peer answered an Interest, a subscriber around the key opens no filter yet and has the key told
-/// all the same, and where none meets it the key is held back. Turned red by a key that asks for
-/// itself (`Offer::passes_over` with no answer handed it), or a verdict that asks again what the
-/// declaration asked (`SessionTables::peers_meet`).
+/// `at-declare`, whose verdict asks them once too: a subscriber around the key opens the filter,
+/// which the peer has not answered, whatever other filter it answered. It asks them a second time
+/// only where the verdict's answer is no, and the key, which none meets, is held back. Turned red by
+/// a key that asks for itself (`Offer::passes_over` with no answer handed it), a verdict that asks
+/// again what the declaration asked (`SessionTables::peers_meet`), or a filter read by equality for
+/// another one's answer (`Peers::declares_asked`).
 #[cfg(feature = "std")]
 #[test]
 fn a_publishers_declaration_asks_its_peer_once() {
@@ -358,8 +364,7 @@ fn a_publishers_declaration_asks_its_peer_once() {
         let (listener, to) = listening(&sim, policy);
         let peer = dials(&sim, &listener, to, 3, 1);
         if answers {
-            // A declaration that answers this filter's Interest makes the peer one that answers
-            // them, whether or not the build's own peers do.
+            // The peer answers this filter's Interest, whether or not the build's own peers answer.
             publishes(&listener, "lab/first");
             sim.rest(&listener);
             let asked = peer.seen(|s| s.interest_ids.last().copied());
@@ -381,7 +386,7 @@ fn a_publishers_declaration_asks_its_peer_once() {
             for (subscribes, answers, shut, asks) in [
                 ("lab/**", false, false, 1),
                 ("lab/x", true, false, 1),
-                ("lab/**", true, true, 2),
+                ("lab/**", true, false, 1),
                 ("other/**", true, true, 2),
             ] {
                 let there = ran(
@@ -596,7 +601,11 @@ fn a_key_of_the_dictionary_waits_where_a_peer_does_not_hold_it() {
         sim.rest(&listener);
         let before = told(&router).0;
         declares(&sim, &listener, &router, 1, "lab/**");
-        assert_eq!(told(&peer).0, [], "a peer that holds the dictionary");
+        assert_eq!(
+            told(&peer).0,
+            [] as [u64; 0],
+            "a peer that holds the dictionary"
+        );
         (before, told(&router).0)
     };
     let id = vec![u64::from(DICTIONARY_ID)];
@@ -666,7 +675,7 @@ fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
         );
         publishes(&listener, "lab/x");
         sim.rest(&listener);
-        assert_eq!(told(&peer).0, []);
+        assert_eq!(told(&peer).0, [] as [u64; 0]);
         assert_eq!((asked(&peer), asked(&router)), ((id, None), (id, None)));
     });
 }
@@ -692,7 +701,11 @@ fn a_dictionarys_key_is_told_a_router_that_comes_up_later() {
     each_seed(|seed| {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
             let here = ran(seed, scope, DeclaredKeyAnnounce::AtFirstMatch);
-            assert_eq!(here.0, [], "{scope:?}: a peer that holds the dictionary");
+            assert_eq!(
+                here.0,
+                [] as [u64; 0],
+                "{scope:?}: a peer that holds the dictionary"
+            );
             assert_eq!(here.1, [u64::from(DICTIONARY_ID)], "{scope:?}");
             let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare);
             assert_eq!(here, there, "{scope:?}");
@@ -807,7 +820,7 @@ fn a_get_names_the_key_by_its_id_once_each_link_was_told_it() {
         asks();
         let asked = |peer: &StandIn| {
             peer.seen(|s| {
-                assert_eq!(s.undeclared_requests, []);
+                assert_eq!(s.undeclared_requests, [] as [ExprId; 0]);
                 s.request_wire.clone()
             })
         };

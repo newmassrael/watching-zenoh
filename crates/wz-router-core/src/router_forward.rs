@@ -90,7 +90,7 @@
 //! [`QueryableInfo`] (a NEW peer OR a changed info re-floods — the value-diff
 //! gate), the re-flood carrying that info downstream. Its cross-tier bubble is a
 //! MERGED info in zenoh (`local_router_qabl_info` / `local_peer_qabl_info`,
-//! `complete = OR`, `distance = min`); like the sub bubble it is DERIVED at
+//! [`QueryableInfo::merge`]); like the sub bubble it is DERIVED at
 //! compute from the NATIVE qabls, not stored. A per-keyexpr `UndeclareQueryable`
 //! withdraws a queryable interest via its `ext_wire_expr` extension (parity with
 //! the sub plane now that the codec models the ext); the face-down purge remains
@@ -266,8 +266,8 @@
 //! unit-tested by injecting a native directly; the E2E black-hole proof (a peer
 //! publisher actually routing toward the router-native's interest) needs the
 //! 2-router ACTIVATION harness (below). The QUERYABLE twin landed in A2b: a
-//! native qabl advertises its MERGED [`QueryableInfo`] (`complete = OR` /
-//! `distance = min`, `derived_cross_tier_qabl_info`)
+//! native qabl advertises its MERGED [`QueryableInfo`] ([`QueryableInfo::merge`],
+//! `derived_cross_tier_qabl_info`)
 //! into the opposite mesh; a partial removal DOWNGRADES via a re-advertised
 //! `DeclareQueryable`, and the full retraction (last contributor leaves) floods an
 //! `UndeclareQueryable` carrying the keyexpr in its `ext_wire_expr` extension
@@ -597,6 +597,10 @@ const PEERS_REGION: Region = Region::default_south(WhatAmI::Peer);
 /// reserved one, which no transport face is given and no other reserved face
 /// shares.
 const LOCAL_FACE: FaceId = ReservedFace::Local.id();
+
+/// The payload of the Err that answers a query the node has no room to wait for the ends of
+/// ([`FaceRouter::refused_queries`]).
+const QUERY_REFUSED: &[u8] = b"too many queries waited for";
 
 /// How a data message leaves this node: the reliability of the frame that carries
 /// it, the band that frame is sent in, whether it is sent express, and the faces it is
@@ -1059,14 +1063,15 @@ impl<'a, L: RouterEngine> ToldTo<'a, L> {
     }
 }
 
-/// The MERGED [`QueryableInfo`] (complete = OR, distance = min) of every queryable that a face is
+/// The MERGED [`QueryableInfo`] ([`QueryableInfo::merge`]) of every queryable that a face is
 /// told of (`told`) for `ke`, but this node's own (`self_zid`): the value a later telling of the
 /// key carries, as the answer to the interest does (`OnTables::dump_interest_qabls`), so the value
 /// kept never drifts from either. One source's own value would call an aggregate reply less than it
 /// is, and shut the filter of a querier that asks for complete queryables.
 ///
 /// `aggregate` says the key is the target of an aggregate interest, whose one reply stands for
-/// everything the target meets and is folded over all of it. A key that is not (a resource a
+/// everything the target meets and is folded over all of it, each counted as
+/// [`counted_in_aggregate`] counts it. A key that is not (a resource a
 /// non-aggregate interest is told of) is folded over the queryables declared on that very key, as
 /// zenoh's `local_qabl_info` folds a resource's own, and as the current dump
 /// (`OnTables::dump_interest_qabls`) folds each key it replies with: a complete queryable of
@@ -1080,7 +1085,12 @@ fn merged_qabl_info_in<L: RouterEngine>(
     aggregate: bool,
 ) -> QueryableInfo {
     let mut merged: Option<QueryableInfo> = None;
-    let mut fold = |info: QueryableInfo| {
+    let mut fold = |declared: &str, info: QueryableInfo| {
+        let info = if aggregate {
+            counted_in_aggregate(info, declared, ke)
+        } else {
+            info
+        };
         merged = Some(match merged {
             Some(m) => m.merge(info),
             None => info,
@@ -1090,19 +1100,31 @@ fn merged_qabl_info_in<L: RouterEngine>(
     for hat in told.mesh_hats() {
         for (declared, _zid, info) in hat.qabls.on(keys).matching_entries(ke, Some(self_zid)) {
             if admitted(declared) {
-                fold(*info);
+                fold(declared, *info);
             }
         }
     }
     // The client keys that back `ke`, read from each store's index by key.
     for hat in told.broker_hats() {
-        for (_, holders) in hat.qabls.on(keys).keys_backing(ke, aggregate) {
+        for (declared, holders) in hat.qabls.on(keys).keys_backing(ke, aggregate) {
             if let Some(info) = holders.value(told.but_face) {
-                fold(info);
+                fold(declared, info);
             }
         }
     }
     merged.unwrap_or(QueryableInfo::DEFAULT)
+}
+
+/// What a queryable declared on `declared` as `info` counts as in the one reply to an aggregate
+/// interest in `target`: complete where its key holds the whole of the target, for a query on the
+/// target is answered whole by no other
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `other_ke.includes(self_ke)`).
+fn counted_in_aggregate(info: QueryableInfo, declared: &str, target: &str) -> QueryableInfo {
+    QueryableInfo {
+        complete: info.complete
+            && wz_session_core::keyexpr_match::keyexpr_includes(declared, target),
+        ..info
+    }
 }
 
 /// Whether some subscription a face is told of (`told`) backs `ke` still, which
@@ -2360,6 +2382,9 @@ struct RouterFaceState {
     /// Whether the far end told this node a link-state list since the face came up, one of no
     /// entry among them ([`FaceRouter::list_told`]).
     list_told: bool,
+    /// The role the face is reached under where it is told all the node holds with nothing asked
+    /// ([`OnTables::tell_unasked`]); `None` for one told what it asks for.
+    told_unasked: Option<InterestOrigin>,
     /// How often the aliases above changed ([`OnTables::absorb_keyexpr_declaration`]): the legs the
     /// face keeps for them ([`AliasRoutes`]) are of one count alone.
     aliases_changed: u64,
@@ -6008,7 +6033,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     /// How many queries this node has not routed because it waited for the ends of as many
     /// branches as its limits ([`Self::with_limits`]) allow. Each such query was sent nowhere and
-    /// its asker was sent its end. Only rises.
+    /// its asker was answered with an error and its end. Only rises.
     pub fn refused_queries(&self) -> usize {
         self.refusals.queries.get()
     }
@@ -9876,9 +9901,9 @@ impl<
             // qu() / to() — a single interest MAY set several); removing from all is
             // safe (a plane that never stored this id no-ops).
             let (store, keys) = self.tables.future_subs_mut();
-            store.remove_interest(keys, inbound, interest.interest_id);
+            store.end_interest(keys, inbound, interest.interest_id);
             let (store, keys) = self.tables.future_qabls_mut();
-            store.remove_interest(keys, inbound, interest.interest_id);
+            store.end_interest(keys, inbound, interest.interest_id);
             #[cfg(feature = "routing-token-tables")]
             {
                 let (store, keys) = self.tables.future_tokens_mut();
@@ -10411,7 +10436,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Subscriber {
@@ -10433,7 +10458,7 @@ impl<
 
     /// The CURRENT-dump QUERYABLE leg of [`respond_to_interest`] — the query-plane
     /// twin of [`dump_interest_subs`] with one addition: each reply carries the
-    /// MERGED [`QueryableInfo`] (complete = OR, distance = min — zenoh's
+    /// MERGED [`QueryableInfo`] ([`QueryableInfo::merge`] — zenoh's
     /// `local_qabl_info` fold) of the matched queryables. A
     /// `Z_QUERY_TARGET_ALL_COMPLETE` querier's write-filter deactivates ONLY on a
     /// reply with `complete = true`, so the completeness must be folded, not
@@ -10491,6 +10516,11 @@ impl<
         self.leave_told_out(&self.tables.future_qabls, inbound, future, &mut per_ke);
         // An unrestricted interest cannot aggregate (see `dump_interest_subs`).
         let aggregate = aggregate && target.is_some();
+        if let Some(target) = target.filter(|_| aggregate) {
+            for (declared, info) in &mut per_ke {
+                *info = counted_in_aggregate(*info, declared, target);
+            }
+        }
         let mut replies = Vec::new();
         emit_current_interest_replies(
             interest_id,
@@ -10514,7 +10544,7 @@ impl<
                         info,
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Queryable {
@@ -10589,7 +10619,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Token {
@@ -11961,6 +11991,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.runtime.tier);
         let faces = &tables.faces;
@@ -11968,6 +11999,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
+            faces.told_unasked(answers),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces.get(&face).map(|s| s.runtime.tier) != origin_tier
@@ -12013,6 +12045,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         // A face of a south peer-hat region is offered every registration of a token another
         // region holds, whether or not what self advertises into its region moved, and is told
         // the token if it asked and was not told it yet: the pin propagates each registration to
@@ -12039,6 +12072,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
+            faces.told_unasked(answers),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces
@@ -12080,6 +12114,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.runtime.tier);
@@ -12088,6 +12123,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
+            faces.told_unasked(answers),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces.get(&face).map(|s| s.runtime.tier) != origin_tier
@@ -12548,12 +12584,14 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
+            faces.told_unasked(answers),
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |_, _, _, _| (),
         );
@@ -12585,6 +12623,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let (faces, hats, mode) = (&tables.faces, &tables.hats, tables.node_mode);
@@ -12592,6 +12631,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
+            faces.told_unasked(answers),
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |keys, reply_ke, dest, aggregate| {
                 if aggregate {
@@ -12673,12 +12713,14 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
+            faces.told_unasked(answers),
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |_, _, _, _| (),
         );
@@ -13115,8 +13157,7 @@ impl<
     /// mesh, or `None` if NO contributor — the value-bearing qabl twin of
     /// [`self_advertises_sub_into`](Self::self_advertises_sub_into) (A2b). Folds the
     /// contributors: the OPPOSITE-mesh NATIVE qabls for the exact `keyexpr` ∪ the
-    /// CLIENT qabls for it, via [`QueryableInfo::merge`] (`complete = OR`,
-    /// `distance = min`) — zenoh's `local_*_qabl_info` (`queries.rs:67-133`).
+    /// CLIENT qabls for it, via [`QueryableInfo::merge`] — zenoh's `local_*_qabl_info` (`queries.rs:67-133`).
     /// `Option`-seeded from the first contributor (NEVER `DEFAULT` — its distance 0
     /// would collapse the `min`). Self is never a source (derive-not-store), so no
     /// self-exclusion is needed. The advertised `distance` is DISTINCT from the
@@ -15403,7 +15444,7 @@ impl<
 
     /// Open the query `request` asks, whose replies go back as `to` says and which goes out by
     /// `most` branches at most. `None` where the node's limits leave no room for them: the query
-    /// is not sent anywhere, its asker is sent its end, and it is counted
+    /// is not sent anywhere, its asker is told why and sent its end, and it is counted
     /// ([`FaceRouter::refused_queries`]).
     ///
     /// Each branch's deadline is the Query's own carried ext_timeout when
@@ -15433,15 +15474,34 @@ impl<
                 wz_session_core::diag_warn!(
                     "router: node={} did not route the query {} of face {:?}: it goes to {most} \
                      and the node waits for the ends of as many as MAX_FACES, MAX_PENDING_FINALS \
-                     and MAX_PENDING_QUERIES allow; its asker is sent its end; {so_far} so far",
+                     and MAX_PENDING_QUERIES allow; its asker is answered with an error; \
+                     {so_far} so far",
                     self.own_zid,
                     to.rid,
                     to.face
                 );
             }
+            self.tell_refused(to, reliable);
             self.end_query(to, reliable);
         }
         opened
+    }
+
+    /// Tell the asker `to` names why its query was sent nowhere, ahead of its end, which alone it
+    /// would read as an answer of nothing: an Err that names no key and no node, as the one a
+    /// silent branch is answered with names no key
+    /// (`synthesize_expired_query_returns` in `crate::linkstate_routes`).
+    #[cold]
+    fn tell_refused(&self, to: QueryReturn, reliable: bool) {
+        use wz_session_core::response_build::{build_response_err_empty, relay_response};
+        let Ok(err) = build_response_err_empty(to.rid, QUERY_REFUSED)
+            .and_then(|err| relay_response(&err, to.rid, to.qos, None))
+        else {
+            return;
+        };
+        self.send_to_face(to.face, reliable, || {
+            NetworkMessage::Response(Box::new(err.clone()))
+        });
     }
 
     /// The local query id of one more branch of `fan`, sent out by `out_face`: `None` for one that
@@ -15451,7 +15511,17 @@ impl<
         out_face: FaceId,
         fan: &OpenQuery,
     ) -> Option<wz_session_core::wire_id::RequestId> {
-        L::with(&self.pending, |pending| pending.allocate(out_face, fan))
+        // The node's own session, which no link carries, is sent the whole of it.
+        let bits = self
+            .tables
+            .faces
+            .get(&out_face)
+            .map_or(wz_session_core::wire_id::RequestIdBits::Wide, |face| {
+                face.runtime.actions.request_id_bits()
+            });
+        L::with(&self.pending, |pending| {
+            pending.allocate(out_face, fan, bits)
+        })
     }
 
     /// Send the asker `to` names the end of its query. R2906 — built from the query, not copied
@@ -17191,6 +17261,7 @@ impl<
                 named_before: None,
                 initial_final: false,
                 list_told: false,
+                told_unasked: None,
                 aliases_changed: 0,
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
@@ -18262,6 +18333,24 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRead<'a, '
         self.run
             .get_or_insert_with(|| FrameRun::begin(fwd, id, reliable, sn, priority))
     }
+
+    /// Route back an error in the place of the reply `answered` names, longer than the longest the
+    /// face rejoins: keyless, as the reply a branch that never answers is ended with
+    /// ([`build_response_timeout_err`](wz_session_core::response_build::build_response_timeout_err)),
+    /// and behind every reply that came before it. A token's declaration is told by the drop alone.
+    #[cold]
+    #[inline(never)]
+    fn answer_lost(&self, answered: wz_session_core::network_message::Answered) {
+        let wz_session_core::network_message::Answered::Request(qid) = answered else {
+            return;
+        };
+        let text = wz_session_core::reply_sink::reply_lost_reply(qid).payload;
+        let text = text.as_cow();
+        if let Ok(lost) = wz_session_core::response_build::build_response_err_empty(qid, &text) {
+            FrameRun::begin(self.fwd, self.id, true, 0, Priority::DEFAULT)
+                .route(&NetworkMessage::Response(Box::new(lost)));
+        }
+    }
 }
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
@@ -18269,6 +18358,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
 {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.run = None;
+        // A reply lost on its way to whoever asked is the router's to tell, whose requests alone are
+        // answered on a face of it: an error in its place, routed as the reply would have been.
+        if let IterationEvent::AnswerOverlong(answered) = event {
+            self.answer_lost(answered);
+            return;
+        }
         self.host.event(event);
     }
 
@@ -18297,13 +18392,17 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.takes_another()
     }
 
-    // Nor does the router read a Request the engine leaves where it lies.
-    fn leaves_request(&mut self) -> bool {
-        self.host.leaves_request()
+    fn goes_on(&mut self, now_ms: Option<u64>) {
+        self.host.goes_on(now_ms);
     }
 
-    fn leaves_long_request(&mut self, wire: usize) -> bool {
-        self.host.leaves_long_request(wire)
+    // Nor does the router read a Request the engine leaves where it lies.
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.host.leaves_request(wire)
+    }
+
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        self.host.leaves_answer(head, wire)
     }
 
     fn reads_on(&self) -> bool {
@@ -19664,6 +19763,74 @@ mod tests {
             1,
             "and a second declaration of the same key is not told again"
         );
+    }
+
+    /// Once a peer ended its interest, a client that withdraws what the peer was told of is retracted
+    /// to the peer no more, for a subscriber and for a queryable; the client beside it, which asked
+    /// and ended the same, is told, as the peer is that ended nothing (the CONTROLs). Turned red by
+    /// an end that keeps what a peer was told (`FutureInterestStore::end_interest`), or forgets what
+    /// a client was.
+    #[test]
+    fn a_peer_that_ended_its_interest_is_told_no_withdrawal_of_what_it_was_told() {
+        let withdrawn_to = |asker: u8, ends: bool, of_sub: bool| {
+            let fwd = RouterForwarder::new(zid(0x01));
+            let (asking, sink) = face(zid(0xBB), asker);
+            let (client, _sink_client) = face(zid(0xCC), WIRE_CLIENT);
+            fwd.register(FaceId(0), &asking);
+            fwd.register(FaceId(1), &client);
+            let interest =
+                |asks: bool| interest_with_mode(7, "demo/**", asks, asks, of_sub, !of_sub, false);
+            forward_one(&fwd, FaceId(0), interest(true));
+            sink.reset();
+            let (declare, withdraw) = if of_sub {
+                (declare_sub("demo/data"), undeclare_sub("demo/data"))
+            } else {
+                (declare_qabl("demo/data", true), undeclare_qabl("demo/data"))
+            };
+            forward_one(&fwd, FaceId(1), declare);
+            assert_eq!(sink.frame_count(), 1, "CONTROL: the asker is told");
+            if ends {
+                forward_one(&fwd, FaceId(0), interest(false));
+            }
+            sink.reset();
+            forward_one(&fwd, FaceId(1), withdraw);
+            sink.frame_count()
+        };
+        for of_sub in [true, false] {
+            assert_eq!(withdrawn_to(WIRE_PEER, true, of_sub), 0, "sub: {of_sub}");
+            assert_eq!(withdrawn_to(WIRE_PEER, false, of_sub), 1, "sub: {of_sub}");
+            assert_eq!(withdrawn_to(WIRE_CLIENT, true, of_sub), 1, "sub: {of_sub}");
+        }
+    }
+
+    /// The one reply to an aggregate interest is complete where a complete queryable holds the whole
+    /// of the key asked for, and not for one that holds a part of it: the answer the interest is
+    /// given and what a later declaration makes of it alike. Turned red by a fold that counts every
+    /// complete queryable the key meets (`counted_in_aggregate`).
+    #[test]
+    fn an_aggregate_reply_is_complete_where_a_complete_queryable_holds_the_whole_key() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (router, _sr) = face(zid(0xAA), WIRE_ROUTER);
+        let (host, _sh) = face(zid(0xBB), WIRE_CLIENT);
+        let (querier, sink) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &router);
+        fwd.register(FaceId(1), &host);
+        fwd.register(FaceId(2), &querier);
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/a", true));
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/b", true));
+        sink.reset();
+        let asked = interest_with_mode(7, "demo/**", true, true, false, true, true);
+        forward_one(&fwd, FaceId(2), asked);
+        assert!(
+            !forwarded_qabl_info(&sink.frame_bytes(0)).complete,
+            "neither answers a query on the whole"
+        );
+        sink.reset();
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/c", true));
+        assert_eq!(sink.frame_count(), 0, "nor does a third");
+        forward_one(&fwd, FaceId(1), declare_qabl("**", true));
+        assert_eq!(sink.frame_count(), 1, "one that holds it whole does");
+        assert!(forwarded_qabl_info(&sink.frame_bytes(0)).complete);
     }
 
     /// An interest that arrives after the subscriber is answered by the current dump, once, and
@@ -23004,9 +23171,8 @@ mod tests {
     fn an_answer_that_waits_for_the_gateway_is_asked_for_once() {
         use wz_session_core::interest_build::build_interest_final;
         use wz_session_core::policy::RepeatedCurrentInterest;
-        let Some(fwd) = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce) else {
-            return;
-        };
+        let fwd = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce)
+            .expect("a test build's domain holds answer-once");
         let (gateway, sink_gateway) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
         fwd.register(FaceId(0), &gateway);
@@ -26921,6 +27087,7 @@ mod tests {
                 Some(Rejoined {
                     rejoin: Rejoin::Dropped,
                     dropped: Some(ReassemblyDropReason::CapacityOverflow),
+                    overlong: None,
                 }),
                 None
             ),
@@ -26932,6 +27099,7 @@ mod tests {
             Some(Rejoined {
                 rejoin: Rejoin::Handed,
                 dropped: None,
+                overlong: None,
             })
         );
         let handed = handed.expect("a receiver whose bound holds the message is handed it");
@@ -34537,6 +34705,16 @@ mod tests {
         }
     }
 
+    /// The payload of the Err `response` carries, `None` for a reply.
+    fn err_payload(response: &ResponseOwned) -> Option<&[u8]> {
+        match &response.body {
+            wz_session_core::wire::ResponseOwnedVariant::CodecZenohErr(err) => {
+                Some(err.payload.as_slice())
+            }
+            _ => None,
+        }
+    }
+
     /// The node's own face asks a query: it reaches the queryable of a client face under an id of
     /// the router's, and the replies and the final come back to the face under the id the face
     /// gave, as events of its sink.
@@ -34718,6 +34896,88 @@ mod tests {
             }
         }
         assert_ne!(read, 0, "the build holds a form");
+    }
+
+    /// Whoever asks through the router is answered an Err in the place of each reply of a queryable of
+    /// the node longer than the node's bound on one, made in its handler or later to the query it
+    /// keeps, whatever the bound: another node, and the node's own session. The queryable is told of
+    /// the refusal. The CONTROL is the reply within the bound, which goes as it is. Turned red by a
+    /// refusal the queryable alone is told of, which leaves its asker a part of the answer as the
+    /// whole (`ReplyPass`).
+    #[test]
+    fn whoever_asks_the_router_is_told_of_a_reply_refused_for_its_size() {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::{MaxReplyPayloadBytes, SessionLimits};
+        use wz_session_core::query_sink::ReplyError;
+        use wz_session_core::reply_stage::ReplyParts;
+        use wz_session_core::wire::ResponseOwnedVariant;
+        let mut limits = SessionLimits::defaults();
+        let stated = limits.select_max_reply_payload_bytes(Quota::at_most(2));
+        if MaxReplyPayloadBytes::DOMAIN.is_singleton() {
+            assert!(stated.is_err(), "a build of one value refuses two");
+            return;
+        }
+        stated.expect("two is inside the domain");
+        /// The payload of the Err `response` carries, `None` for a reply.
+        fn err_of(response: &ResponseOwned) -> Option<Vec<u8>> {
+            match &response.body {
+                ResponseOwnedVariant::CodecZenohErr(err) => Some(err.payload.to_vec()),
+                _ => None,
+            }
+        }
+        let fwd = Arc::new(RouterForwarder::new(zid(0x01)).with_limits(&limits));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = heard.clone();
+        fwd.attach_local_face(Arc::new(move |event: LocalFaceEvent| {
+            if let LocalFaceEvent::Reply(response) = event {
+                into.lock().unwrap().push(err_of(&response));
+            }
+        }));
+        let (querier, sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.tick();
+        let kept = Arc::new(std::sync::Mutex::new(None));
+        let keeper = kept.clone();
+        let router = Arc::downgrade(&fwd);
+        fwd.host_queryable(
+            test_entity_id(),
+            "demo/h",
+            true,
+            Box::new(
+                move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let refused = out.send(AnswerParts::put(b"abc"));
+                    assert_eq!(refused, Err(ReplyError::PayloadTooLarge));
+                    assert_eq!(out.send(AnswerParts::put(b"ab")), Ok(()));
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
+        );
+        let reply_later = || {
+            let held = kept.lock().unwrap().take().expect("the query was kept");
+            held.reply(&mut |out: &mut dyn ReplyOut| {
+                let refused = out.send(AnswerParts::put(b"abc"));
+                assert_eq!(refused, Err(ReplyError::PayloadTooLarge));
+            });
+            held
+        };
+        let cut = || Some(ReplyParts::CUT_PAYLOAD.to_vec());
+
+        sink.reset();
+        forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
+        let held = reply_later();
+        let sent: Vec<_> = responses_in(&sink).iter().map(err_of).collect();
+        assert_eq!(sent, [cut(), None, cut()], "another node");
+        drop(held);
+
+        let own = wz_session_core::request_build::build_request_query(
+            7,
+            wz_session_core::wire_key::WireKey::literal("demo/h").expect("a literal key"),
+        )
+        .expect("request");
+        fwd.local_get(&own);
+        let _held = reply_later();
+        assert_eq!(*heard.lock().unwrap(), [cut(), None, cut()], "its own");
     }
 
     /// The Responses a recorded sink was sent, in their order.
@@ -35345,10 +35605,12 @@ mod tests {
     }
 
     /// A query whose branches do not all find a row is sent to none of its queryables: its asker,
-    /// a face or the node's own session, is sent its end at once, and it is counted. The CONTROL is
+    /// a face or the node's own session, is told why by an Err and sent its end at once, and it is
+    /// counted. The CONTROL is
     /// the query before it, which takes every row, and the one after its branches have ended.
     /// Upstream has no such number (`docs/upstream-parity.md`, section 7). Turned red by a query
-    /// sent to as many queryables as there are rows, one that ends in silence, and one not counted.
+    /// sent to as many queryables as there are rows, one that ends in silence or with its end alone,
+    /// which its asker reads as an answer of nothing, and one not counted.
     #[test]
     fn a_query_past_the_nodes_limits_is_ended_at_once_and_counted() {
         let fwd = RouterForwarder::new(zid(0x01)).with_limits(&three_branches_at_most());
@@ -35388,7 +35650,11 @@ mod tests {
             request_with_target(2, "demo/q", QueryTarget::All),
         );
         assert_eq!((asked(), pending()), (vec![0, 0, 0], 3), "sent to none");
-        assert_eq!(responses_sent(&sink_querier), ["Final 2"]);
+        assert_eq!(responses_sent(&sink_querier), ["Reply 2", "Final 2"]);
+        assert_eq!(
+            err_payload(&forwarded_response(&sink_querier.frame_bytes(0))),
+            Some(QUERY_REFUSED)
+        );
         assert_eq!(fwd.refused_queries(), 1);
 
         let own = wz_session_core::request_build::build_request_query(
@@ -35402,10 +35668,18 @@ mod tests {
             (vec![0, 0, 0], 3),
             "nor the node's own"
         );
-        assert_eq!(
-            *heard.lock().unwrap(),
-            [LocalFaceEvent::ReplyFinal { request_id: 7 }]
-        );
+        {
+            let heard = heard.lock().unwrap();
+            let [LocalFaceEvent::Reply(told), LocalFaceEvent::ReplyFinal { request_id: 7 }] =
+                &heard[..]
+            else {
+                panic!("the node's own face hears why and its end: {heard:?}");
+            };
+            assert_eq!(
+                (told.request_id, err_payload(told)),
+                (7, Some(QUERY_REFUSED))
+            );
+        }
         assert_eq!(fwd.refused_queries(), 2);
 
         // A query no queryable answers needs no row, and one whose queryables are all free again
@@ -36914,6 +37188,47 @@ mod tests {
             forwarded_response(&sink_a.frame_bytes(0)).request_id,
             95,
             "with the rid rewritten to the querier's"
+        );
+    }
+
+    /// A reply too long for the router to rejoin is told to whoever asked by an error in its place,
+    /// under the id the asker gave, and the end of the replies follows it. Turned red by a router that
+    /// hands the loss to its own session alone (`FaceRead::event`), which asked nothing there.
+    #[test]
+    fn a_reply_the_router_could_not_rejoin_is_told_to_the_querier() {
+        use wz_session_core::network_message::Answered;
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (querier, asked) = face(zid(0xAA), WIRE_CLIENT);
+        let (queryable, sink_queryable) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.register(FaceId(1), &queryable);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/q", true));
+        asked.reset();
+        sink_queryable.reset();
+        forward_one(&fwd, FaceId(0), request_best(95, "demo/q"));
+        let qid = forwarded_request(&sink_queryable.frame_bytes(0)).rid;
+
+        let mut to_the_host = 0;
+        let mut host = |_: IterationEvent<'_, '_>| to_the_host += 1;
+        crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(1), &mut host, &mut |hand| {
+            hand.event(IterationEvent::AnswerOverlong(Answered::Request(qid)));
+            // No declaration of the queryable's is waited for by this router.
+            hand.event(IterationEvent::AnswerOverlong(Answered::Interest(7)));
+        });
+        assert_eq!(to_the_host, 0, "the router's to tell");
+        let ended = wz_session_core::response_final_build::build_response_final(
+            qid,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
+        forward_one(&fwd, FaceId(1), NetworkMessage::ResponseFinal(ended));
+
+        assert_eq!(responses_sent(&asked), ["Reply 95", "Final 95"]);
+        let told = forwarded_response(&asked.frame_bytes(0));
+        assert!(
+            matches!(&told.body, ResponseOwnedVariant::CodecZenohErr(err)
+                if err.payload.as_slice() == b"Reply lost"),
+            "{told:?}"
         );
     }
 

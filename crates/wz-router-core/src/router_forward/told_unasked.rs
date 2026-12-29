@@ -15,6 +15,16 @@
 use super::*;
 use crate::future_interest::FutureInterestStore;
 
+/// What a face told all it can be told, with nothing asked, is held as having asked for, under
+/// [`INITIAL_INTEREST_ID`]. The face's row says that it is held so, and no store keeps it.
+pub(super) fn everything() -> FaceAsk {
+    FaceAsk {
+        kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS,
+        aggregate: false,
+        target: None,
+    }
+}
+
 impl<T, F, L, C> OnTables<'_, T, F, L, C>
 where
     T: std::ops::Deref<Target = Tables<F, L>>,
@@ -40,10 +50,16 @@ where
                     .is_some_and(|asked| asked.to() && !asked.su() && !asked.qu()))
     }
 
-    /// The interest a declaration told as the current half of the interest `id` names: none where
-    /// the node answers none, whose declarations answer nothing.
-    pub(super) fn in_answer_to(&self, id: u64) -> Option<u64> {
-        self.answers_interests().then_some(id)
+    /// Whether what `face` is told answers what it asked: of the node's own session, which asks the
+    /// tables itself, always, and of any other face as the node answers the Interests its links bring.
+    fn answers(&self, face: FaceId) -> bool {
+        face == LOCAL_FACE || self.answers_interests()
+    }
+
+    /// The interest a declaration told `face` as the current half of the interest `id` names: none
+    /// where the node answers the face none ([`Self::answers`]), whose declarations answer nothing.
+    pub(super) fn in_answer_to(&self, face: FaceId, id: u64) -> Option<u64> {
+        self.answers(face).then_some(id)
     }
 
     /// Tell `face` everything the node holds, and hold it as one told all that is declared later,
@@ -64,28 +80,12 @@ where
         } else {
             return;
         };
-        self.tables
-            .future_subs_mut()
-            .0
-            .ask_for_everything(face, origin);
-        self.tables
-            .future_qabls_mut()
-            .0
-            .ask_for_everything(face, origin);
-        #[cfg(feature = "routing-token-tables")]
-        self.tables
-            .future_tokens_mut()
-            .0
-            .ask_for_everything(face, origin);
+        if let Some(state) = self.tables.face_mut(face) {
+            state.told_unasked = Some(origin);
+        }
         let everything = AskedNow {
             interest_id: INITIAL_INTEREST_ID,
-            ask: FaceAsk {
-                kinds: InterestKinds::SUBSCRIBERS
-                    | InterestKinds::QUERYABLES
-                    | InterestKinds::TOKENS,
-                aggregate: false,
-                target: None,
-            },
+            ask: everything(),
             future: true,
         };
         if self.tell_asked(face, &everything) && !ended {
@@ -95,7 +95,7 @@ where
 
     /// Of the keys `held` a face is about to be told, and to be told the end of where `future`,
     /// those `store` says it was told already, with the value each has, left out where the node
-    /// answers no Interest: nothing asked for them again.
+    /// answers the face no Interest ([`Self::answers`]): nothing asked for them again.
     pub(super) fn leave_told_out<V: Copy + PartialEq>(
         &self,
         store: &FutureInterestStore<V>,
@@ -103,7 +103,7 @@ where
         future: bool,
         held: &mut HashMap<String, V>,
     ) {
-        if future && !self.answers_interests() {
+        if future && !self.answers(face) {
             held.retain(|key, value| !store.told_as(&self.tables.keys, face, key, *value));
         }
     }

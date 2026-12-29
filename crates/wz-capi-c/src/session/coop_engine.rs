@@ -894,7 +894,8 @@ impl NotOpened {
                 PlanNotOpened::Arena(_)
                 | PlanNotOpened::NotInBuild(_)
                 | PlanNotOpened::NotOnNode(_)
-                | PlanNotOpened::EndpointKey(_),
+                | PlanNotOpened::EndpointKey(_)
+                | PlanNotOpened::EndpointKeyUnread,
             ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
@@ -1675,6 +1676,7 @@ fn open_planned(
                         .as_ref()
                         .map_or_else(|| tls.clone(), |material| material.tls.clone().into_owned()),
                     endpoints: own_tls,
+                    ..Default::default()
                 },
                 #[cfg(feature = "transport_tls")]
                 accept_ms: config.timeouts.accepting_inactivity_ms,
@@ -2595,6 +2597,10 @@ mod tests {
         );
         assert_eq!(
             NotOpened::Planned(PlanNotOpened::EndpointKey("iface")).code(),
+            Z_EINVAL
+        );
+        assert_eq!(
+            NotOpened::Planned(PlanNotOpened::EndpointKeyUnread).code(),
             Z_EINVAL
         );
     }

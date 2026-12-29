@@ -143,7 +143,17 @@ fn config_under(sim: &Sim, limits: SessionLimits) -> super::Stated {
 
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
-    let config = || config_under(sim, limits);
+    let policy = wz_session_core::policy::SessionPolicy::defaults();
+    open_as(sim, limits, policy, || config_under(sim, limits))
+}
+
+/// [`open`] of a session `config` states, under `policy`.
+fn open_as(
+    sim: &Sim,
+    limits: SessionLimits,
+    policy: wz_session_core::policy::SessionPolicy,
+    config: impl Fn() -> super::Stated,
+) -> Result<EngineHold<IpEngine>, OpenError> {
     let regions = IpEngine::open_regions(limits, [Ok(config().shape())], HeldPlaces::NONE);
     assert_eq!(
         regions.refused(),
@@ -155,7 +165,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         sim.clock(),
         sim.entropy(),
         config(),
-        wz_session_core::policy::SessionPolicy::defaults(),
+        policy,
         crate::OpenKeyIds::none(),
         OpenStorage {
             memory: AnyMemory::of(&GUARDED),
@@ -201,12 +211,41 @@ fn shared(sim: &Sim, limits: SessionLimits) -> usize {
     let config = config_under(sim, limits);
     let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
     let region = regions.region_at(0).expect("the limits lay a region out");
-    let (stride, room, kept) = region.plan().peers().pools.beside_slots();
-    stride * (room - kept)
+    let pools = region.plan().peers().pools;
+    [pools.beside_slots(), pools.apart_slots()]
+        .into_iter()
+        .map(|(stride, room, kept)| stride * (room - kept))
+        .sum()
+}
+
+/// The bytes of the receive buffers a session under `limits` shares among its links past the two its open
+/// commits: none where its links hold theirs themselves, or its rows lie among them.
+#[cfg(not(wz_links_lent))]
+fn received(_: &Sim, _: SessionLimits) -> usize {
+    0
+}
+
+/// As above, where the arena lends the links their buffers.
+#[cfg(wz_links_lent)]
+fn received(sim: &Sim, limits: SessionLimits) -> usize {
+    if !(ROWS_BESIDE && crate::arena::LINKS_SHARE_POOLS) {
+        return 0;
+    }
+    let config = config_under(sim, limits);
+    let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
+    let region = regions.region_at(0).expect("the limits lay a region out");
+    let rows = region.plan().transport().link_rows();
+    let stride =
+        wz_session_core::byte_cells::CountedByteCells::<core::cell::Cell<bool>>::stride_for(
+            rows.rx_len,
+        )
+        .expect("the buffers are laid out");
+    stride * rows.rx_buffers.saturating_sub(2)
 }
 
 /// The build guarantees every row of the application's tables, so its open leaves nothing waiting
-/// but the keys past those an arena walks and the rows the peers share, and one with neither asks
+/// but the keys past those an arena walks, the rows the peers share and the receive buffers past two its
+/// links share, and one with none of them asks
 /// its memory for one block whole and for no commit. Turned red by rows left waiting under that
 /// default, by an open that commits the keys' or the shared rows' addresses, or by one that asks a
 /// door with nothing to leave.
@@ -220,9 +259,10 @@ fn the_builds_default_leaves_no_row_waiting() {
     let engine = open(&sim, SessionLimits::defaults()).expect("the session opens");
     // The pages each part shares with what lies beside it are committed.
     let waiting = engine.waiting_bytes();
-    let late = keys - near + shared(&sim, SessionLimits::defaults());
+    let limits = SessionLimits::defaults();
+    let late = keys - near + shared(&sim, limits) + received(&sim, limits);
     assert!(
-        waiting <= late && waiting + 4 * PAGE > late,
+        waiting <= late && waiting + 6 * PAGE > late,
         "{waiting} waiting of {late}"
     );
     ASKED.with_borrow(|asked| assert_eq!((asked.whole, asked.late), (0, 1)));
@@ -234,7 +274,9 @@ fn the_builds_default_leaves_no_row_waiting() {
     let limits = lowered(|l| {
         l.select_key_arena_bytes(near)?;
         l.select_max_peer_keyexpr_aliases(Quota::at_most(1))?;
-        l.select_max_remote_decls(Quota::at_most(1))
+        l.select_max_remote_decls(Quota::at_most(1))?;
+        l.select_max_inbound_sub_interests(Quota::at_most(1))?;
+        l.select_rx_pool_buffers(2)
     });
     assert_eq!(shared(&sim, limits), 0, "CONTROL: every row is kept");
     let engine = open(&sim, limits).expect("the session opens");
@@ -330,7 +372,10 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
         }
         sim.rest(&engine);
     };
-    let held = || engine.peer_aliases_held().expect("the peers' pools");
+    let held = || {
+        let pools = engine.peer_pools_held().expect("the peers' pools");
+        pools.aliases.used
+    };
     declare(1..KEYS + 1);
     assert_eq!(held(), KEYS);
     let grown = committed();
@@ -351,6 +396,174 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 
     answer(None);
     declare(2 * KEYS + 1..2 * KEYS + 2);
+    assert_eq!(held(), kept + 1);
+}
+
+/// A receive buffer the links share past the first two has its pages committed as a link first holds it:
+/// each of several connections that sent part of a batch holds one. Where the memory has no page for the
+/// next, that connection's input waits in its stream and the others go on, and it is read once the memory
+/// answers. Turned red by a buffer lent before its pages are committed (the test ends), by an open that
+/// commits them all, or by a connection the refusal ends.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_links_lent
+))]
+#[test]
+fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
+    use super::listen::{closed_by_peer, init_syn, raw_dial, waiting};
+    use wz_runtime_coop::stream_link::StreamSocket;
+    const HOLD: u8 = 6;
+    let sim = Sim::new(0x5eed_c0e7);
+    let limits = lowered(|l| {
+        l.select_max_faces(Quota::at_most(16))?;
+        l.select_rx_pool_buffers(16)
+    });
+    let config = || {
+        super::client_config()
+            .under(limits)
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                max_faces: 16,
+                accept_pending: 16,
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")])
+    };
+    let policy = wz_session_core::policy::SessionPolicy::defaults();
+    let engine = open_as(&sim, limits, policy, config).expect("the session opens");
+    let endpoint = super::listened(&engine).pop().expect("one port is bound");
+    let engine = sim.hand(engine);
+    let _ = committed();
+    let opened = engine.waiting_bytes();
+    let speaks = |last: u8| {
+        let stream = raw_dial(&endpoint, last);
+        assert!(matches!(stream.write(&init_syn(last)[..4]), Ok(4)));
+        stream
+    };
+    let read = || {
+        sim.turns_to_rest();
+        committed().into_iter().sum::<usize>()
+    };
+    let held: Vec<_> = (0..HOLD).map(|at| speaks(3 + at)).collect();
+    let grown = read();
+    if !ROWS_BESIDE {
+        assert_eq!(
+            grown, 0,
+            "a build that lays them among the rows commits them whole"
+        );
+        return;
+    }
+    assert!(
+        grown > 0,
+        "a buffer past the first two is committed as it is held"
+    );
+    assert_eq!(engine.waiting_bytes(), opened - grown);
+
+    // Past what the chunks committed hold.
+    answer(Some(0));
+    let refused: Vec<_> = (0..HOLD).map(|at| speaks(30 + at)).collect();
+    assert_eq!(read(), 0);
+    for (stream, zid) in held.iter().zip(3..) {
+        assert!(matches!(stream.write(&init_syn(zid)[4..]), Ok(5)));
+    }
+    assert_eq!(read(), 0);
+    for stream in &held {
+        assert!(
+            waiting(stream) > 0,
+            "a connection that held a buffer is answered"
+        );
+    }
+
+    answer(None);
+    for (stream, zid) in refused.iter().zip(30..) {
+        assert!(
+            !closed_by_peer(stream),
+            "a connection that found none stands"
+        );
+        assert!(matches!(stream.write(&init_syn(zid)[4..]), Ok(5)));
+    }
+    let _ = read();
+    for stream in &refused {
+        assert!(
+            waiting(stream) > 0,
+            "a connection that found none is answered"
+        );
+    }
+}
+
+/// The Interests a client asks past the rows kept for each peer take rows whose pages are committed
+/// as it first reaches them, in chunks, each counted off the bytes that wait, and where the memory
+/// has no page for the next, that one is kept by none, and one asked once the memory answers is.
+/// Turned red by a shared row used before its pages are committed (the test ends), by a pool of
+/// Interests committed whole at the open, or by pages asked for a row at a time.
+#[cfg(all(feature = "push", feature = "interest-answer"))]
+#[test]
+fn the_interests_a_client_asks_are_committed_as_it_first_reaches_them() {
+    use super::Command;
+    use wz_session_core::interest_build::InterestKinds;
+    use wz_session_core::session_actions::InterestAsk;
+    const ASKED: usize = 2000;
+    let limits = lowered(|l| l.select_max_faces(Quota::at_most(2)));
+    let sim = Sim::new(0x5eed_c0e8);
+    if shared(&sim, limits) == 0 || caps::MAX_INBOUND_SUB_INTERESTS < 2 * ASKED {
+        // A build whose peers share no such rows.
+        return;
+    }
+    let client = sim.stand_in_announcing(
+        super::sim::STAND_IN_AT,
+        super::ROUTER_ZID,
+        wz_session_core::WhatAmI::Client,
+        CatchAll::None,
+    );
+    let (_, policy) = super::peer_interests::answering(&sim);
+    let engine = open_as(&sim, limits, policy, || {
+        config_under(&sim, limits).with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..config
+        })
+    })
+    .expect("the session opens");
+    let _ = committed();
+    let waiting = engine.waiting_bytes();
+    let ask = |ids: core::ops::Range<usize>| {
+        for id in ids {
+            let every = InterestAsk {
+                kinds: InterestKinds::SUBSCRIBERS,
+                current: true,
+                future: true,
+                aggregate: true,
+            };
+            client.send(Command::Ask(id as u64, every, "demo/one"));
+        }
+        sim.rest(&engine);
+    };
+    let held = || {
+        let pools = engine.peer_pools_held().expect("the peers' pools");
+        pools.interests.used
+    };
+    ask(1..ASKED + 1);
+    assert_eq!(held(), ASKED);
+    let grown = committed();
+    assert!(
+        !grown.is_empty() && grown.len() * 100 < ASKED,
+        "the rows come in chunks: {grown:?}"
+    );
+    assert_eq!(
+        engine.waiting_bytes(),
+        waiting - grown.iter().sum::<usize>()
+    );
+
+    answer(Some(0));
+    ask(ASKED + 1..2 * ASKED);
+    let kept = held();
+    assert!((ASKED..2 * ASKED - 1).contains(&kept), "{kept} rows");
+    assert_eq!(committed(), [] as [usize; 0]);
+
+    answer(None);
+    ask(2 * ASKED..2 * ASKED + 1);
     assert_eq!(held(), kept + 1);
 }
 

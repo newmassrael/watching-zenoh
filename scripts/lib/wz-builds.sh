@@ -143,8 +143,8 @@ pico_arm_dir() {
 # program links the build of its own arm. The features are the arm's form, held to the ones the
 # arm's config.h states (`pico_build_header_arm`), with the environment the policies and limits
 # zenoh-pico built from that header runs (`--env pico`). The header is the zenoh-pico fixture's. zenoh-pico's own tests run on the integration arm's, so it is built at the counts they
-# hold a host session to (`pico_upstream_programs.py --host-program-env`): the defaults are an
-# MCU's, and the client test's ten thousand gets waiting at once are refused past sixteen. Run from
+# hold a host session to (`pico_upstream_programs.py --host-program-env`): at the defaults the client
+# test's ten thousand gets waiting at once are refused past sixteen. Run from
 # the checkout's root.
 pico_build_arm() {
     local target header arm_env host_env=""

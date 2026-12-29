@@ -1303,8 +1303,8 @@ where
         if self.capacity_refusals == 0 {
             crate::diag_warn!(
                 "reassembly: a fragmented message reached {attempted} bytes, past this \
-                 node's bound of {} (transport/link/rx/max_message_size, capped by the \
-                 reassembly slot of {CAP}); the message is dropped, and later ones past \
+                 node's bound of {} (PICO_FRAG_MAX_BYTES or transport/link/rx/max_message_size, \
+                 capped by the reassembly slot of {CAP}); the message is dropped, and later ones past \
                  the bound are counted without a log",
                 self.max_message_bytes()
             );
@@ -1381,6 +1381,19 @@ where
     pub(crate) fn staged(&self, plan: &IngestPlan) -> &[u8] {
         let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
         slot.and_then(|slot| slot.open.as_ref())
+            .map_or(&[], |open| self.staging.bytes(&open.chain))
+    }
+
+    /// The bytes staged of the message `frag`, of the slots its `plan` read, would take past the
+    /// longest a chain may reach, which its ingest gives back with the chain; none where it takes
+    /// none there, or begins the message.
+    pub(crate) fn overrun(&self, plan: &IngestPlan, frag: &Fragment<'_>) -> &[u8] {
+        let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
+        slot.and_then(|slot| slot.open.as_ref())
+            .filter(|open| {
+                let (len, most) = (frag.payload.len(), self.config.max_message_bytes);
+                !Self::chain_admits(&self.staging, &open.chain, len, most)
+            })
             .map_or(&[], |open| self.staging.bytes(&open.chain))
     }
 

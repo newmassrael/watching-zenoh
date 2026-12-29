@@ -121,9 +121,13 @@ pub mod session {
         _opaque: [*mut core::ffi::c_void; 2],
     }
 
-    /// A subscriber's options (pico `z_subscriber_options_t`), only pointed at.
+    /// A subscriber's options (pico `z_subscriber_options_t`), whose origin a transfer endpoint's
+    /// binding states where the arm has one; only pointed at in an arm without it.
     #[repr(C)]
     pub struct z_subscriber_options_t {
+        #[cfg(feature = "locality-options-sub")]
+        pub allowed_origin: core::ffi::c_int,
+        #[cfg(not(feature = "locality-options-sub"))]
         _opaque: [u8; 0],
     }
 }
@@ -264,13 +268,31 @@ pub mod ext_interface {
     /// `awaits` of `zext_after_answer_t`: room to go on with an answer.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_session_core::after_answer::Awaited::Room as u32;
-    /// `awaits` of `zext_after_answer_t`: the end of an answer left short, sent no final.
+    /// `awaits` of `zext_after_answer_t`: the end of an answer left short.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 =
         wz_session_core::after_answer::Awaited::OverShort as u32;
     /// Added to an end of an answer in `awaits`: the run puts what waited for that end.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_session_core::after_answer::PUTS;
+    /// Set by the core in `awaits` as it runs an end no final left behind the whole answer of.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_CUT: u32 = wz_session_core::after_answer::CUT;
+    /// Added to an end with `ZEXT_AFTER_ANSWER_PUTS`: it stands for the link the query came by.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_LINK: u32 = wz_session_core::after_answer::LINK;
+    /// Set by the core in `awaits` with `ZEXT_AFTER_ANSWER_LINK` once the answer is over.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_session_core::after_answer::ENDED;
+
+    /// `awaits` of a `zext_after_answer_link_t` whose call is a put left to those that stand for links.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_LEFT: u32 = wz_session_core::after_answer::LEFT;
+
+    /// `awaits` of a `zext_after_answer_link_t` whose call asks for one more run of the one in its
+    /// `context`.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_AGAIN: u32 = wz_session_core::after_answer::AGAIN;
 
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
@@ -281,6 +303,19 @@ pub mod ext_interface {
         pub reserved_next: *mut core::ffi::c_void,
         pub reserved_waits: u32,
         pub awaits: u32,
+    }
+
+    /// What stands for the link a query came by (`zext_after_answer_link_t`).
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_after_answer_link_t {
+        pub after: zext_after_answer_t,
+        pub publisher: *const super::pubsub::z_loaned_publisher_t,
+        pub link: u64,
+        pub reserved_words: [u32; 4],
+        pub reserved: [*mut core::ffi::c_void; 2],
+        pub passes_from: u32,
+        pub gives_up: u32,
     }
 
     core_imports! {
@@ -410,10 +445,23 @@ pub mod pubsub {
     /// A sample that deletes its key; of a transport event, a transport that closed.
     pub const Z_SAMPLE_KIND_DELETE: z_sample_kind_t = 1;
 
-    /// A put's options (pico `z_put_options_t`), only pointed at.
+    /// A put's options (pico `z_put_options_t`), whose destination a transfer endpoint's binding
+    /// sets after `z_put_options_default` where the arm has one: its layout is the arm's, as
+    /// `z_get_options_t`'s is.
     #[repr(C)]
     pub struct z_put_options_t {
-        _opaque: [u8; 0],
+        pub encoding: *mut core::ffi::c_void,
+        pub congestion_control: core::ffi::c_int,
+        pub priority: core::ffi::c_int,
+        pub timestamp: *mut core::ffi::c_void,
+        pub is_express: bool,
+        pub attachment: *mut super::abi::z_moved_bytes_t,
+        #[cfg(feature = "locality-options-sub")]
+        pub allowed_destination: core::ffi::c_int,
+        #[cfg(feature = "unstable-api")]
+        pub reliability: core::ffi::c_int,
+        #[cfg(feature = "unstable-api")]
+        pub source_info: *mut core::ffi::c_void,
     }
 
     /// A loaned publisher (pico `z_loaned_publisher_t`), four words of the core's: the replay
@@ -489,11 +537,8 @@ pub mod pubsub {
                 callback: *mut z_moved_closure_sample_t,
                 options: *const super::session::z_subscriber_options_t,
             ) -> crate::result::ZResult;
-            pub fn z_publisher_put(
-                publisher: *const z_loaned_publisher_t,
-                payload: *mut super::abi::z_moved_bytes_t,
-                options: *const z_publisher_put_options_t,
-            ) -> crate::result::ZResult;
+            #[cfg(feature = "locality-options-sub")]
+            pub fn z_put_options_default(options: *mut z_put_options_t);
             pub fn z_sample_payload(
                 sample: *const z_loaned_sample_t,
             ) -> *const super::abi::z_loaned_bytes_t;
@@ -624,26 +669,51 @@ pub mod link_peer {
     }
 }
 
-/// The put a transfer endpoint's binding sends each sample by, to one node where the protocol
-/// says so (`crate::publication`).
+/// Where a put goes, which a transfer endpoint's binding states of its own (`crate::locality`).
 #[cfg(all(
     feature = "transfer-endpoint",
     feature = "publication-fallback",
     feature = "face-send-places",
     feature = "link-peer",
-    feature = "connectivity"
+    feature = "connectivity",
+    feature = "locality-options-sub"
+))]
+pub mod locality {
+    /// Other nodes alone (pico `Z_LOCALITY_REMOTE`).
+    pub const Z_LOCALITY_REMOTE: core::ffi::c_int =
+        wz_session_core::locality::Locality::Remote as core::ffi::c_int;
+}
+
+/// The puts that say what became of them (`crate::publication`): the one a transfer endpoint's binding
+/// sends each sample by, to one node where the protocol says so, and a publisher's, which puts the
+/// pieces of a message (`crate::piece_put`).
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 pub mod publication {
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    pub use super::node_publication::*;
+
     /// What became of one write (`zext_send_outcome_t`).
     pub type zext_send_outcome_t = u8;
     /// Handed to the links it may reach.
     pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
-    /// Held back by its publisher's filter.
-    pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-    /// No established link reached who the write was for: nothing was sent.
-    pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
-    /// Dropped for congestion.
-    pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
+    /// Taken by some of the links it was made for and not by another.
+    pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
     /// What became of one write (`zext_send_report_t`), which the core writes before the put
     /// returns.
@@ -653,6 +723,67 @@ pub mod publication {
         pub outcome: zext_send_outcome_t,
         pub reserved: [u8; 7],
     }
+
+    /// What a publisher's put states beside its upstream options (`zext_publisher_put_options_t`),
+    /// up to the report of the write, the struct's base; a member past the struct the core reads as
+    /// zero (the sized-struct rule).
+    #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+    #[repr(C)]
+    pub struct zext_publisher_put_options_t {
+        pub struct_size: usize,
+        /// `qos` and `retry`.
+        pub how_unstated: [u32; 4],
+        /// `destination` and `attachment`.
+        pub whom_unstated: [*const core::ffi::c_void; 2],
+        pub report: *mut zext_send_report_t,
+    }
+
+    #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+    impl Default for zext_publisher_put_options_t {
+        /// Nothing stated.
+        fn default() -> Self {
+            Self {
+                struct_size: core::mem::size_of::<Self>(),
+                how_unstated: [0; 4],
+                whom_unstated: [core::ptr::null(); 2],
+                report: core::ptr::null_mut(),
+            }
+        }
+    }
+
+    core_imports! {
+        extern "C" {
+            #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+            pub fn zext_publisher_put(
+                publisher: *const super::pubsub::z_loaned_publisher_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const super::pubsub::z_publisher_put_options_t,
+                ext: *const zext_publisher_put_options_t,
+            ) -> crate::result::ZResult;
+        }
+    }
+}
+
+/// What the binding of a transfer endpoint puts a sample to one node by (`publication`).
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub mod node_publication {
+    use super::publication::{zext_send_outcome_t, zext_send_report_t};
+
+    /// Held back by its publisher's filter.
+    pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
+    /// No established link reached who the write was for: nothing was sent.
+    pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
+    /// Dropped for congestion.
+    pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
+
+    /// The library chose the node a put goes to itself.
+    pub const ZEXT_DESTINATION_BY_LIBRARY: u8 = 1;
 
     /// What a put states beside its upstream options (`zext_put_options_t`), up to the report of
     /// its links, which every build of the core with the binding reads; a member past the struct
@@ -670,8 +801,9 @@ pub mod publication {
         pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
         /// `targets` and `target_count`.
         pub set_unstated: [usize; 2],
-        /// `fallback` and what is reserved behind it.
-        pub fallback_unstated: [u8; 8],
+        pub fallback_unstated: u8,
+        pub destination_by: u8,
+        pub reserved_fallback: [u8; 6],
         pub link_report: *mut crate::link_report::zext_link_report_t,
         pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
@@ -688,7 +820,9 @@ pub mod publication {
                 report: core::ptr::null_mut(),
                 reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
                 set_unstated: [0; 2],
-                fallback_unstated: [0; 8],
+                fallback_unstated: 0,
+                destination_by: 0,
+                reserved_fallback: [0; 6],
                 link_report: core::ptr::null_mut(),
                 reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
             }
@@ -717,11 +851,11 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
-    /// other.
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a target of any width, both
+    /// of which the core writes.
     #[repr(C)]
     pub struct z_owned_query_t {
-        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+        _opaque: [*mut core::ffi::c_void; 2],
     }
 
     /// A moved query (pico `z_moved_query_t`), only pointed at.
@@ -973,6 +1107,8 @@ pub mod decl_watch {
     pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
     /// `kind` of an event: the listener lost events, `id` of them.
     pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `phase` of an event: a declaration the peer held when the listener was declared.
+    pub const ZEXT_DECLARATION_PHASE_INITIAL: u8 = 1;
     /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
     pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 

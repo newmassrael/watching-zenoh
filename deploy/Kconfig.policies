@@ -6,7 +6,15 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
+comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's own, but for those WZ_POLICIES_ZENOH_PICO names."
+
+config WZ_POLICIES_ZENOH_PICO
+	bool "Every policy at zenoh-pico's own value"
+	help
+	  The default of keep-alive-pace is not zenoh-pico's own value. With this on it
+	  is, as that of every other policy is either way. The zenoh-pico defconfig
+	  turns it on, so a build based on it behaves as zenoh-pico until it states
+	  another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -216,9 +224,9 @@ choice WZ_POLICY_SEND_WITHOUT_LINK
 	  answers that the transport did not send it, and hands the session's own
 	  subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
 	  a get so answered reached nobody. A peer answers a put, a delete and a step
-	  of a window as a client does where a link it sent on, or waited on, failed
-	  and no other took the message; one that had no link when the call was made
-	  answers it sent under either value. A peer's get is answered as sent whatever
+	  of a window as a client does where a link it waited on failed and no other
+	  took the message; one made as its last link had ended, or with none, answers
+	  it sent under either value. A peer's get is answered as sent whatever
 	  one link's write came to, as zenoh-pico's peer answers it.
 	  Upstream: Answers a put or a get its transport did not send as sent: the
 	  session hands the message to its primitives, a call that answers nothing
@@ -259,11 +267,14 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	  Off, all of them are sent at once. On, they are sent in turns of
 	  DECLARATION_SYNC_BURST_MESSAGES with DECLARATION_SYNC_INTERVAL_MS between
 	  turns, and the session is served during the waits, so a node with many
-	  declarations does not hand its peer a burst or stop answering while it sends
-	  them. A declaration made while the replay runs is sent in its turn, after
+	  declarations does not hand its peer a burst or stop serving its other links
+	  while it sends them. A declaration made while the replay runs is sent in its turn, after
 	  everything it depends on; the retraction of one the peer was never told of
-	  sends nothing. Where the replay ends with the DeclareFinal of the initial
-	  interest, the declaration-sync-final-in-burst policy says which turn sends it.
+	  sends nothing. Until the replay ended, a query of that peer waits for its
+	  answer, and a message longer than a batch waits to be sent on that link: a
+	  peer may end a link on a fragment that comes before that end. Where the
+	  replay ends with the DeclareFinal of the initial interest, the
+	  declaration-sync-final-in-burst policy says which turn sends it.
 	  Upstream: Replays every declaration it holds to a new peer in one call, as
 	  soon as the session is open again.
 
@@ -430,27 +441,34 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  dialled to a peer or one a listener accepted, arrives with a sequence number
 	  that jumped forward, which means frames were lost on the way. `off`
 	  accepts the jump, which is upstream's behaviour. `until-declarations-synced`
-	  treats the jump as a lost link only while the peer has not yet sent the end of
-	  its initial declarations, so a session whose declaration sync was cut short is
-	  reopened and the sync is redone, and a jump after that is accepted. `always`
-	  treats every forward jump on the reliable channel as a lost link. The frame
-	  that showed the jump is dropped, and the supervisor of a reconnecting session
-	  opens the session again and redoes the declaration sync. One number left out
+	  treats the jump as a lost link only while the peer's initial declarations are
+	  not over, so a session whose declaration sync was cut short is
+	  reopened and the sync is redone, and a jump after that is accepted. They are
+	  over once the peer sent their end, or went DECLARATION_SYNC_FINAL_TIMEOUT_MS
+	  with no declaration, counted from the establishment and again from each of
+	  them: a peer need not send that end, as zenoh-pico sends its first transport
+	  none. A router and a client send none ever, so the declarations of either are
+	  over from the start of its link, whichever side dialled. On a link that may
+	  lose what it carries, a datagram or a serial one, every jump is accepted: a
+	  new link would lose as this one does. What was lost may be a declaration, so
+	  from then on, while that link stands, the peer is read as one that may have
+	  declared any key: it is sent every put, delete and query, and a matching
+	  listener is told that something may match. `always` treats every forward jump
+	  on the reliable channel as a lost link. The frame that showed the jump is
+	  dropped, and the supervisor of a reconnecting session opens the session again
+	  and redoes the declaration sync. One number left out
 	  before a fragment that carries nothing is no loss under any value: a sender
 	  that dropped the rest of a message for want of room tells its peer so. A frame
 	  that does not advance the number is dropped as before, and the best-effort channels are not
-	  affected. Only the tokio engine
-	  reconnects, so another engine ends the link and leaves it to the application.
-	  The tokio and cooperative engines report the end of the peer's declarations;
-	  for any other engine `until-declarations-synced` is `always`. The end is awaited
-	  on a link this node accepted and on one it dialled to a peer; a link it dialled
-	  to a router or a client is settled from its start, and no jump on it ends it.
+	  affected. A jump that
+	  ends no link is told in the log, at the first one and at each doubling of the
+	  numbers jumped over.
 	  `until-declarations-synced-when-begun` is `until-declarations-synced`
 	  on a link this node dialled; on a link it accepted, a peer that lets
 	  DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
-	  initial interest is taken to have none to send, which settles the sync, while a
-	  peer that began them is held to their end as under `until-declarations-synced`.
-	  With that limit at 0 nothing settles an accepted link early.
+	  initial interest is taken to have none to send, which ends its sync then, while
+	  a peer that began them is waited for as under `until-declarations-synced`.
+	  With that limit at 0 there is no such shorter wait.
 	  A multicast group has no link to reopen: under every value a member whose
 	  reliable channel jumps is kept, the gap is skipped to the new number and the
 	  member's later samples are delivered.
@@ -589,7 +607,9 @@ config WZ_POLICY_TARGETED_PUBLICATION
 	  only that node's subscribers when it decides whether to send and when it
 	  reports whether anything matches. The identity names a node, not a link or a
 	  subscriber. The tokio engine addresses a write but refuses a publisher declared
-	  for one node; the cooperative engine does both.
+	  for one node; the cooperative engine does both. It says what a program may name:
+	  a transfer endpoint that puts a piece again to the one node whose link had no
+	  room for it named no node for the program, and does so whether this is on or off.
 	  Upstream: Sends a put or a delete to every link whose peers declared a
 	  subscriber it matches, and a caller cannot name the node a write or a
 	  publisher is for.
@@ -1912,9 +1932,8 @@ choice WZ_POLICY_DECLARATION_SYNC_TIMEOUT
 	  link's establishment, and each declaration of the peer's, its end among them,
 	  restarts it, so a peer that goes on declaring keeps its link however long its
 	  sync takes. The sync is awaited where the reliable-gap-reconnect policy awaits
-	  it: on a link this node accepted and on one it dialled to a peer; a link it
-	  dialled to a router or a client is settled from its start and never lost this
-	  way. A build without the declaration-sync-lose-link capability has only
+	  it: on a link to a peer, whichever side dialled; a link to a router or a client
+	  is settled from its start and never lost this way. A build without the declaration-sync-lose-link capability has only
 	  `give-up-interest`.
 	  Upstream: zenoh gives up on an Interest its peer has not answered once
 	  routing/interests/timeout passes, ends it as answered and goes on with the
@@ -2177,12 +2196,11 @@ choice WZ_POLICY_AGGREGATE_FILTER_MATCH
 	  asks no aggregated answer counts them, so a peer that declares a wider key and
 	  answers no Interest opens it; an answer a router aggregated for another filter
 	  of the session whose key meets this one's opens it too. `equals`, as
-	  zenoh-pico reads a router's answer: of a peer that answers the session's
-	  Interests, only a declaration on the filter's own key, which is the key a
-	  router's aggregated answer names; a peer that answers no Interest aggregates
-	  nothing, so each declaration it pushes opens the filter where its key meets
-	  the filter's, where zenoh-pico's filter stays closed and holds every write
-	  back. A filter that asks no aggregated answer is counted the same under
+	  zenoh-pico reads a router's answer: of a peer that ended its answer to the
+	  filter's own Interest, only a declaration on the filter's own key, which is the
+	  key a router's aggregated answer names; until then, and always of a peer that
+	  answers no Interest, each declaration opens the filter where its key meets the
+	  filter's, where zenoh-pico's filter stays closed and holds every write back. A filter that asks no aggregated answer is counted the same under
 	  either value.
 	  Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a
 	  querier's Interest are never aggregate (`zenoh/src/api/session.rs` @
@@ -2328,9 +2346,8 @@ config WZ_POLICY_ADVANCED_SOURCE_RETENTION
 	help
 	  Whether an advanced subscriber sweeps the sources that went away, as upstream
 	  zenoh's does. Off, as zenoh-pico's subscriber, a source keeps its row until the
-	  subscriber goes or a new source takes the row met longest ago. On, every
-	  retention period a source not heard from and whose liveliness token is gone
-	  lets go of its row. A build without the advanced-source-retention capability
+	  subscriber goes. On, every retention period a source not heard from and whose
+	  liveliness token is gone lets go of its row. A build without the advanced-source-retention capability
 	  has only off.
 	  Upstream: zenoh-pico's advanced subscriber keeps each source until the
 	  subscriber goes and runs no sweep of the sources that went away.
@@ -2617,11 +2634,13 @@ config WZ_POLICY_TX_HELD_WAIT
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_TX_HELD_WAIT
 	help
-	  What a droppable message does when its conduit or its session is held by
-	  another send. Off, as zenoh-pico's dropping send, it is dropped at once and its
-	  sender told, under every queue profile. On, it waits for room out of its own
-	  wait_before_drop, as zenoh's queue does. A build without the tx-held-wait
-	  capability has only off.
+	  What a droppable message does when another send waits for room on its conduit.
+	  Off, as zenoh-pico's dropping send behind one that holds its transmit lock, it
+	  is dropped at once and its sender told, under every queue profile. On, it waits
+	  for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
+	  that only writes, it waits for its turn within wait_before_drop either way,
+	  where faces send from places of their own and a send that waits holds none.
+	  A build without the tx-held-wait capability has only off.
 	  Upstream: zenoh-pico's dropping send tries its transmit lock and drops the
 	  message when another send holds it.
 
@@ -3592,17 +3611,16 @@ config WZ_POLICY_EXT_BODY_RULES
 	help
 	  Whether a session holds a peer's extension chains to the rules zenoh's readers
 	  apply. Off, as zenoh-pico's reader, a chain is read as zenoh-pico reads it, and
-	  a message that breaks one of the rules below is admitted. On, an entry of the
-	  reserved encoding is refused, a timestamp stack is read, a zid is held to an
-	  id and an undeclaration's suffix to UTF-8, and the bytes a body's fields leave
-	  over are refused. An encoding's schema is held to 255 bytes either way, by its
-	  codec, as zenoh reads it. A build without the ext-body-rules capability has
-	  only off.
-	  Upstream: zenoh-pico reads an extension entry of the reserved encoding as one
-	  with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
-	  `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
-	  has no reader of a timestamp stack, and leaves unread the bytes a body's
-	  fields do not read.
+	  a message that breaks one of the rules below is admitted. On, a timestamp
+	  stack is read, a zid is held to an id and an undeclaration's suffix to UTF-8,
+	  and the bytes a body's fields leave over are refused. Either way an entry of
+	  the reserved encoding refuses its message, and an encoding's schema is held to
+	  255 bytes by its codec, as zenoh reads both. A build without the ext-body-rules
+	  capability has only off.
+	  Upstream: zenoh-pico has no reader of a timestamp stack
+	  (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+	  `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and
+	  leaves unread the bytes a body's fields do not read.
 
 config WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF
 	bool "ext-body-rules allows off" if WZ_POLICY_EXT_BODY_RULES
@@ -4425,6 +4443,51 @@ config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_GET_TELLS_CUT_SHORT
+	bool "get-tells-cut-short"
+	default y
+	help
+	  Whether a get that ended before every node it was to ask had ended its answer
+	  tells its program so. On, its callback is called once more, with an error
+	  reply, after every reply that came and before the get's end: "Timeout" where
+	  the deadline ended it, as zenoh does, "Link lost" where a link it was asked on
+	  ended, by the peer's close or by a failure, still owing the end of its answer, and
+	  "Link full" where others were asked and one was not, its link having no room for
+	  the request to the end of its wait, or refusing it, and "Reply lost" where a reply
+	  that came while the callback ran for another had no room to be kept, and came by
+	  no link whose read could stop before it: of the session's own queryables or
+	  tokens, of a member of a group, or passed on by a router; or where a reply was
+	  longer than the longest message the session rejoins, and "Not linked yet" where
+	  the get was made while the session's links were still to be opened, as an open
+	  that returned before them leaves them (`link-activation`). One is told: the
+	  deadline's where it ended the get, else the first of the other four that came.
+	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
+	  alone and a program that counts what came cannot tell a cut answer from a
+	  whole one. A get the program ended itself, by its cancellation token, its
+	  querier's undeclaration or the session's close, is told by its end alone
+	  under either value.
+	  Upstream: Calls a get's callback with an error reply, Timeout, before the
+	  get's end where its deadline ended it, after the replies it held
+	  (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a
+	  liveliness get's too (`zenoh/src/api/session.rs` @
+	  `Timeout on liveliness query {}! Send error and close.`).
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_OFF
+	bool "get-tells-cut-short allows off" if WZ_POLICY_GET_TELLS_CUT_SHORT
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_ON
+	bool "get-tells-cut-short allows on" if !WZ_POLICY_GET_TELLS_CUT_SHORT
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK
 	bool "initial-final-every-peer-link"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -4509,7 +4572,9 @@ choice WZ_POLICY_INITIAL_PUSH_REMOTE
 	  push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
 	  pushes to every peer link it adds, whatever role the remote announced: a router
 	  and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
-	  meets as a north-bound peer. Which of the session's links the push goes to at
+	  meets as a north-bound peer. A client that is pushed to is told every
+	  subscriber and the end, and its Interests are answered beside them where the
+	  session answers any (interest-answer). Which of the session's links the push goes to at
 	  all is its initial-final-every-peer-link policy; a client session pushes to
 	  none under either value.
 	  A build without the zenoh-session-rules capability has only any-role.
@@ -4548,17 +4613,20 @@ choice WZ_POLICY_LINK_REFUSAL
 	prompt "link-refusal"
 	default WZ_POLICY_LINK_REFUSAL_FIN
 	help
-	  What a listening session tells a peer whose connection it has no room for:
-	  it holds as many links as max_faces admits, or no place or memory for another.
-	  `close-with-reason` is zenoh's: the session reads what the peer sent, writes
-	  a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
+	  What a listening session tells a peer whose connection it has no room for: it
+	  holds as many links as max_faces admits, or no place or memory for another.
+	  `close-with-reason` is zenoh's: the session reads what the peer sent, writes a
+	  Close of the link with the reason MAX_LINKS, which the peer's handshake reads
 	  in place of its answer, and closes the connection. `fin`, as zenoh-pico's
 	  accept task does, closes the connection unread, and the peer reads the end of
-	  the stream. A link the link admission refuses, a second link to a node the
-	  session holds, is told the same way at either end of it: zenoh's refusal of a
-	  link past the count it holds is the same Close, and zenoh-pico writes nothing on
-	  a link it refuses. A connection that arrives while as many handshakes are under
-	  way as accept_pending admits is not refused here (accept-pending-close).
+	  the stream. A link of datagrams has no end to read, and a peer told nothing
+	  waits out its own handshake's time: it is sent the Close under `fin` too, as
+	  zenoh sends one on every link it refuses. A link the link admission refuses, a
+	  second link to a node the session holds, is told the same way at either end of
+	  it: zenoh's refusal of a link past the count it holds is the same Close, and
+	  zenoh-pico writes nothing on a link it refuses, whose listener takes no link of
+	  datagrams. A connection that arrives while as many handshakes are under way as
+	  accept_pending admits is not refused here (accept-pending-close).
 	  Upstream: Closes a link past the count it holds with a Close that says why
 	  (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 	  `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -4649,7 +4717,10 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  task is withdrawn before it runs, has no link, and its close has none to end.
 	  What the program declared meanwhile goes out in each link's first replay. A
 	  write made meanwhile is answered as on a session with no link where the session
-	  dials, and as on one whose listener waits for a peer where it only listens.
+	  dials, and as on one whose listener waits for a peer where it only listens. A
+	  get made before the session's dials and groups have come up or been given up is
+	  told so by an error reply at its end (`get-tells-cut-short`), under
+	  `dials-at-first-run` too.
 	  `dials-at-first-run` has the open bind the listeners and join the groups, and
 	  fail where one it requires does not come up, and leaves the dials to the first
 	  step, as `at-first-run` leaves all three: a peer reaches the session and a write
@@ -4699,12 +4770,12 @@ choice WZ_POLICY_ENDPOINT_PAIR_RULE
 	help
 	  How the pairs of an endpoint's `#config` span are read, by the dial's reader of
 	  the text, the open's judgement of it and a group's or a scout's endpoint alike.
-	  `pico` is zenoh-pico's: a key written twice keeps its last value, a key the
-	  link does not read ends the reading and nothing after it is read, each key is
-	  the text up to the next `=` over the rest of the span, so a pair with no `=`
-	  joins the next pair's key, and a rest with no `=` at all refuses the endpoint.
-	  `zenoh` is zenoh's: a key written twice keeps its first value, the span is cut
-	  at each `;` and a key the link does not read is passed over.
+	  `pico` is zenoh-pico's: a key written twice keeps its last value, and a word
+	  with no `=` refuses the endpoint. `zenoh` is zenoh's: a key written twice
+	  keeps its first value, and a word with no `=` is a key with no value. By
+	  either, a key the link does not read refuses the open of an endpoint whose link
+	  is encrypted, where it may be a check of the peer misspelt, and on any other
+	  link is passed over and named in the log, the keys after it read.
 	  Upstream: Takes the first value of a key an endpoint's config states twice and
 	  passes over every key its link does not read
 	  (`commons/zenoh-protocol/src/core/parameters.rs` @
@@ -4911,13 +4982,15 @@ config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
 
 choice WZ_POLICY_KEEP_ALIVE_PACE
 	prompt "keep-alive-pace"
-	default WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	default WZ_POLICY_KEEP_ALIVE_PACE_TICK if WZ_POLICIES_ZENOH_PICO
+	default WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
 	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
 	help
 	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
 	  of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
 	  link that sent just after an interval began is silent for up to two intervals;
-	  that stays within the peer's lease where the lease holds more than two.
+	  that stays within the peer's lease where the lease holds more than two, and an
+	  open refuses a count of keepalives that divides it by two or less.
 	  after-last-send: one interval after the link last sent anything, as zenoh does,
 	  so the link is never silent for longer than an interval, whatever the lease's
 	  division.
@@ -4956,6 +5029,47 @@ config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
 	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
 	help
 	  Whether `after-last-send` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LEASE_BESIDE_READ
+	bool "lease-beside-read"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_LEASE_BESIDE_READ
+	help
+	  Whether a session runs a lease task of its own beside its read, which sends its
+	  keep-alives while the read is inside a callback. Off,
+	  as zenoh-pico's one executor, the read sends them between the callbacks it runs,
+	  so a callback that runs longer than its peers' lease of the session has them end
+	  their links. On, a thread of the session's own sends them, one a session however
+	  many links it has: it starts with the read task and ends with it, at its own stop
+	  (zp_stop_lease_task) and at the close. A program that runs the read task on a
+	  thread of its own (zext_session_task_run) arms and runs this one likewise. It
+	  runs no callback, ends no get and holds no put back; the peers' leases are judged by the read as before, which reads what
+	  arrived while a callback ran before it judges them. A session with no read task
+	  of the library's or the program's making, one the application drives
+	  (zext_config_set_drive) and one of a single-threaded build among them, has no
+	  such thread whatever this says. A build without the lease-beside-read capability
+	  has only off.
+	  Upstream: zenoh-pico's read, lease and keep-alive are futures of one executor,
+	  whose one thread runs the callbacks too (`vendor/zenoh-pico/src/api/api.c` @
+	  `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,
+	  a no-op).
+
+config WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF
+	bool "lease-beside-read allows off" if WZ_POLICY_LEASE_BESIDE_READ
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_ON
+	bool "lease-beside-read allows on" if !WZ_POLICY_LEASE_BESIDE_READ
+	default y
+	depends on WZ_CAP_LEASE_BESIDE_READ
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

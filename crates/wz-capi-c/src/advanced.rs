@@ -78,7 +78,9 @@ use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
     SubscriberDetection,
 };
-use wz_session_core::publish_options::PublishError;
+use wz_session_core::publish_options::{PublishEncoding, PublishError};
+use wz_session_core::qos::QosLevels;
+use wz_session_core::sample::EncodingHint;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
@@ -602,27 +604,58 @@ pub(crate) unsafe fn adv_pub_match_host(
 pub(crate) struct AdvMatchHost {
     pub(crate) engine: EngineHold,
     pub(crate) keyexpr: String,
+    /// Where the publisher sends.
+    pub(crate) destination: wz_session_core::locality::Locality,
     /// `None` for a publisher that asks nobody.
     pub(crate) filter: Option<wz_capi_port::FilterId>,
 }
 
 impl AdvMatchHost {
-    /// What the advanced publisher's matching is asked of: the subscribers of its key, wherever
-    /// they are, as the plain publisher it sends through counts them.
+    /// What the advanced publisher's matching is asked of: the subscribers of its key where it
+    /// sends, as the plain publisher it sends through counts them.
     pub(crate) fn subject(&self) -> crate::matching::MatchSubject<'_> {
         crate::matching::MatchSubject {
             engine: self.engine.clone(),
             plane: wz_capi_port::FilterPlane::Subscribers,
             key: &self.keyexpr,
-            locality: wz_session_core::locality::Locality::Any,
+            locality: self.destination,
             #[cfg(feature = "os-host")]
             filter: self.filter,
         }
     }
 }
 
-/// The wz options one C `ze_advanced_publisher_options_t` maps to, or `Z_EINVAL` for a value of
-/// an enum field of its cache the enum does not name.
+/// What a program's `ze_advanced_publisher_options_t` states of its publisher: the wz options, and
+/// the encoding a put that states none carries. The moved encoding is taken out of `options`
+/// whatever the rest reads. `Z_EINVAL` for a value of an enum field the enum does not name.
+///
+/// # Safety
+/// `options` must be null or a valid options struct whose moved encoding is null or valid.
+unsafe fn taken_publisher_options(
+    options: *mut ze_advanced_publisher_options_t,
+) -> Result<(AdvancedPublisherOptions, Option<EncodingHint>), ZResult> {
+    let plain = match options.is_null() {
+        true => std::ptr::null_mut(),
+        // SAFETY: the caller's contract: a field of a live struct.
+        false => unsafe { &raw mut (*options).publisher_options },
+    };
+    // The plain publisher's own reading of its options, which takes the encoding.
+    // SAFETY: the caller's contract.
+    let plain = unsafe { crate::publisher::resolve_publisher_options(plain) }?;
+    // SAFETY: the caller's contract.
+    let mut stated = unsafe { advanced_publisher_options(options) }?;
+    let levels = QosLevels::of_options(&plain);
+    stated.allowed_destination = levels.destination;
+    stated.reliability = levels.reliability;
+    stated.priority = levels.priority;
+    stated.congestion_control = levels.congestion_control;
+    stated.express = levels.is_express;
+    Ok((stated, plain.encoding.map(PublishEncoding::into_hint)))
+}
+
+/// The wz options one C `ze_advanced_publisher_options_t` maps to beside its plain ones
+/// ([`taken_publisher_options`]), or `Z_EINVAL` for a value of an enum field of its cache the enum
+/// does not name.
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: sequence numbers are what let a subscriber notice
@@ -702,6 +735,8 @@ unsafe fn advanced_publisher_options(
             out.sequencing = Sequencing::Timestamp;
         }
         out.publisher_detection = (*options).publisher_detection;
+        out.publisher_detection_metadata =
+            keyexpr_str((*options).publisher_detection_metadata).map(str::to_owned);
     }
     Ok(out)
 }
@@ -721,7 +756,9 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     options: *mut ze_advanced_publisher_options_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    guarded(|| unsafe { declare_advanced_publisher(session, publisher, key_expr, options, None) })
+    guarded(|| unsafe {
+        declare_advanced_publisher(session, publisher, key_expr, options, Ok(None))
+    })
 }
 
 /// What an advanced publisher's declaration states beside upstream's options
@@ -769,18 +806,11 @@ pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher_ext(
     ext: *const wz_capi_c_advanced_publisher_ext_t,
 ) -> ZResult {
     guarded(|| {
-        let link_history = match unsafe { link_history_of(ext) } {
-            Ok(link_history) => link_history,
-            Err(code) => {
-                if !publisher.is_null() {
-                    // SAFETY: the caller's contract: a non-null handle is writable.
-                    unsafe { *publisher = ze_owned_advanced_publisher_t::null_value() };
-                }
-                return code;
-            }
-        };
         // SAFETY: the caller's contract, delegated.
-        unsafe { declare_advanced_publisher(session, publisher, key_expr, options, link_history) }
+        unsafe {
+            let link_history = link_history_of(ext);
+            declare_advanced_publisher(session, publisher, key_expr, options, link_history)
+        }
     })
 }
 
@@ -834,7 +864,8 @@ fn declaration_refused(_error: &AdvancedPublisherError) -> ZResult {
 
 /// The body of [`ze_declare_advanced_publisher`] and [`wz_capi_c_declare_advanced_publisher_ext`]:
 /// each link that comes up after the declaration gated on the cache for at most `link_history`
-/// milliseconds, `None` for no gate.
+/// milliseconds, `None` for no gate, or the code its statement is refused by. The encoding moved
+/// in `options` is taken on every path, as upstream's plain publisher takes it.
 ///
 /// # Safety
 /// As `ze_declare_advanced_publisher`'s.
@@ -843,14 +874,20 @@ unsafe fn declare_advanced_publisher(
     publisher: *mut ze_owned_advanced_publisher_t,
     key_expr: *const z_loaned_keyexpr_t,
     options: *mut ze_advanced_publisher_options_t,
-    link_history: Option<NonZeroU32>,
+    link_history: Result<Option<NonZeroU32>, ZResult>,
 ) -> ZResult {
+    // SAFETY: the caller's contract for `options`.
+    let stated = unsafe { taken_publisher_options(options) };
     if publisher.is_null() {
         return Z_ENULL;
     }
     // The gravestone contract, written before any fallible work.
     // SAFETY: the caller's contract.
     unsafe { *publisher = ze_owned_advanced_publisher_t::null_value() };
+    let link_history = match link_history {
+        Ok(link_history) => link_history,
+        Err(refusal) => return refusal,
+    };
 
     // SAFETY: the caller's contract for both handles.
     let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
@@ -873,9 +910,8 @@ unsafe fn declare_advanced_publisher(
     {
         return Z_EINVAL;
     }
-    // SAFETY: the caller's contract.
-    let opts = match unsafe { advanced_publisher_options(options) } {
-        Ok(opts) => opts,
+    let (opts, encoding) = match stated {
+        Ok(stated) => stated,
         Err(refusal) => return refusal,
     };
     // A build without the gate refused a stated wait before this, so it has none to hand on.
@@ -894,7 +930,7 @@ unsafe fn declare_advanced_publisher(
     let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
     let plane = crate::advanced_plane::CPlane::new(held.engine());
     let advanced = match crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid) {
-        Ok(advanced) => advanced,
+        Ok(advanced) => advanced.carrying(encoding),
         Err(error) => return declaration_refused(&error),
     };
     // The block keeps its key in a buffer of its own, which stays where it is while the block
@@ -919,7 +955,9 @@ unsafe fn declare_advanced_publisher(
 /// The sample is sent and kept with them and with the timestamp `options` state,
 /// the publisher's own stamp where they state none, as zenoh-ext's builder takes it
 /// (`zenoh-ext/src/advanced_publisher.rs` @
-/// `builder: self.builder.timestamp(timestamp),`). The source info is the
+/// `builder: self.builder.timestamp(timestamp),`). A put that states no encoding carries the one
+/// the declaration stated, as zenoh-ext's does, made through a plain publisher declared with it
+/// (same file, `let mut builder = self.publisher.put(payload);`). The source info is the
 /// publisher's number, which its subscribers order and recover by, and no caller's.
 ///
 /// # Safety
@@ -1438,13 +1476,14 @@ unsafe fn adv_sub_state<'a>(
     Some(unsafe { &*(handle as *const AdvSubState) })
 }
 
-/// The wz options one C `ze_advanced_subscriber_options_t` maps to.
+/// The wz options one C `ze_advanced_subscriber_options_t` maps to, or `Z_EINVAL` for an
+/// `allowed_origin` the enum does not name.
 ///
 /// # Safety
 /// `options` must be null or a valid options struct.
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
-) -> AdvancedSubscriberOptions {
+) -> Result<AdvancedSubscriberOptions, ZResult> {
     // One periodic job from the declaration is wz's (`advanced-periodic-at-declare`); without it,
     // zenoh's one job for each source, under zenoh's contract the default options carry.
     let mut out = AdvancedSubscriberOptions::default().with_periodic_jobs(
@@ -1455,10 +1494,11 @@ unsafe fn advanced_subscriber_options(
         },
     );
     if options.is_null() {
-        return out;
+        return Ok(out);
     }
     // SAFETY: the caller's contract, for every read below.
     unsafe {
+        out.allowed_origin = crate::put::locality_of((*options).subscriber_options.allowed_origin)?;
         if (*options).recovery.is_enabled {
             let last = &(*options).recovery.last_sample_miss_detection;
             // R2617 — through the BUILDERS, because `RecoveryConfig`'s fields
@@ -1511,7 +1551,7 @@ unsafe fn advanced_subscriber_options(
             out.subscriber_detection = Some(detection);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Deliver one wz [`Miss`] to every declared C miss listener.
@@ -1642,7 +1682,7 @@ unsafe fn declare_subscriber_state(
     let ke = ke.to_owned();
     let miss: MissSlot = Arc::new(ListenerSet::new());
     // SAFETY: the caller's contract.
-    let opts = unsafe { advanced_subscriber_options(options) };
+    let opts = unsafe { advanced_subscriber_options(options) }?;
     // The session's engine, the registry's or a node's: a node's data plane hosts the
     // subscription, its face the liveliness, and the history and the recovery are queries of its
     // face.
@@ -1952,7 +1992,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
 /// listener handle in the C side's hands nothing can retract it, so the closure
 /// is released when the subscriber's own state drops. That is exactly upstream's
 /// "background" contract, and it is why this does NOT allocate a
-/// [`MissListenerState`] — a state whose only job is to be dropped by a call
+/// `MissListenerState` — a state whose only job is to be dropped by a call
 /// that cannot happen would be a leak dressed as a lifecycle.
 ///
 /// # Safety
@@ -2608,8 +2648,8 @@ mod tests {
         // SAFETY: `options` is live and fully initialised on this frame; null is no options.
         let (given, none) = unsafe {
             (
-                advanced_subscriber_options(&options),
-                advanced_subscriber_options(core::ptr::null()),
+                advanced_subscriber_options(&options).expect("upstream's defaults"),
+                advanced_subscriber_options(core::ptr::null()).expect("none given"),
             )
         };
         assert_eq!(given.periodic_jobs, jobs);
@@ -2631,7 +2671,7 @@ mod tests {
         // SAFETY: a live, writable struct on this frame.
         unsafe { ze_advanced_subscriber_options_default(&mut options) };
         // SAFETY: `options` is live and fully initialised on this frame.
-        let off = unsafe { advanced_subscriber_options(&options) };
+        let off = unsafe { advanced_subscriber_options(&options) }.expect("upstream's defaults");
         assert!(
             off.subscriber_detection.is_none(),
             "the default asks for no detection"
@@ -2639,7 +2679,7 @@ mod tests {
 
         options.subscriber_detection = true;
         // SAFETY: as above.
-        let on = unsafe { advanced_subscriber_options(&options) };
+        let on = unsafe { advanced_subscriber_options(&options) }.expect("no enum is misnamed");
         let detection = on
             .subscriber_detection
             .expect("subscriber_detection = true maps to a detection config");
@@ -2679,8 +2719,8 @@ mod tests {
         options.cache.is_express = true;
 
         // SAFETY: `options` is a live, fully initialised struct on this frame.
-        let mapped =
-            unsafe { advanced_publisher_options(&options) }.expect("values the enums name");
+        let (mapped, _) =
+            unsafe { taken_publisher_options(&mut options) }.expect("values the enums name");
         let cache = mapped.cache.expect("an enabled cache maps to a config");
         assert_eq!(cache.max_samples, 4);
         assert_eq!(
@@ -2692,6 +2732,193 @@ mod tests {
             wz_session_core::qos::Priority::RealTime
         );
         assert!(cache.replies_config.is_express);
+    }
+
+    /// Upstream's defaults of an advanced publisher's options.
+    fn publisher_defaults() -> ze_advanced_publisher_options_t {
+        // SAFETY: a zeroed struct is a valid writable target for the default fill, which
+        // overwrites every field before any read.
+        unsafe {
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options
+        }
+    }
+
+    /// An encoding of the test's, whose slot tells whether a door took it.
+    fn an_encoding() -> crate::abi::z_owned_encoding_t {
+        // SAFETY: a writable local and a NUL-terminated text.
+        unsafe {
+            let mut encoding: crate::abi::z_owned_encoding_t = std::mem::zeroed();
+            let made = crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr());
+            assert_eq!(made, Z_OK);
+            encoding
+        }
+    }
+
+    /// Whether `encoding` still holds what it was made with.
+    fn holds_one(encoding: &crate::abi::z_owned_encoding_t) -> bool {
+        // SAFETY: a live local of the caller's.
+        unsafe { crate::encoding::z_internal_encoding_check(encoding) }
+    }
+
+    /// What the plain options inside an advanced publisher's state, and its token's metadata,
+    /// reaches the publisher; the defaults, given or not, state none. Turned red by a field that
+    /// is not read, or an encoding left with the program.
+    #[test]
+    fn the_plain_options_of_an_advanced_publisher_reach_it() {
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::qos::{CongestionControl, Priority};
+        use wz_session_core::reliability::Reliability;
+
+        let mut defaults = publisher_defaults();
+        for options in [std::ptr::null_mut(), &raw mut defaults] {
+            // SAFETY: null, or a live struct on this frame.
+            let (mapped, encoding) =
+                unsafe { taken_publisher_options(options) }.expect("upstream's defaults");
+            assert_eq!(mapped.allowed_destination, Locality::Any);
+            assert_eq!(mapped.reliability, Reliability::Reliable);
+            assert_eq!(mapped.priority, Priority::Data);
+            assert_eq!(mapped.congestion_control, CongestionControl::Drop);
+            assert!(!mapped.express);
+            assert_eq!(mapped.publisher_detection_metadata, None);
+            assert!(encoding.is_none());
+        }
+
+        let mut moved = an_encoding();
+        // SAFETY: a zeroed view is a valid writable target, and the text is NUL-terminated.
+        let view = unsafe {
+            let mut view: crate::abi::z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, c"meta/data".as_ptr()),
+                Z_OK
+            );
+            view
+        };
+        let mut options = publisher_defaults();
+        let plain = &mut options.publisher_options;
+        plain.encoding = (&raw mut moved).cast();
+        plain.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
+        plain.reliability = crate::publisher::Z_RELIABILITY_BEST_EFFORT;
+        plain.priority = crate::publisher::Z_PRIORITY_REAL_TIME;
+        plain.congestion_control = crate::publisher::Z_CONGESTION_CONTROL_BLOCK;
+        plain.is_express = true;
+        // SAFETY: a live view on this frame.
+        options.publisher_detection_metadata = unsafe { z_view_keyexpr_loan(&view) };
+        // SAFETY: a live struct on this frame, what it points at live with it.
+        let (mapped, encoding) =
+            unsafe { taken_publisher_options(&mut options) }.expect("values the enums name");
+        assert_eq!(mapped.allowed_destination, Locality::Remote);
+        assert_eq!(mapped.reliability, Reliability::BestEffort);
+        assert_eq!(mapped.priority, Priority::RealTime);
+        assert_eq!(mapped.congestion_control, CongestionControl::Block);
+        assert!(mapped.express);
+        assert_eq!(
+            mapped.publisher_detection_metadata.as_deref(),
+            Some("meta/data")
+        );
+        assert!(encoding.is_some());
+        assert!(!holds_one(&moved), "the encoding was taken");
+    }
+
+    /// A value an enum of the plain options does not name refuses the declaration with
+    /// `Z_EINVAL`, and the moved encoding is taken all the same. Turned red by a value read as
+    /// another, or an encoding taken only once the rest is read.
+    #[test]
+    fn a_misnamed_plain_option_refuses_the_advanced_publisher_and_takes_its_encoding() {
+        let misnamed: [fn(&mut z_publisher_options_t); 4] = [
+            |plain| plain.priority = 0,
+            |plain| plain.congestion_control = 9,
+            |plain| plain.reliability = 9,
+            |plain| plain.allowed_destination = 9,
+        ];
+        for (at, misname) in misnamed.into_iter().enumerate() {
+            let mut moved = an_encoding();
+            let mut options = publisher_defaults();
+            misname(&mut options.publisher_options);
+            options.publisher_options.encoding = (&raw mut moved).cast();
+            // SAFETY: a live struct on this frame, what it points at live with it.
+            let refused = unsafe { taken_publisher_options(&mut options) };
+            assert_eq!(refused.err(), Some(Z_EINVAL), "field {at}");
+            assert!(!holds_one(&moved), "field {at}");
+        }
+    }
+
+    /// A declaration refused before its session is read has taken the encoding moved in its
+    /// options, by either door: no session, no place for the handle, and a statement this build
+    /// refuses. Turned red by a door that returns before it takes it.
+    #[test]
+    fn a_refused_advanced_publisher_takes_its_moved_encoding() {
+        use std::ptr::null;
+        let refused = |declare: &dyn Fn(
+            *mut ze_owned_advanced_publisher_t,
+            *mut ze_advanced_publisher_options_t,
+        ) -> ZResult,
+                       answered: ZResult| {
+            let mut moved = an_encoding();
+            let mut options = publisher_defaults();
+            options.publisher_options.encoding = (&raw mut moved).cast();
+            let mut publisher = ze_owned_advanced_publisher_t::null_value();
+            assert_eq!(declare(&mut publisher, &mut options), answered);
+            assert!(publisher.handle.is_null());
+            assert!(!holds_one(&moved));
+        };
+        // SAFETY: every pointer is null or a live local of `refused`'s or this test's.
+        unsafe {
+            refused(
+                &|publisher, options| {
+                    ze_declare_advanced_publisher(null(), publisher, null(), options)
+                },
+                Z_ENULL,
+            );
+            refused(
+                &|_, options| {
+                    ze_declare_advanced_publisher(null(), std::ptr::null_mut(), null(), options)
+                },
+                Z_ENULL,
+            );
+            let ext = wz_capi_c_advanced_publisher_ext_t {
+                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+                link_history_ms: 0,
+                reserved: [1, 0, 0, 0],
+            };
+            refused(
+                &|publisher, options| {
+                    wz_capi_c_declare_advanced_publisher_ext(
+                        null(),
+                        publisher,
+                        null(),
+                        options,
+                        &ext,
+                    )
+                },
+                WZ_CAPI_C_E_UNSUPPORTED,
+            );
+        }
+    }
+
+    /// The origin an advanced subscriber's plain options allow reaches it, and one the enum does
+    /// not name is `Z_EINVAL`. Turned red by an origin that is not read.
+    #[test]
+    fn the_allowed_origin_of_an_advanced_subscriber_reaches_it() {
+        use crate::publisher::{ZC_LOCALITY_ANY, ZC_LOCALITY_REMOTE, ZC_LOCALITY_SESSION_LOCAL};
+        use wz_session_core::locality::Locality;
+        // SAFETY: a zeroed struct is a valid writable target for the default fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        for (stated, read) in [
+            (ZC_LOCALITY_ANY, Ok(Locality::Any)),
+            (ZC_LOCALITY_SESSION_LOCAL, Ok(Locality::SessionLocal)),
+            (ZC_LOCALITY_REMOTE, Ok(Locality::Remote)),
+            (9, Err(Z_EINVAL)),
+        ] {
+            options.subscriber_options.allowed_origin = stated;
+            // SAFETY: `options` is live and fully initialised on this frame.
+            let mapped = unsafe { advanced_subscriber_options(&options) };
+            assert_eq!(mapped.map(|mapped| mapped.allowed_origin), read);
+        }
     }
 
     /// The DEFAULT a C caller gets is upstream's, not the Rust builder's.

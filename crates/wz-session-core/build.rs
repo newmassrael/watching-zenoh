@@ -287,23 +287,6 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
 
-    // Whether a read of this build names the rules it judges a chain by as a set of them
-    // (`ext_admit::chain`, `ChainAdmission::judged_by_set`): one that holds C33's rules besides the
-    // documents', or a scouting window's, whose unknown mandatory entries its rule refuses or reads
-    // past. Every other build judges by the documents' own rules, named as a type, and holds
-    // neither the set nor the rules it is chosen by.
-    println!("cargo:rustc-check-cfg=cfg(wz_set_judged)");
-    let atomic_ptr = std::env::var("CARGO_CFG_TARGET_HAS_ATOMIC")
-        .is_ok_and(|widths| widths.split(',').any(|width| width == "ptr"));
-    let scouting_window = on("CARGO_FEATURE_SCOUTING_ACTIVE")
-        && on("CARGO_FEATURE_ALLOC")
-        && on("CARGO_FEATURE_CODEC_SCOUT")
-        && on("CARGO_FEATURE_CODEC_HELLO")
-        && atomic_ptr;
-    if on("CARGO_FEATURE_EXT_BODY_RULES") || scouting_window {
-        println!("cargo:rustc-cfg=wz_set_judged");
-    }
-
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's
     // receive and the group's kept walk, which then reach one walk body and one head read.
     println!("cargo:rustc-check-cfg=cfg(wz_group_walk)");
@@ -376,6 +359,22 @@ fn main() {
         println!("cargo:rustc-cfg=wz_chain_to_end");
     }
 
+    // Whether a session's owner may hold back the messages past one frame until its peer was told
+    // the end of the declarations of a new link (`SessionLinkActions::hold_chains`): one that
+    // keeps what a peer was told and tells some peer that end, and whose sends come back for what
+    // found no room, the peers it tells the links of a session of several
+    // (`peer-row-pools`) or one whose Interest it answers.
+    println!("cargo:rustc-check-cfg=cfg(wz_chain_hold)");
+    if data_send
+        && unicast_runtime_items
+        && on("CARGO_FEATURE_TX_KEPT_CHAIN")
+        && on("CARGO_FEATURE_TOLD_ROWS")
+        && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION")
+        && (on("CARGO_FEATURE_PEER_ROW_POOLS") || on("CARGO_FEATURE_INTEREST_ANSWER"))
+    {
+        println!("cargo:rustc-cfg=wz_chain_hold");
+    }
+
     // Whether a send made under promised room may be a message of the group its link sends to
     // (`FramesRoom::on_group`): a build whose links promise room, in one that sends to groups.
     println!("cargo:rustc-check-cfg=cfg(wz_group_promises)");
@@ -416,6 +415,25 @@ fn main() {
     }
     if link_keeps || on("CARGO_FEATURE_CARRIES_MULTICAST_SEND_HOLD") {
         println!("cargo:rustc-cfg=wz_place_keeps");
+    }
+
+    // Whether the drive's step tells a peer of a chain cut short once the link has room
+    // (`send_place::SendPlace::tell_cut_end`): a build whose sends leave the rest of a frame to
+    // their link and come back for a chain (`tx-kept-chain`). A send that ends in its call waits
+    // for the room of each write, and tells the peer ahead of its next chain.
+    //
+    // It rides the walk that offers a place's kept batch (`wz_step_offers`).
+    println!("cargo:rustc-check-cfg=cfg(wz_tells_cut)");
+    println!("cargo:rustc-check-cfg=cfg(wz_step_offers)");
+    let tells_cut = on("CARGO_FEATURE_TX_KEPT_CHAIN")
+        && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION")
+        && data_send
+        && unicast_runtime_items;
+    if tells_cut {
+        println!("cargo:rustc-cfg=wz_tells_cut");
+    }
+    if tells_cut || link_keeps {
+        println!("cargo:rustc-cfg=wz_step_offers");
     }
 
     // Whether a send place counts what the loss of a batch loses of the messages it was handed

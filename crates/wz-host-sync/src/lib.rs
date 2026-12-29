@@ -149,6 +149,8 @@ mod counter;
 mod windows;
 #[cfg(windows)]
 use windows as host;
+#[cfg(windows)]
+pub use windows::image;
 // The host's calls; in a build with the model checker (`model`), the model's on a thread of a
 // model's run and the host's on every other thread.
 #[cfg(all(any(unix, windows), not(feature = "model")))]
@@ -369,11 +371,7 @@ impl RawLock {
     /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
-        preempt();
-        if self.take_free() {
-            return true;
-        }
-        let notes = self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)));
+        let notes = self.try_lock_noted_for(wait_ns);
         debug_assert!(
             notes.is_none_or(|notes| notes == 0),
             "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
@@ -392,6 +390,18 @@ impl RawLock {
             0
         } else {
             self.lock_contended(None).unwrap_or(0)
+        }
+    }
+
+    /// [`Self::try_lock_for`], answering the notes left to the hold the take was handed
+    /// ([`NotedRawMutex::try_lock_noted_for`]): `None` once the time ran out.
+    #[inline(always)]
+    pub fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        preempt();
+        if self.take_free() {
+            Some(0)
+        } else {
+            self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)))
         }
     }
 
@@ -844,6 +854,11 @@ unsafe impl NotedRawMutex for RawLock {
     }
 
     #[inline]
+    fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        RawLock::try_lock_noted_for(self, wait_ns)
+    }
+
+    #[inline]
     fn leave(&self, notes: u8) -> bool {
         RawLock::leave(self, notes)
     }
@@ -1265,7 +1280,7 @@ unsafe fn start(record: NonNull<ThreadRecord>) -> Option<Thread> {
 ///
 /// # Safety
 /// As [`start`].
-#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+#[cfg(all(any(unix, windows), feature = "thread-stacks"))]
 unsafe fn start_sized(record: NonNull<ThreadRecord>, stack_bytes: usize) -> Option<Thread> {
     sys::spawn_sized(record.as_ptr().cast::<c_void>(), stack_bytes).map(|(handle, id)| Thread {
         handle,
@@ -1632,7 +1647,7 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Result<Thread, ThreadR
 /// [`spawn_fn`] on a stack of `stack_bytes`, the host's default for 0, named by `role` where one
 /// is given and `thread-names` is on: what a thread with attributes is made by
 /// ([`attributes::spawn_attributed`]).
-#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+#[cfg(all(any(unix, windows), feature = "thread-stacks"))]
 fn spawn_sized<F: FnOnce() + Send + 'static>(
     role: Option<&'static ThreadRole>,
     stack_bytes: usize,
@@ -1656,6 +1671,18 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     #[cfg(not(feature = "thread-names"))]
     let _ = role;
     spawn_in_heap(body, start)
+}
+
+/// [`spawn_as`] on a stack of `stack_bytes`, the host's default for 0. The host reserves them, and
+/// beside them what its C library takes of a stack for the program's thread-locals, and takes a page
+/// as the thread first touches it; none is given where the host refuses the size.
+#[cfg(all(any(unix, windows), feature = "thread-stacks"))]
+pub fn spawn_sized_as<F: FnOnce() + Send + 'static>(
+    role: &'static ThreadRole,
+    stack_bytes: usize,
+    body: F,
+) -> Result<Thread, ThreadRefused> {
+    spawn_sized(Some(role), stack_bytes, body)
 }
 
 /// [`spawn_fn`] through `start`, the record laid in a block of the heap.

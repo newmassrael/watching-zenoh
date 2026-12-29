@@ -236,6 +236,25 @@ fn opened(
     (router, engine)
 }
 
+/// The policies a session of `config` opens under, telling no get that it was cut short.
+pub(super) fn telling_no_cut(
+    config: &crate::tests::Stated,
+) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_get_tells_cut_short(wz_session_core::policy::GetTellsCutShort::Off)
+        .expect("the test build admits both values");
+    policy
+}
+
+/// The error replies among what `leg` was handed, and how many replies came before the first.
+pub(super) fn errors_after(replies: &[(ReplyKind, String, Vec<u8>)]) -> (usize, Vec<&[u8]>) {
+    let error = |reply: &&(ReplyKind, String, Vec<u8>)| reply.0 == ReplyKind::Err;
+    let before = replies.iter().take_while(|reply| !error(reply)).count();
+    let said = replies.iter().filter(error);
+    (before, said.map(|(_, _, payload)| &payload[..]).collect())
+}
+
 /// Whether `leg` has ended.
 fn ended(leg: &Arc<Mutex<Leg>>) -> bool {
     leg.lock().unwrap().ended
@@ -744,6 +763,36 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
     });
 }
 
+/// A get that keeps the latest reply of each key is handed one of each however many keys answer it: a
+/// peer that sends a reply on each of sixty and then each again leaves it sixty, as zenoh-pico's get
+/// is left (`vendor/zenoh-pico/src/session/query.c` @
+/// `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`). Turned red by a hold of fewer
+/// replies than the peer's keys, past which each came twice.
+#[test]
+fn a_latest_get_is_handed_one_reply_of_each_of_many_keys() {
+    const KEYS: usize = 60;
+    if wz_session_core::caps::MAX_PENDING_REPLIES < KEYS {
+        return;
+    }
+    let keys: Vec<&'static str> = (0..KEYS)
+        .map(|n| &*Box::leak(format!("demo/m/{n}").into_boxed_str()))
+        .collect();
+    let twice: &'static [&'static str] = Box::leak(keys.repeat(2).into_boxed_slice());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let answer = Command::AnswerOnKeys("demo/m/**", twice, b"v");
+        let (_router, engine) = opened(&sim, sim.config(), answer);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::Latest);
+        let (issued, leg) = ask(&engine, "demo/m/**", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the leg to end", || ended(&leg));
+        let leg = leg.lock().unwrap();
+        let handed: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
+        assert_eq!(handed, keys, "each key once, in the order they came");
+    });
+}
+
 /// What a get held to its Final is handed by the read that ended it, one reply after another: a get
 /// asked from inside the first of its three held replies hands out none of the other two, so no
 /// reply is handed while the callback is inside another. The CONTROL is that other get, issued and
@@ -795,6 +844,55 @@ fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
             "each held reply with no other being handed"
         );
         assert_eq!(leg.lock().unwrap().replies.len(), 3, "each reply once");
+    });
+}
+
+/// A get whose deadline passes while its callback runs for a reply is told so once that call returned,
+/// not beside it, then let go of: the calls of one get never overlap, whichever thread keeps the
+/// session's time. The CONTROL is another get ended by the same hold, no call of which runs, told at
+/// once. Turned red by a hand-out that calls a get a call of which runs
+/// (`SessionTables::take_get`), or by an end left to a call that tells nothing
+/// (`Session::get_call_ended`).
+#[test]
+fn a_get_timed_out_inside_its_callback_is_told_after_that_call() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (issued, idle) = ask(&engine, "demo/unanswered", &opts, None);
+        assert_eq!(issued, Ok(1));
+        let idle_told = Arc::new(Mutex::new(None));
+        let inside: Inside = {
+            let (engine, idle, idle_told) = (engine.clone(), idle.clone(), idle_told.clone());
+            Arc::new(move || {
+                if idle_told.lock().unwrap().is_none() {
+                    engine.time_out_every_get();
+                    let replies = idle.lock().unwrap().replies.len();
+                    *idle_told.lock().unwrap() = Some((replies, ended(&idle)));
+                }
+            })
+        };
+        let (issued, leg) = ask_running(&engine, "demo/g/a", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        router.send(Command::ReplyBatch(rid, "demo/g/a", 1));
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(
+            *idle_told.lock().unwrap(),
+            Some((1, true)),
+            "CONTROL: a get no call of which runs is told at once"
+        );
+        let leg = leg.lock().unwrap();
+        assert_eq!(
+            leg.replies.iter().map(|reply| reply.0).collect::<Vec<_>>(),
+            [ReplyKind::Put, ReplyKind::Err],
+            "seed {seed:#x}: its deadline after the reply's call, once"
+        );
+        assert_eq!(leg.replies[1].2, b"Timeout");
     });
 }
 
@@ -862,6 +960,28 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
         }
         assert_eq!(router.seen(|s| s.queries), 3);
     });
+}
+
+/// The request ids the peer of a session of `config` reads off `gets` gets asked one after another,
+/// each answered once and ended before the next.
+#[cfg(all(
+    feature = "push",
+    feature = "handshake-offer",
+    feature = "negotiated-axes"
+))]
+pub(super) fn answered_ids(
+    sim: &Sim,
+    config: crate::tests::Stated,
+    gets: usize,
+) -> Vec<wz_session_core::wire_id::RequestId> {
+    let (router, engine) = opened(sim, config, Command::Answer("demo/g/**", b"r"));
+    for at in 0..gets {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "get {at} is asked");
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(leg.lock().unwrap().replies.len(), 1, "get {at} is answered");
+    }
+    router.seen(|seen| seen.request_ids.clone())
 }
 
 /// The gets one row serves and three more: past the last its handle's 16-bit generation names.
@@ -1116,19 +1236,22 @@ fn a_get_end_is_called_by_its_timer_with_no_lock() {
     });
 }
 
-/// A get told of its deadline silently, as zenoh-pico's get is, ends at its deadline with the drop
-/// of its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
-/// open, and the query, which went out; the get told by reply is
-/// `a_get_nobody_answers_ends_at_its_deadline`. Turned red by the deliveries handing an ended
-/// get's timeout without reading how its row says it is told, or by their beginning a call for a
-/// timeout they do not hand, which holds the retired row and its callback for good.
+/// A get of a session whose `get-tells-cut-short` is off, as zenoh-pico's is, ends at its deadline
+/// with the drop of its callback alone: no reply, the timeout's included. The CONTROL is the leg
+/// halfway, still open, and the query, which went out; the same get under the default is
+/// `a_get_nobody_answers_ends_at_its_deadline`. Turned red by the hand-out telling an ended get's
+/// timeout without reading the session's policy, or by its beginning a call for a timeout it does
+/// not hand, which holds the retired row and its callback for good.
 #[test]
 fn a_get_told_silently_ends_at_its_deadline_with_no_reply() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
-        let mut opts =
-            remote_get().with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent);
+        let router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let policy = telling_no_cut(&config);
+        let engine = sim.open_under(config, policy);
+        settle(&sim, &router, &engine, Command::Silence);
+        let mut opts = remote_get();
         opts.timeout_ms = 300;
         let asked = sim.clock().now_us();
         let (issued, leg) = ask(&engine, "demo/g/silent", &opts, None);
@@ -1561,7 +1684,7 @@ struct Owner {
 pub(super) unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// An owner's get's end: its tag kept on the owner.
-unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
+unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64, _end: wz_capi_port::GetOutcome) {
     // SAFETY: the owner is an `Owner` the test leaked.
     unsafe { &*owner.cast::<Owner>() }
         .ended
@@ -2047,31 +2170,101 @@ fn a_close_with_a_deadline_refused_for_a_standing_get_leaves_the_session_closing
     });
 }
 
+/// A get its program ends itself, by its token, by its owner or by the session's close, is told by
+/// the drop of its callback alone, though no Final came: a program that stopped a get knows its
+/// answer is cut. The CONTROL is each get open before. Turned red by `GetFate::cut_short` reading a
+/// stop as one, or by a pick's take that tells the end it wrote over.
+#[test]
+fn a_get_its_program_ends_is_handed_no_error() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (_, cancelled) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        let (_, closed) = ask(&engine, "demo/g/b", &remote_get(), None);
+        sim.rest(&engine);
+        assert!(!ended(&cancelled) && !ended(&closed), "CONTROL: open");
+        token.cancel();
+        assert!(ended(&cancelled) && !ended(&closed));
+        SessionDrive::close(&*engine);
+        assert!(ended(&closed));
+        for leg in [cancelled, closed] {
+            assert!(leg.lock().unwrap().replies.is_empty());
+        }
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is
-/// handed out all the same, by the same read. The CONTROL is the session, ended by the loss.
+/// handed out all the same, by the same read, after the one error reply that says its link ended,
+/// or alone in a session that tells no cut. The CONTROL is the session, ended by the loss.
 /// Turned red by a hand-out that reaches an open session alone, which leaves the end to the
-/// program's close, or by a loss that leaves the face's legs standing.
+/// program's close, by a loss that leaves the face's legs standing, or by one that ends the get as
+/// an answer does.
 #[test]
 fn a_get_ends_with_its_link() {
     each_seed(|seed| {
+        for tells in [true, false] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let policy = if tells {
+                crate::engine::resolve_policy(&config)
+            } else {
+                telling_no_cut(&config)
+            };
+            let engine = sim.open_under(config, policy);
+            settle(&sim, &router, &engine, Command::Silence);
+            let before = router.seen(|s| s.queries);
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+            assert_eq!(issued, Ok(1));
+            sim.reads_until(&engine, "the query to reach the router", || {
+                router.seen(|s| s.queries) == before + 1
+            });
+            assert!(!ended(&leg), "CONTROL: open while its link stands");
+            router.send(Command::Close);
+            sim.reads_until(&engine, "the leg to end with the link", || ended(&leg));
+            assert!(
+                SessionDrive::is_closed(&*engine),
+                "CONTROL: with nothing to dial, the loss ended the session"
+            );
+            let told: &[&[u8]] = if tells { &[b"Link lost"] } else { &[] };
+            assert_eq!(
+                errors_after(&leg.lock().unwrap().replies),
+                (0, told.to_vec()),
+                "tells: {tells}"
+            );
+        }
+    });
+}
+
+/// A get its peer answered whole is told nothing of the link that ends behind the answer, though the
+/// session has read neither: the replies and the Final are read before the Close they came ahead of.
+/// The CONTROLs are the get, open while its answer and the Close wait to be read, and the session,
+/// ended by the loss. Turned red by a loss that marks a get no leg of which it cut.
+#[test]
+fn a_get_answered_whole_is_told_nothing_of_the_close_behind_its_answer() {
+    each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let before = router.seen(|s| s.queries);
         let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1));
-        sim.reads_until(&engine, "the query to reach the router", || {
-            router.seen(|s| s.queries) == before + 1
-        });
-        assert!(!ended(&leg), "CONTROL: open while its link stands");
+        sim.turns_to_rest();
+        assert_eq!(router.seen(|s| s.queries), before + 1, "CONTROL: asked");
         router.send(Command::Close);
-        sim.reads_until(&engine, "the leg to end with the link", || ended(&leg));
-        assert!(
-            SessionDrive::is_closed(&*engine),
-            "CONTROL: with nothing to dial, the loss ended the session"
+        sim.turns_to_rest();
+        assert!(!ended(&leg), "CONTROL: neither is read yet");
+        sim.reads_until(&engine, "the session to end with its link", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert!(ended(&leg));
+        assert_eq!(
+            errors_after(&leg.lock().unwrap().replies),
+            (1, Vec::new()),
+            "seed {seed:#x}: its reply, and no error"
         );
-        assert!(leg.lock().unwrap().replies.is_empty());
     });
 }
 
@@ -2107,7 +2300,166 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
             !SessionDrive::is_closed(&*engine),
             "CONTROL: the session outlives its link"
         );
-        assert!(leg.lock().unwrap().replies.is_empty());
+        assert_eq!(
+            errors_after(&leg.lock().unwrap().replies),
+            (0, vec![&b"Link lost"[..]])
+        );
+    });
+}
+
+/// A get whose callback runs longer than a step of the read may ends as its peers' Finals are read, each
+/// of which arrived in the frame of a reply or in one after it: nothing else comes of either peer, and no
+/// deadline is near. Turned red by a step that ends behind such a call with the rest of its frame unread
+/// and the face due only for new input (`Session::answers_ended`).
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_get_whose_calls_are_long_ends_as_its_last_final_is_read() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let host = |n: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+    each_seed(|seed| {
+        for in_one in [[true, true], [true, false], [false, true], [false, false]] {
+            let case = format!("seed {seed:#x}, {in_one:?}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = super::listen::world_listening(&sim, |config| {
+                config.max_faces = 2;
+                config.lease_ms = 60_000;
+            });
+            let at: SocketAddr = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("the endpoint names its port");
+            let peers = [(3, 0xc1), (5, 0xc2)]
+                .map(|(n, zid)| sim.tcp_stand_in_dialling(host(n), at, zid, WhatAmI::Peer));
+            sim.turns_until("the faces", || listener.faces_up() == 2);
+            for peer in &peers {
+                peer.send(Command::Silence);
+            }
+            sim.turns_to_rest();
+
+            let mut opts = remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+            opts.timeout_ms = 60_000;
+            let clock = sim.clock();
+            let inside: Inside = Arc::new(move || clock.advance_ms(20));
+            let (issued, leg) = ask_running(&listener, "demo/g/*", &opts, None, Some(inside));
+            assert_eq!(issued, Ok(2), "{case}");
+            sim.turns_to_rest();
+            for ((peer, in_one), key) in peers.iter().zip(in_one).zip(["demo/g/a", "demo/g/b"]) {
+                let rid = peer
+                    .seen(|s| s.request_ids.last().copied())
+                    .expect("the peer holds the query");
+                if in_one {
+                    peer.send(Command::ReplyAndEnd(rid, key));
+                } else {
+                    peer.send(Command::ReplyBatch(rid, key, 1));
+                    peer.send(Command::EndReplies(rid));
+                }
+            }
+            sim.turns_to_rest();
+            assert_eq!(leg.lock().unwrap().replies.len(), 2, "{case}");
+            assert!(ended(&leg), "{case}: every Final arrived");
+        }
+    });
+}
+
+/// A third node's value is heard within a round of the links while the calls of a get that two peers
+/// flood each take longer than a step's may: one call of each peer's, the clock moving in the calls
+/// alone. The get lasts past many looks at the session's own entries. Turned red by a step that hands
+/// every answer of a batch however long their calls take (`left::CALLS_US`), and by a pass behind such
+/// a look that passes over a link whose input its socket alone holds (`SessionWaits::ASIDE`).
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
+    use super::listen::{put, world_client, world_listening};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    const LASTS_MS: u64 = 12;
+    const REPLIES: u8 = 200;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 3;
+            config.lease_ms = 60_000;
+        });
+        let late = Arc::new(Mutex::new(Vec::new()));
+        let (into, clock) = (late.clone(), sim.clock());
+        listener
+            .declare_entity_on_wire(
+                "demo/third",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let put_us = sample.payload[..8].try_into().expect("the put's time");
+                        into.lock()
+                            .unwrap()
+                            .push(clock.now_us() - u64::from_le_bytes(put_us));
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+        let at: SocketAddr = endpoint
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("the endpoint names its port");
+        let peers = [(3, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+            sim.tcp_stand_in_dialling(host, at, zid, WhatAmI::Peer)
+        });
+        for peer in &peers {
+            peer.send(Command::Silence);
+        }
+        let third = world_client(&sim, &endpoint, 7, 0xc3);
+        sim.turns_until("the faces", || listener.faces_up() == 3);
+        sim.turns_to_rest();
+
+        let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
+        opts.timeout_ms = 60_000;
+        let clock = sim.clock();
+        let inside: Inside = Arc::new(move || clock.advance_ms(LASTS_MS));
+        let (issued, leg) = ask_running(&listener, "demo/g/*", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(3), "seed {seed:#x}");
+        sim.turns_to_rest();
+        for (peer, key) in peers.iter().zip(["demo/g/a", "demo/g/b"]) {
+            let rid = peer
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the peer holds the query");
+            peer.send(Command::ReplyBatch(rid, key, REPLIES));
+            peer.send(Command::EndReplies(rid));
+        }
+        let mut puts = 0;
+        while !ended(&leg) {
+            put(&third, "demo/third", &sim.clock().now_us().to_le_bytes());
+            puts += 1;
+            assert!(puts < 10_000, "seed {seed:#x}: the get ends");
+            sim.turn();
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            2 * usize::from(REPLIES),
+            "seed {seed:#x}: nothing lost"
+        );
+        let late = late.lock().unwrap();
+        assert_eq!(late.len(), puts, "seed {seed:#x}: every value is heard");
+        let worst = late.iter().max().copied().unwrap_or_default();
+        assert!(
+            worst <= 2 * LASTS_MS * 1_000,
+            "seed {seed:#x}: a value is {worst} us late"
+        );
     });
 }
 
@@ -2115,10 +2467,10 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
 /// left to it have answered, long before its deadline, however the link goes: closed by the peer,
 /// its stream ended or reset, or silent for its lease. Where no other peer was asked, or the other
 /// had answered whole, the loss ends the get; else the other's Final does, and not the loss. It is
-/// told each reply that came and no error, as upstream ends the query of a face that closes
-/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). CONTROL: the get
-/// is open with its link standing. Turned red by a loss that leaves the lost face's leg owed, by one
-/// that ends the leg of the other peer, or by one that tells the get an error of its own.
+/// told each reply that came and then, once, that its link ended, the lost peer's answer being cut
+/// whatever the other's was. CONTROL: the get is open with its link standing. Turned red by a loss
+/// that leaves the lost face's leg owed, by one that ends the leg of the other peer, or by a Final
+/// of the other that ends the get as one answered whole.
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -2228,16 +2580,18 @@ fn a_get_that_loses_one_of_its_links_ends_with_the_peers_left_to_it() {
                 "{case}: the get ended {took_ms} ms after its link went"
             );
             let mut told = leg.lock().unwrap().replies.clone();
+            assert_eq!(
+                errors_after(&told),
+                (faces, vec![&b"Link lost"[..]]),
+                "{case}"
+            );
+            told.pop();
             told.sort_by(|a, b| a.1.cmp(&b.1));
             let expected: &[&str] = if beside.is_some() {
                 &["demo/g/beside", "demo/g/lost"]
             } else {
                 &["demo/g/lost"]
             };
-            assert!(
-                told.iter().all(|(kind, ..)| *kind == ReplyKind::Put),
-                "{case}: {told:?}"
-            );
             assert!(
                 told.iter()
                     .map(|(_, key, _)| key.as_str())
@@ -2715,9 +3069,9 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
 
 /// A session that sends to each of its peers passes over a face whose link ended under it, which
 /// no read has let go of yet, as over a face that is not up: a get whose one face it is asks
-/// nobody and ends before it returns. A client's one link is its session's, and its get is
-/// refused on it as `Unavailable`. A key declared then is declared in a peer's session, held for
-/// the face's next link: a declaration a link refuses is told by that link's replay in its turn,
+/// nobody and ends before it returns, its callback told once that its link ended. A client's one
+/// link is its session's, and its get is refused on it as `Unavailable`. A key declared then is
+/// declared in a peer's session, held for the face's next link: a declaration a link refuses is told by that link's replay in its turn,
 /// not undone. In a client's it is declared where the refused get took the face out of the view
 /// (`declaration-refusal-excludes`), which tells it nothing; without that, its one link refuses
 /// it and it fails whole as zenoh-pico's client's does (`replay::fails_whole`). The link's writer
@@ -2760,6 +3114,11 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
             } else {
                 assert_eq!(second, Ok(0), "the peer's get asks nobody");
                 assert!(ended(&leg), "and ends before it returns");
+                assert_eq!(
+                    errors_after(&leg.lock().unwrap().replies),
+                    (0, vec![&b"Link lost"[..]]),
+                    "told that its link ended"
+                );
             }
             if whatami == WhatAmI::Client && !cfg!(feature = "declaration-refusal-excludes") {
                 assert_eq!(
@@ -2968,7 +3327,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
             &wz_capi_port::GetOrder::plain(
                 "demo/g/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Silent),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             callback,
@@ -3115,6 +3474,41 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
                 told.after_drop.load(Ordering::SeqCst),
                 0,
                 "told before the drop"
+            );
+        }
+    });
+}
+
+/// Two gets end at one deadline and the callback of the one handed first closes the session: the
+/// other is told its deadline all the same, by one error reply before its callback goes, as why a
+/// get ended is settled as it ends and no close after it changes that. The CONTROL is the close
+/// itself, after which the session is closed. Turned red by a close that marks a get that ended
+/// before it as its own, whose program then reads a cut answer as one it cut itself.
+#[test]
+fn a_close_inside_an_ended_gets_callback_leaves_the_others_their_own_end() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let at = core::ptr::from_ref::<SimEngine>(&*engine) as usize;
+        let gets = ["demo/g/a", "demo/g/b"].map(|key| {
+            // SAFETY: the session outlives every call of its gets, which it makes on this thread.
+            let closes: Inside =
+                Arc::new(move || SessionDrive::close(unsafe { &*(at as *const SimEngine) }));
+            let (issued, leg) = ask_running(&engine, key, &opts, None, Some(closes));
+            assert_eq!(issued, Ok(1));
+            leg
+        });
+        sim.rest(&engine);
+        sim.advance_ms(u64::from(opts.timeout_ms) + 1);
+        sim.reads_until(&engine, "the end of both", || gets.iter().all(ended));
+        assert!(SessionDrive::is_closed(&*engine), "CONTROL: closed by one");
+        for (leg, which) in gets.iter().zip(["first", "second"]) {
+            assert_eq!(
+                errors_after(&leg.lock().unwrap().replies),
+                (0, vec![&b"Timeout"[..]]),
+                "seed {seed:#x}: the {which} asked"
             );
         }
     });

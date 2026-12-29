@@ -407,6 +407,9 @@ impl Drop for OwnedEncoding {
 const NULL_READS_AS: EncodingRef<'static> = EncodingRef::DEFAULT;
 const _: () = assert!(ENCODING_ID_DEFAULT == 0);
 
+/// The handle word of the encoding the null one reads as ([`NULL_READS_AS`]).
+const NULL_WORD: *mut c_void = z_owned_encoding_t::well_known(ENCODING_ID_DEFAULT as u32).handle;
+
 /// Owned encoding (pico `z_owned_encoding_t`, 40 B measured).
 #[repr(C)]
 pub struct z_owned_encoding_t {
@@ -757,7 +760,10 @@ pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Optio
 /// Consume a moved encoding: it is the call's from here, read where the program holds it and dropped
 /// there when what is answered is (`z_encoding_drop`), so the caller's value cannot be released twice,
 /// a door copies none of it, and it is left as zenoh-pico's calls leave theirs, its id with no schema.
-/// `None` for a null one.
+/// `None` for no pointer, which states no encoding. One that holds nothing states the encoding it
+/// reads as, as zenoh-pico's calls ask the pointer alone
+/// (`vendor/zenoh-pico/src/api/api.c` @ `if (opt.encoding == NULL) {`), so what its entity was
+/// declared with does not go in its place.
 ///
 /// The moved pointer is typed `*mut c_void` at the call sites that receive it
 /// inside an options struct, so this takes the concrete type and the callers
@@ -770,10 +776,10 @@ pub(crate) unsafe fn take_moved_encoding(moved: *mut c_void) -> Option<OwnedEnco
     let owned = core::ptr::NonNull::new(moved.cast::<z_owned_encoding_t>())?;
     // SAFETY: the caller's: a valid owned encoding, this call's alone.
     let handle = unsafe { (*owned.as_ptr()).handle };
-    let word = if is_whole(handle) {
+    let word = if handle.is_null() {
+        NULL_WORD
+    } else if is_whole(handle) {
         handle
-    } else if handle.is_null() {
-        return None;
     } else {
         owned.as_ptr().cast()
     };
@@ -795,7 +801,7 @@ pub unsafe extern "C" fn z_encoding_from_str(
 /// Build an encoding from an explicitly-sized `id;schema` substring (pico
 /// `z_encoding_from_substr`): the one split of an `id;schema` text and its keeping. pico keeps the bytes it
 /// is handed, UTF-8 or not, and so does this. A text of a name the table holds, with a schema the
-/// encoding's own words do, is written there from here; any other is [`store_text`]'s.
+/// encoding's own words do, is written there from here; any other is `store_text`'s.
 ///
 /// Out of line: the `_from_str` door ends in this one.
 #[no_mangle]
@@ -1966,6 +1972,21 @@ mod tests {
         }
         // SAFETY: null moves nothing.
         assert!(unsafe { take_moved_encoding(core::ptr::null_mut()) }.is_none());
+    }
+
+    /// A moved encoding that holds nothing is the default one, stated, and is not written. Turned red
+    /// by one read as none stated, which an entity's own encoding then takes the place of.
+    #[test]
+    fn a_moved_encoding_that_holds_nothing_states_the_default() {
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: a live local, taken once and left alone until the hold is dropped.
+        let taken = unsafe { take_moved_encoding(z_encoding_move(&mut owned).cast()) };
+        assert_eq!(
+            taken.as_ref().map(OwnedEncoding::view),
+            Some(EncodingRef::DEFAULT)
+        );
+        drop(taken);
+        assert!(owned.handle.is_null(), "left as it was");
     }
 
     /// A constant moved straight into a call is read and nothing of it is written, whether the call sends

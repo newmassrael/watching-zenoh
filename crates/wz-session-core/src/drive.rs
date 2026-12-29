@@ -22,7 +22,7 @@ use crate::unicast_rx::RxReassembly;
 
 use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
-#[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+#[cfg(feature = "transport-keepalive")]
 use crate::link::BoxedLinkDriver;
 use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
@@ -738,6 +738,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         if !admitted {
             if !read_for.actions.link_has_row() {
                 *to_engine = Some(crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError);
+                // The Close says INVALID, which a frame the peer built wrong is closed with too.
+                crate::diag_warn!(
+                    target: crate::diag::LINK_TARGET,
+                    "a link is refused in its handshake: the session holds as many links as it \
+                     has room for"
+                );
                 return DriverLoopOutcome::LinkNoRoom;
             }
             // The machine stays where it awaits the OpenSyn, under the deadline it has there: the
@@ -841,13 +847,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 /// Why the Init a step awaits is refused for what it says: the event that ends the attempt on it
 /// and the outcome that names it, or `None` for one the session takes.
 ///
-/// An InitAck may take no more than the InitSyn offered, in its patch level and in its sizes (the
-/// batch size only under the rule the ABI states, `WiderInitAckBatch::Refuse`; zenoh adopts the
-/// smaller batch), and the patch is judged first: zenoh-pico judges it last and answers its open by
+/// An InitAck may take no more than the InitSyn offered, in its patch level and in its resolutions
+/// (of the two batch sizes the session uses the smaller), and the patch is judged first: zenoh-pico judges it last and answers its open by
 /// the last it refused (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `if (iam._body._init._patch <= ism._body._init._patch) {`). An Init of either side is then
-/// refused whose stated batch this session's Open does not fit in, which zenoh-pico would find as
-/// it sends that Open, past those checks.
+/// refused whose stated batch holds no session (`SessionLinkActions::peer_batch_holds_session`),
+/// a refusal neither upstream makes.
 ///
 /// The sizes end the attempt with INVALID and the patch with GENERIC, the reasons zenoh gives a
 /// resolution (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -869,11 +874,9 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
             E::EstablishmentExtRejected,
             DriverLoopOutcome::InitAckPatchRejected,
         )
-    } else if init.is_ack
-        && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size)))
-    {
+    } else if init.is_ack && !actions.init_ack_caps_acceptable(init.s.map(|s| s.sn_res)) {
         (E::FramingError, DriverLoopOutcome::InitAckCapsRejected)
-    } else if !actions.peer_takes_open(init) {
+    } else if !actions.peer_batch_holds_session(init) {
         (E::FramingError, DriverLoopOutcome::InitBatchTooSmall)
     } else {
         return None;
@@ -965,10 +968,22 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
             }
             return None;
         }
-        Verdict::Reject => (
-            DriverLoopOutcome::HandshakeStrayRejected,
-            Some(E::FramingError),
-        ),
+        Verdict::Reject => {
+            // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
+            // of its step: the first told is kept.
+            if step == LinkStep::Awaits(Message::OpenAck)
+                && matches!(got, Message::Data | Message::KeepAlive)
+            {
+                actions.note_end(
+                    crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0),
+                    crate::transport_refusal::HandshakeLoss::OpenAckLost,
+                );
+            }
+            (
+                DriverLoopOutcome::HandshakeStrayRejected,
+                Some(E::FramingError),
+            )
+        }
         Verdict::Drop if step == LinkStep::Shut => (DriverLoopOutcome::SideEffectOnly, None),
         Verdict::Drop => (DriverLoopOutcome::HandshakeStrayIgnored, None),
         Verdict::Replay => (replay_held_answer(unit, actions), None),
@@ -1082,13 +1097,15 @@ fn admit_head_in_place<
 ///
 /// A stale, duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
 /// jumped forward on the RELIABLE channel passes, as upstream's does, unless the
-/// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::reacts_to_gap`]): then the frames
+/// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::on_gap`]): then the frames
 /// the jump skipped are lost for good on a channel that promises them, so the link ends as lost
 /// (as [`crate::link::LostCause::UnknownPriority`] does) and a supervisor that reopens the
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
+/// A jump that ends no link and may have taken a declaration of the peer's is told before the frame
+/// is read ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]).
 ///
 /// The peer's first `Frame` on a streamed link since its Open, numbered past the Open's
-/// `initial_sn`, passes while its declarations are awaited
+/// `initial_sn`, passes before the end of its declarations
 /// ([`SessionLinkActions::first_frame_since_open`]): a peer that numbers its first frame on a new
 /// link from where its own sending stood would otherwise have every link it is dialled on end at
 /// that frame, and every redial with it. A `Fragment` is not excused: its chain is numbered on.
@@ -1113,7 +1130,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> HeadAdmission {
     use crate::policy::ReliableGapReconnect as Mode;
-    use crate::sn::RxAdmit;
+    use crate::sn::{GapEnd, RxAdmit};
     let cause = match verdict {
         Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
         Some(RxAdmit::Stale) => {
@@ -1135,28 +1152,39 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
         // the reliable channel.
         Some(RxAdmit::Gap { missing }) => {
+            let actions = read_for.actions;
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
-            let mode = read_for.actions.params.policy.reliable_gap_reconnect();
-            if !head.reliable
-                || matches!(mode, Mode::Off)
-                || !crate::sn::reacts_to_gap(mode, read_for.actions.peer_declarations_settled())
-            {
+            let mode = actions.params.policy.reliable_gap_reconnect();
+            let end = if head.reliable && !matches!(mode, Mode::Off) {
+                crate::sn::on_gap(mode, actions.peer_synced(), actions.link.brings_each_once())
+            } else {
+                GapEnd::Passes
+            };
+            // A gap that does nothing to the link is told where the build writes lines, and judged
+            // no further where it writes none.
+            if end == GapEnd::Passes && !(head.reliable && cfg!(feature = "log")) {
                 return HeadAdmission::Admitted { missing };
             }
-            let excused = match unit {
+            // Whether the sender left the numbers out itself, and nothing was lost.
+            let left_out = match unit {
                 HeadOf::Frame => {
-                    !read_for.actions.peer_declarations_settled()
-                        && read_for
-                            .actions
-                            .first_frame_since_open(read_for.peer, head, missing)
+                    !actions.peer_declarations_final_seen()
+                        && actions.first_frame_since_open(read_for.peer, head, missing)
                 }
                 #[cfg(feature = "reassembly")]
                 HeadOf::Fragment => false,
                 #[cfg(feature = "reassembly")]
                 HeadOf::BareFragment => missing == 1,
             };
-            if excused {
+            if left_out || end != GapEnd::EndsLink {
+                #[cfg(feature = "log")]
+                if !left_out {
+                    actions.tell_missing(missing);
+                }
+                if !left_out && end == GapEnd::MissesDeclarations {
+                    on_event.event(crate::driver_loop::IterationEvent::DeclarationsMissed);
+                }
                 return HeadAdmission::Admitted { missing };
             }
             crate::link::LostCause::ReliableGap
@@ -1538,6 +1566,7 @@ pub fn dispatch_datagram_in<
         Some(batch) => (batch.as_slice(), UnitFrame::default()),
         None => (unit, frame),
     };
+    let mut received_ms = now_ms;
     let path = dispatch_units(
         unit,
         &mut reader.resume,
@@ -1547,9 +1576,9 @@ pub fn dispatch_datagram_in<
             let step = UnitStep {
                 resume,
                 may_stop: kept,
-                received_ms: now_ms,
+                received_ms,
             };
-            dispatch_unit(
+            let read = dispatch_unit(
                 unit,
                 frame,
                 step,
@@ -1557,7 +1586,14 @@ pub fn dispatch_datagram_in<
                 &mut *engine,
                 &mut *stage,
                 on_event,
-            )
+            );
+            // A control message stamps its receipt by a reading of its own, later than the
+            // datagram's: a `Frame` behind it is stamped no earlier.
+            if read.0 == DatagramPath::Control {
+                core::hint::cold_path();
+                received_ms = received_ms.max(read_for.actions.clock.now_monotonic_ms());
+            }
+            read
         },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
@@ -1985,18 +2021,22 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
-    if leaves_last_fragment(step.may_stop, more, on_event) {
+    if leaves_request(
+        step.may_stop,
+        more,
+        rejoin.staged(reliable, priority),
+        unit.len().saturating_sub(payload_at),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
-    if crate::caps::REJOINS_PAST_A_STORE
-        && leaves_long_request(
-            step.may_stop,
-            more,
-            rejoin.staged(reliable, priority),
-            unit.len().saturating_sub(payload_at),
-            on_event,
-        )
-    {
+    if leaves_answer(
+        step.may_stop,
+        more,
+        rejoin.staged(reliable, priority),
+        unit.len().saturating_sub(payload_at),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     let carried = unit.len().saturating_sub(payload_at);
@@ -2069,6 +2109,9 @@ where
         on_event.event(crate::driver_loop::IterationEvent::Poll(
             &DriverLoopOutcome::ParseError(parse_err),
         ));
+    }
+    if let Some(answered) = rejoined.overlong {
+        on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
     }
     if let Some(reason) = rejoined.dropped {
         on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -2181,10 +2224,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         wz_frame_admission
     ))]
     if decided.is_none() && matches!(outcome, DriverLoopOutcome::LinkRefused) {
-        crate::driver_loop::EventSink::sends(
+        refuse_link(
+            read_for.actions,
+            engine,
             &mut crate::face_read::walk::Around(&mut *on_event),
-            true,
-            crate::thin_call::Step::new(&mut || read_for.actions.refuse_link()),
         );
     }
     if let Some(event) = decided {
@@ -2708,25 +2751,15 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     on_event.walk_lent(&mut walk)
 }
 
-/// Whether a fragment is left unread for the host, which takes no Request now: the last of its
-/// message (`more` unset) in a datagram its link keeps (`may_stop`), a chain completing to a
-/// Request or to any other message. Asked before the fragment passes a gate, so one left has moved
-/// nothing: its chain keeps its place, and the fragment is read again whole.
-#[cfg(feature = "reassembly")]
-fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
-    may_stop: bool,
-    more: bool,
-    on_event: &mut F,
-) -> bool {
-    may_stop && !more && on_event.leaves_request()
-}
-
-/// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
+/// Whether a fragment is left unread for the host, which takes no Request now
+/// ([`EventSink::leaves_request`](crate::driver_loop::EventSink::leaves_request)): the last of its
+/// message (`more` unset) in a datagram its link keeps (`may_stop`). `staged` is what its chain
 /// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
 /// other message is asked of, so the read of a peer's answers goes on past one, and a build that
-/// reads no Request leaves none.
+/// reads no Request leaves none. Asked before the fragment passes a gate, so one left has moved
+/// nothing: its chain keeps its place, and the fragment is read again whole.
 #[cfg(feature = "reassembly")]
-fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
+fn leaves_request<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
     more: bool,
     staged: &[u8],
@@ -2742,13 +2775,32 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
             && staged
                 .first()
                 .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
-            && on_event.leaves_long_request(staged.len().saturating_add(last))
+            && on_event.leaves_request(staged.len().saturating_add(last))
     }
     #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
     {
         let _ = (may_stop, more, staged, last, on_event);
         false
     }
+}
+
+/// [`leaves_request`] of an answer to a get, or a Declare, the host has no place for
+/// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
+/// says what it is, so it is asked of no other message.
+#[cfg(feature = "reassembly")]
+fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    staged: &[u8],
+    last: usize,
+    on_event: &mut F,
+) -> bool {
+    may_stop
+        && !more
+        && staged
+            .first()
+            .is_some_and(|header| crate::network_message::may_be_left(*header))
+        && on_event.leaves_answer(staged, staged.len().saturating_add(last))
 }
 
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
@@ -2795,9 +2847,6 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
-    if leaves_last_fragment(may_stop, more, on_event) {
-        return (DatagramPath::FragmentInPlace, 0, true);
-    }
     // Copied out of the facts first: the Router delivers a completed chain from inside the
     // ingest, and what the delivery dispatches must not run under the facts' lock.
     let (peer_key, peer_len) = chain_peer::<R, T, P>(read_for.actions);
@@ -2847,15 +2896,22 @@ where
         );
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
-    if crate::caps::REJOINS_PAST_A_STORE
-        && leaves_long_request(
-            may_stop,
-            more,
-            reasm.staged(&plan),
-            fragment.payload.len(),
-            on_event,
-        )
-    {
+    if leaves_request(
+        may_stop,
+        more,
+        reasm.staged(&plan),
+        fragment.payload.len(),
+        on_event,
+    ) {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
+    if leaves_answer(
+        may_stop,
+        more,
+        reasm.staged(&plan),
+        fragment.payload.len(),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     // The copying `Fragment` arm's two gates, in its order.
@@ -3134,6 +3190,36 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     false
 }
 
+/// Refuse a link its node's admission did not take ([`SessionLinkActions::refuse_link`]), what it
+/// writes made under `sink`'s hold of the link's sends, and end its session where this side ends
+/// the link.
+#[cfg(all(
+    feature = "link-admission",
+    target_has_atomic = "ptr",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    wz_frame_admission
+))]
+#[cold]
+#[inline(never)]
+fn refuse_link<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) {
+    let mut ends = false;
+    sink.sends(
+        true,
+        crate::thin_call::Step::new(&mut || ends = actions.refuse_link()),
+    );
+    if ends {
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+            sink,
+        );
+    }
+}
+
 /// Ask the node again of an acceptor's link that waited for a dial of the node to end
 /// ([`crate::link_admission::LinkAdmission::waits`]), and answer the OpenSyn it holds: with the
 /// OpenAck the machine sends on it, or refused as the read of the OpenSyn refuses one
@@ -3172,10 +3258,7 @@ fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
     } else if actions.link_waits() {
         return false;
     } else {
-        sink.sends(
-            true,
-            crate::thin_call::Step::new(&mut || actions.refuse_link()),
-        );
+        refuse_link(actions, engine, sink);
         DriverLoopOutcome::LinkRefused
     };
     sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
@@ -3543,6 +3626,47 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
     lease_deadlines(actions).map(LeaseDeadlines::wake)
 }
 
+/// Count the peer of `actions`' link heard at `now_ms` where its lease ends by then and
+/// `unread` finds that this node holds input of the link it has not read: the silence such a lease
+/// would end is this node's own. For a driver that is about to hand the link its time without its
+/// input, or whose link can read none of it now; a lease with time left asks nothing of the link.
+pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    unread: impl FnOnce() -> bool,
+) {
+    if lease_wake_deadline(actions).is_some_and(|due_ms| now_ms >= due_ms) && unread() {
+        actions.stamp_rx_activity_at(now_ms);
+    }
+}
+
+/// How long after a look at a lease that found nothing to judge it by the next one is made
+/// ([`put_off_lease`]), in milliseconds: long enough that a link looked at so for long costs its
+/// reader little, and short beside any lease.
+const LEASE_LOOK_MS: u64 = 10;
+
+/// Put the judgement of a lease of `actions`' link that has ended by `now_ms` off to a next look
+/// (`LEASE_LOOK_MS`), the peer not counted heard: for a driver that cannot tell now whether the
+/// peer was silent (`untold`), as its link could not read what may wait. A link looked at again once
+/// it could read ends at that look where nothing of its peer's waited, and not a lease later. A
+/// lease with time left is left as it is, `untold` not asked.
+pub fn put_off_lease<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    untold: impl FnOnce() -> bool,
+) {
+    if lease_deadlines(actions).is_some_and(|deadlines| now_ms >= deadlines.expiry) && untold() {
+        // The receipt whose lease ends at the next look, which no stamp the lease ended by is past:
+        // the expiry counts from the end of the stamp's millisecond.
+        let window_ms = actions.adopted_lease_ms().saturating_add(1);
+        actions.link.note_received_at(
+            now_ms
+                .saturating_add(LEASE_LOOK_MS)
+                .saturating_sub(window_ms),
+        );
+    }
+}
+
 /// What a link's lease is judged by, read from the link's stamps once: the lease's own
 /// expiry and, where the build keeps it, the end of the watch of the peer's initial declarations.
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
@@ -3724,8 +3848,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
     #[cfg(feature = "carries-keep-alive-after-send")]
     let (tick, line) = if after_send {
-        let sent = actions.link.tx.sent_word();
-        (sent, later_word(established, sent))
+        last_speech(actions, established)
     } else {
         (tick, line)
     };
@@ -3846,9 +3969,12 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
         .link
         .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
+        let tx = &actions.link.tx;
+        // A frame whose rest is left was handed over, and its peer has none of it to read.
+        let silent = !tx.transmitted.take() || tx.hold().is_some_and(|link| link.leaves_rest());
         crate::runtime_cell::FlagCell::store(
-            &actions.link.tx.keep_alive_owed,
-            !actions.link.tx.transmitted.take(),
+            &tx.keep_alive_owed,
+            silent,
             core::sync::atomic::Ordering::Relaxed,
         );
     }
@@ -3886,6 +4012,75 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
         actions.params.policy.keep_alive_pace(),
         crate::policy::KeepAlivePace::AfterLastSend
     )
+}
+
+/// The words of when `actions`' line last spoke, for a keep-alive paced after its last send: the
+/// one a judge takes the due by (`LinkTx::take_sent_due`), and the later of it and
+/// `established`, the word of the establishment, which the due counts from.
+#[cfg(feature = "carries-keep-alive-after-send")]
+#[inline]
+fn last_speech<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    established: u64,
+) -> (u64, u64) {
+    let sent = actions.link.tx.sent_word();
+    (sent, crate::session_actions::later_word(established, sent))
+}
+
+/// End the keep-alive tick of the group `actions` sends on, due by `now_ms`, by the rule a link's
+/// keep-alive goes by (`take_keepalive_due`), its holder holding what the group's sends are made
+/// under: when the group's keep-alive is due next. Under `tick` a KeepAlive leaves where the group
+/// was silent in the tick, and the next ends at `next_ms`, which the group's step counted; under
+/// `after-last-send` one leaves where the group was silent for `interval_ms`, and the next is due
+/// that long after its last send. One the socket has no room for is told
+/// ([`GroupTick::refused`]) and not owed here: the next tick finds the group as quiet.
+#[cfg(all(feature = "transport-keepalive", feature = "session-multicast"))]
+#[inline]
+pub fn end_group_tick<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    interval_ms: u64,
+    next_ms: u64,
+) -> GroupTick {
+    let keep_alive = || {
+        actions
+            .send_keep_alive(&mut crate::driver_loop::Unread)
+            .is_err()
+    };
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        let read = || {
+            let (tick, line) = last_speech(actions, actions.link.established_word());
+            let due_ms = crate::session_actions::word_stamp(line)
+                .map_or(now_ms, |spoke_ms| spoke_ms.saturating_add(interval_ms));
+            let read = KeepaliveDeadlines {
+                link: Some(due_ms),
+                #[cfg(feature = "link-wire-reports")]
+                companion: None,
+                tick,
+                interval_ms,
+            };
+            (read, due_ms)
+        };
+        let (deadlines, due_ms) = read();
+        let refused = take_keepalive_due(actions, &deadlines, due_ms, now_ms) && keep_alive();
+        let next_ms = read().1;
+        return GroupTick { next_ms, refused };
+    }
+    let _ = (now_ms, interval_ms);
+    let mut refused = false;
+    let _ = (actions.link.tx.transmitted).end_tick(|| refused = keep_alive());
+    GroupTick { next_ms, refused }
+}
+
+/// How a group's keep-alive tick ended ([`end_group_tick`]).
+#[cfg(all(feature = "transport-keepalive", feature = "session-multicast"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupTick {
+    /// When the group's keep-alive is due next.
+    pub next_ms: u64,
+    /// Whether the tick owed a KeepAlive the group's link did not take.
+    pub refused: bool,
 }
 
 /// Take the keep-alive of `actions`' link due at `due_ms`, by the deadlines `read` it was
@@ -3968,6 +4163,15 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
+    #[cfg(feature = "session-unicast-accept")]
+    if matches!(
+        event,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::OpenSynReceived
+    ) && engine.get_current_state()
+        == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
+    {
+        sink.opens();
+    }
     sink.sends(
         true,
         crate::thin_call::Step::new(&mut || {
@@ -4287,14 +4491,17 @@ mod mandatory_extension_seam_tests {
     }
 
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
-    /// the build's: a Put carrying an entry of the reserved encoding with the `M` bit clear passes
-    /// zenoh-pico's rules and is refused by C33's, in one build. Turned red by a seam or a walk
-    /// that reads its rules off the build (`ChainRules::BUILD`) and not off its caller.
-    #[cfg(all(feature = "ext-body-rules", feature = "rx-push"))]
+    /// the build's: a Put whose source info names a zid of zeros passes zenoh-pico's rules and is
+    /// refused by C33's, in one build, where one carrying an entry of the reserved encoding with
+    /// the `M` bit clear is refused by both. Turned red by a seam or a walk that reads its rules
+    /// off the build (`ChainRules::BUILD`) and not off its caller, or by a set that reads the
+    /// reserved encoding past.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn the_seam_and_the_walk_judge_a_batch_by_the_rules_they_are_handed() {
         use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
         use crate::ext_admit::ChainRules;
+        use crate::parse_error::InboundParseError as Refused;
 
         /// A host that counts the records it is lent.
         struct Lent(usize);
@@ -4312,26 +4519,43 @@ mod mandatory_extension_seam_tests {
         }
 
         // The encoder writes a unit entry's encoding bits off its body, so the entry is written as
-        // a unit and its encoding is then turned to the reserved one, which has no body to write.
-        let mut reserved = push_with_put_ext(0x0F);
-        let entry = reserved
-            .windows(2)
-            .position(|bytes| bytes == [0x81, 0x0F])
-            .expect("the Put's one entry follows its header")
-            + 1;
-        reserved[entry] = 0x6F;
-        let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
-        let frame = crate::link::RxBytes::from(reserved.clone());
-        assert!(crate::network_message::admit_frame_payload_in(ChainRules::PICO, &frame).is_ok());
-        assert_eq!(
-            crate::network_message::admit_frame_payload_in(ChainRules::BODY, &frame).unwrap_err(),
-            refusal
-        );
-        for (rules, admitted) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
+        // a unit and its bytes are then turned to the entry's.
+        let with_entry = |entry: &[u8]| {
+            let push = push_with_put_ext(0x0F);
+            let at = push
+                .windows(2)
+                .position(|bytes| bytes == [0x81, 0x0F])
+                .expect("the Put's one entry follows its header")
+                + 1;
+            [&push[..at], entry, &push[at + 1..]].concat()
+        };
+        let reserved = with_entry(&[0x6F]);
+        let refused = Refused::ReservedExtEncoding { eid: 0x6F };
+        // A source info: flags of a zid of one byte, the zid, an entity id and a sequence number.
+        let zeros = with_entry(&[0x41, 4, 0x00, 0x00, 0x01, 0x01]);
+        let cases = [
+            (ChainRules::PICO, &reserved, Some(refused)),
+            (ChainRules::PICO, &zeros, None),
+            #[cfg(feature = "ext-body-rules")]
+            (ChainRules::BODY, &reserved, Some(refused)),
+            #[cfg(feature = "ext-body-rules")]
+            (
+                ChainRules::BODY,
+                &zeros,
+                Some(Refused::MalformedExt { eid: 0x41 }),
+            ),
+        ];
+        for (rules, wire, refusal) in cases {
+            let frame = crate::link::RxBytes::from(wire.clone());
+            assert_eq!(
+                crate::network_message::admit_frame_payload_in(rules, &frame).err(),
+                refusal,
+                "{rules:?}"
+            );
             let mut host = Lent(0);
             let walked = super::walk_records_in_place(
                 rules,
-                &reserved,
+                wire,
                 super::RecordCarrier {
                     reliable: true,
                     sn: 0,
@@ -4346,8 +4570,8 @@ mod mandatory_extension_seam_tests {
                 &mut (),
                 &mut host,
             );
-            assert_eq!(walked.err(), (!admitted).then_some(refusal), "{rules:?}");
-            assert_eq!(host.0, usize::from(admitted), "{rules:?}");
+            assert_eq!(walked.err(), refusal, "{rules:?}");
+            assert_eq!(host.0, usize::from(refusal.is_none()), "{rules:?}");
         }
     }
 }
@@ -4696,7 +4920,7 @@ mod walk_frame_tests {
     feature = "rx-request"
 ))]
 mod long_request_tests {
-    use super::leaves_long_request;
+    use super::leaves_request;
     use crate::driver_loop::{EventSink, IterationEvent};
     use wz_codecs::wire_const::{N_MID_PUSH, N_MID_REQUEST};
 
@@ -4709,7 +4933,7 @@ mod long_request_tests {
     impl EventSink for Keeps {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-        fn leaves_long_request(&mut self, wire: usize) -> bool {
+        fn leaves_request(&mut self, wire: usize) -> bool {
             self.asked.push(wire);
             wire > self.most
         }
@@ -4729,8 +4953,8 @@ mod long_request_tests {
             asked: std::vec::Vec::new(),
         };
         let request = [N_MID_REQUEST | 0xe0, 1, 2];
-        assert!(leaves_long_request(true, false, &request, 2, &mut host));
-        assert!(!leaves_long_request(true, false, &request, 1, &mut host));
+        assert!(leaves_request(true, false, &request, 2, &mut host));
+        assert!(!leaves_request(true, false, &request, 1, &mut host));
         assert_eq!(host.asked, [5, 4]);
         for (kept, more, staged) in [
             (true, false, &[N_MID_PUSH, 1, 2][..]),
@@ -4738,9 +4962,68 @@ mod long_request_tests {
             (true, false, &[]),
             (false, false, &request),
         ] {
-            assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
+            assert!(!leaves_request(kept, more, staged, 9, &mut host));
         }
         assert_eq!(host.asked, [5, 4], "none of them asked of");
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-declare",
+    feature = "codec-response"
+))]
+mod left_answer_tests {
+    use super::leaves_answer;
+    use crate::driver_loop::{EventSink, IterationEvent};
+    use wz_codecs::wire_const::{FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_PUSH, N_MID_RESPONSE};
+
+    /// A host with no place for an answer, which notes what it was asked of.
+    #[derive(Default)]
+    struct NoPlace(std::vec::Vec<(std::vec::Vec<u8>, usize)>);
+
+    impl EventSink for NoPlace {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+            self.0.push((head.to_vec(), wire));
+            true
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// The host is asked of the last fragment of an answer in a unit its link keeps, with what the
+    /// chain holds and the whole length: of a Response, and of a Declare, made for an Interest or not. Of no
+    /// other message, no fragment before the last, no chain that begins with it, and no unit the link
+    /// does not keep. Turned red by a Push asked of, or a length that leaves out the last fragment.
+    #[test]
+    fn a_host_is_asked_of_an_answers_last_fragment_alone() {
+        let response = [N_MID_RESPONSE | 0x20, 1, 2];
+        let token = [N_MID_DECLARE | FLAG_N_DECLARE_I, 7];
+        let mut host = NoPlace::default();
+        assert!(leaves_answer(true, false, &response, 5, &mut host));
+        assert!(leaves_answer(true, false, &token, 1, &mut host));
+        let declared = [N_MID_DECLARE, 1];
+        assert!(leaves_answer(true, false, &declared, 4, &mut host));
+        let asked = [
+            (response.to_vec(), 8),
+            (token.to_vec(), 3),
+            (declared.to_vec(), 6),
+        ];
+        assert_eq!(host.0, asked);
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_PUSH, 1, 2][..]),
+            (true, true, &response),
+            (true, true, &declared),
+            (true, false, &[]),
+            (false, false, &response),
+        ] {
+            assert!(!leaves_answer(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.0, asked, "none of them asked of");
     }
 }
 

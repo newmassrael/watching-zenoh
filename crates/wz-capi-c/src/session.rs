@@ -668,7 +668,7 @@ pub unsafe extern "C" fn zc_internal_concurrent_close_handle_null(
 /// `zc_get_last_error`).
 ///
 /// wz records none: every entry point in this crate reports its verdict through
-/// its `z_result_t` return, and [`crate::ffi`] maps even a panic onto
+/// its `z_result_t` return, and `crate::ffi` maps even a panic onto
 /// `Z_EINVAL` rather than stashing a message. So this writes the EMPTY view,
 /// which is upstream's own answer when nothing has failed.
 ///

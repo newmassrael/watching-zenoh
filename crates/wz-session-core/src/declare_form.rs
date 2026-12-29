@@ -59,6 +59,8 @@ impl DeclaredKind {
 #[cfg(any(
     feature = "declare-relay",
     all(
+        feature = "storage-profile",
+        feature = "session-unicast",
         any(feature = "key-wire-forms", feature = "declare-undeclare"),
         any(
             feature = "declare-subscriber",

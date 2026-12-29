@@ -49,7 +49,8 @@ impl RowCallbacks for NotKept {
     type Published<Row> = Unpublished;
 }
 
-type Tables = SessionTables<Kept, Built>;
+type OfFaces = SessionTables<Kept, Built>;
+type Tables = std::boxed::Box<OfFaces>;
 
 const FACE: ToldFace = ToldFace::of(FaceLink::UNNAMED);
 
@@ -182,6 +183,7 @@ impl<'t> OwedAs<'t> for Said<'t> {
         id: EntityId,
         _: Option<(ExprId, &'t str)>,
         _: Option<&'t str>,
+        _: Option<(ExprId, &'t str)>,
     ) -> Self {
         Self::EntityGone(kind, id)
     }
@@ -274,7 +276,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     let mut from = 0;
     let mut walked = std::vec::Vec::new();
     while let Some(row) = next(&mut from, &|_| true) {
-        let place = Tables::told_place(row).expect("a told row's place");
+        let place = OfFaces::told_place(row).expect("a told row's place");
         assert_eq!(from, place + 1, "the walk moved past {row:?}");
         let mut again = place;
         assert_eq!(next(&mut again, &|_| true), Some(row), "the row at {place}");
@@ -287,7 +289,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
         Some(rows[2]),
         "a row not wanted is passed over"
     );
-    let past = Tables::told_place(rows[0]).expect("a place") + 1;
+    let past = OfFaces::told_place(rows[0]).expect("a place") + 1;
     let mut past = past;
     assert_eq!(next(&mut past, &|_| true), Some(rows[1]), "from a place on");
 }
@@ -780,62 +782,104 @@ fn every_retraction_is_held_by_its_rows_slot_in_the_order_made() {
     );
 }
 
-/// The slots a kind's rows that went keep while their retractions are owed count under that kind's
-/// own bound, and a row they leave no room for is refused as one waiting on retractions, not as a
-/// full table: so they take no row another kind's bound gives it, and the refusal names the cause
-/// the caller waits out. The CONTROL is a subscriber past its bound of standing rows, refused as a
-/// full table. Turned red by kept slots counted under the table's rows alone (the subscriber takes
-/// the queryable's row), by the refusal named a full table, or by a slot still counted once its
-/// retraction was told.
+/// A row that went and waits on its retraction counts under no bound: it keeps a slot of the table,
+/// so a kind declares again as many rows as went while the table has slots idle. A row that finds
+/// the table full of slots so kept is refused as one waiting on retractions, whatever its kind, and
+/// as a full table where its kind's standing rows alone meet the bound. The CONTROL is a subscriber
+/// past its bound of standing rows with none gone. Turned red by a kept slot counted under its
+/// kind's bound (the first subscriber declared again is refused), by either refusal named as the
+/// other, or by a slot still kept once its retraction was told.
 #[cfg(feature = "declare-subscriber")]
 #[test]
-fn a_kinds_slots_kept_for_its_retractions_count_under_its_own_bound() {
+fn a_kinds_slots_kept_for_its_retractions_count_under_no_bound() {
     let mut tables = faces_up();
     tables.limit_to(&TableRows {
         subscribers: 2,
-        queryables: 1,
+        queryables: 2,
         ..TableRows::default()
     });
+    fn ask(tables: &mut Tables, key: &str) -> Option<RegisterError> {
+        match tables.declare_subscriber(key, Locality::Any, KeyForm::default(), 0) {
+            Ok(declared) => {
+                owe(tables, sub_row(&declared));
+                None
+            }
+            Err(refused) => Some(refused.why),
+        }
+    }
     let rows: std::vec::Vec<_> = ["a", "b"]
         .iter()
         .map(|key| subscribe(&mut tables, key))
         .collect();
-    let past = tables
-        .declare_subscriber("c", Locality::Any, KeyForm::default(), 0)
-        .expect_err("the subscribers' bound is met");
-    assert_eq!(past.why, RegisterError::TableFull, "CONTROL");
+    assert_eq!(
+        ask(&mut tables, "c"),
+        Some(RegisterError::TableFull),
+        "CONTROL"
+    );
     tell_all(&mut tables, 3);
     for row in &rows {
         retract(&mut tables, row);
     }
-    let waiting = tables
-        .declare_subscriber("c", Locality::Any, KeyForm::default(), 0)
-        .expect_err("the subscribers' slots wait on their retractions");
-    assert_eq!(waiting.why, RegisterError::RetractionsOwed);
-    assert!(
+    for key in ["c", "d"] {
+        assert_eq!(ask(&mut tables, key), None, "{key} takes an idle slot");
+    }
+    assert_eq!(
+        ask(&mut tables, "e"),
+        Some(RegisterError::TableFull),
+        "the standing rows meet the bound"
+    );
+    let queryable = |tables: &mut Tables| {
         tables
             .declare_queryable("q", Locality::Any, false, KeyForm::default(), 0)
-            .is_ok(),
-        "the queryables' row is the queryables'"
+            .err()
+            .map(|refused| refused.why)
+    };
+    assert_eq!(
+        queryable(&mut tables),
+        Some(RegisterError::RetractionsOwed),
+        "no slot is left until a retraction is told"
     );
+    // Whatever ends the wait gives the slots back at once: the retractions told, and the end of
+    // the link they are owed to.
     tell_all(&mut tables, 3);
-    assert!(
-        tables
-            .declare_subscriber("c", Locality::Any, KeyForm::default(), 0)
-            .is_ok(),
-        "the retractions told give the room back"
+    assert_eq!(
+        queryable(&mut tables),
+        None,
+        "the retractions told give the slots back"
+    );
+    let standing: std::vec::Vec<_> = tables
+        .subscribers()
+        .iter()
+        .filter(|(_, row)| row.callback.kind() == ListenerKind::Samples)
+        .map(|(handle, _)| handle)
+        .collect();
+    assert_eq!(standing.len(), 2, "CONTROL: c and d stand, told");
+    for handle in standing {
+        tables.undeclare_subscriber(handle).expect("a declared row");
+    }
+    assert_eq!(ask(&mut tables, "g"), None, "the idle slot takes it");
+    assert_eq!(
+        ask(&mut tables, "h"),
+        Some(RegisterError::RetractionsOwed),
+        "CONTROL: the table is full again"
+    );
+    tables.forget_told(3);
+    assert_eq!(
+        ask(&mut tables, "h"),
+        None,
+        "a face whose link ended is owed none of it"
     );
 }
 
-/// A queryable's slot kept until its retraction is told counts as the queryable did, a history
-/// cache's under the share kept for caches and an application's under the common bound: what it
-/// leaves no room for is refused as waiting on retractions, and an application is refused as by a
-/// full table where the slot that waits is a cache's, which would never be its own. Turned red by
-/// a kept slot left out of either count, by one of a cache counted against the common bound within
-/// the share, or by a refusal that names the other cause.
+/// A queryable's slot kept until its retraction is told counts neither under the share kept for
+/// caches nor under the common bound: a queryable its kind's bound has room for is refused, where
+/// the table has no slot idle, as waiting on retractions, and one the standing queryables leave no
+/// room for as by a full table. Turned red by a kept slot counted under either bound (an
+/// application's is refused by it with a slot idle), by a cache's row lent to an application, or by
+/// a refusal that names the other cause.
 #[cfg(feature = "declare-queryable")]
 #[test]
-fn a_queryables_slot_kept_for_its_retraction_counts_as_the_queryable_did() {
+fn a_queryables_slot_kept_for_its_retraction_counts_under_no_bound() {
     let mut tables = faces_up();
     tables.limit_to(&TableRows {
         queryables: 1,
@@ -886,19 +930,22 @@ fn a_queryables_slot_kept_for_its_retraction_counts_as_the_queryable_did() {
     ask(&mut tables, "h/c2", true).expect("the retraction told gives the share back");
 }
 
-/// A write filter's slot kept for its Interest's end counts under the bound of its owner and plane:
-/// a publisher's filter it leaves no room for is refused as one waiting on retractions, and a
-/// querier's still finds its own. The CONTROL is a publisher's filter past its bound of standing
-/// filters, refused as a full table. Turned red by a kept filter slot counted under the table's
-/// rows alone, or by the refusal named a full table.
+/// A write filter's slot kept for its Interest's end counts under no owner's bound: a publisher's
+/// filter is declared again in an idle slot, and a querier's that finds the table full of slots so
+/// kept is refused as one waiting on retractions. The CONTROL is a publisher's filter past its bound
+/// of standing filters, refused as a full table. Turned red by a kept filter slot counted under its
+/// owner's bound, or by the refusal named a full table.
 #[test]
-fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
+fn a_filters_slot_kept_for_its_interests_end_counts_under_no_bound() {
     let mut tables = faces_up();
     tables.limit_to(&TableRows {
         publishers: 1,
         queriers: 1,
         ..TableRows::default()
     });
+    let querier = Plane::Queryables {
+        complete_required: false,
+    };
     let filter = declare_filter(&mut tables, "demo/p");
     assert_eq!(
         tables
@@ -911,30 +958,22 @@ fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
     tables
         .undeclare_filter_alone(filter.handle)
         .expect("a declared filter");
-    assert_eq!(
-        tables
-            .declare_write_filter(Plane::Subscribers, "demo/p2", false)
-            .err(),
-        Some(RegisterError::RetractionsOwed)
-    );
     assert!(
         tables
-            .declare_write_filter(
-                Plane::Queryables {
-                    complete_required: false
-                },
-                "demo/q",
-                false
-            )
+            .declare_write_filter(Plane::Subscribers, "demo/p2", false)
             .is_ok(),
-        "the queriers' row is the queriers'"
+        "an idle slot takes it"
+    );
+    assert_eq!(
+        tables.declare_write_filter(querier, "demo/q", false).err(),
+        Some(RegisterError::RetractionsOwed)
     );
     tell_all(&mut tables, 3);
     assert!(
         tables
-            .declare_write_filter(Plane::Subscribers, "demo/p2", false)
+            .declare_write_filter(querier, "demo/q", false)
             .is_ok(),
-        "the Interest's end told gives the room back"
+        "the Interest's end told gives the slot back"
     );
 }
 
@@ -1136,7 +1175,7 @@ fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
 /// CONTROL is the row declared. Turned red by a state of no bytes that answers a face owed.
 #[test]
 fn tables_that_keep_nothing_owe_nothing() {
-    let mut tables: SessionTables<NotKept, Built> = of_build();
+    let mut tables = of_build::<NotKept>();
     let declared = tables
         .declare_subscriber("demo/none", Locality::Any, KeyForm::default(), 0)
         .expect("CONTROL");
@@ -1680,7 +1719,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     tables.owe_face(5);
     assert_eq!(tables.next_owing_face(0), Some(5));
     assert_eq!(tables.next_owing_face(6), None);
-    let mut untold: SessionTables<NotKept, Built> = of_build();
+    let mut untold = of_build::<NotKept>();
     let row = DeclaredRow::of(
         untold
             .declare_subscriber("demo/faces", Locality::Any, KeyForm::default(), 0)
@@ -1744,7 +1783,7 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     assert_eq!(tables.told.owed, 0..usize::MAX, "CONTROL");
     let first = subscribe(&mut tables, "demo/marks/a");
     let place =
-        |row: &Declared<kind::Subscriber>| Tables::told_place(sub_row(row)).expect("a told row");
+        |row: &Declared<kind::Subscriber>| OfFaces::told_place(sub_row(row)).expect("a told row");
     let at = place(&first);
     assert_eq!(
         tables.told.owed,
@@ -1961,7 +2000,7 @@ fn a_retraction_owed_names_its_key_as_the_row_that_went_did() {
     let owed = [&named, &whole, &by_id].map(|sub| retract(&mut tables, sub));
     let names = |tables: &Tables, sub: &Declared<kind::Subscriber>| {
         let gone = tables.owed_retraction(sub_row(sub)).expect("owed");
-        gone.names
+        gone.names()
             .map(|(id, rest)| (id, std::string::String::from(rest)))
     };
     assert_eq!(names(&tables, &named), Some((own.id, "/**".into())));
@@ -1974,6 +2013,39 @@ fn a_retraction_owed_names_its_key_as_the_row_that_went_did() {
         [owed[0], key, owed[1], owed[2]],
         "CONTROL"
     );
+}
+
+/// A row that went keeps the form its key was announced in though its retraction names none, for the
+/// peers told every end by its key: the declaration that went with the row, and the rest of the key.
+/// The CONTROL is that its retraction names no key. Turned red by a form kept only where the
+/// retraction names it.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_row_retracted_by_its_id_keeps_the_form_it_was_announced_in() {
+    let mut tables = faces_up();
+    let own = declare_key(&mut tables, "demo/form");
+    let sub = tables
+        .declare_subscriber(
+            "demo/form/tail",
+            Locality::Any,
+            KeyForm {
+                prefix: Some(own.handle),
+                ..KeyForm::default()
+            },
+            0,
+        )
+        .expect("a row");
+    owe(&mut tables, sub_row(&sub));
+    tell_all(&mut tables, 0);
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row's still"
+    );
+    let _ = retract(&mut tables, &sub);
+    let gone = tables.owed_retraction(sub_row(&sub)).expect("owed");
+    assert_eq!(gone.names(), None, "CONTROL");
+    assert_eq!(gone.wire, Some((own.id, "/tail")));
 }
 
 /// An undeclaration waits for no peer: a row its retraction alone holds in its slot is held by nothing
@@ -2140,13 +2212,13 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         |_, _| true,
         &mut None,
     ) {
-        assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+        assert_eq!(OfFaces::told_place(row), Some(from - 1), "{row:?}");
         walked.push(row);
         assert!(walked.len() < 64, "a walk that does not end");
     }
     assert_eq!(walked, told, "subscribers, then queryables, then the token");
     for (stopped_past, next) in [(second_sub, first_queryable), (second_queryable, token)] {
-        let mut from = Tables::told_place(stopped_past).expect("a place") + 1;
+        let mut from = OfFaces::told_place(stopped_past).expect("a place") + 1;
         assert_eq!(
             tables.next_declared::<Said<'_>>(
                 &mut from,
@@ -2206,7 +2278,7 @@ fn a_walk_of_some_tables_reads_no_row_of_another() {
             |_, _| true,
             &mut None,
         ) {
-            assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+            assert_eq!(OfFaces::told_place(row), Some(from - 1), "{row:?}");
             rows.push(row);
             assert!(rows.len() < 64, "a walk that does not end");
         }
@@ -2245,7 +2317,7 @@ fn a_walk_of_some_tables_reads_no_row_of_another() {
         ToldPasses::NONE,
         "no row of a matching listener is told"
     );
-    let mut past = Tables::told_place(sub).expect("a place") + 1;
+    let mut past = OfFaces::told_place(sub).expect("a place") + 1;
     assert_eq!(
         tables.next_declared::<Said<'_>>(
             &mut past,
@@ -2309,7 +2381,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
         assert_eq!(stage(&tables), KeyexprStage::OnWire);
     }
 
-    let mut none: SessionTables<NotKept, Built> = of_build();
+    let mut none = of_build::<NotKept>();
     none.rule(&ruled(DeclaredKeyAnnounce::AtDeclare));
     let key = none.declare_keyexpr("demo/k").expect("a key").handle;
     none.untell_keyexprs(&[Some(key)]);
@@ -2493,7 +2565,7 @@ fn a_tokens_word_finds_all_its_slot_says_in_one_look() {
     assert!(tables.undeclare_token(token.handle).is_some());
     assert!(tables.standing_token(word).is_none(), "a token gone");
 
-    let mut none: SessionTables<NotKept, Built> = of_build();
+    let mut none = of_build::<NotKept>();
     let token = none
         .declare_token("demo/t", KeyForm::default())
         .expect("a row");

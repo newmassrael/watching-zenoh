@@ -85,8 +85,8 @@ fn takes(engine: &IpEngine) -> usize {
 fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -141,8 +141,8 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
 #[cfg(feature = "key-matching-listener")]
 pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
     let sim = Sim::new(seed);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_ip(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let into = told.clone();
     engine
@@ -226,8 +226,8 @@ fn a_build_without_local_subscriber_counts_none_of_the_sessions_own() {
 fn a_put_with_options_asks_its_filter_under_its_own_take() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -289,8 +289,8 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
 fn a_put_with_no_link_up_is_refused_whatever_its_filter_held_back() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..config
@@ -2408,8 +2408,8 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
 fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -2553,8 +2553,8 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
 fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let before = plans(&engine);
         for _ in 0..2 {
@@ -2653,8 +2653,8 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
 fn a_put_no_face_decides_is_answered_by_its_filters_word() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -2692,6 +2692,7 @@ fn a_put_no_face_decides_is_answered_by_its_filters_word() {
 }
 
 /// A router stand-in and a session of `sim` open to it under `aggregate-filter-match` at `rule`.
+#[cfg(feature = "declare")]
 fn open_matching_aggregates_by(
     sim: &Sim,
     rule: wz_session_core::policy::AggregateFilterMatch,
@@ -2700,13 +2701,14 @@ fn open_matching_aggregates_by(
     policy
         .select_aggregate_filter_match(rule)
         .expect("the test build keeps every value of aggregate-filter-match in its domain");
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_ip_under(sim.config(), policy);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip_under(sim.stream_config(), policy);
     (router, engine)
 }
 
 /// A write filter on `key` whose Interest asks its peers for an aggregated answer, as a zenoh-pico
 /// client's publisher asks, or that asks nothing for `aggregate` `None`.
+#[cfg(feature = "declare")]
 fn filter_asking(engine: &IpEngine, key: &'static str, aggregate: Option<bool>) -> FilterId {
     engine
         .declare_write_filter(
@@ -2783,6 +2785,55 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
     });
 }
 
+/// The answers a peer sends under the subscriber id `0`, one for each filter's Interest, open every
+/// filter: a listener that keeps no row of an Interest answers it so, and a session with more
+/// publishers than that listener keeps Interests of must reach it with each of them. The CONTROL
+/// is a filter whose Interest is not answered, which stays shut. Turned red by a peer's rows that
+/// hold one subscriber of the id `0` (`RemoteDeclTable::apply_declared`), whose next answer shuts
+/// the filter the one before it opened.
+#[cfg(feature = "declare")]
+#[test]
+fn answers_under_the_subscriber_id_zero_open_each_filter_they_answer() {
+    use wz_session_core::policy::AggregateFilterMatch;
+
+    /// More than the Interests one peer's side of a listener keeps by default.
+    const FILTERS: usize = 40;
+    let keys: Vec<&'static str> = (0..FILTERS)
+        .map(|at| &*Box::leak(format!("demo/many/{at}").into_boxed_str()))
+        .collect();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        let shut = filter_asking(&engine, "demo/many/unanswered", Some(true));
+        sim.rest(&engine);
+        let filters: Vec<FilterId> = keys
+            .iter()
+            .map(|key| {
+                let before = router.seen(|s| s.interest_ids.len());
+                let filter = filter_asking(&engine, key, Some(true));
+                sim.reads_until(&engine, "the router to see the filter's Interest", || {
+                    router.seen(|s| s.interest_ids.len()) > before
+                });
+                let interest = router
+                    .seen(|s| s.interest_ids.last().copied())
+                    .expect("the filter's Interest arrived");
+                router.send(Command::AnswerSubscriber(interest, 0, key));
+                sim.reads_until(&engine, "the answer to open its filter", || {
+                    !engine.write_filter_active(filter)
+                });
+                filter
+            })
+            .collect();
+        sim.rest(&engine);
+        let open = filters
+            .iter()
+            .filter(|&&filter| !engine.write_filter_active(filter))
+            .count();
+        assert_eq!(open, FILTERS, "seed {seed:#x}: the filters left open");
+        assert!(engine.write_filter_active(shut), "CONTROL: seed {seed:#x}");
+    });
+}
+
 /// A write filter that asked for an aggregated answer is opened under `equals` by a subscriber on
 /// a wider key that a peer answering no Interest pushed, as a zenoh-pico peer a client dials pushes
 /// what it holds: nobody aggregated it, so it is a subscriber of the filter's key, and a put is
@@ -2790,8 +2841,8 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
 /// sends it nowhere. The CONTROL is the filter before the declaration, which matches nobody.
 /// Compiled where the stand-in's session core answers no Interest itself, and the stand-in ends none
 /// (`Command::MuteInterests`), so it is such a peer. Turned red by a filter that reads every peer's
-/// rows by equality under `equals` (`KeyRule::for_peer`).
-#[cfg(not(wz_interest_answer))]
+/// rows by equality under `equals` (`Peers::declares_asked`).
+#[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
 fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {
     each_seed(|seed| {
@@ -2828,49 +2879,57 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
     });
 }
 
-/// The first declaration by which a peer answers an Interest has every filter read again, whatever key
-/// it names: one that asked for an aggregated answer, which the peer's wider key opened as a pushed
-/// one, is shut under `equals`. The CONTROL is that filter open before it, and the filter beside it
-/// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
-/// before, and ends no answer (`Command::MuteInterests`), which would say it answers them. Turned red
-/// by a peer learnt to answer Interests that leaves the filters the key does not
-/// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
+/// A peer's answer to one filter's Interest changes nothing of another's: a filter that asked for an
+/// aggregated answer, which a wider key the peer pushed opened, stays open while the peer answers the
+/// filter beside it and ends that answer, before or after its own Interest was answered, and its puts
+/// are sent. The end of its own answer, which told of nobody on its key, shuts it under `equals`. The
+/// CONTROL is the filter beside it, open by the answer on its own key past the end of that answer.
+/// Compiled as the test above is, so the stand-in ends the answers it is told to. Turned red by
+/// a rule read off the peer and not off the filter's own answer (`Peers::declares_asked`), or by an
+/// end that leaves its filter the answer it had (`SessionTables::filter_answered`).
 #[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
-fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
+fn the_end_of_one_filters_answer_leaves_the_others_open() {
     each_seed(|seed| {
         use wz_session_core::policy::AggregateFilterMatch;
 
-        let sim = Sim::new(seed);
-        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
-        router.send(Command::MuteInterests);
-        sim.rest(&engine);
-        let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
-        let beside = filter_asking(&engine, "demo/agg/b", None);
-        let answered = filter_asking(&engine, "demo/answered", None);
-        let asked = || {
-            router.seen(|s| {
+        const OWN: &str = "demo/agg/a";
+        const BESIDE: &str = "demo/agg/b";
+        for initial_end in [false, true] {
+            let sim = Sim::new(seed);
+            let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+            router.send(Command::MuteInterests);
+            sim.rest(&engine);
+            let filters = [OWN, BESIDE].map(|key| filter_asking(&engine, key, Some(true)));
+            sim.rest(&engine);
+            let asked: Vec<u64> = router.seen(|s| {
                 s.interest_ids
                     .iter()
                     .copied()
-                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
-            })
-        };
-        sim.reads_until(&engine, "the router to see the filter's Interest", || {
-            asked().is_some()
-        });
-        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
-        sim.reads_until(&engine, "the pushed subscriber to open both", || {
-            !engine.write_filter_active(beside)
-        });
-        assert!(!engine.write_filter_active(aggregated), "CONTROL");
-        let interest = asked().expect("the filter's Interest arrived");
-        router.send(Command::AnswerSubscriber(interest, 8, "demo/answered"));
-        sim.reads_until(&engine, "the answer to open its own filter", || {
-            !engine.write_filter_active(answered)
-        });
-        assert!(engine.write_filter_active(aggregated));
-        assert!(!engine.write_filter_active(beside), "CONTROL");
+                    .filter(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+                    .collect()
+            });
+            let [own, beside] = asked[..] else {
+                panic!("each filter asks its own: {asked:?}");
+            };
+            let shut = || filters.map(|filter| engine.write_filter_active(filter));
+            let held = || filters.map(|filter| engine.holds_back(filter));
+            router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+            if initial_end {
+                router.send(Command::FinishInitial);
+            }
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([false; 2], [false; 2]), "pushed to it");
+            router.send(Command::AnswerSubscriber(beside, 8, BESIDE));
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([false; 2], [false; 2]), "one answered");
+            router.send(Command::EndAnswer(beside));
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([false; 2], [false; 2]), "and ended");
+            router.send(Command::EndAnswer(own));
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([true, false], [true, false]), "its own");
+        }
     });
 }
 
@@ -2881,8 +2940,8 @@ fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
 fn a_put_its_write_filter_holds_back_is_counted() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -3018,8 +3077,8 @@ fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put()
     }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().under(limits));
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config().under(limits));
         let held = filter_on(&engine, "demo/held");
         let past = filter_on(&engine, "demo/past");
         sim.reads_until(&engine, "the router to see both Interests", || {

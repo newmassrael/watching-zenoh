@@ -495,9 +495,9 @@ struct MarkedCell<C> {
 }
 
 /// Where the metadata of the slots a table made lies: the first slot's, and the bytes from one
-/// slot's to the next's. A column of its own is one `Meta` after another ([`Self::column`]); a
+/// slot's to the next's. A column of its own is one `Meta` after another (`Self::column`); a
 /// table whose set lends it its rows has each lead its row ([`InSlot`]). So the core's bodies read
-/// either by the one way of finding a slot ([`Self::place`]).
+/// either by the one way of finding a slot (`Self::place`).
 #[derive(Clone, Copy, Debug)]
 pub struct MarksAt {
     first: NonNull<u8>,
@@ -1112,12 +1112,13 @@ impl ChainSlots {
     /// Leave the slots to be committed as one is first made, as `late` says.
     ///
     /// # Safety
-    /// The table made no slot, its slots lie down from their first, and `late` is what the walk that
-    /// committed their block handed back of the column they lie in, down from its end.
+    /// The table made no slot, and `late` is what the walk that committed their block handed back of
+    /// the column they lie in: down from its end where they lie down from their first, and else up
+    /// from its start, theirs alone.
     #[cfg(all(wz_rows_late, feature = "peer-row-pools"))]
     pub(crate) unsafe fn leave(self, late: LateRows) {
         self.with(|head| {
-            debug_assert!(head.cols.step < 0 && head.cols.slots == 0);
+            debug_assert!(head.cols.slots == 0);
             head.cols.late = late;
         });
     }
@@ -1164,6 +1165,14 @@ impl ChainSlots {
                     None
                 }
             }
+        })
+    }
+
+    /// Whether [`Self::take`] of `shared` finds a slot now, the memory of one never made aside.
+    pub fn has_room(self, shared: bool) -> bool {
+        self.with(|head| {
+            (!shared || head.shared != 0)
+                && (head.core.free != NIL || head.cols.slots < head.cols.room)
         })
     }
 
@@ -1320,7 +1329,7 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// The rows a table's set lends it, each led by its slot's metadata ([`MarkedCell`]): a row's place
+/// The rows a table's set lends it, each led by its slot's metadata (`MarkedCell`): a row's place
 /// is its slot's, past the metadata, so it is found by where the metadata lies and nothing else.
 #[derive(Clone, Copy, Debug)]
 pub struct InSlot;
@@ -1775,7 +1784,7 @@ impl<L: RowLayout> RawSlots<'_, L> {
         }
     }
 
-    /// [`Self::unpin`] of the retired row over the address `at`, as [`SlotsRef::handle_over`]
+    /// [`Self::unpin`] of the retired row over the address `at`, as [`SlotsRef::row_over`]
     /// finds a live one. `None` for an address no retired row covers, the table left as it was.
     /// `at` is only compared with where the rows lie, never read through.
     #[inline(never)]
@@ -2185,7 +2194,7 @@ pub trait SlotColumns<C> {
     const ROWS_STAY_APART: bool;
 
     /// Whether the columns are [`SpanCols`], whose set lends their slots: beside the rows' span they
-    /// keep how far apart those lie ([`write_slot_span`]) and how far the
+    /// keep how far apart those lie (`write_slot_span`) and how far the
     /// rest are committed (`LATE_AFTER_ROWS`).
     const SET_LENT: bool = false;
 
@@ -3710,7 +3719,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
     }
 
     /// Give back the pin a row was retired under, the row found by an address inside it (as
-    /// [`SlotsRef::handle_over`] finds a live one): the row when that was its last pin. What the
+    /// [`SlotsRef::row_over`] finds a live one): the row when that was its last pin. What the
     /// end of a call that kept only where its row lies gives back, as [`Self::release`] gives back
     /// by a handle. `None` for an address no retired row covers, the table left as it was. `at`
     /// is only compared with where the rows lie, never read through, so any address may be given.
@@ -3804,7 +3813,7 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsMut<'a, K, T, L, H> {
         row.as_mut()
     }
 
-    /// The handle of the retired row over the address `at`, as [`SlotsRef::handle_over`] finds a
+    /// The handle of the retired row over the address `at`, as [`SlotsRef::row_over`] finds a
     /// live one. `None` for an address no retired row covers; `at` is only compared with where
     /// the rows lie, never read through.
     pub fn retired_handle_over(&self, at: *const u8) -> Option<Handle<K>> {
@@ -3968,6 +3977,20 @@ impl<'a, K, T, H> Vacant<'a, K, T, H> {
     /// The handle the row will have once written, read before it is.
     pub fn handle(&self) -> Handle<K> {
         self.raw.handle.tag()
+    }
+
+    /// The slot, taken at generation `least` or a later one: its row's handle is of no generation
+    /// before it.
+    pub(crate) fn at_least_generation(mut self, least: u16) -> Self {
+        let RawVacant { marks, handle, .. } = &mut self.raw;
+        let place = handle.place();
+        if handle.generation() < least {
+            if let Some(slot) = marks.get_mut(place) {
+                slot.generation = slot.generation.saturating_add(u32::from(least));
+                *handle = RawHandle::at(place, slot.named()).unwrap_or(*handle);
+            }
+        }
+        self
     }
 
     /// The head the slot keeps beside its row ([`SlotHead`]), for the table that names it to write

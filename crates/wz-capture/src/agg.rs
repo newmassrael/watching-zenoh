@@ -1279,7 +1279,7 @@ impl KeyexprSpaces {
     }
 
     /// The key a FIXED id names, with `suffix` appended as
-    /// [`Self::resolve_parts`] appends it; `None` when no declaration fixed
+    /// `Self::resolve_parts` appends it; `None` when no declaration fixed
     /// `id`. Asked by a reader only after the wire's tables did not answer.
     pub fn fixed_binding(&self, id: u64, suffix: Option<&str>) -> Option<String> {
         let base = self.fixed.get(&id)?;
@@ -1562,7 +1562,7 @@ impl KeyexprSpaces {
 
     /// Say that the reader stands at the end of the row `produced` of list `list`,
     /// whose first byte the packet `packet` carried: what a record of it reads is
-    /// asked at the record ([`Self::at_record`],
+    /// asked at the record (`at_record`,
     /// [`crate::payload_decode::KeyexprAt`]). `packet` must be a CAPTURE-GLOBAL
     /// index, which `crate::Dissection::message_frames_in_capture_order` computes (a
     /// stream frame's own `stream_offset` is a byte offset inside one direction of

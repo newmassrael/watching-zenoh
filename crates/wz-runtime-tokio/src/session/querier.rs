@@ -43,10 +43,6 @@ pub struct LivelinessGetOptions {
     /// expired snapshot delivers a synthetic `Err("Timeout")` and then its
     /// final, matching zenoh's liveliness timeout arm.
     pub timeout_ms: u32,
-    /// How the get's caller is told that the timeout ended the snapshot: zenoh's timeout reply
-    /// before the final (the default), or the final alone, as a zenoh-pico get ends at its
-    /// deadline.
-    pub deadline_told: wz_session_core::reply_sink::DeadlineTold,
 }
 
 impl LivelinessGetOptions {
@@ -63,12 +59,6 @@ impl LivelinessGetOptions {
     /// default rather than never-expire (see `Self::effective_timeout_ms`).
     pub fn with_timeout_ms(mut self, timeout_ms: u32) -> Self {
         self.timeout_ms = timeout_ms;
-        self
-    }
-
-    /// Builder — tell the get's caller that its timeout ended it as `told` says.
-    pub fn with_deadline_told(mut self, told: wz_session_core::reply_sink::DeadlineTold) -> Self {
-        self.deadline_told = told;
         self
     }
 

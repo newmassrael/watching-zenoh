@@ -124,6 +124,65 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
     });
 }
 
+/// A member heard behind a callback longer than its lease is a member still: the datagrams a step
+/// reads behind the callback are stamped when they are read, so the step after, with nothing of the
+/// member to read, finds its lease running from then. The member itself is not stepped meanwhile.
+/// CONTROL: it is let go of a lease later. Turned red by a step that stamps each of its datagrams
+/// with the time it began at (`GroupWalk::read_one`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_member_heard_behind_a_long_callback_stays_a_member() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |member| member_config(member, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let past_ms = profile().lease_ms + 2_000;
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (into, clock) = (Arc::clone(&heard), turns.clock());
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if into.fetch_add(1, Ordering::SeqCst) == 0 {
+                            clock.advance_ms(past_ms);
+                        }
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        turns.for_ms(100);
+        for value in [b"one", b"two"] {
+            world_put(&first, "demo/group/a", value);
+        }
+        let step = || SessionDrive::step_once(&*second, 0).expect("an open session steps");
+        while heard.load(Ordering::SeqCst) < 2 {
+            step();
+        }
+        for _ in 0..3 {
+            step();
+        }
+        assert_eq!(
+            second.group_member_zids(),
+            [vec![1u8; 4]],
+            "the member was heard after the callback (seed {seed:#x})"
+        );
+        turns.clock().advance_ms(past_ms);
+        for _ in 0..3 {
+            step();
+        }
+        assert!(
+            second.group_member_zids().is_empty(),
+            "CONTROL: the silent member is let go of"
+        );
+    });
+}
+
 /// Two members learn each other from their JOINs alone, each by its zid, as a member of the group
 /// and not a peer of a link; a put crosses the group; a close tells the group the member leaves,
 /// which the other hears before any lease runs out, and lets its stack leave the group. CONTROL:
@@ -504,9 +563,8 @@ fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
     SessionDrive::close(&*member);
 }
 
-/// [`GROUP`] with a key every rule reads after it, `len` bytes in all: the text a group keeps
-/// is what its reading read (`parse_group_locator`), so a key the build's rule stops at would
-/// leave the kept text short. A group's socket is opened with no `tout`.
+/// [`GROUP`] with a key every rule reads after it, `len` bytes in all. A group's socket is opened
+/// with no `tout`.
 fn padded(len: usize) -> String {
     format!("{GROUP};tout={}", "1".repeat(len - GROUP.len() - 6))
 }
@@ -909,6 +967,93 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
         SessionDrive::close(&*passing);
         SessionDrive::close(&*waiting);
     });
+}
+
+/// A read that sleeps beside a group whose send socket has ended.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+mod ended_send_socket {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::super::sim::{Sim, SESSION_HOST};
+    use super::super::world_group::{open_member_under, MemberEngine, GROUP_AT};
+    use super::*;
+    use wz_runtime_coop::ClockSource as _;
+
+    /// A member of the world's group whose next send of its own is a minute away, its first JOIN
+    /// sent.
+    fn quiet_member(sim: &Sim) -> EngineHold<MemberEngine> {
+        let member = open_member_under(
+            sim,
+            SESSION_HOST,
+            1,
+            |config| {
+                config.groups[0].profile.lease_ms = 180_000;
+                config.groups[0].profile.join_interval_ms = 60_000;
+                config.idle_wait_ms = 5_000;
+            },
+            |_| {},
+        );
+        sim.turns_to_rest();
+        assert!(sim.sent_to_group(GROUP_AT) > 0, "CONTROL: the JOIN left");
+        assert_eq!(sim.joins_of_group(GROUP_AT), 1, "CONTROL: joined once");
+        member
+    }
+
+    /// A put that meets the end of its group's send socket wakes the read that waits, which ends
+    /// the group and joins it again with no time passed, the first try after a loss being made at
+    /// once: nothing comes in by a socket that only sends, so no wait would say so. The put is made
+    /// inside the read's first wait at rest (`Sim::read_task_at_each_rest`). The CONTROL is that the put answers the loss. Turned red by
+    /// a send that finds its group's link lost and leaves the row as it was
+    /// (`GroupTx::arm_if_lost`), whose reader sleeps to the group's next JOIN or KeepAlive. Run
+    /// under each seed of `SEEDS`.
+    #[test]
+    fn a_put_that_meets_the_end_of_its_groups_socket_wakes_the_read_that_waits() {
+        each_seed(|seed| {
+            let sim = Rc::new(Sim::new(seed));
+            let member = quiet_member(&sim);
+            sim.lose_writes_to(GROUP_AT);
+            let found = Rc::new(Cell::new(None));
+            let (putting, net, clock, out) =
+                (member.clone(), sim.clone(), sim.clock(), found.clone());
+            let mut put_us = 0;
+            sim.read_task_at_each_rest(&member, move |rest| {
+                if rest == 0 {
+                    put_us = clock.now_us();
+                    assert_eq!(
+                        putting.publish_on_wire_all(
+                            "demo/group/ended",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put().with_locality(Locality::Remote),
+                        ),
+                        Err(wz_capi_port::FanoutError::LinkLost),
+                        "CONTROL: the put met the end of the group's socket"
+                    );
+                    return true;
+                }
+                // The next rest: of the same wait where the put did not end it.
+                out.set(Some((
+                    net.joins_of_group(GROUP_AT),
+                    clock.now_us() - put_us,
+                )));
+                false
+            });
+            assert_eq!(
+                found.get(),
+                Some((2, 0)),
+                "the group's joins by the read's next rest, and how long after the put it came \
+                 (seed {seed:#x})"
+            );
+        });
+    }
 }
 
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of it
@@ -1578,7 +1723,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
 /// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
 /// droppable put dropped at a hold of the group's place the session made itself
-/// (`Session::behind_held_place`).
+/// (`Session::leg_place_of`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
@@ -2300,19 +2445,76 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     SessionDrive::close(&*member);
 }
 
+/// A turn of the keep-alives beside the read that finds the group's place held owes no turn before
+/// its tick: the thread that watches the turns is woken as the place is let go of, and that turn
+/// finds it free. So for a group joined before the thread watched, and for one joined again after.
+/// CONTROL: a hold no turn met wakes nobody. Turned red by a turn owed at once for a held place
+/// (`Session::keep_groups_beside`), by a watcher the groups there are not told of
+/// (`Session::groups_ring`), and by a group joined again that is told of none
+/// (`Session::lease_ringer`).
+#[cfg(all(wz_group_rings, feature = "paced-window"))]
+#[test]
+fn a_turn_beside_the_read_that_finds_a_group_held_is_rung_as_it_is_let_go_of() {
+    #[derive(Default)]
+    struct Rung(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Rung {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let config = member_config(1, GROUP).with(|config| CoopConfig {
+            lease_beside_read: Some(crate::LeaseBesideRead),
+            ..config
+        });
+        let tick_us = config.keep_alive.interval_ms(config.lease_ms) * 1_000;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.until("the beacon of the open", || network.beacons_of(1) >= 1);
+        let rung = Arc::<Rung>::default();
+        member.watch_lease(std::task::Waker::from(rung.clone()));
+        for joins in 1..=2 {
+            turns.until("the group to be joined", || network.joins_of(1) == joins);
+            turns.for_ms(100);
+            let before = rung.0.load(Ordering::SeqCst);
+            let rings = || rung.0.load(Ordering::SeqCst) - before;
+            member
+                .holding_the_group_place(|| ())
+                .expect("the group's row holds its send part");
+            assert_eq!(rings(), 0, "CONTROL: no turn met the hold");
+            member
+                .holding_the_group_place(|| {
+                    let turn = member.lease_turn().expect("the session is open");
+                    assert_eq!(turn.next_in_us, tick_us, "join {joins}, seed {seed:#x}");
+                    assert_eq!(rings(), 0, "the place is held still");
+                })
+                .expect("the group's row holds its send part");
+            assert_eq!(rings(), 1, "join {joins}, seed {seed:#x}");
+            if joins == 1 {
+                network.cut(1);
+            }
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
-/// place and is sent once it is let go of, however long the hold: no such hold drops a put. Behind
-/// a put's send the pico profile drops it at once and tells its caller, as pico's try of its held
-/// transmit lock fails. Each put is made on a thread of its own while this thread holds the place;
-/// its finding the place held is the witness that the hold is let go of only after. CONTROL: a put
-/// with the place free is sent. Turned red by a droppable put answered as behind a send whoever
-/// holds the place (`Session::behind_held_place` not reading the row's mark), or by a put's
-/// send that leaves the row unmarked (`PutOnRow`), behind which a put would wait.
+/// place and is sent once it is let go of: no such hold drops a put. So it is behind another put,
+/// for the put's own wait at most (`tests::group_congested::turns`); in a build whose sends to a
+/// link wait there (`wz_put_marks`) the pico profile drops it at once and tells its caller, as
+/// pico's try of its held transmit lock fails. Each put is made on a thread of its own while this
+/// thread holds the place; its finding the place held is the witness that the hold is let go of
+/// only after. CONTROL: a put with the place free is sent. Turned red by a droppable put dropped at a held place
+/// (`Session::place_in_turn`), or, where sends wait in place, by one that does not read the row's
+/// mark (`Session::behind_held_place`) or a put's send that leaves the row unmarked (`PutOnRow`).
 #[cfg(all(feature = "threads", feature = "std", wz_face_places))]
 #[test]
-fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sends() {
+fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
     use std::sync::mpsc;
+    #[cfg(wz_put_marks)]
     use wz_capi_port::FanoutError;
     use wz_session_core::qos::CongestionControl;
 
@@ -2378,6 +2580,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
         "and reaches the wire"
     );
 
+    #[cfg(wz_put_marks)]
     std::thread::scope(|scope| {
         let (answered, answer) = mpsc::channel();
         let dropped = engine
@@ -2394,6 +2597,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
             "behind a put's send the pico profile drops the put at once and tells its caller"
         );
     });
+    #[cfg(wz_put_marks)]
     assert!(
         !on_the_wire(b"behind-a-send"),
         "the dropped put is not sent"
@@ -3405,8 +3609,8 @@ mod asked {
     /// A member's reply whose schema is past the protocol's `u8` length is answered as the member's
     /// `unwritable-reply` says, and the get asked of the group ends inside its timeout with the
     /// member's Final. Under `answer-err` the reply is answered `Ok` and the get hears the Err in
-    /// its place; under `refuse` it is refused to its callback and the get hears nothing in its
-    /// place. The CONTROL is the same reply with a schema of that length, which comes whole.
+    /// its place; under `refuse` it is refused to its callback and the get hears that the answer was
+    /// cut. The CONTROL is the same reply with a schema of that length, which comes whole.
     /// Turned red by a reply the group's writer refused that is answered otherwise than the policy
     /// says (`GroupTx::reply`). Run under each seed of `SEEDS`, every member stepped by the test's
     /// turns.
@@ -3498,7 +3702,11 @@ mod asked {
                 Err(ReplyError::Unwritable),
                 "refused to its callback"
             );
-            assert!(heard.is_empty(), "nothing in its place: {heard:?}");
+            assert_eq!(
+                heard,
+                [(ReplyKind::Err, ReplyParts::CUT_PAYLOAD.to_vec())],
+                "the get is told"
+            );
         }
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
@@ -5159,26 +5367,27 @@ mod watched {
 mod alive {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, WireKey};
+    use wz_capi_port::{EntityRow, LivelinessSink, PeerLists, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
     use wz_session_core::frame_encode::encode_frame_with_declare;
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core_test_support as fx;
 
     use super::{
-        each_seed, member_config, members_know_each_other, open_member, Network, Turns, GROUP,
+        each_seed, member_config, members_know_each_other, open_member, Network, Turns,
+        WorldMember, GROUP,
     };
-    use crate::tests::group_said::{beacon, hand_in};
+    use crate::tests::group_said::{beacon, hand_in, walk_datagram};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
 
     /// Subscribe to the tokens on `keyexpr` of `engine`, with `history`.
     pub(super) fn subscribe<
-        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        L: crate::CoopLinks + 'static,
         C: wz_runtime_coop::ClockSource + Clone + 'static,
     >(
-        engine: &crate::Session<crate::tests::AppLinks<E>, C>,
+        engine: &crate::Session<L, C>,
         keyexpr: &str,
         history: bool,
     ) -> (EntityRow, Heard) {
@@ -5315,6 +5524,55 @@ mod alive {
         });
     }
 
+    /// The startup history of a subscriber on a group no member of which came yet is asked for as
+    /// the first is met, however late, and once. The CONTROL is the time it stands alone. Turned
+    /// red by a member's coming that tells no column (`EngineHalf::node_came`), or by a group of
+    /// this session alone read as a node to ask (`Session::awaits_node`).
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_history_asked_of_no_member_is_asked_of_the_first_that_comes() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the subscriber's node joins");
+            let options = AdvancedSubscriberOptions::default().with_history(HistoryConfig::new());
+            let _subscriber = EngineSubscriber::declare(&second, "demo/data", options, |_| {})
+                .expect("the subscriber declares on the cooperative engine");
+            turns.for_ms(5_000);
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the publisher's node joins");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            first
+                .declare_entity_on_wire(
+                    "demo/data/@adv/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        wz_session_core::locality::Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&first, move |_query, _out| {
+                            count.fetch_add(1, SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            turns.until("the history to be asked for", || asked.load(SeqCst) == 1);
+            turns.for_ms(1_000);
+            assert_eq!(asked.load(SeqCst), 1, "asked once");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
     /// one datagram of the member's leaves at its declaration, its Interest, and one at its
     /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once
@@ -5388,6 +5646,758 @@ mod alive {
                 );
                 assert!(told.is_empty(), "and no other token, nor the one twice");
             }
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// The key every node of the tests below says a token on, beside a key of its own.
+    const SHARED: &str = "demo/alive/shared";
+
+    /// Member `member`'s beacon, its lease `lease_ms`, with its tokens on [`SHARED`] and on
+    /// `own` behind it, the ids and the frame numbers of every member alike.
+    fn says_two(member: u8, lease_ms: u64, own: &str) -> Vec<u8> {
+        use wz_session_core::multicast_params::MulticastParams;
+        use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+        let params = MulticastParams {
+            lease_ms,
+            ..crate::tests::group_said::params(member)
+        };
+        let mut datagram = wz_session_core::multicast_join::encode_join(
+            &params,
+            &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
+        );
+        for (number, id, key) in [(0, 4, SHARED), (1, 5, own)] {
+            let token = fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
+            datagram.extend_from_slice(&encode_frame_with_declare(number, token, true));
+        }
+        datagram
+    }
+
+    /// What `heard` holds, taken, each kind with its key.
+    fn taken(heard: &Heard) -> Vec<(LivelinessSampleKind, String)> {
+        core::mem::take(&mut *heard.lock().unwrap())
+    }
+
+    /// The key every node says is told gone once, as the last node of the group that says it is
+    /// lost: the first to go, at its lease or by its Close, takes its own key alone, though the
+    /// one that stays is another node, as a program started again is. A group whose link goes
+    /// takes both nodes at once, and the key is told gone once too. The CONTROLs are the four
+    /// tokens told alive and each lost node's own key, which its retraction hands after the
+    /// shared one. Turned red by a member's retraction told without a look at the other members'
+    /// rows (`DirectSink::said_beside`), or by a lost face whose own rows left are passed over
+    /// (`still_said`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_key_two_members_say_is_told_gone_once_as_the_last_of_them_is_lost() {
+        use LivelinessSampleKind::Delete;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Lost {
+            AtTheLease,
+            ByTheClose,
+            WithTheLink,
+        }
+        const FIRST: &str = "demo/alive/first";
+        const SECOND: &str = "demo/alive/second";
+        // The lease of the second is past the first's by more than either is found late by.
+        const MEMBERS: [(u8, u64, &str); 2] = [(9, 600, FIRST), (8, 5_000, SECOND)];
+        let gone = |keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (Delete, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for lost in [Lost::AtTheLease, Lost::ByTheClose, Lost::WithTheLink] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                for (member, lease_ms, own) in MEMBERS {
+                    hand_in(&network, 1, member, &says_two(member, lease_ms, own));
+                }
+                turns.until("CONTROL: each member's tokens to be told alive", || {
+                    heard.lock().unwrap().len() == 4
+                });
+                taken(&heard);
+                let told_of = |own: &str| {
+                    turns.until("the lost member's own key to go", || {
+                        heard.lock().unwrap().iter().any(|(_, key)| key == own)
+                    });
+                    taken(&heard)
+                };
+                if lost == Lost::WithTheLink {
+                    network.cut_off(1);
+                    assert_eq!(told_of(SECOND), gone(&[FIRST, SHARED, SECOND]), "{lost:?}");
+                } else {
+                    let mut close = [0u8; 8];
+                    let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+                    let expected = [gone(&[FIRST]), gone(&[SHARED, SECOND])];
+                    for ((member, _, own), expected) in MEMBERS.into_iter().zip(expected) {
+                        if lost == Lost::ByTheClose {
+                            hand_in(&network, 1, member, &close[..len]);
+                        }
+                        assert_eq!(told_of(own), expected, "{lost:?}: member {member}");
+                    }
+                }
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A token a member takes back itself is told gone though another member says its key, as
+    /// zenoh-pico tells each retraction it reads. The CONTROL is the tokens told alive. Turned red
+    /// by a retraction the member said judged as its loss is (`GroupHold::left`). Run under each
+    /// seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_takes_back_is_told_gone_beside_another_members() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            for (member, own) in [(9, "demo/alive/first"), (8, "demo/alive/second")] {
+                hand_in(&network, 1, member, &says_two(member, 10_000, own));
+            }
+            turns.until("CONTROL: each member's tokens to be told alive", || {
+                heard.lock().unwrap().len() == 4
+            });
+            taken(&heard);
+            let retraction = fx::stamped(fx::declare(fx::undecl_token(4)));
+            hand_in(
+                &network,
+                1,
+                9,
+                &encode_frame_with_declare(2, retraction, true),
+            );
+            turns.until("the retraction", || !heard.lock().unwrap().is_empty());
+            assert_eq!(
+                taken(&heard),
+                [(LivelinessSampleKind::Delete, SHARED.to_owned())]
+            );
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// The keys the members two and three say beside [`SHARED`], and their tokens told the first.
+    const OF_TWO: &str = "demo/alive/two";
+    const OF_THREE: &str = "demo/alive/three";
+
+    /// Three members of `network` that know each other, the second and the third saying
+    /// [`SHARED`] and a key of its own each, and what the first's liveliness subscriber, declared
+    /// with `history`, heard once it was told of all four. A member whose link is lost joins again
+    /// 100 ms later.
+    fn three_that_say(
+        turns: &Turns,
+        network: &Arc<Network>,
+        history: bool,
+    ) -> ([crate::EngineHold<WorldMember>; 3], Heard) {
+        let members = [1, 2, 3].map(|member| {
+            turns
+                .open(
+                    network,
+                    member,
+                    member_config(member, GROUP).under(crate::tests::rejoined_after(100)),
+                )
+                .expect("the member joins")
+        });
+        turns.until("each member to list the others", || {
+            members
+                .iter()
+                .all(|member| member.group_member_zids().len() == 2)
+        });
+        let [first, second, third] = &members;
+        let (_, heard) = subscribe(first, "demo/alive/**", history);
+        for (member, own) in [(second, OF_TWO), (third, OF_THREE)] {
+            for key in [SHARED, own] {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            }
+        }
+        turns.until("CONTROL: each member's tokens to be told alive", || {
+            heard.lock().unwrap().len() == 4
+        });
+        taken(&heard);
+        (members, heard)
+    }
+
+    /// The messages `member` sent on the group that are no JOIN and no KeepAlive.
+    fn frames_of(network: &Network, member: u8) -> usize {
+        use wz_session_core::wire_const::T_MID_FRAME;
+        let sent = network.datagrams.lock().unwrap();
+        sent.iter()
+            .filter(|(from, datagram)| {
+                *from == member
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_FRAME)
+            })
+            .count()
+    }
+
+    /// A member whose datagrams were lost for longer than its lease, and which is heard again, has
+    /// its token told alive again, once, whether or not the subscriber asked for history: the
+    /// token was told gone, and the member, which lost nothing, says it no more of itself. The key
+    /// another member says all along is told neither gone nor alive. The session asks the group
+    /// once a return and no more, and it is so for each loss. The CONTROL is the token told gone.
+    /// Turned red by a return the session asks nothing at (`DirectSink::ask_returned`), by a
+    /// returned member's answer told as history (`registry::lend_token`), or by one told beside
+    /// another member's row on its key (`DirectSink::said_beside`). Run under each seed of
+    /// `SEEDS`.
+    #[test]
+    fn a_member_lost_and_heard_again_has_its_token_told_alive_again_once() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            for history in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, history);
+                for loss in 1..=2 {
+                    network.unheard.lock().unwrap().push((2, 1));
+                    turns.until("CONTROL: the token of the member not heard to go", || {
+                        !heard.lock().unwrap().is_empty()
+                    });
+                    turns.for_ms(200);
+                    assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "loss {loss}");
+                    let before = frames_of(&network, 1);
+                    network.unheard.lock().unwrap().clear();
+                    turns.until("the token of the member heard again", || {
+                        !heard.lock().unwrap().is_empty()
+                    });
+                    turns.for_ms(1_000);
+                    assert_eq!(
+                        taken(&heard),
+                        [(Put, OF_TWO.to_owned())],
+                        "loss {loss}, history {history}"
+                    );
+                    assert_eq!(frames_of(&network, 1) - before, 1, "one ask a return");
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
+    /// A session whose own link to the group was lost hears its members again once it joined again,
+    /// and has each key they say told alive again, once, whether or not the subscriber asked for
+    /// history: all were told gone with the link, and no member knows of the loss. It is so for
+    /// each loss. The CONTROL is each key told gone. Turned red by a link let go of that forgets the
+    /// members it held (`MulticastDispatcher::session_duties`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_session_that_joins_its_group_again_is_told_its_members_tokens_again_once() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            for history in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, history);
+                let told = |kind| {
+                    let mut taken = taken(&heard);
+                    assert!(taken.iter().all(|(of, _)| *of == kind), "{taken:?}");
+                    taken.sort_by(|(_, a), (_, b)| a.cmp(b));
+                    taken.into_iter().map(|(_, key)| key).collect::<Vec<_>>()
+                };
+                let mut every = [SHARED, OF_TWO, OF_THREE];
+                every.sort_unstable();
+                for loss in 1..=2 {
+                    network.cut(1);
+                    turns.until("CONTROL: the keys to go with the link", || {
+                        heard.lock().unwrap().len() >= every.len()
+                    });
+                    assert_eq!(told(Delete), every, "loss {loss}, history {history}");
+                    turns.until("the members to be heard again", || {
+                        members[0].group_member_zids().len() == 2
+                    });
+                    turns.for_ms(2_000);
+                    assert_eq!(told(Put), every, "loss {loss}, history {history}");
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
+    /// The ask of a member heard again is one datagram, which the group may lose: it is asked for
+    /// again at a JOIN of the member's until it answers, and its token is told alive once. The
+    /// CONTROL is the return with nothing told while the member hears nothing. Turned red by a
+    /// return asked for once (`MulticastDispatcher::asks_returned`), or by a repeated answer told
+    /// again. Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_heard_again_that_missed_the_ask_is_asked_again() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let (members, heard) = three_that_say(&turns, &network, false);
+            *network.unheard.lock().unwrap() = vec![(2, 1)];
+            turns.until("CONTROL: the token of the member not heard to go", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())]);
+            let before = frames_of(&network, 1);
+            // The member is heard again, and hears nothing of the first yet.
+            *network.unheard.lock().unwrap() = vec![(1, 2)];
+            turns.until("the member to return", || {
+                members[0].group_member_zids().len() == 2
+            });
+            turns.for_ms(300);
+            assert!(frames_of(&network, 1) > before, "CONTROL: asked for");
+            assert_eq!(taken(&heard), [], "CONTROL: and answered by nobody");
+            network.unheard.lock().unwrap().clear();
+            turns.until("the token of the member asked again", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            turns.for_ms(200);
+            let asked = frames_of(&network, 1);
+            turns.for_ms(3_000);
+            assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
+            assert_eq!(frames_of(&network, 1), asked, "heard whole, asked no more");
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// An answer of a member heard again that ends with one of its declarations lost is no whole
+    /// one: its frames' numbers say so, and it is asked for again, what it held before told once.
+    /// The CONTROL is the ask at the return. Turned red by a Final read as the end of a whole
+    /// answer though a number before it is missing (`MulticastDispatcher::note_answered`), or by
+    /// one that names an ask before the last (`GroupNotes::note_answered`). Run under each seed of
+    /// `SEEDS`.
+    #[test]
+    fn a_returned_members_answer_with_a_declaration_lost_is_asked_for_again() {
+        use wz_session_core::network_message::NetworkMessage;
+        use LivelinessSampleKind::{Delete, Put};
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            hand_in(&network, 1, MEMBER, &says_two(MEMBER, 600, OF_TWO));
+            turns.until("CONTROL: the member's tokens to be told alive", || {
+                heard.lock().unwrap().len() == 2
+            });
+            taken(&heard);
+            turns.until("the member's tokens to go at its lease", || {
+                heard.lock().unwrap().len() == 2
+            });
+            assert!(taken(&heard).iter().all(|(kind, _)| *kind == Delete));
+            // The ids of the Interests in what stands now alone, which the subscriber's is not.
+            let asked = || {
+                let mut ids = Vec::new();
+                for (_, datagram) in &*network.datagrams.lock().unwrap() {
+                    walk_datagram(datagram, |message| {
+                        if let Some(NetworkMessage::Interest(asked)) = message {
+                            ids.extend((asked.c() && !asked.f()).then_some(asked.interest_id));
+                        }
+                    });
+                }
+                ids
+            };
+            assert_eq!(
+                asked(),
+                [] as [u64; 0],
+                "CONTROL: nothing is asked before the return"
+            );
+            let answer = |id: u64, frames: &[u64]| {
+                let token = |of, key| {
+                    fx::declare_envelope_decl_token_with_interest(
+                        fx::decl_token(of, 0, Some(key)),
+                        id,
+                    )
+                };
+                for frame in frames {
+                    let declare = match frame {
+                        0 => token(4, SHARED),
+                        1 => token(5, OF_TWO),
+                        _ => fx::declare_envelope_decl_final_with_interest(id),
+                    };
+                    let datagram = encode_frame_with_declare(*frame, fx::stamped(declare), true);
+                    hand_in(&network, 1, MEMBER, &datagram);
+                }
+            };
+            hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            turns.until("CONTROL: the ask at the return", || asked().len() == 1);
+            answer(asked()[0], &[0, 2]);
+            turns.until("the token that came", || !heard.lock().unwrap().is_empty());
+            assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
+            for _ in 0..2 {
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            }
+            turns.until("the ask for the answer with a hole", || asked().len() == 2);
+            // The end of the first ask's answer ends none of the second's.
+            let of_the_first =
+                fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[0]));
+            let datagram = encode_frame_with_declare(0, of_the_first, true);
+            hand_in(&network, 1, MEMBER, &datagram);
+            for _ in 0..4 {
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            }
+            turns.until("the ask past another's end", || asked().len() == 3);
+            answer(asked()[2], &[0, 1, 2]);
+            turns.until("the token that was lost", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            for _ in 0..8 {
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                turns.for_ms(20);
+            }
+            assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
+            assert_eq!(asked().len(), 3, "heard whole, asked no more");
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// Two members lost together and heard again one after the other: the key both say, told gone
+    /// with the last of them, is told alive with the first that returns and not with the second,
+    /// each with its own key. The third's own losses are the same whether it lost the first too,
+    /// so the ask reaches a member that has to admit the first again. The CONTROL is the three
+    /// keys told gone. Turned red by a return told of a key while another member's row on it
+    /// stands, or by one told of none (`DirectSink::said_beside`), and by an ask that leaves
+    /// ahead of the JOIN its member admits the session by (`GroupTx::join_ahead`). Run under each
+    /// seed of `SEEDS`.
+    #[test]
+    fn a_key_two_lost_members_say_is_told_alive_with_the_first_that_returns() {
+        use LivelinessSampleKind::{Delete, Put};
+        let sorted = |heard: &Heard| {
+            let mut told = taken(heard);
+            told.sort_by(|a, b| a.1.cmp(&b.1));
+            told
+        };
+        let each = |kind: LivelinessSampleKind, keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (kind, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for both_ways in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, false);
+                {
+                    let mut unheard = network.unheard.lock().unwrap();
+                    unheard.extend([(2, 1), (3, 1)]);
+                    if both_ways {
+                        unheard.extend([(1, 2), (1, 3)]);
+                    }
+                }
+                turns.until("CONTROL: the three keys to go", || {
+                    heard.lock().unwrap().len() == 3
+                });
+                // Past the lease of the ones that hear the first no more, too.
+                turns.for_ms(1_000);
+                assert_eq!(
+                    sorted(&heard),
+                    each(Delete, &[SHARED, OF_THREE, OF_TWO]),
+                    "both ways: {both_ways}"
+                );
+                for (returning, expected) in [(2, &[SHARED, OF_TWO][..]), (3, &[OF_THREE][..])] {
+                    network
+                        .unheard
+                        .lock()
+                        .unwrap()
+                        .retain(|(from, to)| *from != returning && *to != returning);
+                    turns.until("the returned member's own key", || {
+                        heard.lock().unwrap().len() >= expected.len()
+                    });
+                    turns.for_ms(1_000);
+                    assert_eq!(
+                        sorted(&heard),
+                        each(Put, expected),
+                        "both ways: {both_ways}, member {returning}"
+                    );
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
+    /// A key a member of the group says and a router at the end of a link says is told gone once,
+    /// as the last of the two ends, whichever goes first: the first takes its own key alone. The
+    /// CONTROLs are both nodes' own keys, alive before and gone with each. Turned red by a
+    /// member's loss that asks the group's rows alone, or a link's that asks no group's
+    /// (`still_said`), in a build whose links and groups are numbered apart (`link-sets`) too. Run
+    /// under each seed of `SEEDS`, the clock standing still.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn a_key_a_member_and_a_link_say_is_told_gone_once_as_the_last_of_them_ends() {
+        use crate::tests::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{CatchAll, Command};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::Delete;
+        const OF_LINK: &str = "demo/alive/link";
+        const OF_MEMBER: &str = "demo/alive/member";
+        let gone = |keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (Delete, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let router = sim.stand_in(CatchAll::None);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                    |_| {},
+                );
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let member = open_member_under(&sim, at, 0xc5, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                for key in [SHARED, OF_MEMBER] {
+                    member
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::token(()),
+                        )
+                        .expect("the engine has liveliness");
+                }
+                router.send(Command::DeclareToken(4, SHARED));
+                router.send(Command::DeclareToken(5, OF_LINK));
+                let has = |own: &str| heard.lock().unwrap().iter().any(|(_, key)| key == own);
+                sim.turns_until("CONTROL: both nodes' tokens", || {
+                    has(OF_LINK) && has(OF_MEMBER)
+                });
+                sim.turns_to_rest();
+                taken(&heard);
+                let ends = |of_link: bool| {
+                    let own = if of_link {
+                        router.send(Command::Close);
+                        OF_LINK
+                    } else {
+                        SessionDrive::close(&*member);
+                        OF_MEMBER
+                    };
+                    sim.turns_until("the ended node's own key to go", || has(own));
+                    sim.turns_to_rest();
+                    (own, taken(&heard))
+                };
+                let (own, told) = ends(link_first);
+                assert_eq!(told, gone(&[own]), "link first: {link_first}");
+                let (own, told) = ends(!link_first);
+                assert_eq!(told, gone(&[SHARED, own]), "link first: {link_first}");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A token a node says over the group and over a link to it is told alive once and gone once,
+    /// whichever of the two takes it back first. The node is two sessions of one zid, one in the
+    /// group and one at the end of the link, whose first entity is the token. The CONTROLs are the
+    /// link up, the one id and the second token of the link's session, which it alone says. Turned
+    /// red by a member of a group read as another node than the peer of the link
+    /// (`FaceGroups::node_at`, `FaceGroups::tag_at`). Run under each seed of `SEEDS`, the clock
+    /// standing still.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "listen"))]
+    #[test]
+    fn a_token_a_node_says_over_a_group_and_a_link_is_told_alive_once_and_gone_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::{Delete, Put};
+        const OF_LINK: &str = "demo/alive/link";
+        const NODE: u8 = 0xc5;
+        fn say<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+            engine: &crate::Session<L, C>,
+            key: &str,
+        ) -> EntityRow {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness")
+                .id
+        }
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+                    |_| {},
+                );
+                let endpoint = listened(&session).pop().expect("one port is bound");
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let member = open_member_under(&sim, at(5), NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let link = sim.open_ip_on(
+                    at(6),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(NODE),
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
+                let _link_turned = sim.beside(&link);
+                let has = |key: &str| heard.lock().unwrap().iter().any(|(_, held)| held == key);
+                let of_member = say(&member, SHARED);
+                sim.turns_until("CONTROL: the member's token", || has(SHARED));
+                let of_link = say(&link, SHARED);
+                assert_eq!(
+                    link.entity_id_of(of_link),
+                    member.entity_id_of(of_member),
+                    "CONTROL: one id"
+                );
+                say(&link, OF_LINK);
+                sim.turns_until("CONTROL: the link's own token", || has(OF_LINK));
+                sim.turns_to_rest();
+                let alive = [(Put, SHARED.to_owned()), (Put, OF_LINK.to_owned())];
+                assert_eq!(taken(&heard), alive, "link first: {link_first}");
+                let take_back = |by_link: bool| {
+                    if by_link {
+                        link.undeclare_entity(of_link);
+                    } else {
+                        member.undeclare_entity(of_member);
+                    }
+                    sim.turns_to_rest();
+                    taken(&heard)
+                };
+                let gone = [(Delete, SHARED.to_owned())];
+                assert_eq!(take_back(link_first), gone, "link first: {link_first}");
+                assert_eq!(take_back(!link_first), [], "link first: {link_first}");
+                SessionDrive::close(&*link);
+                SessionDrive::close(&*member);
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A member lost at its lease and heard again while a router at the end of a link says one of
+    /// its keys all along: a subscriber of every link hears the member's own key go and come, and
+    /// nothing of the one the router says; one limited to the group, which hears no router, hears
+    /// both go and both come, each once. The CONTROL is the tokens told alive. Turned red by a
+    /// return that asks the group's rows alone, whatever another link says, or every link, whatever
+    /// the subscriber hears (`still_said`). Run under each seed of `SEEDS`.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "push"))]
+    #[test]
+    fn a_member_heard_again_beside_a_link_that_says_its_key_tells_it_by_the_links_each_hears() {
+        use crate::tests::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{CatchAll, Command};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::{Delete, Put};
+        const OF_MEMBER: &str = "demo/alive/member";
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let session = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |policy| {
+                    #[cfg(feature = "link-sets")]
+                    policy
+                        .select_entity_link_restriction(
+                            wz_session_core::policy::EntityLinkRestriction::On,
+                        )
+                        .expect("the test build's domain holds every value");
+                    #[cfg(not(feature = "link-sets"))]
+                    let _ = policy;
+                },
+            );
+            let _turned = sim.beside(&session);
+            let (_subscriber, every) = subscribe(&session, "demo/alive/**", false);
+            #[cfg(feature = "link-sets")]
+            let of_group = {
+                use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
+                let heard: Heard = Arc::default();
+                let into = heard.clone();
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.kind, sample.keyexpr.to_owned()));
+                });
+                let group = LinkSlot::group(0).expect("the first group's").get();
+                session
+                    .declare_entity_on_link_set(
+                        "demo/alive/**",
+                        WireKey::literal(),
+                        LinkRestriction::only([group]).unwrap(),
+                        None,
+                        wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
+                    )
+                    .expect("the session declares the subscriber on its set");
+                heard
+            };
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let brief = |config: &mut crate::tests::Stated| {
+                let profile = &mut config.groups[0].profile;
+                (profile.lease_ms, profile.join_interval_ms) = (1_500, 400);
+            };
+            let member = open_member_under(&sim, at, 0xc5, brief, |_| {});
+            let member_turned = sim.beside(&member);
+            router.send(Command::DeclareToken(4, SHARED));
+            for key in [SHARED, OF_MEMBER] {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            }
+            let own = || {
+                every
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, key)| key == OF_MEMBER)
+            };
+            // What the subscriber of the group alone heard since it was read last, in key order.
+            let heard_of_group = |kind| {
+                #[cfg(feature = "link-sets")]
+                {
+                    let mut told = taken(&of_group);
+                    told.sort_by(|(_, one), (_, other)| other.cmp(one));
+                    let both = [SHARED, OF_MEMBER].map(|key| (kind, key.to_owned()));
+                    assert_eq!(told, both, "by the group alone");
+                }
+                #[cfg(not(feature = "link-sets"))]
+                let _: LivelinessSampleKind = kind;
+            };
+            sim.turns_until("CONTROL: the member's tokens", own);
+            sim.turns_to_rest();
+            assert_eq!(every.lock().unwrap().len(), 3, "CONTROL: each node's");
+            taken(&every);
+            heard_of_group(Put);
+            // The member stands still for longer than its lease, then goes on.
+            drop(member_turned);
+            sim.turns_with_time(10, "the member to be let go of at its lease", own);
+            sim.turns_to_rest();
+            assert_eq!(taken(&every), [(Delete, OF_MEMBER.to_owned())]);
+            heard_of_group(Delete);
+            let _member_turned = sim.beside(&member);
+            sim.turns_with_time(10, "the member to be heard again", own);
+            sim.turns_to_rest();
+            assert_eq!(taken(&every), [(Put, OF_MEMBER.to_owned())]);
+            heard_of_group(Put);
+            SessionDrive::close(&*member);
             SessionDrive::close(&*session);
         });
     }
@@ -5596,7 +6606,7 @@ mod alive_now {
 /// (`GroupDeclarations::Mapped`, zenoh-pico's multicast declarations).
 mod mapped {
     use std::sync::Arc;
-    use wz_capi_port::SessionApi;
+    use wz_capi_port::{PeerLists, SessionApi};
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
@@ -5967,6 +6977,200 @@ mod mapped {
                 !first.write_filter_holds_back(filter)
             });
             first.undeclare_write_filter(filter);
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
+    /// Members that open together are heard by each other before any of their beacons is due: a
+    /// member answers the JOIN of one it meets with its own, ahead of all it sends from there on,
+    /// so the values the first puts as it meets the second come whole, though the second joined
+    /// after the first's only beacon, and the first's filter opens by the second's subscriber. The
+    /// CONTROL is the first's one JOIN before it meets the second. Turned red by an arrival answered
+    /// with nothing, or by a JOIN left to the next step, which the puts go ahead of
+    /// (`DirectSink::answer_arrival`). Run under each seed of `SEEDS`.
+    #[test]
+    fn what_a_member_sends_as_it_meets_one_that_joined_after_it_comes_whole() {
+        const VALUES: u8 = 5;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member| {
+                turns
+                    .open(&network, member, slow_config(member))
+                    .expect("the member joins")
+            };
+            let (first, second) = (open(1), open(2));
+            let heard = subscribe(&second, "demo/mapped/**");
+            assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's JOIN");
+            turns.until("the first to meet the second", || {
+                first.group_member_zids().len() == 1
+            });
+            let filter = first
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/mapped/a",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares a filter")
+                .id;
+            for value in 0..VALUES {
+                world_put(&first, "demo/mapped/a", &[value]);
+            }
+            turns.until("the filter to open", || {
+                !first.write_filter_holds_back(filter)
+            });
+            turns.until("each value to come", || {
+                heard.lock().unwrap().len() == usize::from(VALUES)
+            });
+            let values: Vec<Vec<u8>> = (0..VALUES).map(|value| vec![value]).collect();
+            assert_eq!(*heard.lock().unwrap(), values);
+            first.undeclare_write_filter(filter);
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
+    /// The JOIN a member met is answered with stays owed while the group's socket has no room for
+    /// it, and leaves once it has, not at the beacon a minute away. The CONTROL is the first, which
+    /// met the second and could tell it nothing. Turned red by a refused JOIN taken for a sent one
+    /// (`MulticastDispatcher::owe_join`, `GroupTx::own_sends`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_met_while_the_socket_is_full_is_answered_once_it_has_room() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let [first, second] = [1, 2].map(|member| {
+                turns
+                    .open(&network, member, slow_config(member))
+                    .expect("the member joins")
+            });
+            // The answer as the second is met, then the one a step sends in its place.
+            for refused in ["as it is met", "by a step"] {
+                network.no_room.lock().unwrap().push(1);
+                network.writable(1);
+                turns.until("CONTROL: the first's JOIN to find no room", || {
+                    network.no_room.lock().unwrap().is_empty()
+                });
+                assert_eq!(first.group_member_zids().len(), 1, "CONTROL: {refused}");
+                assert_eq!(network.beacons_of(1), 1, "CONTROL: {refused}");
+                assert!(second.group_member_zids().is_empty(), "{refused}");
+            }
+            network.writable(1);
+            turns.until("the second to meet the first", || {
+                second.group_member_zids().len() == 1
+            });
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
+    /// A member sends a JOIN for each member it meets at the most, and none for one it knows, so
+    /// the answers of members that open together end. The CONTROL is each member's list of the
+    /// others. Turned red by a JOIN of a known member answered
+    /// (`MulticastDispatcher::take_owed_join`). Run under each seed of `SEEDS`.
+    #[test]
+    fn the_joins_of_members_that_open_together_end() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = [1, 2, 3, 4].map(|member| {
+                // Told no keyexprs, so none is asked for, which a member answers behind a JOIN.
+                let mut config = slow_config(member);
+                config.groups[0].declarations = GroupDeclarations::Entities;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            });
+            turns.until("CONTROL: each member to list the others", || {
+                members
+                    .iter()
+                    .all(|member| member.group_member_zids().len() == 3)
+            });
+            turns.for_ms(200);
+            let sent = || [1, 2, 3, 4].map(|member| network.beacons_of(member));
+            let at_rest = sent();
+            assert!(at_rest.iter().all(|sent| *sent <= 4), "{at_rest:?}");
+            turns.for_ms(2_000);
+            assert_eq!(sent(), at_rest, "none is due within a minute");
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// The config of a member told the session's keyexprs whose beacon is due once a minute.
+    fn slow_config(member: u8) -> crate::tests::Stated {
+        let mut config = mapped_config(member);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        config
+    }
+
+    /// What a member's loss took back of its subscribers and its queryables is asked for with its
+    /// tokens as it is heard again: a write filter of either plane, closed by the loss, opens
+    /// again. The CONTROLs are each filter open before the loss and closed by it. Turned red by a
+    /// return that asks for the tokens alone (`GroupFace::ask_returned`). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_member_heard_again_opens_the_write_filters_its_loss_closed() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let _heard = subscribe(&second, "demo/mapped/**");
+            second
+                .declare_entity_on_wire(
+                    "demo/mapped/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&second, |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            let complete_required = false;
+            let filters = [
+                FilterPlane::Subscribers,
+                FilterPlane::Queryables { complete_required },
+            ]
+            .map(|plane| {
+                first
+                    .declare_write_filter(
+                        plane,
+                        "demo/mapped/a",
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares a filter")
+                    .id
+            });
+            let held_back = || filters.map(|filter| first.write_filter_holds_back(filter));
+            turns.until("CONTROL: the filters to open", || {
+                held_back() == [false, false]
+            });
+            network.unheard.lock().unwrap().push((2, 1));
+            turns.until("CONTROL: the loss to close them", || {
+                held_back() == [true, true]
+            });
+            network.unheard.lock().unwrap().clear();
+            turns.until("the return to open them again", || {
+                held_back() == [false, false]
+            });
+            for filter in filters {
+                first.undeclare_write_filter(filter);
+            }
             SessionDrive::close(&*first);
             SessionDrive::close(&*second);
         });
@@ -6434,8 +7638,9 @@ mod cut {
 
     /// A reply a member's queryable makes while its group's socket is full and the group's link has
     /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
-    /// a link's is, and the query's Final still leaves once the socket takes datagrams again: the
-    /// get hears every reply answered `Ok`, which the link kept, and none refused. The CONTROL is
+    /// a link's is, and the query's Final still leaves once the socket takes datagrams again, behind
+    /// an Err that says the answer was cut: the get hears every reply answered `Ok`, which the link
+    /// kept, and none refused. The CONTROL is
     /// a reply made with room, answered `Ok` and heard. Turned red by a group's reply answered
     /// `Ok` though it was dropped (`GroupPush::reply`).
     #[cfg(all(feature = "query", feature = "queryable"))]
@@ -6544,11 +7749,13 @@ mod cut {
         until("the get to end by its Final", || {
             Arc::strong_count(&heard) == 1
         });
-        let kept: Vec<Vec<u8>> = (0..went.len()).map(|at| [at as u8; 512].to_vec()).collect();
+        let kept = (0..went.len()).map(|at| [at as u8; 512].to_vec());
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
+        // The get hands out an Err as it comes, and holds the replies it consolidates to its end.
         assert_eq!(
             *heard.lock().unwrap(),
-            kept,
-            "every reply answered Ok, and none refused, was heard"
+            [cut].into_iter().chain(kept).collect::<Vec<_>>(),
+            "every reply answered Ok, none refused, and the Err of a cut answer were heard"
         );
         SessionDrive::close(&*second.engine);
         SessionDrive::close(&*first);
@@ -9004,6 +10211,44 @@ mod member_keyexprs {
         });
     }
 
+    /// A member that names a hundred keys by an id each is heard by every one of them, whether its
+    /// session keeps the members' keyexprs apart or not, as zenoh-pico, which lists what a member
+    /// declares, hears it. Turned red by a bound of a member's keyexprs below what it declares.
+    #[cfg(not(target_os = "none"))]
+    #[test]
+    fn a_member_is_heard_by_each_of_a_hundred_ids() {
+        use wz_capi_port::group::GroupDeclarations;
+        const KEYS: u16 = 100;
+        for told in [GroupDeclarations::Mapped, GroupDeclarations::Entities] {
+            let turns = Turns::new(7);
+            let network = Arc::new(Network::default());
+            let mut config = member_config(1, GROUP);
+            for join in &mut config.groups {
+                join.declarations = told;
+            }
+            let session = turns.open(&network, 1, config).expect("the member joins");
+            let heard = subscribe(&session, "demo/many/**");
+            let member = MEMBERS[0].0;
+            hand_in(&network, 1, member, &beacon(member));
+            for (sn, id) in (0u64..).zip(1..=KEYS) {
+                let declare = fx::declare(fx::decl_kexpr(id.into(), &format!("demo/many/{id}")));
+                let frame = encode_frame_with_declare(sn, fx::stamped(declare), true);
+                hand_in(&network, 1, member, &frame);
+                turns.for_ms(20);
+            }
+            for (sn, id) in (u64::from(KEYS)..).zip(1..=KEYS) {
+                let put = build_push_aliased(id, None, &id.to_be_bytes()).expect("a put by the id");
+                hand_in(&network, 1, member, &encode_frame_with_push(sn, put, true));
+                turns.for_ms(20);
+            }
+            let every: Vec<Vec<u8>> = (1..=KEYS).map(|id| id.to_be_bytes().to_vec()).collect();
+            let heard = heard.lock().unwrap().clone();
+            assert_eq!(heard.len(), every.len(), "{told:?}: ids heard by");
+            assert_eq!(heard, every, "{told:?}");
+            SessionDrive::close(&*session);
+        }
+    }
+
     /// The first member declares as many keyexprs as the session lets one peer, then the second declares one
     /// and puts by it. A session that keeps its members' keyexprs (`GroupDeclarations::Mapped`)
     /// holds the second member's too and the put arrives; one of zenoh-pico's default
@@ -9021,8 +10266,8 @@ mod member_keyexprs {
             use wz_session_core::limit_binding::Quota;
             use wz_session_core::push_build::build_push_literal;
 
-            // No more than one member may declare, so one fills the face of one peer's bound.
-            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::MAX_MEMBER_KEYEXPRS);
+            // As few as one member's share of a face, so one fills the face of one peer's bound.
+            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::KEPT_MEMBER_KEYEXPRS);
             let most = u16::try_from(bound).expect("the bound fits an id");
             let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
                 fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
@@ -9939,6 +11184,34 @@ mod member_interest {
                 }
             };
             assert_eq!(answered, [expected], "{value:?}");
+        }
+    }
+
+    /// A member's Interest in a key longer than the group's cells keep one is answered whole, as one in a
+    /// short key is, under either value of `repeated-current-interest`. The CONTROL is the short one
+    /// of the same frame. Turned red by a group that answers with nothing an ask it cannot keep the
+    /// key of (`GroupNotes::answer_unkept` not asked), whose member waits for an end that never comes.
+    #[test]
+    fn a_members_interest_in_a_long_key_is_answered_whole() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const LONG: u64 = 8;
+        const SHORT: u64 = 9;
+        let long = std::format!(
+            "demo/{}",
+            "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
+        );
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/*"],
+                [subscribers_on(LONG, &long), subscribers_on(SHORT, "demo/a")],
+                &[LONG, SHORT],
+            );
+            let whole: &[Said] = &[Said::Subscriber, Said::Final];
+            assert_eq!(answered, [whole, whole], "{value:?}");
         }
     }
 

@@ -24,8 +24,8 @@
 //! (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`).
 //!
 //! What a member may hold of one kind is what the table its rows are in lets one peer hold. Its
-//! keyexprs are `MAX_MEMBER_KEYEXPRS` at most, so one member cannot take the room of the others
-//! (`past_member_keyexprs`).
+//! keyexprs are `MAX_MEMBER_KEYEXPRS` at most (`past_member_keyexprs`), which a build may put at
+//! every id there is: the rows the group's face shares among its members are then the bound.
 
 use crate::driver_loop::InPlaceRecord;
 
@@ -52,7 +52,7 @@ pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'
     // Narrowed as upstream narrows it, so no id a member sends reaches another's rows.
     let raw = *id & u64::from(u32::MAX);
     if raw != 0 {
-        *id = (sender << TAG_SHIFT) | raw;
+        *id = crate::wire_id::sender_entity_id(sender, raw);
     }
 }
 
@@ -64,6 +64,16 @@ pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
     key: u64,
     held: impl FnOnce() -> I,
 ) -> bool {
+    /// The keyexpr ids a member names a key by: every `u16` but zero.
+    const EVERY_ID: usize = u16::MAX as usize;
+    // No member declares one more than every id, so no row is read to count them.
+    crate::caps::MAX_MEMBER_KEYEXPRS < EVERY_ID
+        && past_keyexprs(key, crate::caps::MAX_MEMBER_KEYEXPRS, held)
+}
+
+/// [`past_member_keyexprs`] of a member that may hold `most`.
+#[inline]
+fn past_keyexprs<I: Iterator<Item = u64>>(key: u64, most: usize, held: impl FnOnce() -> I) -> bool {
     let sender = key >> TAG_SHIFT;
     if sender == 0 {
         return false;
@@ -72,7 +82,7 @@ pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
     held()
         .filter(|other| other >> TAG_SHIFT == sender && *other != key)
         .count()
-        >= crate::caps::MAX_MEMBER_KEYEXPRS
+        >= most
 }
 
 /// A kind of declaration a member's departure retracts.
@@ -156,9 +166,10 @@ impl MemberRows {
                 DeclKind::Token => Some(Table::Token),
                 DeclKind::Keyexpr => None,
             };
+            let ids = self.from..=self.end;
             let next = match table {
-                Some(table) => self.first(tables.declared_ids(table)),
-                None => self.first(tables.alias_ids()),
+                Some(table) => tables.least_declared(table, ids),
+                None => tables.least_alias(ids),
             };
             if let Some(id) = next {
                 self.from = id.saturating_add(1);
@@ -167,19 +178,6 @@ impl MemberRows {
             self.kind = kind.next();
             self.from = self.start;
         }
-    }
-
-    /// The least of `ids` the walk has not passed.
-    // Counted down from past every member's id and not `Iterator::min`, which lays the walk of
-    // each table out twice: once to the first id, once past it.
-    fn first(&self, ids: impl Iterator<Item = u64>) -> Option<u64> {
-        let mut least = MEMBER_IDS_END;
-        for id in ids {
-            if (self.from..=self.end).contains(&id) {
-                least = least.min(id);
-            }
-        }
-        (least < MEMBER_IDS_END).then_some(least)
     }
 }
 
@@ -253,6 +251,7 @@ impl Retraction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::id_map::{least_bound, FixedIdMap, IdMap};
     use alloc::vec::Vec;
 
     /// The lent Declare a frame read in place carries for `declare`.
@@ -302,16 +301,61 @@ mod tests {
     #[test]
     fn a_walk_finds_the_least_id_it_has_not_passed() {
         let id = |sender: u64, id: u64| (sender << 32) | id;
+        let first = |rows: &MemberRows, held: &[u64]| {
+            let mut table = FixedIdMap::<(), 8>::default();
+            for id in held {
+                table.bind(*id, ()).expect("room for the row");
+            }
+            least_bound(&table, rows.from..=rows.end)
+        };
         let mut rows = MemberRows::of(2);
-        let held = [id(2, 9), id(1, 3), id(2, 4), id(3, 1), id(2, 7)];
-        assert_eq!(rows.first(held.into_iter()), Some(id(2, 4)));
-        rows.from = id(2, 5);
-        assert_eq!(rows.first(held.into_iter()), Some(id(2, 7)));
+        let held = [id(2, 900), id(1, 3), id(2, 400), id(3, 1), id(2, 700)];
+        assert_eq!(first(&rows, &held), Some(id(2, 400)));
+        rows.from = id(2, 401);
+        assert_eq!(first(&rows, &held), Some(id(2, 700)));
+        rows.from = id(2, 690);
+        assert_eq!(first(&rows, &held), Some(id(2, 700)), "one it looks up");
         let last = id(2, u64::from(u32::MAX));
         rows.from = last;
-        assert_eq!(rows.first(held.into_iter()), None);
-        assert_eq!(rows.first([last, id(3, 0)].into_iter()), Some(last));
-        assert_eq!(rows.first(core::iter::empty()), None);
+        assert_eq!(first(&rows, &held), None);
+        assert_eq!(first(&rows, &[last, id(3, 0)]), Some(last));
+        assert_eq!(first(&rows, &[id(3, 0)]), None, "none past the end");
+        assert_eq!(first(&rows, &[]), None);
+    }
+
+    /// A walk that takes a member's rows in turn reads every row of the table for the end of the walk
+    /// alone while the ids count up, whatever the member's tag, and once more for each run of ids none
+    /// of the last one's neighbours is bound past. Turned red by a walk that reads the table for each
+    /// row it takes: a member's departure is then the square of what it declared.
+    #[test]
+    fn a_walk_of_ids_that_count_up_reads_the_table_once() {
+        const ROWS: usize = 200;
+        let taken = |ids: &[u64]| {
+            let mut table = FixedIdMap::<(), ROWS>::default();
+            for id in ids {
+                table.bind((2 << 32) | *id, ()).expect("room for the row");
+            }
+            let mut rows = MemberRows::of(2);
+            crate::slot_map::finds::of(|| {
+                let mut met = Vec::new();
+                while let Some(id) = least_bound(&table, rows.from..=rows.end) {
+                    met.push(id & u64::from(u32::MAX));
+                    rows.from = id + 1;
+                }
+                met
+            })
+        };
+        // An application's one count, of which this kind has every other id.
+        let near: Vec<u64> = (0..ROWS as u64).map(|at| 1 + 2 * at).collect();
+        assert_eq!(taken(&near), (1, near), "the end of the walk alone");
+        let apart: Vec<u64> = (0..4)
+            .flat_map(|run| [1000 * run + 1, 1000 * run + 2])
+            .collect();
+        assert_eq!(
+            taken(&apart),
+            (4, apart),
+            "each run but the first, and the end"
+        );
     }
 
     /// A member's keyexprs are counted by its tag: at its bound one more is past it, while one it
@@ -320,20 +364,27 @@ mod tests {
     /// counts the key declared again, or one that asks for the rows of sender 0.
     #[test]
     fn a_members_keyexprs_are_counted_by_its_tag() {
-        let most = u64::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("it fits");
+        const MOST: usize = 16;
+        let most = MOST as u64;
         let key = |sender: u64, id: u64| (sender << 32) | id;
         let held = || (1..=most).map(|id| key(1, id));
-        assert!(past_member_keyexprs(key(1, most + 1), held));
-        if most > 0 {
-            assert!(!past_member_keyexprs(key(1, 1), held), "a held id again");
-            assert!(!past_member_keyexprs(key(2, 1), held), "another member's");
-        }
+        assert!(past_keyexprs(key(1, most + 1), MOST, held));
+        assert!(!past_keyexprs(key(1, 1), MOST, held), "a held id again");
+        assert!(!past_keyexprs(key(2, 1), MOST, held), "another member's");
+        let unread = || -> core::iter::Empty<u64> { panic!("the table is read") };
         assert!(
-            !past_member_keyexprs(key(0, most + 1), || -> core::iter::Empty<u64> {
-                panic!("the table is read for a link's one peer")
-            }),
+            !past_keyexprs(key(0, most + 1), MOST, unread),
             "a link's one peer is no member"
         );
+        if crate::caps::MAX_MEMBER_KEYEXPRS >= usize::from(u16::MAX) {
+            assert!(
+                !past_member_keyexprs(key(1, most + 1), unread),
+                "a member that may declare every id is not counted"
+            );
+        } else {
+            let held = || (1..=u64::from(u16::MAX)).map(|id| key(1, id));
+            assert!(past_member_keyexprs(key(1, 1 << 16), held));
+        }
     }
 
     /// A record walk handed a member's tag hands each record under it, a subscriber's Declare by

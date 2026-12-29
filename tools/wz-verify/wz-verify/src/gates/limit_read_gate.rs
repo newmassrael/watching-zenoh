@@ -67,6 +67,11 @@ pub const ALLOWED: &[Site] = &[
         "a build-time assertion on the storage the constant sizes: the plan room's slots, each one bit of the room's u64 word of free slots",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/tls/mbedtls.rs",
+        "HOST_ROOM",
+        "the size of the one TLS arena of a process, a storage every session of it shares and which is reserved once, whatever each session's own limits lower",
+    ),
+    Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
         "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",
@@ -125,6 +130,11 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-session-core/src/reply_hold.rs",
         "_",
         "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/reply_hold.rs",
+        "MOST_ROWS",
+        "a constant that sizes the rows a hold lays out past its table and their runs, and the build's bound under which a hold keeps its session's as a gap, so zero is the build's; the bound itself is what the session's limits state (HeldReplies::limit_to)",
     ),
     Site::new(
         "crates/wz-session-core/src/process_limits.rs",
@@ -195,6 +205,11 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-session-core/src/row_pool.rs",
         "INDEXES",
         "a constant that leaves the tree of a long table out of a build in which no peer holds more rows than a walk is cheap over; a session's bound is the build's or less, and whether one table hangs its rows is read from that table's own count",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/row_pool.rs",
+        "SHARES",
+        "a constant that leaves the count of the rows a pool's tables share out of a build in which no peer holds more rows than the pool keeps for each table; a session's bound is the build's or less, and whether one table takes a shared row is read from that table's own count",
     ),
     Site::new(
         "crates/wz-session-core/src/face.rs",

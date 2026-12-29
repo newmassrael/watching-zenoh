@@ -518,7 +518,8 @@ pub struct LentStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<
     cells: Option<LentByteCells<F>>,
     /// How many of its chains hold a buffer now.
     held: usize,
-    /// The most chains open at once, at most `SLOTS`.
+    /// The most chains open at once: at most `SLOTS`, or what the peers that share the staging hold
+    /// together ([`Self::shared`]).
     chains: usize,
     /// The longest chain: a buffer's length, at most `CAP`.
     capacity: usize,
@@ -567,10 +568,16 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
     /// let _ = over_its_form;
     /// ```
     pub fn over(cells: &LentByteCells<F>, chains: usize) -> Self {
+        Self::shared(cells, chains.min(SLOTS))
+    }
+
+    /// A staging several peers claim their buffers of, each at most `SLOTS` as its own channels bound
+    /// it: a group's members, `chains` open at once among them all.
+    pub fn shared(cells: &LentByteCells<F>, chains: usize) -> Self {
         Self {
             cells: Some(*cells),
             held: 0,
-            chains: chains.min(SLOTS),
+            chains,
             capacity: cells.size().min(CAP),
             refused: 0,
         }
@@ -608,7 +615,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
             return None;
         }
         let buf = self.cells?.claim()?;
-        // Below the count, which is at most `SLOTS`.
+        // Below the count of its chains.
         self.held = self.held.wrapping_add(1);
         Some(LentChain {
             buf,
@@ -768,7 +775,8 @@ pub struct OwnStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<b
     cells: HeapByteCells<F>,
     /// How many of its chains hold a buffer now.
     held: usize,
-    /// The most chains open at once, at most `SLOTS`.
+    /// The most chains open at once: at most `SLOTS`, or what the peers that share the staging hold
+    /// together ([`Self::shared`]).
     chains: usize,
     /// The longest chain, at most `CAP`: a buffer's length.
     capacity: usize,
@@ -792,10 +800,15 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> OwnStaging<SLOTS, CAP, F
     /// A staging of at most `chains` chains open at once, at most `SLOTS`, each taking a buffer
     /// of `cells` when it starts, held to `CAP`. Nothing is taken now.
     pub fn over(cells: &HeapByteCells<F>, chains: usize) -> Self {
+        Self::shared(cells, chains.min(SLOTS))
+    }
+
+    /// A staging several peers claim their buffers of ([`LentStaging::shared`]).
+    pub fn shared(cells: &HeapByteCells<F>, chains: usize) -> Self {
         Self {
             cells: cells.clone(),
             held: 0,
-            chains: chains.min(SLOTS),
+            chains,
             capacity: cells.size().min(CAP),
             refused: 0,
         }
@@ -820,7 +833,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> OwnStaging<SLOTS, CAP, F
             return None;
         }
         let buf = self.cells.claim()?;
-        // Below the count, which is at most `SLOTS`.
+        // Below the count of its chains.
         self.held = self.held.wrapping_add(1);
         Some(OwnChain { buf, reserved: 0 })
     }

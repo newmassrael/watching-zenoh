@@ -4,6 +4,9 @@ use wz_session_core::reply_pass::ReplyPass;
 use wz_session_core::reply_stage::{ReplyBounds, ReplyParts};
 use wz_session_core::sample::SourceInfo;
 
+#[cfg(feature = "owed-answers")]
+mod owed;
+
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
 /// reply carried none.
 type RecSource = Option<(Vec<u8>, u32, u32)>;
@@ -1116,6 +1119,69 @@ fn a_sample_past_the_arena_is_kept_by_no_cache_and_refused_by_one_that_refuses()
     assert_eq!(refusing.live(span.table()), 1, "nothing went for it");
 }
 
+/// A cache keeps a sample that takes every byte its arena has beside its queue, and none a byte
+/// longer. Turned red by an admission that counts a sample's block short or long.
+#[test]
+fn a_cache_keeps_a_sample_as_long_as_its_arena_and_none_longer() {
+    const ROOM: usize = 1024;
+    let bytes = [7u8; ROOM + 1];
+    let kept = |len: usize| {
+        let mut span = Span::of(QUEUE + ROOM);
+        let rows = declared(&mut span, 4);
+        assert_eq!(
+            rows_put(&rows, &mut span, 0, numbered_body(&bytes[..len])),
+            Ok(())
+        );
+        // The ask counts one more, so it is told as the first where nothing was lost before it.
+        (rows.live(span.table()), span.table().count_lost())
+    };
+    let longest = (0..=ROOM)
+        .rev()
+        .find(|&len| kept(len).0 == 1)
+        .expect("a short sample is kept");
+    assert!(longest > ROOM - 128, "its head and stamps alone beside it");
+    let told = |count| records::CacheTable::TELLS.then_some(count);
+    assert_eq!(kept(longest), (1, told(1)), "nothing was lost");
+    assert_eq!(kept(longest + 1), (0, told(2)), "one was");
+}
+
+/// A sample let go of for want of room below its cache's depth is counted lost, as one never kept is,
+/// and one let go of past the depth is not. Turned red by a cache that says nothing of what it lost,
+/// or that counts what its depth lets go.
+#[test]
+fn a_sample_lost_below_its_caches_depth_is_counted() {
+    let losses = |depth: usize, long: bool| {
+        let mut span = Span::of(QUEUE + 3 * PLAIN);
+        let rows = declared(&mut span, depth);
+        for sn in 0..5 {
+            assert_eq!(rows_put(&rows, &mut span, sn, plain_body(sn)), Ok(()));
+        }
+        if long {
+            assert_eq!(
+                rows_put(&rows, &mut span, 5, numbered_body(&[0; 2048])),
+                Ok(())
+            );
+        }
+        assert_eq!(rows.live(span.table()), 3);
+        // Told at each doubling, so the asks until the next one tell how many were counted.
+        let asks = 1
+            + (0..8)
+                .take_while(|_| span.table().count_lost().is_none())
+                .count();
+        (sns(&rows_answered(&rows, &mut span, None)), asks)
+    };
+    let counted = |asks: usize| if records::CacheTable::TELLS { asks } else { 9 };
+    assert_eq!(
+        losses(3, false),
+        (vec![2, 3, 4], counted(1)),
+        "the depth's own"
+    );
+    // Two went below the depth: the next told is the fourth, two asks on.
+    assert_eq!(losses(4, false), (vec![2, 3, 4], counted(2)));
+    // And one was never kept: the fourth is the next.
+    assert_eq!(losses(4, true), (vec![2, 3, 4], counted(1)));
+}
+
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
 /// it is handed, answers them oldest first, and lets every sample go when its publisher is
 /// retracted, with no reach of the table of its own.
@@ -1376,7 +1442,6 @@ fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
     assert!(memory
         .declare(CacheConfig::default(), Overflow::EvictOldest)
         .is_none());
-    assert!(memory.reserve().is_none());
     let before = words.clone();
     cache.retract();
     cache.keep(
@@ -1460,39 +1525,37 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_an_arena_do() {
     );
 }
 
-/// A memory made in a place lies at the place's start, over the rest of it on a granule; a cache's
-/// samples and a subscriber's share come out of the one arena, a share whole or not at all, a
-/// retraction and a release give them back, and a place of a head alone holds no cache. Turned red
-/// by an arena laid over its head, or a retraction or a release that leaves bytes taken.
+/// A memory made in a place lies at the place's start, over the rest of it on a granule; its
+/// caches' samples come out of the one arena, a retraction gives them back, and a place of a head
+/// alone holds no cache. Turned red by an arena laid over its head, or a retraction that leaves bytes
+/// taken.
 #[test]
-fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
-    use wz_session_core::cache_arena::{session_bytes, HOLD_BACK_BYTES};
+fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
+    use wz_session_core::cache_arena::{table_bytes, CacheLate};
     let head = CacheMemory::HEAD;
     assert!(head.size() >= core::mem::size_of::<CacheMemory>());
     assert_eq!(head.size() % wz_heap::tlsf::GRANULE, 0);
-    let len = head.size() + session_bytes(512, 1);
+    let len = head.size() + table_bytes(1024);
     let mut words = vec![0u128; len.div_ceil(16)];
     let place = core::ptr::NonNull::slice_from_raw_parts(
         core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
         len,
     );
     // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
-    let memory = unsafe { CacheMemory::make_in(place) };
+    let memory = unsafe { CacheMemory::make_in(place, CacheLate::WHOLE) };
     assert_eq!(memory.cast::<u8>(), place.cast::<u8>());
     // SAFETY: as above.
     let at = unsafe { CacheMemoryAt::new(memory) };
     let whole = at.get().free();
-    let rows = at
-        .get()
-        .declare(
-            CacheConfig {
-                max_samples: 2,
-                ..CacheConfig::default()
-            },
-            Overflow::EvictOldest,
-        )
-        .expect("a block free");
-    let cache = CacheIn::new(rows, at);
+    let config = CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    };
+    let declared = || {
+        let rows = at.get().declare(config, Overflow::EvictOldest);
+        CacheIn::new(rows.expect("a block free"), at)
+    };
+    let (cache, other) = (declared(), declared());
     let keep = |sn| {
         let room = cache.check_room(&plain_body(sn)).expect("room");
         let time = TimestampHint::new(1, &[1]).unwrap();
@@ -1501,19 +1564,12 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
     };
     keep(1);
     assert_eq!(cache.len(), 1);
+    assert_eq!(at.get().free(), whole - 2 * QUEUE - PLAIN);
+    other.retract();
     assert_eq!(at.get().free(), whole - QUEUE - PLAIN);
-    let share = at.get().reserve().expect("the subscriber's share");
-    assert!(
-        share.area_bytes() > HOLD_BACK_BYTES / 2,
-        "an arena of its own"
-    );
-    assert!(at.get().reserve().is_none(), "taken whole or not at all");
-    let held = at.get().free();
     keep(2);
-    assert_eq!(at.get().free(), held - PLAIN, "the cache goes on beside it");
+    assert_eq!(at.get().free(), whole - QUEUE - 2 * PLAIN);
     cache.retract();
-    // SAFETY: the share holds no record and is reached no more.
-    unsafe { at.get().release(share) };
     assert_eq!(at.get().free(), whole);
 
     let mut words = vec![0u128; head.size().div_ceil(16)];
@@ -1522,7 +1578,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
         head.size(),
     );
     // SAFETY: as above.
-    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place)) };
+    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE)) };
     assert!(bare
         .get()
         .declare(CacheConfig::default(), Overflow::EvictOldest)

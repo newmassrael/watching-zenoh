@@ -15,9 +15,9 @@ use wz_session_core::query_sink::ReplyError;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::ReplyParts;
 
-#[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+#[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
 use super::keep_alive_judge::OnLease;
-#[cfg(feature = "lease-beside-read")]
+#[cfg(feature = "paced-window")]
 use super::lease_turn::OnPaced;
 #[cfg(feature = "queryable")]
 use super::query;
@@ -39,10 +39,10 @@ where
     #[cfg(feature = "queryable")]
     End(&'a AnswerEnd<'a, L, C, Abi>),
     /// The judge of the keep-alives a turn beside the read sends.
-    #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+    #[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
     Lease(&'a OnLease),
     /// A turn of the windows the session's senders pace.
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(feature = "paced-window")]
     Paced(&'a OnPaced<'a>),
     /// A keep-alive the program asks for on every link ([`Self::KEEP_ALIVE`]).
     KeepAlive(core::marker::PhantomData<&'a Session<L, C, Abi>>),
@@ -109,9 +109,9 @@ where
                 end.on_link(actions);
                 true
             }
-            #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+            #[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
             Self::Lease(lease) => lease.send_to(actions),
-            #[cfg(feature = "lease-beside-read")]
+            #[cfg(feature = "paced-window")]
             Self::Paced(paced) => paced.send_to(actions),
             Self::KeepAlive(_) => actions
                 .send_keep_alive(&mut wz_session_core::driver_loop::Unread)
@@ -192,6 +192,15 @@ where
     /// (`RowAnswer::short`), and a write again, on a later pass, reads it again.
     #[cfg(wz_owes_answers)]
     pub(super) first: Cell<bool>,
+    /// Whether the last write of it found no room, and no place to hold it (`Self::lacked`).
+    #[cfg(wz_owes_answers)]
+    pub(super) lacks: Cell<bool>,
+    /// Whether its maker waits for the room, and comes back with it (`Session::reply_lacks_room`).
+    #[cfg(wz_replies_wait)]
+    pub(super) waits: Cell<bool>,
+    /// Whether that wait is spent, which the write then made settles as any other's.
+    #[cfg(wz_replies_wait)]
+    pub(super) spent: Cell<bool>,
 }
 
 #[cfg(feature = "queryable")]
@@ -229,6 +238,43 @@ where
         self.session.plane.with_holds(|holds| holds.is_short(to))
     }
 
+    /// Hold it for the link of `actions`, written as `sent` says (`Session::hold_reply`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn hold(
+        &self,
+        actions: &LinkActions<C, SinkOf<L>>,
+        to: wz_session_core::query_plane::UnsentFinal,
+        sent: wz_session_core::session_actions::SentReply,
+    ) -> Result<(), ReplyError> {
+        let held = self.session.hold_reply(actions, to, self.parts, sent);
+        self.lacks.set(held == Err(ReplyError::NoRoom));
+        held
+    }
+
+    /// Whether the writes made of it, none of which found its link or its session gone, left it for
+    /// want of room: no place held it, the declarations its link is owed left before it alone, or its
+    /// wait was spent.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn lacked(&self) -> bool {
+        #[cfg(wz_replies_wait)]
+        let spent = self.spent.get() && self.went.get() == Some(Err(ReplyError::NoRoom));
+        #[cfg(not(wz_replies_wait))]
+        let spent = false;
+        self.lacks.get() || self.went.get().is_none() || spent
+    }
+
+    /// The name of its sends, whose link keeps a chain of it cut for want of room until its maker comes
+    /// back: the program that asks for the room, or the wait it is made in. `None` for one the sends of
+    /// the calling thread are named for (`Session::chain_sender`).
+    #[cfg(any(wz_answers_go_on, wz_replies_wait))]
+    pub(super) fn sender(&self) -> Option<u64> {
+        #[cfg(wz_answers_go_on)]
+        let comes_back = self.reads;
+        #[cfg(not(wz_answers_go_on))]
+        let comes_back = self.waits.get();
+        comes_back.then(|| self.session.answer_sender(self.answer.rid))
+    }
+
     /// Keep it for the link of `actions`, which a write by a sender that does not come back
     /// passed over: behind what the link is owed, as one the link had no room for is kept.
     #[cfg(all(wz_owes_answers, wz_plans))]
@@ -238,7 +284,7 @@ where
             Err(ReplyError::NoRoom)
         } else {
             let sent = wz_session_core::session_actions::SentReply::Own;
-            self.session.hold_reply(actions, to, self.parts, sent)
+            self.hold(actions, to, sent)
         };
         self.went.set(Some(kept));
     }
@@ -260,8 +306,7 @@ where
             if self.is_short(&to) {
                 Err(ReplyError::NoRoom)
             } else {
-                self.session
-                    .reply_behind_owed(actions, to, self.parts, self.reads)
+                self.session.reply_behind_owed(actions, to, self)
             }
         };
         // A reply after one told as sent was lost, or past what its program gave up, is refused, as
@@ -329,6 +374,14 @@ where
     /// The QoS of the Final the decision found due, until it is sent.
     #[cfg(not(wz_owes_answers))]
     pub(super) owes: Cell<Option<wz_session_core::sample::QosLevel>>,
+    /// Whether the query was refused, so its requester is told why before the Final
+    /// (`ReplyParts::refusal`).
+    #[cfg(not(wz_owes_answers))]
+    pub(super) refusal: bool,
+    /// Whether its answer was cut short, read before its row goes with its Final, so its requester
+    /// is told so before the Final (`ReplyParts::cut`).
+    #[cfg(not(wz_owes_answers))]
+    pub(super) short: Cell<bool>,
     /// Whether a reply of the query waits in the hold, read before its row goes with its Final.
     #[cfg(wz_holds_in_call)]
     pub(super) held: Cell<bool>,
@@ -391,18 +444,49 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
+    /// The Err the Final of `qos` leaves behind, for a query refused or an answer cut short.
+    fn err_first(&self, qos: wz_session_core::sample::QosLevel) -> Option<ReplyParts<'static>> {
+        if self.short.get() {
+            return ReplyParts::cut(self.rid, qos);
+        }
+        self.refusal
+            .then(|| ReplyParts::refusal(self.rid, qos))
+            .flatten()
+    }
+
+    /// The Final of the query, taken: a node that waits for its end is told whether it left behind
+    /// the whole answer.
+    fn final_left(&self) {
+        #[cfg(feature = "replay-cache")]
+        if !self.short.get() {
+            self.session
+                .answered
+                .went_whole(&|row| (row.generation, row.rid) == (self.generation, self.rid));
+        }
+    }
+
     /// End the turn over `actions`, the link its query came by.
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        let mut left = false;
         if let Some(qos) = self.owes.take() {
             #[cfg(wz_holds_in_call)]
-            let whole = !(self.held.get() && actions.replies_lost());
-            #[cfg(not(wz_holds_in_call))]
-            let whole = true;
-            if whole {
-                actions.send_response_final(self.rid, qos);
+            if self.held.get() && actions.replies_lost() {
+                self.short.set(true);
             }
+            let err = self.err_first(qos);
+            // An Err the link did not take, and a cut no Err can tell, leaves no Final to be read
+            // as the end of the whole.
+            let told = match &err {
+                Some(err) => actions.send_reply_or_err(err) != Err(ReplyError::NoRoom),
+                None => !self.short.get(),
+            };
+            left = told && actions.send_final(self.rid, qos).is_ok();
         }
+        // The Final may have joined the frame the hold's end lets go of.
         let _lost = actions.release_replies(self.replies);
+        if left && !_lost {
+            self.final_left();
+        }
         #[cfg(wz_holds_in_call)]
         if self.replies {
             self.session
@@ -417,7 +501,13 @@ where
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
         if let Some(qos) = self.owes.take() {
-            let _ = push.final_taken(self.rid, qos);
+            let err = self.err_first(qos);
+            if let Some(err) = &err {
+                let _ = push.refusal_taken(err);
+            }
+            if (err.is_some() || !self.short.get()) && push.final_taken(self.rid, qos) {
+                self.final_left();
+            }
         }
     }
 }

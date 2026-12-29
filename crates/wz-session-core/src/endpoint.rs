@@ -12,12 +12,12 @@
 
 use core::net::SocketAddr;
 
-use crate::address_text::{cut_host_port, read_port};
+use crate::address_text::{cut_host_port, may_be_a_host, read_port};
 use crate::locator_grammar::{
-    config_extent, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule, UnknownKey,
-    TLS_MATERIAL,
+    split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule, KEY_SEPARATOR,
+    PAIR_SEPARATOR, TLS_MATERIAL,
 };
-use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
+use crate::text_out::{show, socket_addr_text, PieceOut, Pieces, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
 /// [`read_endpoint`], and every reader after it tests the tag. Whether a build carries a link of
@@ -90,6 +90,18 @@ impl Scheme {
         Scheme::Vsock,
         Scheme::Reth,
     ];
+
+    /// Whether the scheme's link is sealed: its config states what the link's peer is checked by.
+    pub const fn is_sealed(self) -> bool {
+        match self {
+            Scheme::Tls | Scheme::Quic => true,
+            #[cfg(feature = "link-dtls")]
+            Scheme::Dtls => true,
+            #[cfg(feature = "link-quic-datagram")]
+            Scheme::QuicDatagram => true,
+            _ => false,
+        }
+    }
 
     /// The name a locator writes before its `/`; empty for [`Self::Unnamed`] and
     /// [`Self::Other`], which no one name stands for.
@@ -209,19 +221,23 @@ impl<'a> EndpointView<'a> {
     /// (`vendor/zenoh-pico/src/link/endpoint.c` @
     /// `unsigned long port_val = strtoul(port, &endptr, 10);`). A port of 0 is told where it is
     /// written in digits alone, for a listener whose port the system chooses: it names nothing a
-    /// dial reaches. `None` for any other text.
+    /// dial reaches. `None` for any other text, a host that is neither an address nor a name among them
+    /// ([`may_be_a_host`]), which no resolver would ever find.
     ///
     /// The host and the port of [`Self::address_parts`], for the door that judges an endpoint and
     /// every reader that hands its host on.
     #[inline]
     pub fn host_port(&self) -> Option<(&'a str, u16)> {
-        self.address_parts().map(|(host, _, port)| (host, port))
+        let (host, _, port) = self.address_parts()?;
+        may_be_a_host(host.as_bytes()).then_some((host, port))
     }
 
-    /// The host, whether it was written in brackets, and the port of an address, read as
-    /// [`Self::host_port`] says: the one reading of an endpoint's host and port, for the door that
+    /// The host, whether it is written as an IPv6 address is, in brackets with a `:` in it, and the
+    /// port of an address, read as [`Self::host_port`] says, the address left for its reader to
+    /// judge: the one reading of an endpoint's host and port, for the door that
     /// judges an endpoint and for the engine's reader of the socket address it names, so the two
-    /// take the same texts. The host is cut from its port by the image's one cut
+    /// take the same texts. An IPv4 address or a name in brackets is read as it is without them, as
+    /// zenoh-pico takes them off. The host is cut from its port by the image's one cut
     /// ([`crate::address_text::cut_host_port`]); out of line, where inlined each reader carried
     /// the port's rule.
     #[inline(never)]
@@ -231,12 +247,13 @@ impl<'a> EndpointView<'a> {
         // The host opens the address, or the byte after its bracket.
         let from = usize::from(bracketed);
         let host = address.get(from..from.wrapping_add(host.len()))?;
-        let digits = if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::Stop) {
+        let digits = if PairRule::OF_THE_BUILD.is_pico() {
             past_strtouls_lead(written)
         } else {
             written
         };
         let port = read_port(digits)?;
+        let bracketed = bracketed && host.as_bytes().contains(&b':');
         (!host.is_empty() && (port != 0 || digits.len() == written.len()))
             .then_some((host, bracketed, port))
     }
@@ -289,13 +306,66 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
 
 impl EndpointView<'_> {
     /// Whether zenoh-pico's reading refuses the metadata, which it reads of every endpoint, its
-    /// scheme's link built or not, with no key and before the config: a span whose first pair has
-    /// no `=` (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `z_result_t _z_locator_metadata_from_string(`), as the one reader of a span reads it by
-    /// pico's rule.
+    /// scheme's link built or not, with no key and before the config: a span that holds no `=`
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `z_result_t _z_locator_metadata_from_string(`).
     pub fn metadata_unread(&self) -> bool {
-        config_extent(self.metadata, LinkKeys::NONE, PairRule::PICO).malformed
+        !self.metadata.is_empty() && split_once_byte(self.metadata, KEY_SEPARATOR).is_none()
     }
+
+    /// Whether an open takes the endpoint for the keys of its config, where `read` answers whether
+    /// a pair is one its link, or the host that makes the link, reads. A key the link does not read
+    /// asks for something no link here gives. On a sealed link ([`Scheme::is_sealed`]) that may be a
+    /// check of the peer, so the endpoint is refused, `false`; on any other it is passed over, as
+    /// upstream's links pass it over. Each is named in the log, by its key alone: a value may be a
+    /// secret.
+    // Out of line, as few endpoints state a config, and one body for every reader of keys.
+    #[cold]
+    #[inline(never)]
+    pub fn admits_keys(&self, read: &dyn Fn(&str) -> bool) -> bool {
+        let locator = self.locator;
+        for pair in split_byte(self.config, PAIR_SEPARATOR) {
+            if pair.is_empty() || read(pair) {
+                continue;
+            }
+            if self.scheme.is_sealed() {
+                let key = key_of(pair);
+                crate::diag_warn!(
+                    "the endpoint {locator} is refused: its link reads no key `{key}`"
+                );
+                return false;
+            }
+            self.tell_passed_over(pair);
+        }
+        true
+    }
+
+    /// Name in the log each key of the metadata, for a reader that reads none of them and passes the
+    /// span over: a priority or a reliability the text asks for is one its link does not have, and
+    /// nothing else says so. A sealed link's text is told of as any other's, as no key of a metadata
+    /// is a check of the peer. A span the build's rule refuses is not told of: its open says so.
+    pub fn tell_unread_metadata(&self) {
+        if !cfg!(feature = "log") || (PairRule::OF_THE_BUILD.is_pico() && self.metadata_unread()) {
+            return;
+        }
+        for pair in split_byte(self.metadata, PAIR_SEPARATOR) {
+            if !pair.is_empty() {
+                self.tell_passed_over(pair);
+            }
+        }
+    }
+
+    /// Name in the log the key of `pair`, which the endpoint states and no reader reads.
+    fn tell_passed_over(&self, pair: &str) {
+        let (locator, key) = (self.locator, key_of(pair));
+        crate::diag_warn!("the endpoint {locator}: the key `{key}` is passed over, unread");
+    }
+}
+
+/// The key of a span's `pair`, as the log names it: its value may be a secret, and so may a pair
+/// that states no key.
+fn key_of(pair: &str) -> &str {
+    split_once_byte(pair, KEY_SEPARATOR).map_or("(a word)", |(key, _)| key)
 }
 
 /// The address an endpoint's text is written with.
@@ -343,6 +413,19 @@ pub struct EndpointText<'a> {
     pub metadata: &'a str,
     /// The config.
     pub config: ConfigText<'a>,
+}
+
+impl Pieces for EndpointText<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        self.write(out);
+    }
+}
+
+/// The text as [`EndpointText::write`] puts it: what a log line names a link's end by.
+impl core::fmt::Display for EndpointText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
+    }
 }
 
 impl EndpointText<'_> {
@@ -497,15 +580,14 @@ mod tests {
         read_endpoint(written).metadata_unread() || pico_read(written).malformed
     }
 
-    /// A link reads its keys up to the first it does not know, the last value of a key given twice
-    /// standing, and writes what it kept in its own order of the keys; an empty pair makes the key
-    /// after it one no link knows, as pico's key runs to the next `=`; a rest with no `=` before
-    /// the first unknown key is malformed, one after it is not read. zenoh-pico's own parser
-    /// answers the same rows (`it_zenoh_pico_sys`'s `endpoint_link_table`). Turned red by a read
-    /// that goes on past an unknown key, keeps a key's first value, writes the pairs in the order
-    /// they came, passes over an empty pair, or reads a pair past the first unknown key.
+    /// A link reads its keys past any it does not know, the last value of a key given twice
+    /// standing, and writes what it kept in its own order of the keys; an empty pair is passed
+    /// over, and a word with no `=` is malformed. zenoh-pico's own parser answers the rows of keys
+    /// its link knows alike and ends at any other (`it_zenoh_pico_sys`'s `endpoint_link_table`).
+    /// Turned red by a read that ends at an unknown key or an empty pair, keeps a key's first value,
+    /// or writes the pairs in the order they came.
     #[test]
-    fn a_link_reads_its_keys_up_to_the_first_it_does_not_know() {
+    fn a_link_reads_its_keys_past_one_it_does_not_know() {
         // The keys of a `reth/` and a `serial/` link are read where the build has the link.
         let reth = if LinkKey::Ethtype.read_by_the_build() {
             "reth/eth0#ethtype=8;whitelist=a"
@@ -520,21 +602,22 @@ mod tests {
         for (written, expected) in [
             ("udp/a:1#tout=5;iface=lo", "udp/a:1#iface=lo;tout=5"),
             ("udp/a:1#tout=5;tout=6", "udp/a:1#tout=6"),
-            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=5"),
-            ("udp/a:1#x;iface=lo", "udp/a:1"),
-            ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#tout=5"),
+            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#x=1;iface=lo", "udp/a:1#iface=lo"),
+            ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#iface=lo;tout=5"),
             ("udp/a:1?rel=1#join=x", "udp/a:1#join=x"),
-            ("tcp/a:1#iface=lo;tout=5", "tcp/a:1"),
+            ("tcp/a:1#iface=lo;tout=5", "tcp/a:1#tout=5"),
             ("tcp/a:1", "tcp/a:1"),
             ("reth/eth0#whitelist=a;ethtype=8", reth),
             ("ws/a:1#tout=5", "ws/a:1#tout=5"),
-            ("ws/a:1#path=x;tout=5", "ws/a:1"),
+            ("ws/a:1#path=x;tout=5", "ws/a:1#tout=5"),
             ("serial/s#baudrate=9600;exclusive=false", serial),
         ] {
             assert_eq!(kept(written), expected, "{written}");
         }
         assert!(malformed("udp/a:1#tout=5;iface"));
-        assert!(!malformed("udp/a:1#rel=1;iface"));
+        assert!(malformed("udp/a:1#rel=1;iface"));
+        assert!(malformed("udp/a:1#x;iface=lo"));
         assert!(!malformed("udp/a:1"));
         assert!(malformed("udp/a:1#;"));
         assert!(malformed("udp/a:1?rel#iface=lo"));
@@ -801,8 +884,8 @@ mod tests {
 
     /// A host is cut from its port at the address's last `:`, out of the brackets around it, a port
     /// of 0 told where it is written in digits alone, and an address with no host or no port names
-    /// none. Turned red by a cut at the first `:`, brackets left on the host, or a port past 65535
-    /// read as one.
+    /// none, nor does a host that is neither an address nor a name. Turned red by a cut at the first
+    /// `:`, brackets left on the host, a port past 65535 read as one, or a host taken unjudged.
     #[test]
     fn a_host_is_cut_from_its_port_at_the_last_colon() {
         let host_port = |text| read_endpoint(text).host_port();
@@ -810,9 +893,20 @@ mod tests {
             ("tcp/1.2.3.4:7447", "1.2.3.4", 7447),
             ("tcp/[::1]:7447", "::1", 7447),
             ("tcp/[fe80::1%3]:1", "fe80::1%3", 1),
+            (
+                "tcp/[fe80::1%wz-no-such-if0]:1",
+                "fe80::1%wz-no-such-if0",
+                1,
+            ),
+            ("tcp/[::ffff:127.0.0.1]:1", "::ffff:127.0.0.1", 1),
+            ("tcp/[localhost]:7447", "localhost", 7447),
+            ("tcp/[127.0.0.1]:7447", "127.0.0.1", 7447),
             ("udp/host.example:65535", "host.example", 65535),
-            ("tcp/a:b:7447", "a:b", 7447),
-            ("tcp/[:7447", "[", 7447),
+            ("tcp/::1:7447", "::1", 7447),
+            ("tcp/fe80::1%eth0:7447", "fe80::1%eth0", 7447),
+            ("tcp/127.1:7447", "127.1", 7447),
+            ("tcp/0x7f.1:7447", "0x7f.1", 7447),
+            ("tcp/20261229001234:7447", "20261229001234", 7447),
             ("tcp/h:007447", "h", 7447),
             ("tcp/127.0.0.1:0", "127.0.0.1", 0),
             ("udp/[::]:00", "::", 0),
@@ -832,6 +926,18 @@ mod tests {
             "tcp/host:7447 ",
             "tcp/host:-1",
             "tcp/[::1]",
+            "tcp/[::zz]:7447",
+            "tcp/[1::2::3]:7447",
+            "tcp/[router:1]:7447",
+            "tcp/a:b:7447",
+            "tcp/[::1:7447",
+            "tcp/::1]:7447",
+            "tcp/[:7447",
+            "tcp/[[::1]]:7447",
+            "tcp/[router:7447",
+            "tcp/127.0.0.256:7447",
+            "tcp/[127.0.0.256]:7447",
+            "tcp/[fe80::1%]:7447",
             "no-scheme",
             "",
         ] {
@@ -840,13 +946,16 @@ mod tests {
     }
 
     /// An address's parts tell whether its host was written in brackets, which the reader of a
-    /// socket address tells the family by. Turned red by a host whose brackets are told where they
-    /// were not both written.
+    /// socket address tells the family by, and an IPv4 address or a name so written is read as it
+    /// is without them. Turned red by a host whose brackets are told where they were not both
+    /// written, or by an IPv4 address in brackets told as one of IPv6.
     #[test]
     fn an_addresses_parts_tell_a_host_written_in_brackets() {
         let parts = |text| read_endpoint(text).address_parts();
         assert_eq!(parts("tcp/[::1]:7447"), Some(("::1", true, 7447)));
         assert_eq!(parts("tcp/1.2.3.4:7447"), Some(("1.2.3.4", false, 7447)));
+        assert_eq!(parts("tcp/[1.2.3.4]:7447"), parts("tcp/1.2.3.4:7447"));
+        assert_eq!(parts("tcp/[router]:7447"), Some(("router", false, 7447)));
         assert_eq!(parts("tcp/[:7447"), Some(("[", false, 7447)));
         assert_eq!(parts("tcp/::1]:7447"), Some(("::1]", false, 7447)));
         assert_eq!(parts("tcp/[]:7447"), None);
@@ -881,9 +990,9 @@ mod tests {
         }
     }
 
-    /// A `tls/` endpoint's config is read with zenoh-pico's `tls/` keys as every link's is: up to
-    /// the first key the link does not know, and written back in the order of its link's mapping.
-    /// Turned red by a key of the list left out.
+    /// A `tls/` endpoint's config is read with zenoh-pico's `tls/` keys as every link's is, past a
+    /// key the link does not know, and written back in the order of its link's mapping. Turned red by
+    /// a key of the list left out, or one lost behind a key the link does not know.
     #[test]
     #[cfg(feature = "carries-tls-material-at-link")]
     fn a_tls_config_is_read_with_picos_tls_keys() {
@@ -893,15 +1002,32 @@ mod tests {
         assert_eq!(read.words.get(LinkKey::EnableMtls), Some("1"));
         assert_eq!(read.words.get(LinkKey::RootCaCertificateBase64), Some("AA"));
         assert_eq!(read.words.get(LinkKey::VerifyNameOnConnect), Some("0"));
-        assert_eq!(
-            read.words.get(LinkKey::ListenCertificate),
-            None,
-            "past an unknown key"
-        );
+        assert_eq!(read.words.get(LinkKey::ListenCertificate), Some("x"));
         assert_eq!(
             kept(text),
-            "tls/127.0.0.1:7447#root_ca_certificate_base64=AA;enable_mtls=1;verify_name_on_connect=0"
+            "tls/127.0.0.1:7447#root_ca_certificate_base64=AA;listen_certificate=x;enable_mtls=1;verify_name_on_connect=0"
         );
+    }
+
+    /// An endpoint of a sealed link is refused for a key its link does not read, a word with no
+    /// `=` among them, wherever it stands; an endpoint of any other link is taken with it, and so
+    /// is a sealed one whose every key is read, an empty pair among them. Turned red by a sealed
+    /// scheme left out of the answer, or a judgement that ends at the first key read.
+    #[test]
+    fn a_sealed_endpoint_is_refused_for_a_key_its_link_does_not_read() {
+        let takes =
+            |text: &str| read_endpoint(text).admits_keys(&|pair: &str| pair.starts_with("read="));
+        for scheme in ["tls", "quic", "tcp", "udp", "ws", "serial", "unixpipe"] {
+            let sealed = matches!(scheme, "tls" | "quic");
+            for config in ["other=1", "read=1;other=1", "other=1;read=1", "read=1;word"] {
+                let text = alloc::format!("{scheme}/h:1?rel=1#{config}");
+                assert_eq!(takes(&text), !sealed, "{text}");
+            }
+            for config in ["", "read=1", "read=1;;read=2;"] {
+                let text = alloc::format!("{scheme}/h:1#{config}");
+                assert!(takes(&text), "{text}");
+            }
+        }
     }
 
     /// An endpoint read is written back as it was written, into a growing sink and a fixed one
@@ -1082,14 +1208,16 @@ mod tests {
         ));
         for at in [v4, v6] {
             let mut out: FixedText<64> = FixedText::new();
-            EndpointText {
+            let text = EndpointText {
                 scheme: "udp",
                 address: AddressText::Socket(at),
                 metadata: "rel=1",
                 config: ConfigText::Span(""),
-            }
-            .write(&mut out);
-            assert_eq!(out.finish(), Ok(alloc::format!("udp/{at}?rel=1").as_str()));
+            };
+            text.write(&mut out);
+            let written = alloc::format!("udp/{at}?rel=1");
+            assert_eq!(out.finish(), Ok(written.as_str()));
+            assert_eq!(alloc::format!("{text}"), written, "as a log line writes it");
         }
     }
 }

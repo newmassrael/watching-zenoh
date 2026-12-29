@@ -61,7 +61,7 @@ use crate::session_drive::PostedRead;
 use crate::session_drive::WaitOn;
 #[cfg(feature = "placed-reads")]
 use crate::stream_link::HeldInput;
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 use crate::stream_link::WriteWake;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -428,7 +428,8 @@ pub struct SocketFault {
     pub lost: Option<LostCause>,
     /// A datagram socket's send that lost that datagram alone, and why
     /// (`DatagramSocket::lost_datagram`); `None` for a send after which the socket sends no
-    /// more, and for every stream's failure.
+    /// more, whose failure ends the link and names a cause in `lost` (`datagram_send_fault`),
+    /// and for every stream's failure.
     pub lost_datagram: Option<DatagramLoss>,
 }
 
@@ -446,17 +447,8 @@ impl SocketFault {
         lost_datagram: None,
     };
 
-    /// A stream that took nothing of a frame for its link's whole wait (`stream_link::in_call`):
-    /// the link ends for it.
-    #[cfg(not(feature = "keeps-rest"))]
-    pub const TAKES_NOTHING: Self = Self {
-        lost: Some(LostCause::Timeout),
-        lost_datagram: None,
-    };
-
-    /// The peer of a stream left it while a send waited for its room (`stream_link::in_call`): the
+    /// The peer of a stream left it while a send waited for its room (`stream_link::ahead`): the
     /// link ends for it.
-    #[cfg(not(feature = "keeps-rest"))]
     pub const PEER_LEFT: Self = Self {
         lost: Some(LostCause::PeerClosed),
         lost_datagram: None,
@@ -537,7 +529,7 @@ pub struct SocketOps {
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     wait_to_write: unsafe fn(&SocketPlace, u64, bool) -> (WriteWake, u64),
     set_send_low_water: unsafe fn(&SocketPlace, usize),
     try_read: ReadStream,
@@ -557,6 +549,9 @@ pub struct SocketOps {
     shutdown: unsafe fn(&SocketPlace),
     delivered: unsafe fn(&SocketPlace) -> bool,
     holds_sent: unsafe fn(&SocketPlace) -> bool,
+    peer_counts: unsafe fn(&SocketPlace) -> Option<crate::session_drive::PeerCounts>,
+    #[cfg(feature = "unixsock-stream")]
+    end_spares_unread: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
     #[cfg(feature = "link-interfaces")]
     interfaces_of: InterfacesOf,
@@ -604,6 +599,8 @@ pub struct SocketOps {
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "udp-listen")]
     holds_port_source: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
+    may_hold_unread: unsafe fn(&SocketPlace, bool) -> bool,
     #[cfg(feature = "udp-listen")]
     wake_on_input: unsafe fn(&SocketPlace, &core::task::Waker),
     can_set_receive_timeout: bool,
@@ -737,7 +734,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(wz_waits_in_call)]
             wait_to_write: stream_wait_to_write::<S>,
             set_send_low_water: stream_set_send_low_water::<S>,
             try_read: stream_try_read::<S>,
@@ -755,6 +752,9 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             shutdown: stream_shutdown::<S>,
             delivered: stream_delivered::<S>,
             holds_sent: stream_holds_sent::<S>,
+            peer_counts: stream_peer_counts::<S>,
+            #[cfg(feature = "unixsock-stream")]
+            end_spares_unread: stream_end_spares_unread::<S>,
             ends: stream_ends::<S>,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
@@ -796,6 +796,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             holds_datagram: no_answer,
             #[cfg(feature = "udp-listen")]
             holds_port_source: no_answer,
+            #[cfg(feature = "udp-listen")]
+            may_hold_unread: no_unread_answer,
             #[cfg(feature = "udp-listen")]
             wake_on_input: no_wake_on_input,
             can_set_receive_timeout: false,
@@ -877,7 +879,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 wz_room_promises
             )))]
             wait_writable: no_room,
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(wz_waits_in_call)]
             wait_to_write: no_wait_to_write,
             set_send_low_water: no_low_water,
             try_read: no_read,
@@ -895,6 +897,9 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             shutdown: no_shutdown,
             delivered: no_delivery,
             holds_sent: no_delivery,
+            peer_counts: no_counts,
+            #[cfg(feature = "unixsock-stream")]
+            end_spares_unread: no_delivery,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: datagram_interfaces_of::<S>,
@@ -942,6 +947,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             holds_datagram: datagram_holds_datagram::<S>,
             #[cfg(feature = "udp-listen")]
             holds_port_source: datagram_holds_port_source::<S>,
+            #[cfg(feature = "udp-listen")]
+            may_hold_unread: datagram_may_hold_unread::<S>,
             #[cfg(feature = "udp-listen")]
             wake_on_input: datagram_wake_on_input::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
@@ -1015,7 +1022,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
-        #[cfg(not(feature = "keeps-rest"))]
+        #[cfg(wz_waits_in_call)]
         wait_to_write: line_wait_to_write::<S>,
         // A line's frame grows with the bytes it stuffs: its link states no mark for it.
         set_send_low_water: no_low_water,
@@ -1034,6 +1041,9 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         shutdown: no_shutdown,
         delivered: no_delivery,
         holds_sent: no_delivery,
+        peer_counts: no_counts,
+        #[cfg(feature = "unixsock-stream")]
+        end_spares_unread: no_delivery,
         ends: no_ends,
         #[cfg(feature = "link-interfaces")]
         interfaces_of: no_interfaces,
@@ -1073,6 +1083,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         holds_datagram: no_answer,
         #[cfg(feature = "udp-listen")]
         holds_port_source: no_answer,
+        #[cfg(feature = "udp-listen")]
+        may_hold_unread: no_unread_answer,
         #[cfg(feature = "udp-listen")]
         wake_on_input: no_wake_on_input,
         can_set_receive_timeout: false,
@@ -1497,7 +1509,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Wait up to `timeout_us` for room on the stream, its peer's leaving or, where `input`, its
     /// input (`StreamSocket::wait_to_write`).
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     pub fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.wait_to_write)(self.place(), timeout_us, input) })
@@ -1615,6 +1627,21 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn holds_sent(&self) -> bool {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.holds_sent)(self.place()) })
+    }
+
+    /// What the stack counts of the stream's peer (`StreamSocket::peer_counts`); `None` for a socket
+    /// with no stream.
+    pub fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.peer_counts)(self.place()) })
+    }
+
+    /// Whether the peer reads every byte it was sent though the stream is let go of first
+    /// (`StreamSocket::end_spares_unread`); `true` for a socket with no stream.
+    #[cfg(feature = "unixsock-stream")]
+    pub fn end_spares_unread(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.end_spares_unread)(self.place()) })
     }
 
     /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
@@ -1821,6 +1848,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.holds_port_source)(self.place()) })
     }
 
+    /// Whether a datagram of the link's may wait where its last read did not look
+    /// (`DatagramSocket::may_hold_unread`).
+    #[cfg(feature = "udp-listen")]
+    pub fn may_hold_unread(&self, starved: bool) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.may_hold_unread)(self.place(), starved) })
+    }
+
     /// Have `waker` woken for a datagram of the link's another reader of the socket it shares with
     /// its port takes off it (`DatagramSocket::wake_on_input`).
     #[cfg(feature = "udp-listen")]
@@ -1879,15 +1914,32 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     }
 }
 
-/// A datagram socket's failure as the link acts on it: an end of its link only where the socket
-/// says so.
-// Out of line: the send and each receive map their failure, and each inlined carried the reading
-// of the cause and of the datagram lost of its own.
+/// A datagram socket's failure to receive as the link acts on it: an end of its link only where
+/// the socket says so.
+// Out of line: each receive maps its failure, and each inlined carried the reading of the cause of
+// its own.
 #[inline(never)]
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: S::lost_cause_of(&error),
-        lost_datagram: S::lost_datagram(&error),
+        lost_datagram: None,
+    }
+}
+
+/// A datagram socket's failure to send as the link acts on it, which is one of the two: the
+/// datagram alone was lost and the link stands, or the socket sends no more and the link ends,
+/// for the cause the socket names or a failure it gave no number of. No link stands that writes
+/// nothing.
+#[cold]
+#[inline(never)]
+fn datagram_send_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
+    let lost_datagram = S::lost_datagram(&error);
+    SocketFault {
+        lost: match lost_datagram {
+            Some(_) => None,
+            None => Some(S::lost_cause_of(&error).unwrap_or(LostCause::OsError(0))),
+        },
+        lost_datagram,
     }
 }
 
@@ -2049,7 +2101,7 @@ unsafe fn stream_wait_writable<S: StreamSocket>(
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
 }
 
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 unsafe fn stream_wait_to_write<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2144,6 +2196,19 @@ unsafe fn stream_delivered<S: StreamSocket>(place: &SocketPlace) -> bool {
 unsafe fn stream_holds_sent<S: StreamSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_sent()
+}
+
+unsafe fn stream_peer_counts<S: StreamSocket>(
+    place: &SocketPlace,
+) -> Option<crate::session_drive::PeerCounts> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.peer_counts()
+}
+
+#[cfg(feature = "unixsock-stream")]
+unsafe fn stream_end_spares_unread<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.end_spares_unread()
 }
 
 unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {
@@ -2275,7 +2340,7 @@ unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u
 }
 
 /// A line has no end to tell of: its wait is for room alone.
-#[cfg(all(feature = "serial", not(feature = "keeps-rest")))]
+#[cfg(all(feature = "serial", wz_waits_in_call))]
 unsafe fn line_wait_to_write<S: SerialDevice>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2359,7 +2424,7 @@ unsafe fn datagram_send_to<S: DatagramSocket>(
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
         .send_to(to, bytes)
-        .map_err(datagram_fault::<S>)
+        .map_err(datagram_send_fault::<S>)
 }
 
 unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
@@ -2462,6 +2527,12 @@ unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> 
     unsafe { socket::<S>(place) }.holds_port_source()
 }
 
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_may_hold_unread<S: DatagramSocket>(place: &SocketPlace, starved: bool) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.may_hold_unread(starved)
+}
+
 #[cfg(all(wz_room_promises, feature = "app-link"))]
 unsafe fn datagram_hold_next_send<S: DatagramSocket>(place: &SocketPlace) {
     // SAFETY: the caller's contract.
@@ -2543,7 +2614,7 @@ unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
 
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 unsafe fn no_wait_to_write(_: &SocketPlace, _: u64, _: bool) -> (WriteWake, u64) {
     (WriteWake::Room, 0)
 }
@@ -2576,6 +2647,11 @@ unsafe fn no_shutdown(_: &SocketPlace) {}
 // A socket with no stream has no shutdown to deliver behind.
 unsafe fn no_delivery(_: &SocketPlace) -> bool {
     true
+}
+
+// Nor does its peer's stack acknowledge what it is sent.
+unsafe fn no_counts(_: &SocketPlace) -> Option<crate::session_drive::PeerCounts> {
+    None
 }
 
 unsafe fn no_low_water(_: &SocketPlace, _: usize) {}
@@ -2628,6 +2704,11 @@ unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), Soc
 }
 
 unsafe fn no_answer(_: &SocketPlace) -> bool {
+    false
+}
+
+#[cfg(feature = "udp-listen")]
+unsafe fn no_unread_answer(_: &SocketPlace, _: bool) -> bool {
     false
 }
 

@@ -49,7 +49,7 @@ use crate::link::RxBytes;
 use crate::member_row::MemberRow;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
-use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinTerms};
+use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinRefuse, JoinTerms};
 use crate::multicast_dispatch::{MulticastDispatcher, TableGrowth, TableRef};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::join_qos;
@@ -633,6 +633,17 @@ where
                             addr: src,
                             whatami,
                         }));
+                    }
+                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
+                        && dispatcher.get(on_event.hold()).asks_returned(src)
+                    {
+                        on_event.event(IterationEvent::MulticastPeerReturned);
+                    }
+                    if crate::dropped::DroppedLog::WRITES
+                        && met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull)
+                    {
+                        let so_far = dispatcher.get(on_event.hold()).join_refusals();
+                        on_event.event(IterationEvent::MulticastPeerRefused { zid, so_far });
                     }
                 }
             }
@@ -4795,7 +4806,7 @@ mod apart_request_tests {
             }
         }
 
-        fn leaves_request(&mut self) -> bool {
+        fn leaves_request(&mut self, _wire: usize) -> bool {
             self.leaves
         }
 

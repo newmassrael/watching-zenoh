@@ -10,15 +10,16 @@
 //! says is of the declarations heard alone.
 //!
 //! The stand-in answers no Interest on its own here (`Command::MuteInterests`), so each test says
-//! when it ends an answer (`Command::EndAnswer`).
+//! when it ends an answer (`Command::EndAnswer`), and is met over a stream: over a link that may lose
+//! a declaration no end tells all (`FaceRow::loses_unseen`).
 
 use wz_capi_port::{FanoutError, FilterId, FilterPlane, FilteredPut, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SendWithoutLink;
 
-use super::sim::{Sim, SimEngine, StandIn};
-use super::{CatchAll, Command};
+use super::sim::{IpEngine, Sim, StandIn};
+use super::Command;
 use crate::CoopConfig;
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
@@ -41,7 +42,7 @@ const PLANES: &[FilterPlane] = &[
 
 /// The filter of an entity on `key` whose writes go to the peers alone, which asks them its
 /// Interest where `asks`.
-fn filter_on(engine: &SimEngine, plane: FilterPlane, key: &'static str, asks: bool) -> FilterId {
+fn filter_on(engine: &IpEngine, plane: FilterPlane, key: &'static str, asks: bool) -> FilterId {
     engine
         .declare_write_filter(
             plane,
@@ -60,13 +61,13 @@ fn filter_on(engine: &SimEngine, plane: FilterPlane, key: &'static str, asks: bo
 }
 
 /// A stand-in that ends no answer of its own, once `engine` has a link to it.
-fn quiet(sim: &Sim, router: &StandIn, engine: &SimEngine) {
+fn quiet(sim: &Sim, router: &StandIn, engine: &IpEngine) {
     router.send(Command::MuteInterests);
     sim.rest(engine);
 }
 
 /// The id of the last Interest the stand-in read, once the session has nothing left to tell it.
-fn asked(sim: &Sim, router: &StandIn, engine: &SimEngine) -> u64 {
+fn asked(sim: &Sim, router: &StandIn, engine: &IpEngine) -> u64 {
     sim.rest(engine);
     router
         .seen(|seen| seen.interest_ids.last().copied())
@@ -74,7 +75,7 @@ fn asked(sim: &Sim, router: &StandIn, engine: &SimEngine) -> u64 {
 }
 
 /// What one put through `filter` answers, and how many Pushes it brought the stand-in.
-fn put(sim: &Sim, router: &StandIn, engine: &SimEngine, filter: FilterId) -> (FilteredPut, usize) {
+fn put(sim: &Sim, router: &StandIn, engine: &IpEngine, filter: FilterId) -> (FilteredPut, usize) {
     let params = wz_session_core::publish_options::PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -94,8 +95,8 @@ fn put(sim: &Sim, router: &StandIn, engine: &SimEngine, filter: FilterId) -> (Fi
 #[test]
 fn a_put_goes_to_a_peer_until_it_ended_its_answer() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     quiet(&sim, &router, &engine);
     let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
     let sent = (FilteredPut::Sent(Ok(0)), 1);
@@ -126,8 +127,8 @@ fn a_put_goes_to_a_peer_until_it_ended_its_answer() {
 fn only_the_end_of_a_filters_own_answer_has_it_hold_back() {
     for &plane in PLANES {
         let sim = Sim::new(SEED);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         quiet(&sim, &router, &engine);
         let control = filter_on(&engine, plane, OTHER, true);
         let others = asked(&sim, &router, &engine);
@@ -153,8 +154,8 @@ fn only_the_end_of_a_filters_own_answer_has_it_hold_back() {
 #[test]
 fn a_put_is_held_back_from_a_peer_that_ends_its_first_declarations_alone() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     quiet(&sim, &router, &engine);
     let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
     let sent = (FilteredPut::Sent(Ok(0)), 1);
@@ -175,8 +176,8 @@ fn a_put_is_held_back_from_a_peer_that_ends_its_first_declarations_alone() {
 fn a_filter_that_asks_nothing_holds_back_once_the_first_declarations_ended() {
     for &plane in PLANES {
         let sim = Sim::new(SEED);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         quiet(&sim, &router, &engine);
         let filter = filter_on(&engine, plane, KEY, false);
         sim.rest(&engine);
@@ -197,8 +198,8 @@ fn a_filter_that_asks_nothing_holds_back_once_the_first_declarations_ended() {
 #[test]
 fn the_puts_after_one_that_found_the_session_held_go_as_it_did() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     quiet(&sim, &router, &engine);
     let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
     let params = wz_session_core::publish_options::PublishOptions::put()
@@ -236,8 +237,8 @@ fn the_puts_after_one_that_found_the_session_held_go_as_it_did() {
 #[test]
 fn a_peer_met_again_has_told_nothing() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let config = sim.config().with(|config| CoopConfig {
+    let router = sim.stream_stand_in();
+    let config = sim.stream_config().with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config
@@ -246,7 +247,7 @@ fn a_peer_met_again_has_told_nothing() {
     policy
         .select_send_without_link(SendWithoutLink::Refuse)
         .expect("the test build's domain holds every value");
-    let engine = sim.open_under(config, policy);
+    let engine = sim.open_ip_under(config, policy);
     quiet(&sim, &router, &engine);
     let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
     let interest = asked(&sim, &router, &engine);
@@ -270,7 +271,11 @@ fn a_peer_met_again_has_told_nothing() {
         "no link"
     );
 
-    let router = sim.stand_in(CatchAll::None);
+    let router = sim.stream_stand_in();
+    // Told before the session reads that the link is up, and so before it asks anything.
+    sim.steps_with_time(&engine, 10, "the router's session to stand", || {
+        router.established()
+    });
     router.send(Command::MuteInterests);
     sim.steps_with_time(&engine, 10, "the link to come up again", || {
         engine.faces_up() == 1

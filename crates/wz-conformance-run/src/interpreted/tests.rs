@@ -174,6 +174,8 @@ faults! {
     EndsFrameAtFinal,
     /// It ends a get with the first of its Requests that ends.
     EndsGetAtFirst,
+    /// It gives the gets of a session it ends over a message an error of its own, and their ends.
+    EndsGetByError,
     /// It ends the session it holds with a second link of the same peer that it refuses.
     EndsHeldSession,
     /// It ends the link before the lease its peer stated has passed.
@@ -2066,6 +2068,27 @@ impl Implementation {
     fn refuses(&mut self, now: Instant) {
         self.closed = true;
         self.puts(now, &[0x23, 0x02]);
+        if self.fault == Fault::EndsGetByError {
+            self.ends_gets(now);
+        }
+    }
+
+    /// Gives each get that has not ended an error, and its end.
+    fn ends_gets(&mut self, now: Instant) {
+        let open = self.gets.iter_mut().filter(|get| !get.owed.is_empty());
+        let handles: Vec<u8> = open
+            .map(|get| {
+                get.owed.clear();
+                get.handle
+            })
+            .collect();
+        for handle in handles {
+            let get = [text("get"), uint(handle.into())].concat();
+            let payload = [text("payload"), bytes_of(b"Link lost")].concat();
+            let is_error = [text("is_error"), vec![0xf5]].concat();
+            self.indicates(now, "REPLY", &[&[0xa3], &get, &payload, &is_error]);
+            self.indicates(now, "REPLY_END", &[&[0xa1], &get]);
+        }
     }
 
     /// Ends the link to a peer of its own zenoh id.

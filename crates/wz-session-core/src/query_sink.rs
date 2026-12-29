@@ -772,6 +772,10 @@ pub struct ReplyFrom<'a> {
     /// The timestamp stack the Response carries (extension `0x7`).
     #[cfg(feature = "pubsub-ts-stack")]
     pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
+    /// Whether the maker goes on with the answer from a reply refused for want of room, and gives the
+    /// answer up itself where it does not ([`ReplyOut::goes_on`]).
+    #[cfg(feature = "replay-cache")]
+    pub goes_on: bool,
 }
 
 impl<'a> ReplyFrom<'a> {
@@ -781,6 +785,8 @@ impl<'a> ReplyFrom<'a> {
             responder: Some((zid, eid)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "replay-cache")]
+            goes_on: false,
         }
     }
 }
@@ -828,6 +834,8 @@ pub struct ByValue<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), Reply
     responder: HeldResponder,
     #[cfg(feature = "pubsub-ts-stack")]
     ts_stack: Option<crate::ts_stack::TsStack>,
+    #[cfg(feature = "replay-cache")]
+    goes_on: bool,
     no_query: bool,
 }
 
@@ -839,6 +847,8 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValu
             responder: HeldResponder::default(),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "replay-cache")]
+            goes_on: false,
             no_query: false,
         }
     }
@@ -858,6 +868,8 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValu
             responder: self.responder.parts(),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.ts_stack.as_ref(),
+            #[cfg(feature = "replay-cache")]
+            goes_on: self.goes_on,
         };
         let handed = (self.reply)(&answer, from);
         self.no_query |= handed == Err(ReplyError::NoQuery);
@@ -881,6 +893,11 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyO
     #[cfg(feature = "pubsub-ts-stack")]
     fn with_ts_stack(&mut self, stack: &crate::ts_stack::TsStack) {
         self.ts_stack = Some(stack.clone());
+    }
+
+    #[cfg(feature = "replay-cache")]
+    fn goes_on(&mut self, on: bool) {
+        self.goes_on = on;
     }
 
     fn clear_responder(&mut self) {
@@ -937,6 +954,12 @@ pub trait ReplyOut {
     /// replies. A sink that carries none ignores it, which is the default.
     #[cfg(feature = "pubsub-ts-stack")]
     fn with_ts_stack(&mut self, _stack: &crate::ts_stack::TsStack) {}
+    /// Say of every subsequent answer that its maker, refused one for want of room, goes on from that
+    /// one once there is room, and gives the answer up itself where it does not
+    /// (`SessionApi::give_up_answer`): such a refusal leaves the answer short of nothing by itself. A
+    /// sink that keeps no account of what it refused ignores it, which is the default.
+    #[cfg(feature = "replay-cache")]
+    fn goes_on(&mut self, _on: bool) {}
     /// Clear the responder identity set via [`Self::with_responder`].
     fn clear_responder(&mut self);
     /// Current responder identity (read-only view), or `None` when no

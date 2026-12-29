@@ -32,8 +32,11 @@
 //! thread is inside of is called there too, as zenoh-pico calls it.
 //!
 //! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`. A query that
-//! arrives when every row is taken is refused and counted: it is not handed to a callback, and
-//! nothing answers it, not even a Final, as zenoh-pico refuses a query it cannot build.
+//! arrives when every row is taken is refused, counted and told in the log: it is not handed to a
+//! callback, and its asker is answered with an Err that says why, where a queryable would have been
+//! asked, and its Final, so that it neither waits its time out nor reads that nothing answers its
+//! key. A session on a host keeps rows for more queries than a program holds unanswered (their
+//! memory is touched as they are used), and one of a target with no host the few it states.
 //!
 //! ## A query belongs to its link
 //!
@@ -132,6 +135,21 @@ pub(super) struct Answer {
     /// (`RowAnswer::short`).
     #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
     pub(super) short: bool,
+    /// Whether a reply of the query was refused for want of room and not made again yet
+    /// (`RowAnswer::refused`).
+    pub(super) refused: bool,
+    /// Whether the reply's maker goes on from it where it is refused for want of room
+    /// ([`ReplyFrom::goes_on`]).
+    #[cfg(feature = "replay-cache")]
+    pub(super) goes_on: bool,
+    /// Whether the reply is made inside the program's own transport, where it is refused
+    /// ([`super::Shut::InCall`]).
+    #[cfg(feature = "app-transport")]
+    pub(super) in_transport: bool,
+    /// Whether a call of the query's own runs, the callback the reply is made in where the calling
+    /// thread is the session's reader (`RowAnswer::in_call`).
+    #[cfg(wz_replies_wait)]
+    pub(super) in_call: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
     pub(super) raised: Cell<bool>,
@@ -167,8 +185,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
     /// One hold of the query's Final: its callback returned. Only a query the router handed takes
-    /// one for a call (`Session::run_peer_queryable` takes none).
-    #[cfg(feature = "router")]
+    /// one for a call (`Session::run_peer_queryable` takes none), and an answer its program goes on
+    /// with (`Session::answer_kept`).
+    #[cfg(any(feature = "router", feature = "replay-cache"))]
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,
@@ -249,21 +268,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
-    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
+    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
-        #[cfg(wz_owes_answers)]
-        let kept = self.requests_refused();
-        #[cfg(not(wz_owes_answers))]
-        let kept = 0;
-        self.plane.refused().saturating_add(kept)
-    }
-
-    /// How many Requests were refused for want of room among those the reader keeps.
-    #[cfg(all(test, feature = "std", wz_owes_answers))]
-    fn requests_refused(&self) -> u64 {
-        self.requests_kept.refused()
+        self.plane.refused()
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their
@@ -279,6 +287,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", wz_owes_answers))]
     pub(crate) fn replies_unheld(&self) -> u64 {
         self.answers_owed.unheld()
+    }
+
+    /// Whether the session holds an answer for a link that had no room for it
+    /// (`owed::OwedAnswers::owing_any`).
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
+    pub(crate) fn owes_answers(&self) -> bool {
+        self.answers_owed.owing_any()
     }
 
     /// How many answers the reader owed a link were sent past its wait for room, left to the
@@ -343,15 +358,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         answer: &QueryAnswer<'_>,
         from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        match self.shut() {
-            None => {}
-            // Refused in a call of its own too, and not held as a reply its link has no room for is: a
-            // reply is written into bytes by the link's own session, which is out on the send this one
-            // is made inside of.
-            Some(_) => return Err(ReplyError::NoRoom),
+        // Refused in a call of its own too, and not held as a reply its link has no room for is: a reply
+        // is written into bytes by the link's own session, which is out on the send this one is made
+        // inside of. The refusal is marked in its query's row, which its digest is read for.
+        let shut = self.shut();
+        let in_transport = shut.is_some() && self.is_in_program_call();
+        if shut.is_some() && !in_transport {
+            return Err(ReplyError::NoRoom);
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
+            if in_transport {
+                return Err(ReplyError::NoRoom);
+            }
             return self.reply_routed(row.rid, answer, from);
         }
         let Some(found) = self
@@ -368,6 +387,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at: found.at,
             #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
+            refused: found.refused,
+            #[cfg(feature = "replay-cache")]
+            goes_on: from.goes_on,
+            #[cfg(feature = "app-transport")]
+            in_transport,
+            #[cfg(wz_replies_wait)]
+            in_call: found.in_call,
             raised: Cell::new(found.in_call && found.raised),
         };
         let of = AnswerOf {
@@ -386,6 +412,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 answer: &record,
             },
         );
+        // Refused, so no turn of the answer is left to end, and none ends under the locks of the call.
+        if in_transport {
+            return staged;
+        }
         let raised = record.raised.get();
         // A hold the reply raised while no call of the query runs, past the end of the call whose
         // row it was made by, has no call's end to let it go: the reply's own turn does.

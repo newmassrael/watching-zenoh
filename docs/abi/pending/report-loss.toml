@@ -1,0 +1,10 @@
+summary = '''
+A write's and a get's `link_report` says of a link it waited on which of two ends the wait came to. An
+entry reads `ZEXT_SEND_NO_ROUTE` where the link was lost, or the session closed, before it took the
+send, and `ZEXT_SEND_DROPPED` where the link had no room for it to the end; before, a link lost in the
+wait read as either, by when the loss was found, and a link the session itself ended because the wait
+was spent (`tx-expiry-keeps-session` off) read `ZEXT_SEND_NO_ROUTE`. No call answers another code.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a link gone reads as no route and a wait given up as dropped is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

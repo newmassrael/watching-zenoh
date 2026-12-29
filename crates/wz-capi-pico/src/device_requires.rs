@@ -116,8 +116,8 @@ fn refused(why: OpenRefused) -> Refused {
         #[cfg(not(feature = "multicast-transport"))]
         OpenRefused::Group => "a group is a transport this build does not have",
         OpenRefused::Endpoint(_) => {
-            "pico's reading of an endpoint refuses it, and the open \
-             has no other endpoint to go on with"
+            "it lists an endpoint that is no address of a link this \
+             build opens, or more to connect to than the build dials"
         }
         OpenRefused::Listens => {
             if cfg!(feature = "listen-set") {
@@ -183,7 +183,11 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let mut endpoints = ReadEndpoints::unread();
     let reading = read_open(cfg, &open, &mut endpoints, stated.at()).map_err(refused)?;
     // The material is of every endpoint the open reads, those a group leaves unopened among them.
-    let read_first = ReadEndpoints::of(reading.open, reading.policy.get().listen_port_zero());
+    let read_first = ReadEndpoints::of(
+        reading.open,
+        reading.group,
+        reading.policy.get().listen_port_zero(),
+    );
     let reads_files = !tls_files_named(cfg, reading.open, &read_first).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
@@ -499,32 +503,23 @@ mod tests {
     }
 
     /// A group endpoint is read off its bytes as zenoh-pico's parser reads it: the config span is
-    /// all after the first `#`, the interface is read in any pair before the first key the link
-    /// does not know (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), a
-    /// character of several bytes in a value moves nothing, and an `iface=` that is not a pair
-    /// of the config span names no group. `ttl` is a key the link knows only with
-    /// `multicast-locator-keys`. Turned red by a config span cut at a later `#`, by a pair read
-    /// off the locator, or by a pair read past a key the link does not know.
+    /// all after the first `#`, the interface is read in any pair of it, a character of several
+    /// bytes in a key or a value moves nothing, and an `iface=` that is not a pair of the config span
+    /// names no group. Turned red by a config span cut at a later `#`, by a pair read off the
+    /// locator, or by a reading that ends at a key the link does not know.
     #[test]
     fn a_group_endpoint_is_read_off_its_bytes() {
         use crate::session::is_group_endpoint;
-        let reads_ttl = cfg!(feature = "multicast-locator-keys");
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
         assert!(is_group_endpoint("udp/224.0.0.224:7447#tout=4;iface=lo"));
-        assert_eq!(
-            is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"),
-            reads_ttl
-        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"));
         assert!(is_group_endpoint(
             "udp/224.0.0.224:7447#tout=\u{e9};iface=lo"
         ));
-        assert!(!is_group_endpoint(
+        assert!(is_group_endpoint(
             "udp/224.0.0.224:7447#n\u{e9}=\u{e9};iface=lo"
         ));
-        assert_eq!(
-            is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"),
-            reads_ttl
-        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#ifacex=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#"));
         assert!(!is_group_endpoint("udp/iface=lo"));
@@ -872,24 +867,22 @@ mod against_the_open {
         assert!(!refused.contains(super::OPENING), "{reason}");
     }
 
-    /// A dial the open refuses beside one it takes is passed over, as the open passes it over, so
-    /// the door answers the config; with every dial refused it answers the code of the last the
-    /// open tries. Turned red by a door that refuses the first dial it cannot read.
+    /// A dial the reading refuses refuses the config beside one it takes, as the open refuses it,
+    /// and of two refused the door answers the code of the first the open reads. Turned red by a door
+    /// that passes over a dial it cannot read, or answers the last's code.
     #[test]
-    fn a_dial_the_open_refuses_beside_one_it_takes_is_passed_over() {
-        let beside = [
-            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
-            (Z_CONFIG_CONNECT_KEY, "vsock/2:7447"),
-        ];
-        assert_eq!(door(&beside), Z_OK);
-        let refused = [
-            (Z_CONFIG_CONNECT_KEY, "vsock/2:7447"),
-            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447#tout"),
-        ];
-        assert_eq!(
-            door(&refused),
-            crate::endpoint::checked_endpoint("vsock/2:7447").unwrap_err()
-        );
+    fn a_dial_the_open_refuses_beside_one_it_takes_refuses_the_config() {
+        let taken = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let unknown = (Z_CONFIG_CONNECT_KEY, "vsock/2:7447");
+        let unread = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447#tout");
+        let code = |(_, endpoint)| crate::endpoint::checked_endpoint(endpoint).unwrap_err();
+        assert_ne!(code(unknown), code(unread), "CONTROL: two codes");
+        assert_eq!(door(&[taken]), Z_OK, "CONTROL: the one it takes");
+        assert_eq!(door(&[taken, unknown]), code(unknown));
+        assert_eq!(door(&[unknown, taken]), code(unknown));
+        // The last inserted is read first.
+        assert_eq!(door(&[unknown, unread]), code(unread));
+        assert_eq!(door(&[unread, unknown]), code(unknown));
     }
 
     /// A name the reader hands to the resolver is answered by the door however the resolver
@@ -961,19 +954,13 @@ mod against_the_open {
     /// names a file that is not there, which the same config over the system's transport is
     /// refused for. Turned red by a reading that resolves the TLS material before it judges the
     /// transport. Only a build with a TLS backend reads that material (`resolve_session_tls` of a
-    /// `tls/` or `quic/` link, or of Mbed TLS on the cooperative engine); one without resolves it
-    /// to none and opens the system's config, so there is no order to hold.
+    /// `tls/` link); one without has no link of such an endpoint, so there is no order to hold.
     #[cfg(all(
         feature = "app-transport",
         feature = "config-document",
-        any(
-            feature = "transport-link-tls",
-            feature = "transport-link-quic",
-            feature = "tls-mbedtls"
-        )
+        any(feature = "transport-link-tls", feature = "tls-mbedtls")
     ))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     #[cfg_attr(
         miri,
         ignore = "the control opens a root certificate file of the host's, which the interpreter keeps from its run"
@@ -989,7 +976,7 @@ mod against_the_open {
         /// The caller lets go of the config it is handed.
         unsafe fn made(document: &str) -> z_owned_config_t {
             let mut config = config(&[
-                (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+                (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7447"),
                 (
                     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
                     "/nonexistent/wz-door-root-ca.pem",

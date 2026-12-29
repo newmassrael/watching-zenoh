@@ -105,7 +105,12 @@ extern "C" {
  * HELD_ENCODINGS of the owned values, HELD_CONFIGS configs, HELD_HELLOS
  * kept hellos, and an arena of HELD_PAYLOAD_BYTES bytes. A program that
  * states counts of
- * its own reserves them before its first object instead.
+ * its own reserves them before its first object instead. On a host the pages
+ * of those pools are taken as they are written, so the defaults are as many
+ * as a program may fill; in an image, and in memory a program provides for
+ * the pools (zext_memory_provide), which are taken whole, a build at those
+ * defaults reserves 18 samples, 18 replies, 18 queries and the bytes of 256
+ * blocks of 64, 32 of 1,040 and 20 of the largest message instead.
  *
  * GIVING BACK. The build's pools lie in one block of the memory the library
  * reserves its sessions' arenas from: on a POSIX host or Windows the
@@ -178,8 +183,9 @@ typedef struct zext_object_pool_counts_t {
 /* The report of one size class of the pools, written by
  * zext_object_pool_get_class: the bytes of its largest slot, its slots, those
  * in use, the most in use at once, the objects it refused, the bytes its
- * slots take and how many of those are committed. A library with the
- * commit-rows capability commits the slots of a pool past the ones its build
+ * slots take and how many of those are committed. A library for Windows, and
+ * one with the commit-rows capability, commits the slots of a pool past the
+ * ones its build
  * guarantees (HELD_COMMITTED_SLOTS) as they are first taken, and
  * refuses the object whose slot the system has no memory for; in every other
  * library, and for counts a program reserved itself, committed_bytes is
@@ -265,6 +271,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * cell per element from the heap, a full fifo waits for the program or drops
  * unseen, and their receive waits with no bound or not at all. Present only in
  * a build with the placed-channels capability.
+ *
+ * Before you undeclare a subscriber whose zenoh-pico fifo channel is full, drop
+ * the channel's handler or empty the channel: the undeclare waits for the
+ * callback, and the callback for a place in the channel.
  *
  * THE STORAGE. zext_channel_K_storage_size answers, in out, the bytes a
  * channel of options takes (its state and capacity places of
@@ -571,8 +581,10 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
  * of the build's config: the tls/ link over Mbed TLS), the first tls/ link of
  * the process starts the TLS library on an
- * arena: by default a block of the heap the library sizes (4 MiB on a host),
- * or the memory the program placed before then. Once the library has started
+ * arena: by default addresses the library reserves on a host for a TLS
+ * session on each link its limits admit (4 MiB at the least), whose pages are
+ * the process's memory only as the sessions reach them, or the memory the
+ * program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
  * program's life. A build without the capability declares neither function. */
@@ -586,7 +598,7 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
- * that the first start takes the heap's block, or after a start the program
+ * that the first start takes a block of its own, or after a start the program
  * made itself, which left it unused. Z_OK; Z_EINVAL with no memory placed,
  * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
@@ -621,9 +633,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * peer of each of its stream links to the end of its stream first: the sockets
  * lie in the block, and one let go of with input unread is reset, which takes
  * from the peer what it had not read. A peer that does not end its stream is
- * waited for as the limit LINK_CLOSE_LINGER_US says (10 seconds by default);
- * one that is another session of the thread that drops this one cannot end it
- * meanwhile, so the drop takes that long.
+ * waited for as the limit LINK_CLOSE_LINGER_US says (at most 10 seconds by
+ * default, whatever it still takes); one that is another session of the thread
+ * that drops this one cannot end it meanwhile, so the drop takes that long.
  *
  * THE MEMORY is one of two. A region, the len bytes at base, on
  * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no
@@ -719,6 +731,14 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * ENFORCED. true when the build also refuses past every row's count and
  * entry size, so that total_bytes is a bound the session cannot pass.
  *
+ * THE KEYS. One row holds every key of the session, those its peers declare
+ * among them (KEY_ARENA_BYTES). It bounds how many subscribers, queryables and
+ * liveliness tokens of its peers a session knows beside the limits that count
+ * them (MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS): one whose key finds no
+ * room is not held, which the library's log tells and no callback does. Where
+ * the peers' keys fill it, a declaration of the program's own on another key is
+ * refused, ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
+ *
  * What the library makes beside the tables (its threads, the closures'
  * captures) is sized by no limit and is outside the rows, as are the objects
  * behind the handles a program holds, whose pools zext_object_pool_get_kind reports. */
@@ -794,6 +814,11 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
  * such function. Their types stand in every build, so every program compiles
  * by one layout.
+ *
+ * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
+ * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
+ * subscriber's last_sample_miss_detection, or the last sample a publisher
+ * puts may be lost untold.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -980,9 +1005,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * its history wait for in the bytes ext's storage lends, when it lends any,
  * and the queue of what it stages to hand on beside them. ext NULL, or one
  * that lends no bytes, is ze_declare_advanced_subscriber. A sample the bytes
- * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the wait: what
- * its source holds is delivered first, in order, each hole given up told to
- * the miss listeners, and then it. Under ZEXT_HISTORY_REFUSE_NEW it is
+ * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the oldest
+ * wait: the hole that the source holding the most waits on is told to the miss
+ * listeners and what follows it is delivered, in order, until there is room.
+ * Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
  * listeners of once given up; a timestamped source's is lost, and counted
@@ -1092,10 +1118,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
 
 /* ================================================ a scout's window in the program's memory
  *
- * A scout's window, its table of the Hellos it is answered with and the
- * buffer it reads each datagram into, lies in memory lent for the call alone:
- * z_scout lays it in its own frame, and zext_scout_in in storage the program
- * lends. The library keeps no window of its own, so no image carries a
+ * A scout's window, the buffer it reads each datagram into, lies in memory
+ * lent for the call alone: z_scout lays it in its own frame, and
+ * zext_scout_in in storage the program lends. Each Hello is handed to the
+ * callback from there before the next datagram is read, so a scout tells of
+ * every node that answers and no count bounds them. The library keeps no window of its own, so no image carries a
  * scout's memory past a scout, and two scouts, on two threads or one asked
  * from inside another's callback, each over memory of its own, wait for
  * nothing. Present only in a build with the scout-storage capability and
