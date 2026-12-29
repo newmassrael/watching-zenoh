@@ -5076,13 +5076,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.discard(tx);
     }
 
-    /// Whether the link's stream failed a write and the link stands: its receive has yet to hand
-    /// over what the stream holds and end it (`Self::receive`). A failed read ends
-    /// the link where it fails, so this is a write's failure.
+    /// Whether the link's socket failed a write and the link stands: its receive has yet to hand
+    /// over what the stream holds and end it (`Self::receive`), or its session has yet to read a
+    /// datagram link lost (`Self::lost`), whose socket tells its end to the send that meets it and
+    /// to no wait. A failed read ends the link where it fails, so this is a write's failure.
     #[cfg(feature = "keeps-rest")]
     fn owes_its_end(&self) -> bool {
-        self.stream()
-            .is_some_and(|state| self.error.held() && !state.lost.gone())
+        self.error.held() && !self.gone()
     }
 
     // A sender that asks for room is answered past the frames the link promised

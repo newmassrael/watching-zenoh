@@ -2710,6 +2710,81 @@ fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() 
     });
 }
 
+/// A read that waits on a `udp/` link while a put meets the end of its socket is woken by that put
+/// and ends the link with no time passed: nothing comes in by a socket that has ended, so no wait
+/// on it would say so. The dialling peer is read as its read task reads it
+/// (`Sim::read_task_at_each_rest`), the put made inside its first wait at rest. The CONTROL is that
+/// the put met the end. Turned red by a datagram link that keeps its socket's end and tells its
+/// sender nothing of it (`StreamFlow::owes_its_end`), whose reader sleeps to its next KeepAlive. Run
+/// under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "std",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "reader-never-waits"
+))]
+#[test]
+fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_it() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// ENODEV, as Linux numbers it: the interface the socket is held to is gone.
+    const ENDED: i32 = 19;
+    /// What the refused datagram is longer than, which no KeepAlive is.
+    const PAST: usize = 100;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let mut config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xc1),
+            ..config
+        });
+        config.redial_ms = core::num::NonZeroU64::new(100);
+        let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        let lost = |peer: &IpEngine| wz_capi_port::SessionApi::session_link_counts(peer).links_lost;
+        assert_eq!(lost(&peer), 0, "CONTROL: the link stands");
+
+        sim.refuse_next_datagram_of(host(3), PAST, ENDED);
+        let found = Rc::new(Cell::new(None));
+        let (putting, clock, out) = (peer.clone(), sim.clock(), found.clone());
+        let mut put_us = 0;
+        sim.read_task_at_each_rest(&peer, move |rest| {
+            if rest == 0 {
+                put_us = clock.now_us();
+                // Answered as the session's policy answers a put to a link gone.
+                let _ = putting.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    &[0x5a; 2 * PAST],
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                return true;
+            }
+            // The next rest: of the same wait where the put did not end it.
+            out.set(Some((lost(&putting), clock.now_us() - put_us)));
+            false
+        });
+        assert!(
+            !sim.owes_a_refusal(host(3)),
+            "CONTROL: the put met the end of its socket"
+        );
+        assert_eq!(
+            found.get(),
+            Some((1, 0)),
+            "links lost by the read's next rest, and how long after the put it came (seed {seed:#x})"
+        );
+    });
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one
