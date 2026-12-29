@@ -291,6 +291,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_in_line)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
@@ -653,7 +654,8 @@ fn main() {
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: a read task beside the program's calls, in every form of
     // its locks. A send that waits in place holds the send lock, which a droppable one tries.
-    if pushes && threads && !in_place {
+    let behind_waiters = pushes && threads && !in_place;
+    if behind_waiters {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     // Where a face's send place is held apart from the session's lock (not one place for every
@@ -767,8 +769,15 @@ fn main() {
     // (`Session::reply_left_us`): one its link has no room for and the session no place to hold, made
     // in its query's callback or, where its write is made in the take that decided it, by the program's
     // own thread (`Session::reply_lacks_room`), and each of that thread where the write comes after it.
-    if owes_answers && send_waits && !one_link {
+    let replies_wait = owes_answers && send_waits && !one_link;
+    if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
+    }
+    // Such a reply takes its turn among the sends that wait for the same link's room, and asks that
+    // link whether it keeps a chain of its own (`Session::keeps_chain_at`): where another thread's
+    // sends stand in that line and no plan holds the reply's leg.
+    if replies_wait && behind_waiters && !plans {
+        println!("cargo:rustc-cfg=wz_replies_in_line");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
     // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.

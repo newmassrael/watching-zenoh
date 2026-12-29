@@ -145,6 +145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
     #[cfg(any(
         feature = "group",
+        wz_replies_in_line,
         all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
     ))]
     #[inline(always)]
