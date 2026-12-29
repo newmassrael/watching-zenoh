@@ -608,8 +608,7 @@ const _: () = {
 /// waits for `query` already or its `awaits` names nothing; `ZEXT_ERR_BUSY` where 32 other queries
 /// of the session are waited for, and `awaits` is not `ZEXT_AFTER_ANSWER_ROOM`: such an `after` stands
 /// past them, once for all the queries it is so taken for and `Z_EINVAL` for one more, and runs once
-/// the session has a place for it or looked at a link that lacked room, or as the session closes. Its
-/// run asks again of each answer it goes on with, as after any.
+/// the session looked at a link that lacked room, or as the session closes. Its run asks again of each answer it goes on with, as after any.
 ///
 /// # Safety
 /// `query` is null or a live loaned query of this library. `after` is null or writable, zero past

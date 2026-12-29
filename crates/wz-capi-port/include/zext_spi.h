@@ -424,9 +424,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * ZEXT_ERR_BUSY where 32 other queries of the session are waited for, and awaits
  * is not ZEXT_AFTER_ANSWER_ROOM: such an after stands past them, once for all
  * the queries it is so taken for and Z_EINVAL for one more, and runs once the
- * session has a place for it or looked at a link that lacked room, or as the
- * session closes. Its run asks again of each answer it goes on with, as after
- * any. */
+ * session looked at a link that lacked room, or as the session closes. Its run
+ * asks again of each answer it goes on with, as after any. */
 #if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
     const z_loaned_query_t *query, zext_after_answer_t *after);
