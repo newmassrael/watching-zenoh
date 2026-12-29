@@ -247,13 +247,13 @@ impl<'a> LocatorTls<'a> {
     /// none stated, or `1.2`. Any other value, `1.2` in a build with no exchange of a key on it,
     /// and either of a `dtls/` link, whose version is not TLS's, is one pico's config refuses.
     #[cfg(feature = "link-tls-psk")]
-    fn takes_tls12(&self) -> Result<bool, crate::result::ZResult> {
+    fn takes_tls12(&self) -> Result<bool, LinkKey> {
         match self.read.words.get(LinkKey::MinTlsVersion) {
             None => Ok(false),
             Some("1.3") if !self.is_dtls() => Ok(false),
             #[cfg(feature = "link-tls-psk-legacy-suite")]
             Some("1.2") if !self.is_dtls() => Ok(true),
-            Some(_) => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            Some(_) => Err(LinkKey::MinTlsVersion),
         }
     }
 
@@ -266,39 +266,35 @@ impl<'a> LocatorTls<'a> {
     /// ([`Self::takes_tls12`]), a key that is not hex of [`TlsPsk::KEY_MIN`] to
     /// [`TlsPsk::KEY_MAX`] bytes (an even count of digits), an identity of no bytes or more than
     /// [`TlsPsk::IDENTITY_MAX`], or either beside mutual TLS or any certificate or private key the
-    /// locator states itself, is a value pico's config refuses
-    /// ([`crate::result::Z_ERR_CONFIG_INVALID_VALUE`]): a link asked for a key and a certificate
-    /// at once would be made of neither as asked.
+    /// locator states itself, is refused over the key this answers: a link asked for a key and a
+    /// certificate at once would be made of neither as asked.
     ///
     /// [`TlsPsk::KEY_MIN`]: wz_platform::tls_material::TlsPsk::KEY_MIN
     /// [`TlsPsk::KEY_MAX`]: wz_platform::tls_material::TlsPsk::KEY_MAX
     /// [`TlsPsk::IDENTITY_MAX`]: wz_platform::tls_material::TlsPsk::IDENTITY_MAX
     #[cfg(feature = "link-tls-psk")]
-    fn psk(&self) -> Result<Option<wz_platform::tls_material::TlsPsk>, crate::result::ZResult> {
+    fn psk(&self) -> Result<Option<wz_platform::tls_material::TlsPsk>, LinkKey> {
         use wz_platform::tls_material::TlsPsk;
 
-        const INVALID: crate::result::ZResult = crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         if !self.states_psk() {
             return Ok(None);
         }
-        let [Some(key), Some(identity)] = TLS_PSK.map(|key| self.read.words.get(key)) else {
-            return Err(INVALID);
-        };
-        if self
-            .get(Z_CONFIG_TLS_ENABLE_MTLS_KEY)
-            .is_some_and(opt_is_true)
-        {
-            return Err(INVALID);
-        }
-        let states_certificate = CERTIFICATE_KEYS.iter().any(|own| self.get(*own).is_some());
-        if states_certificate {
-            return Err(INVALID);
+        let word = |key| self.read.words.get(key).ok_or(key);
+        let (key, identity) = (word(LinkKey::Psk)?, word(LinkKey::PskIdentity)?);
+        for (id, own) in KEY_IDS.iter().zip(TLS_MATERIAL) {
+            let beside = self.read.words.get(own).is_some_and(|value| {
+                CERTIFICATE_KEYS.contains(id)
+                    || *id == Z_CONFIG_TLS_ENABLE_MTLS_KEY && opt_is_true(value)
+            });
+            if beside {
+                return Err(own);
+            }
         }
         let key = hex_bytes(key)
             .filter(|key| (TlsPsk::KEY_MIN..=TlsPsk::KEY_MAX).contains(&key.len()))
-            .ok_or(INVALID)?;
+            .ok_or(LinkKey::Psk)?;
         if identity.is_empty() || identity.len() > TlsPsk::IDENTITY_MAX {
-            return Err(INVALID);
+            return Err(LinkKey::PskIdentity);
         }
         Ok(Some(TlsPsk {
             key: key.into(),
@@ -446,14 +442,17 @@ impl<'a> Keys<'a> {
 
     /// The keys whose values a link that stands at `ends` is made of ([`key_bit`]), as [`resolve`]
     /// reads them: a listener's pair where one listens, a client's where one dials under mutual TLS,
-    /// and a path only where its base64 form is not given.
+    /// the roots where one dials or asks a client for a certificate, and a path only where its
+    /// base64 form is not given.
     #[cfg(feature = "log-sink")]
     fn read_at(&self, ends: Ends) -> u16 {
         let mut read = 0;
         if ends.any() {
+            read |= MUTUAL;
+        }
+        if ends.dial || ends.listen && self.mutual() {
             read |= key_bit(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY)
-                | key_bit(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY)
-                | MUTUAL;
+                | key_bit(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY);
         }
         if ends.dial {
             read |= key_bit(Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY);
@@ -1078,7 +1077,8 @@ fn read_session_tls<'a>(
 
 /// The material of the `tls/` endpoint `own` was read from: its pre-shared key alone when it
 /// states one, which takes nothing of the session's ([`LocatorTls::psk`]), else its keys merged
-/// over the session's as pico merges them.
+/// over the session's as pico merges them. A locator that states half of a pre-shared key's link, or
+/// what stands beside none, is a value pico's config refuses, and the log is told over which key.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn endpoint_material(
     cfg: &crate::config::ConfigState,
@@ -1086,18 +1086,34 @@ fn endpoint_material(
     role: TlsRole,
 ) -> Result<wz_platform::tls_material::CapiTlsConfig, crate::result::ZResult> {
     #[cfg(feature = "link-tls-psk")]
-    if let Some(psk) = own.psk()? {
-        return Ok(wz_platform::tls_material::CapiTlsConfig {
-            psk: wz_platform::tls_material::PskMaterial::of(psk),
-            ..Default::default()
-        });
-    }
-    // A `dtls/` link has no certificate to be made of: one that states no key is refused as
-    // one that states half of one is.
-    if own.is_dtls() {
-        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    match own.psk() {
+        Ok(Some(psk)) => {
+            return Ok(wz_platform::tls_material::CapiTlsConfig {
+                psk: wz_platform::tls_material::PskMaterial::of(psk),
+                ..Default::default()
+            });
+        }
+        // A `dtls/` link has no certificate to be made of: one that states no key is refused as
+        // one that states half of one is.
+        Ok(None) if own.is_dtls() => return Err(refused_over(own, LinkKey::Psk)),
+        Ok(None) => {}
+        Err(key) => return Err(refused_over(own, key)),
     }
     resolve(&Keys::of_endpoint(cfg, own), Ends::of(role))
+}
+
+/// The refusal of the link of a pre-shared key `own` asks for, told of by the key it is refused
+/// over and none of its values, which may be the secret.
+#[cfg(feature = "link-tls-psk")]
+#[cold]
+fn refused_over(own: &LocatorTls<'_>, key: LinkKey) -> crate::result::ZResult {
+    wz_session_core::diag_warn!(
+        "the endpoint {} is refused over its `{}`: a link of a pre-shared key is made of psk and \
+         psk_identity, whole, and of no certificate",
+        read_endpoint(own.endpoint).locator,
+        key.name()
+    );
+    crate::result::Z_ERR_CONFIG_INVALID_VALUE
 }
 
 /// The files [`resolve_session_tls`] reads, each once, in the order it reads them: of the
