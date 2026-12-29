@@ -6876,7 +6876,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// The tables say whether a liveliness subscriber stands from the one written first to the end of
 /// the last, by its undeclaration or by an end whose caller names any kind, and a refused one is not
 /// said. The CONTROL is the subscriber and the token beside it, which hear no peer's token. Turned
-/// red by another kind counted among the hearers, or by one `count_kind` leaves uncounted as it
+/// red by another kind counted among the hearers, or by one `KindCounts::count` leaves uncounted as it
 /// comes or goes.
 #[test]
 fn the_tables_say_whether_a_liveliness_subscriber_stands() {
@@ -6923,7 +6923,7 @@ fn the_tables_say_whether_a_liveliness_subscriber_stands() {
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
 /// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
-/// back as another kind, or by a token `count_kind` leaves uncounted as it comes or goes.
+/// back as another kind, or by a token `KindCounts::count` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
