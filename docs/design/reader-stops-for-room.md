@@ -695,9 +695,8 @@ KeepAlives leave meanwhile.
 
 - Everything behind the Declare waits with it, and a Declare that would reach no watch is left too: its
   key is not read to ask. A callback that waits for what such a link is yet to bring waits for itself.
-- A group's read never stops: what a member declares that finds no place is told as a loss
-  (`DeclWatchEvent::Lost`). So is it in a build that carries no `query`, whose links have no such stop,
-  and in one of a single thread where the callback that tells a watch what the peers hold steps the
-  session itself.
+- What finds no place is still told as a loss (`DeclWatchEvent::Lost`) in a build that carries no
+  `query`, whose links have no such stop, and in one of a single thread where the callback that tells a
+  watch what the peers hold steps the session itself. A group's members are not watched.
 - A session set to lose a link whose peer's declarations make no progress counts the time its own
   callback stops them.

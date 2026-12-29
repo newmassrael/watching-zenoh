@@ -165,8 +165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::leaves_declare`] where a watch is declared. The hold the room is asked under is kept for
     /// the Declare's own dispatch, which takes it over (`Self::take_session`), so no other link's event
-    /// comes between the answer and this one's. A group's read never stops: what finds no place of a
-    /// group's is told no one.
+    /// comes between the answer and this one's. What a group's member declares is told no watch.
     #[cfg(wz_leaves_declares)]
     #[inline(never)]
     fn left_for_watches(&mut self) -> bool {
