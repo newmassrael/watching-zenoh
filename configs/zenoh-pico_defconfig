@@ -11,3 +11,5 @@
 # catalog: 2
 # original: zenoh-pico
 CONFIG_WZ_ROLE_CLIENT=y
+# The policies whose default is not zenoh-pico's own value, at that value.
+CONFIG_WZ_POLICIES_ZENOH_PICO=y
