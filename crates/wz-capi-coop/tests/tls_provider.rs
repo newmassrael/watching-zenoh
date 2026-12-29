@@ -3,9 +3,11 @@
 
 //! The `tls/` provider of the cooperative engine on a host (`wz_capi_coop::tls::HostTls`, step T4
 //! of L6 in `docs/capi-pico-on-coop-engine.md`): the dial and the listen a stack is given, made
-//! from the PEM material a C ABI's config resolved. Each end is a provider, the server on this
-//! thread and the client on one of its own, so what is held is that the PEM a config states makes
-//! a working channel in both roles and that a config that cannot make one says so.
+//! from the PEM material a C ABI's config resolved. Each end is a provider, the two turned one after
+//! the other on this thread, since a build of one thread serves its program from one alone, so what
+//! is held is that the PEM a config states makes a working channel in both roles and that a config
+//! that cannot make one says so. The dial that waits (`StreamDial::dial`) needs its listener turned
+//! beside it, on another thread, so a build of threads alone runs it.
 //!
 //! What is held: a chain-verified dial reaches a listener that presents its chain, and both
 //! carry bytes; under mutual TLS the listener takes a client whose chain its roots vouch for and
@@ -58,7 +60,7 @@ type Stream = <Provider as StreamDial>::Stream;
 type Listener = <Provider as StreamDial>::Listener;
 
 /// Why a client's ping was carried no answer it can read: its dial was refused, or the stream it
-/// was handed refused the ping. Under TLS 1.3 a client's dial completes before the listener has
+/// made refused the ping. Under TLS 1.3 a client's dial completes before the listener has
 /// judged the chain the client presented, so a listener that refuses it closes a channel the
 /// client already holds, and whether that close meets the client's ping or its read for the answer
 /// is not a fact the protocol fixes: both are the listener's refusal.
@@ -111,23 +113,6 @@ fn bind(config: &CapiTlsConfig) -> (Provider, Listener, u16) {
     (server, listener, port)
 }
 
-/// The connection the listener yields next; the accept advances the handshake and never blocks,
-/// so it is asked again.
-fn accept(listener: &Listener) -> Stream {
-    let deadline = Instant::now() + STALL;
-    loop {
-        match listener.accepted() {
-            Ok(Some(stream)) => return stream,
-            Ok(None) => thread::sleep(Duration::from_millis(2)),
-            Err(e) => panic!("the listener broke: {e:?}"),
-        }
-        assert!(
-            Instant::now() < deadline,
-            "stalled waiting for a connection"
-        );
-    }
-}
-
 /// The next `len` bytes of `stream`, or `None` once its peer closed it before they came.
 fn read_exactly(stream: &mut Stream, len: usize) -> Option<Vec<u8>> {
     let deadline = Instant::now() + STALL;
@@ -145,18 +130,134 @@ fn read_exactly(stream: &mut Stream, len: usize) -> Option<Vec<u8>> {
     Some(got)
 }
 
-/// Advance the listener's handshakes until `peer`, a refused dial, has ended: it yields no
-/// connection meanwhile.
-fn takes_nothing_until_ended<T>(listener: &Listener, peer: &thread::JoinHandle<T>, what: &str) {
+/// A client that dials without waiting, says ping once its stream is made, and reads the answer: one
+/// end of a channel whose listener the same thread turns.
+struct Pinging {
+    stream: Stream,
+    said: bool,
+    read: Vec<u8>,
+}
+
+impl Pinging {
+    /// The dial of `port` under `config`, begun.
+    fn begun(config: &CapiTlsConfig, port: u16) -> Result<Self, Unanswered> {
+        Self::of(&provider(config), port)
+    }
+
+    /// [`Self::begun`] by `client`.
+    fn of(client: &Provider, port: u16) -> Result<Self, Unanswered> {
+        Ok(Self {
+            stream: client.dial_started(at(port)).map_err(Unanswered::Dial)?,
+            said: false,
+            read: Vec::new(),
+        })
+    }
+
+    /// One turn, which waits for nothing: what came back once the client is done (nothing where the
+    /// peer closed the channel before it answered), or why its ping was carried no answer.
+    fn turn(&mut self) -> Option<Result<Vec<u8>, Unanswered>> {
+        if !self.said {
+            match self.stream.connected() {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(why) => return Some(Err(Unanswered::Dial(Stream::open_refused(why)))),
+            }
+            if let Err(why) = self.stream.write_all(b"ping") {
+                return Some(Err(Unanswered::Write(why)));
+            }
+            self.said = true;
+        }
+        take(&mut self.stream, &mut self.read, 4).map(|whole| {
+            let read = core::mem::take(&mut self.read);
+            Ok(if whole { read } else { Vec::new() })
+        })
+    }
+}
+
+/// Read into `read` what `stream` holds, up to `len` bytes in all, waiting for nothing: whether
+/// they all came, or `None` while its peer may still send them.
+fn take(stream: &mut Stream, read: &mut Vec<u8>, len: usize) -> Option<bool> {
+    let mut buf = [0u8; 64];
+    while read.len() < len {
+        let want = (len - read.len()).min(buf.len());
+        match stream.try_read(&mut buf[..want]) {
+            Ok(Some(0)) | Err(_) => return Some(false),
+            Ok(Some(n)) => read.extend_from_slice(&buf[..n]),
+            Ok(None) => return None,
+        }
+    }
+    Some(true)
+}
+
+/// Turn a client under `config` and the listener, which takes it and answers its ping: what the
+/// listener read, and what the client did.
+fn answered(listener: &Listener, config: &CapiTlsConfig, port: u16) -> (Vec<u8>, Vec<u8>) {
     let deadline = Instant::now() + STALL;
-    while !peer.is_finished() {
+    let mut client = Pinging::begun(config, port).unwrap_or_else(|why| refused_ping(why));
+    let (mut taken, mut heard, mut answer) = (None, Vec::new(), None);
+    let mut said = false;
+    while !said || answer.is_none() {
+        assert!(Instant::now() < deadline, "stalled: the ping's round trip");
+        if answer.is_none() {
+            answer = client
+                .turn()
+                .map(|answer| answer.unwrap_or_else(|why| refused_ping(why)));
+        }
+        if taken.is_none() {
+            taken = listener.accepted().expect("the listener is sound");
+        }
+        if let (Some(stream), false) = (&mut taken, said) {
+            if let Some(whole) = take(stream, &mut heard, 4) {
+                assert!(whole, "the client closed before its ping came");
+                stream.write_all(b"pong").expect("the stream takes bytes");
+                said = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    (
+        heard,
+        answer.expect("the loop ends once the client is done"),
+    )
+}
+
+/// A client whose ping must be carried was refused: the test fails naming what refused it.
+fn refused_ping(why: Unanswered) -> ! {
+    match why {
+        Unanswered::Dial(refused) => panic!("the dial connects: {refused:?}"),
+        Unanswered::Write(refused) => panic!("the stream takes the ping: {refused:?}"),
+    }
+}
+
+/// A client under `config` pings and is answered.
+fn is_answered(listener: &Listener, config: &CapiTlsConfig, port: u16, who: &str) {
+    assert_eq!(
+        answered(listener, config, port),
+        (b"ping".to_vec(), b"pong".to_vec()),
+        "{who}"
+    );
+}
+
+/// Turn `client`, which is to be refused, and the listener until the client is done: the listener
+/// yields no connection meanwhile. What the client came to.
+fn taken_by_none(
+    listener: &Listener,
+    client: Result<Pinging, Unanswered>,
+    what: &str,
+) -> Result<Vec<u8>, Unanswered> {
+    let mut client = client?;
+    let deadline = Instant::now() + STALL;
+    loop {
         assert!(
             Instant::now() < deadline,
             "stalled waiting for {what} to end"
         );
+        if let Some(came) = client.turn() {
+            return came;
+        }
         match listener.accepted() {
             Ok(Some(_)) => panic!("the listener took a connection of {what}"),
-            Ok(None) => thread::sleep(Duration::from_millis(2)),
+            Ok(None) => thread::sleep(Duration::from_millis(1)),
             Err(e) => panic!("the listener broke: {e:?}"),
         }
     }
@@ -164,45 +265,9 @@ fn takes_nothing_until_ended<T>(listener: &Listener, peer: &thread::JoinHandle<T
 
 /// Once a refused peer's dial has ended, a client under `trusted` pings: the first connection the
 /// listener yields is that client's, so none was yielded for the refused one.
-fn first_taken_is_trusted(listener: &Listener, trusted: CapiTlsConfig, port: u16) {
-    let client = ping(trusted, port);
-    assert_eq!(
-        pong(listener),
-        Some(b"ping".to_vec()),
-        "the first connection the listener yields is the trusted client's"
-    );
-    assert_eq!(carried(client.join().expect("thread")), b"pong".to_vec());
-}
-
-/// A client on a thread of its own: dial `port` under `config`, say ping, and report what came
-/// back (nothing when the peer closed the channel before it answered), or why the ping was carried
-/// no answer ([`Unanswered`]).
-fn ping(config: CapiTlsConfig, port: u16) -> thread::JoinHandle<Result<Vec<u8>, Unanswered>> {
-    thread::spawn(move || {
-        let client = provider(&config);
-        let mut stream = client.dial(at(port)).map_err(Unanswered::Dial)?;
-        stream.write_all(b"ping").map_err(Unanswered::Write)?;
-        Ok(read_exactly(&mut stream, 4).unwrap_or_default())
-    })
-}
-
-/// The answer a client whose ping must be carried read: its dial connected and the stream took
-/// its ping, or the test fails naming which did not.
-fn carried(pinged: Result<Vec<u8>, Unanswered>) -> Vec<u8> {
-    match pinged {
-        Ok(answer) => answer,
-        Err(Unanswered::Dial(refused)) => panic!("the dial connects: {refused:?}"),
-        Err(Unanswered::Write(refused)) => panic!("the stream takes the ping: {refused:?}"),
-    }
-}
-
-/// The server's half of [`ping`]: take the next connection and answer. `None` when its peer
-/// closed it before it said anything.
-fn pong(listener: &Listener) -> Option<Vec<u8>> {
-    let mut stream = accept(listener);
-    let got = read_exactly(&mut stream, 4)?;
-    stream.write_all(b"pong").expect("the stream takes bytes");
-    Some(got)
+fn first_taken_is_trusted(listener: &Listener, trusted: &CapiTlsConfig, port: u16) {
+    let who = "the first connection the listener yields is the trusted client's";
+    is_answered(listener, trusted, port, who);
 }
 
 #[test]
@@ -212,13 +277,8 @@ fn a_dial_verifies_the_listeners_chain_and_both_carry_bytes() {
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let (_server, listener, port) = bind(&listen_config(&server, None));
 
-    let client = ping(dial_config(&authority, None, false), port);
-    assert_eq!(
-        pong(&listener),
-        Some(b"ping".to_vec()),
-        "the listener took it"
-    );
-    assert_eq!(carried(client.join().expect("thread")), b"pong".to_vec());
+    let client = dial_config(&authority, None, false);
+    is_answered(&listener, &client, port, "the listener took it");
 }
 
 #[test]
@@ -232,29 +292,19 @@ fn under_mutual_tls_the_listener_takes_a_vouched_client_and_none_else() {
     let (_server, listener, port) = bind(&listen_config(&server, Some(&authority)));
 
     // A client whose chain the listener's roots vouch for.
-    let client = ping(dial_config(&authority, Some(&vouched), true), port);
-    assert_eq!(
-        pong(&listener),
-        Some(b"ping".to_vec()),
-        "the vouched client is taken"
-    );
-    assert_eq!(carried(client.join().expect("thread")), b"pong".to_vec());
+    let trusted = dial_config(&authority, Some(&vouched), true);
+    is_answered(&listener, &trusted, port, "the vouched client is taken");
 
     // A client whose chain they do not: the listener yields no connection for it while its dial
     // runs, nor after, and its ping is never answered, whether the listener's close met the ping
     // or the read for the answer (`Unanswered`).
-    let client = ping(dial_config(&authority, Some(&unvouched), true), port);
-    takes_nothing_until_ended(&listener, &client, "the client the roots do not vouch for");
-    let answered = client.join().expect("thread");
+    let client = Pinging::begun(&dial_config(&authority, Some(&unvouched), true), port);
+    let answered = taken_by_none(&listener, client, "the client the roots do not vouch for");
     assert!(
         !matches!(&answered, Ok(pong) if !pong.is_empty()),
         "a client the roots do not vouch for is not answered: {answered:?}"
     );
-    first_taken_is_trusted(
-        &listener,
-        dial_config(&authority, Some(&vouched), true),
-        port,
-    );
+    first_taken_is_trusted(&listener, &trusted, port);
 }
 
 #[test]
@@ -266,19 +316,15 @@ fn a_dial_that_should_present_a_chain_and_has_none_does_not_connect() {
 
     // Mutual TLS is on and no pair was given: the channel never connects, rather than
     // degrading to one-way TLS.
-    let client = ping(dial_config(&authority, None, true), port);
-    takes_nothing_until_ended(&listener, &client, "the dial with no chain");
-    let refused = client.join().expect("thread");
+    let client = Pinging::begun(&dial_config(&authority, None, true), port);
+    let refused = taken_by_none(&listener, client, "the dial with no chain");
     assert!(
         matches!(refused, Err(Unanswered::Dial(LinkOpenError::Unsupported))),
         "a mutual dial with no chain: {refused:?}"
     );
     let vouched = authority.issue(ExtendedKeyUsagePurpose::ClientAuth);
-    first_taken_is_trusted(
-        &listener,
-        dial_config(&authority, Some(&vouched), true),
-        port,
-    );
+    let trusted = dial_config(&authority, Some(&vouched), true);
+    first_taken_is_trusted(&listener, &trusted, port);
 }
 
 #[test]
@@ -289,14 +335,13 @@ fn a_dial_that_does_not_trust_the_listeners_root_is_refused() {
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let (_server, listener, port) = bind(&listen_config(&server, None));
 
-    let client = ping(dial_config(&stranger, None, false), port);
-    takes_nothing_until_ended(&listener, &client, "the dial that refused the chain");
-    let refused = client.join().expect("thread");
+    let client = Pinging::begun(&dial_config(&stranger, None, false), port);
+    let refused = taken_by_none(&listener, client, "the dial that refused the chain");
     assert!(
         matches!(refused, Err(Unanswered::Dial(_))),
         "a stranger's root: {refused:?}"
     );
-    first_taken_is_trusted(&listener, dial_config(&authority, None, false), port);
+    first_taken_is_trusted(&listener, &dial_config(&authority, None, false), port);
 }
 
 #[test]
@@ -421,22 +466,60 @@ fn the_time_of_each_dial_is_stated_to_the_roots() {
 
     // The roots were made in 2020 as far as the library is told. Were the dial not to state the
     // time before it connects, this certificate would be taken for as long as the program lives.
-    let config = dial_config(&authority, None, false);
-    let client = thread::spawn(move || {
-        let client = provider(&config);
-        client
-            .dial_roots()
-            .expect("a dial has roots")
-            .set_now(Some(WITHIN_2020));
-        client.dial(at(port)).map(|_| ())
-    });
-    takes_nothing_until_ended(
+    let client = provider(&dial_config(&authority, None, false));
+    client
+        .dial_roots()
+        .expect("a dial has roots")
+        .set_now(Some(WITHIN_2020));
+    let refused = taken_by_none(
         &listener,
-        &client,
+        Pinging::of(&client, port),
         "the dial over a certificate that lapsed",
     );
-    let refused = client.join().expect("thread");
-    assert!(refused.is_err(), "a certificate that lapsed: {refused:?}");
+    assert!(
+        matches!(refused, Err(Unanswered::Dial(_))),
+        "a certificate that lapsed: {refused:?}"
+    );
+}
+
+/// The dial that waits for its connection in the call is the same channel: it carries bytes once it
+/// returns, and states the time to its roots, so a certificate that lapsed is refused.
+#[cfg(feature = "threads")]
+#[test]
+fn a_dial_that_waits_verifies_the_chain_and_states_the_time() {
+    let _library = library();
+    let authority = Authority::new();
+    let within = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let lapsed = authority.issue_valid(ExtendedKeyUsagePurpose::ServerAuth, Some((2020, 2021)));
+    for (server, made) in [(&within, true), (&lapsed, false)] {
+        let (_server, listener, port) = bind(&listen_config(server, None));
+        let config = dial_config(&authority, None, false);
+        let client = thread::spawn(move || {
+            let client = provider(&config);
+            client
+                .dial_roots()
+                .expect("a dial has roots")
+                .set_now(Some(WITHIN_2020));
+            let mut stream = client.dial(at(port))?;
+            stream.write_all(b"ping").expect("the stream takes bytes");
+            Ok::<_, LinkOpenError>(())
+        });
+        let deadline = Instant::now() + STALL;
+        let (mut taken, mut heard) = (None, Vec::new());
+        while !client.is_finished() || (made && heard.len() < 4) {
+            assert!(Instant::now() < deadline, "stalled waiting for the dial");
+            if taken.is_none() {
+                taken = listener.accepted().expect("the listener is sound");
+            }
+            if let Some(stream) = &mut taken {
+                let _ = take(stream, &mut heard, 4);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let dialled = client.join().expect("thread");
+        assert_eq!(dialled.is_ok(), made, "{dialled:?}");
+        assert_eq!(heard, if made { b"ping".to_vec() } else { Vec::new() });
+    }
 }
 
 #[test]
