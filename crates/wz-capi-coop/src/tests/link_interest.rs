@@ -2061,6 +2061,405 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
     });
 }
 
+/// How many entities of each kind the session of [`RepliesInTurns`] declares, on `live/<n>`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+const OF_EACH: usize = 100;
+
+/// How many declarations a turn of [`RepliesInTurns`]'s pace tells.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+const A_TURN: usize = 25;
+
+/// The turns that tell all [`RepliesInTurns`] declares, and those that answer for one kind of it.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+const TOLD_IN: usize = AskedKind::EACH.len() * OF_EACH / A_TURN;
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+const ANSWERED_IN: usize = OF_EACH / A_TURN;
+
+/// How the peer of [`RepliesInTurns`] is linked.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkedOver {
+    Datagrams,
+    Stream,
+}
+
+/// A session that declared [`OF_EACH`] entities of each kind while it had no link, and the peer
+/// its next link came up to, which was told the first turn of them.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+struct RepliesInTurns<'s> {
+    sim: &'s Sim,
+    over: LinkedOver,
+    engine: crate::EngineHold<IpEngine>,
+    peer: StandIn,
+    /// The rows of each kind, in the order declared.
+    rows: [Vec<EntityRow>; 3],
+}
+
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+impl<'s> RepliesInTurns<'s> {
+    fn begun(
+        sim: &'s Sim,
+        over: LinkedOver,
+        pacing: wz_session_core::policy::DeclarationSyncPacing,
+    ) -> Self {
+        use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+        let (mut policy, mut limits) =
+            super::declaration_pace::snapshots(pacing, DeclarationSyncFinalInBurst::Off);
+        policy
+            .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+            .expect("a build carrying interest-answer admits it on");
+        if pacing == DeclarationSyncPacing::On {
+            limits
+                .select_declaration_sync_burst_messages(A_TURN)
+                .expect("a test build takes the burst");
+        }
+        let config = match over {
+            LinkedOver::Datagrams => sim.config(),
+            LinkedOver::Stream => client_config().dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        };
+        let first = Self::peer(sim, over);
+        let engine = sim
+            .open_ip_keyed(
+                SESSION_HOST,
+                config
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                        redial_ms: core::num::NonZeroU64::new(50),
+                        open_timeout_ms: 300,
+                        ..config
+                    })
+                    .under(limits),
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        let mut begun = Self {
+            sim,
+            over,
+            engine,
+            peer: first,
+            rows: Default::default(),
+        };
+        begun.lose_link();
+        begun.rows = AskedKind::EACH.map(|kind| {
+            (0..OF_EACH)
+                .map(|n| kind.declare(&begun.engine, &format!("live/{n}")))
+                .collect()
+        });
+        begun.link_again();
+        begun
+    }
+
+    fn peer(sim: &Sim, over: LinkedOver) -> StandIn {
+        match over {
+            LinkedOver::Datagrams => {
+                sim.stand_in_announcing(STAND_IN_AT, 0xc5, WhatAmI::Peer, CatchAll::None)
+            }
+            LinkedOver::Stream => {
+                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc5, WhatAmI::Peer, CatchAll::None)
+            }
+        }
+    }
+
+    /// Have the peer close its link, and the session read that it did.
+    fn lose_link(&self) {
+        use wz_capi_port::PeerLists;
+        self.peer.send(Command::Close);
+        self.sim
+            .reads_until(&self.engine, "the link to be lost", || {
+                self.engine.peer_identities().is_empty()
+            });
+    }
+
+    /// Have the session dial a peer that starts anew, and tell it all that it tells with no time
+    /// passed.
+    fn link_again(&mut self) {
+        use wz_capi_port::PeerLists;
+        self.peer = Self::peer(self.sim, self.over);
+        self.sim
+            .steps_with_time(&self.engine, 1, "the link to be dialled again", || {
+                !self.engine.peer_identities().is_empty()
+            });
+        self.sim.rest(&self.engine);
+    }
+
+    fn ask(&self, id: u64, kind: AskedKind) {
+        self.peer.send(Command::Ask(id, kind.ask(), "live/*"));
+        self.sim.rest(&self.engine);
+    }
+
+    /// How many declarations the peer was told, answers among them.
+    fn declared(&self) -> usize {
+        AskedKind::EACH
+            .map(|kind| kind.told(&self.peer).len())
+            .iter()
+            .sum()
+    }
+
+    fn finals(&self) -> Vec<u64> {
+        self.peer.seen(|s| s.interest_finals.clone())
+    }
+
+    /// Let the pace's interval pass: how many declarations the peer was told in it, and in how many
+    /// datagrams.
+    fn turn(&self) -> (usize, usize) {
+        let sent = || (self.declared(), self.sim.addressed_to(STAND_IN_AT));
+        let before = sent();
+        self.sim.advance_ms(super::declaration_pace::INTERVAL_MS);
+        self.sim.rest(&self.engine);
+        let after = sent();
+        (after.0 - before.0, after.1 - before.1)
+    }
+
+    /// The ids of the entities of `kind` that answered the Interest `asked`.
+    fn answered(&self, kind: AskedKind, asked: u64) -> Vec<u64> {
+        let told = kind.told(&self.peer).into_iter();
+        told.filter(|(interest, _)| *interest == Some(asked))
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    /// The ids of the entities of `kind` the session declares now, in the order declared.
+    fn ids(&self, kind: AskedKind) -> Vec<u64> {
+        let rows = &self.rows[kind as usize];
+        rows.iter().map(|row| wire_id(&self.engine, *row)).collect()
+    }
+}
+
+/// A peer that asks for the tokens as soon as its link came up, amid the paced telling of what the
+/// session declared before it, is told the rest of it, the initial Final, the answer and the
+/// answer's Final, in that order and all at the pace: each turn a burst of declarations, in two
+/// datagrams at most, over a link of datagrams or of a stream. A peer whose room for what comes is
+/// a few datagrams, as a program's that sleeps between its reads, loses none. The CONTROL is that
+/// the first turn told a burst and the Interest came before the second. Turned red by an Interest
+/// that takes the pace off what is left (`Replays::owe_at_once`), an answer written in one turn
+/// (`AnswerTurn`), or a paced turn whose declarations leave one by one (`Replays::walk_owed`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn an_interest_asked_amid_a_paced_replay_is_answered_behind_it_at_its_pace() {
+    use wz_session_core::policy::DeclarationSyncPacing;
+
+    const ASKED: u64 = 7;
+    const INITIAL: u64 = wz_session_core::extbound::INITIAL_INTEREST_ID;
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    each_seed(|seed| {
+        for over in [LinkedOver::Datagrams, LinkedOver::Stream] {
+            let sim = Sim::new(seed);
+            let told = RepliesInTurns::begun(&sim, over, DeclarationSyncPacing::On);
+            let case = format!("seed {seed:#x}, {over:?}");
+            assert_eq!(told.declared(), A_TURN, "CONTROL: {case}: the first turn");
+            told.ask(ASKED, AskedKind::Token);
+            assert_eq!(told.declared(), A_TURN, "{case}: no turn is taken early");
+            for turn in 2..=TOLD_IN + ANSWERED_IN {
+                let (declared, datagrams) = told.turn();
+                assert_eq!(declared, A_TURN, "{case}: turn {turn}");
+                assert!(datagrams <= 2, "{case}: turn {turn} in {datagrams}");
+                let answered = turn.saturating_sub(TOLD_IN) * A_TURN;
+                assert_eq!(
+                    told.answered(AskedKind::Token, ASKED).len(),
+                    answered,
+                    "{case}: turn {turn}: the answer behind every declaration owed"
+                );
+                let finals = match turn {
+                    turn if turn < TOLD_IN => vec![],
+                    turn if turn < TOLD_IN + ANSWERED_IN => vec![INITIAL],
+                    _ => vec![INITIAL, ASKED],
+                };
+                assert_eq!(told.finals(), finals, "{case}: turn {turn}");
+            }
+            assert_eq!(
+                told.answered(AskedKind::Token, ASKED),
+                told.ids(AskedKind::Token),
+                "{case}"
+            );
+            assert_eq!(told.turn().0, 0, "{case}: nothing more is told");
+            assert_eq!(told.finals(), [INITIAL, ASKED], "{case}: each once");
+        }
+    });
+}
+
+/// Three Interests asked together amid the paced replay are answered one behind the other, each
+/// whole, in the order asked and at the pace. A token that goes amid the answer is answered where
+/// the answer had reached it and not past that, its end told once either way; one declared amid it
+/// is told once, as itself. Turned red by an Interest whose answer begins before an earlier one's
+/// ended, or an answer that goes on from another place than it stopped at.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn interests_asked_together_are_answered_in_turn_as_entities_come_and_go() {
+    use wz_session_core::policy::DeclarationSyncPacing;
+
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    let asks = [
+        (7, AskedKind::Token),
+        (8, AskedKind::Subscriber),
+        (9, AskedKind::Queryable),
+    ];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = RepliesInTurns::begun(&sim, LinkedOver::Datagrams, DeclarationSyncPacing::On);
+        let mut tokens = told.ids(AskedKind::Token);
+        for (asked, kind) in asks {
+            told.ask(asked, kind);
+        }
+        // Into the first turn of the first answer.
+        for _ in 1..=TOLD_IN {
+            let _ = told.turn();
+        }
+        assert_eq!(
+            told.answered(AskedKind::Token, 7),
+            tokens[..A_TURN],
+            "CONTROL: seed {seed:#x}"
+        );
+        let last = OF_EACH - 1;
+        let rows = &told.rows[AskedKind::Token as usize];
+        let gone = [tokens[0], tokens[last]];
+        for row in [rows[0], rows[last]] {
+            told.engine.undeclare_entity(row);
+        }
+        let come = wire_id(&told.engine, hold_token(&told.engine, "live/come"));
+        let mut turns = 0;
+        while told.finals().len() <= asks.len() {
+            let (declared, datagrams) = told.turn();
+            assert!(
+                declared <= A_TURN + 1,
+                "seed {seed:#x}: {declared} in a turn"
+            );
+            assert!(datagrams <= 3, "seed {seed:#x}: {datagrams} datagrams");
+            turns += 1;
+            assert!(turns < 4 * ANSWERED_IN, "seed {seed:#x}: each answer ends");
+        }
+        assert_eq!(told.finals(), [0, 7, 8, 9], "seed {seed:#x}");
+        tokens.pop();
+        assert_eq!(told.answered(AskedKind::Token, 7), tokens, "seed {seed:#x}");
+        for (asked, kind) in &asks[1..] {
+            assert_eq!(
+                told.answered(*kind, *asked),
+                told.ids(*kind),
+                "seed {seed:#x}: {kind:?}"
+            );
+        }
+        assert_eq!(AskedKind::Token.gone(&told.peer), gone, "seed {seed:#x}");
+        let of_it = AskedKind::Token.told(&told.peer).into_iter();
+        assert_eq!(
+            of_it.filter(|(_, id)| *id == come).collect::<Vec<_>>(),
+            [(None, come)],
+            "seed {seed:#x}: told as itself"
+        );
+    });
+}
+
+/// A link lost amid a paced answer takes the answer with it: the next link's peer is told every
+/// declaration again and answered nothing it did not ask, and its own Interest is answered whole.
+/// Turned red by an answer or its turn kept past the link it was asked on.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_link_lost_amid_a_paced_answer_leaves_the_next_none_of_it() {
+    use wz_session_core::policy::DeclarationSyncPacing;
+
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    each_seed(|seed| {
+        for over in [LinkedOver::Datagrams, LinkedOver::Stream] {
+            let sim = Sim::new(seed);
+            let mut told = RepliesInTurns::begun(&sim, over, DeclarationSyncPacing::On);
+            told.ask(7, AskedKind::Token);
+            for _ in 1..=TOLD_IN {
+                let _ = told.turn();
+            }
+            assert_eq!(
+                told.answered(AskedKind::Token, 7).len(),
+                A_TURN,
+                "CONTROL: seed {seed:#x}, {over:?}: amid it"
+            );
+            told.lose_link();
+            told.link_again();
+            told.ask(8, AskedKind::Queryable);
+            for _ in 1..TOLD_IN + ANSWERED_IN {
+                assert_eq!(told.turn().0, A_TURN, "seed {seed:#x}, {over:?}");
+            }
+            assert_eq!(told.finals(), [0, 8], "seed {seed:#x}, {over:?}");
+            assert_eq!(
+                told.answered(AskedKind::Queryable, 8),
+                told.ids(AskedKind::Queryable),
+                "seed {seed:#x}, {over:?}"
+            );
+            assert_eq!(told.answered(AskedKind::Token, 7), [], "seed {seed:#x}");
+        }
+    });
+}
+
+/// With no pace the replay and an answer behind it leave as they are asked, in as few datagrams as
+/// hold them. The CONTROL of the paced ones: what gathers a turn is what gathers the whole.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn an_unpaced_replay_and_its_answer_leave_at_once_in_a_few_datagrams() {
+    use wz_session_core::policy::DeclarationSyncPacing;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = RepliesInTurns::begun(&sim, LinkedOver::Datagrams, DeclarationSyncPacing::Off);
+        let every = AskedKind::EACH.len() * OF_EACH;
+        assert_eq!(told.declared(), every, "seed {seed:#x}");
+        let before = sim.addressed_to(STAND_IN_AT);
+        told.ask(7, AskedKind::Token);
+        assert_eq!(told.declared(), every + OF_EACH, "seed {seed:#x}");
+        assert_eq!(told.finals(), [0, 7], "seed {seed:#x}");
+        let datagrams = sim.addressed_to(STAND_IN_AT) - before;
+        assert!(datagrams <= 6, "seed {seed:#x}: {datagrams} datagrams");
+    });
+}
+
 /// What a liveliness get asks: the tokens alive now on its key, each declared alone.
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 fn of_tokens() -> InterestAsk {
