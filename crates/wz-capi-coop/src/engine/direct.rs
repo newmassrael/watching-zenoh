@@ -3517,7 +3517,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core: &EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> Option<Option<u64>> {
-        self.group.as_ref()?;
+        // One no member said names the very row it takes away.
+        self.group.as_ref().filter(|group| !group.left)?;
         let id = wz_session_core::declare::remote::undeclared_token(declare.view())?;
         super::registry::undeclared_beside(
             &core.faces,
