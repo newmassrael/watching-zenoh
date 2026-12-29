@@ -2803,7 +2803,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         keeps: bool,
         sink: Option<&S>,
     ) -> bool {
-        use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
+        use super::replay::{answer_link_from, AnswerProgress, OwedAnswer, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
         use wz_session_core::wireexpr_resolve::ComposeRoom;
         let SessionState {
@@ -2832,8 +2832,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             None => {
                 if let Some(under_way) = head.as_mut() {
                     if let Some(sink) = sink {
-                        let asked = under_way.asked();
-                        let id = asked.id;
+                        let id = under_way.id();
+                        let in_row = under_way.key_in_row();
                         // What the kept row holds of the aggregated subscribers now decides
                         // whether the end tells them: a subscriber declared meanwhile told them
                         // by the row's id, and one gone meanwhile may have left none for them to
@@ -2846,12 +2846,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             Some(tell) => under_way.progress().aggregated_subscribers(tell),
                             None => under_way.progress(),
                         };
+                        let mut side = set.peer.subscribers_mut();
+                        let key = if in_row { side.under_way_key(id) } else { None };
+                        let asked = under_way.asked(key);
                         let (told, stopped) =
                             super::replay::answer_link(&app.tables, &asked, progress, link, sink);
-                        set.peer.subscribers_mut().hold_link_interest_told(id, told);
+                        side.hold_link_interest_told(id, told);
                         match stopped {
                             Some(progress) => under_way.went(progress),
-                            None => *head = None,
+                            None => {
+                                *head = None;
+                                if in_row {
+                                    side.end_under_way(id);
+                                }
+                            }
                         }
                     }
                 }
@@ -2875,6 +2883,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             // The answer under way of this Interest's id, if any, is let go of: its end or its
             // asking again ends it.
             Some((record, Some(interest))) => {
+                if head.as_ref().is_some_and(OwedAnswer::key_in_row) {
+                    set.peer
+                        .subscribers_mut()
+                        .end_under_way(interest.interest_id);
+                }
                 *head = None;
                 set.peer.subscribers_mut().take_link_interest(
                     &mut app.tables,
@@ -2971,7 +2984,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             record.sender(),
             keeps,
             made_from,
-            owed.head.as_ref().map(super::replay::OwedAnswer::asked),
+            owed.head
+                .as_ref()
+                .filter(|head| !head.key_in_row())
+                .map(|head| head.asked(None)),
             app.room.buffer(&mut Default::default()),
         );
         match read {
@@ -5545,6 +5561,7 @@ mod tests {
                     subscribers: true,
                     queryables: None,
                     whole: true,
+                    keeps_key: false,
                 }
             }),
             (&mut wz_session_core::wireexpr_resolve::KeyexprBuf::new()).into(),

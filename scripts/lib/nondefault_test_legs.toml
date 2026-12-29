@@ -10844,11 +10844,11 @@
 
 # What a key arena says of its room to the read of a face that owes an answer
 # (`carries-interest-answer`).
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own|"
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 carries-interest-answer" = ""
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 declare-subscriber" = ""
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 declare-undeclare" = ""
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 interest-future" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest|"
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 carries-interest-answer" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 declare-subscriber" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 declare-undeclare" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 interest-future" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_refuses_none|"
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 carries-interest-answer" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 declare-subscriber" = ""
@@ -12210,6 +12210,11 @@
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742" = "wz-session-core|hook|session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends|"
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 carries-interest-answer" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-subscriber" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-undeclare" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 interest-future" = ""
 
 # A write filter's verdict read while its row's slot is taken again, under the model checker's
 # every schedule and its memory-order model (`model`); the build of the prepared puts' row.
