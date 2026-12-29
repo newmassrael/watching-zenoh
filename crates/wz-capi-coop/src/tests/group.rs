@@ -6002,6 +6002,21 @@ mod alive {
         (members, heard)
     }
 
+    /// The messages `member` sent on the group that are no JOIN and no KeepAlive.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    fn frames_of(network: &Network, member: u8) -> usize {
+        use wz_session_core::wire_const::T_MID_FRAME;
+        let sent = network.datagrams.lock().unwrap();
+        sent.iter()
+            .filter(|(from, datagram)| {
+                *from == member
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_FRAME)
+            })
+            .count()
+    }
+
     /// The Interests `member` sent on the group in turn, each by its id: those that ask for what
     /// stands and what is to come with `all`, as the ask of what the members declared does, and the
     /// ends of Interests without it.

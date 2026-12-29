@@ -20869,7 +20869,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: LinkTxOf<'_, C, L>,
         swept: bool,
     ) -> bool {
-        use super::replay::{ask_declarations, Wrote};
+        use super::replay::ask_declarations;
+        use wz_session_control::owed::Wrote;
         use wz_session_core::reask::Turn;
         let tables = tables_mut(&mut core.app);
         // A link that went took what its peer declared with it.
