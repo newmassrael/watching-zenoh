@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use wz_capi_pico::{ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
 use wz_host_test_support::kept_port::KeptPort;
-#[cfg(feature = "connectivity")]
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
 use wz_host_test_support::socket_place::datagram_port_on_every_address;
 use wz_host_test_support::socket_place::{datagram_port_at, own_address};
 
@@ -151,19 +151,28 @@ fn a_dialled_link_names_the_address_it_sends_from() {
 
 /// A session listening on every address of the host at `endpoint`, on a port the kernel chose, and
 /// that port.
-#[cfg(feature = "connectivity")]
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
 fn listening_everywhere(time: &ProgramTime, endpoint: &dyn Fn(&str) -> String) -> (Opened, u16) {
-    let listen = endpoint("0.0.0.0:0");
-    let session = opened(
-        open(time, &[(Z_CONFIG_LISTEN_KEY, &listen)]),
-        "the listener on every address",
+    let mut cfg = config(
+        time,
+        &[(Z_CONFIG_LISTEN_KEY, value(&endpoint("0.0.0.0:0")))],
     );
+    // SAFETY: the config made above, and C strings.
+    let stated = unsafe {
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(&mut cfg),
+            c"listen-port-zero".as_ptr(),
+            c"on".as_ptr(),
+        )
+    };
+    assert_eq!(stated, wz_capi_pico::Z_OK, "a port of 0 is listened on");
+    let session = Opened::of(cfg, "the listener on every address");
     (session, datagram_port_on_every_address())
 }
 
 /// The addresses of the loopback a dial of this host reaches: one its routes answer from, and, where
 /// the host's loopback is the whole of `127.0.0.0/8`, one they do not.
-#[cfg(feature = "connectivity")]
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
 const REACHED: &[&str] = if cfg!(target_os = "macos") {
     &["127.0.0.1"]
 } else {
@@ -175,7 +184,7 @@ const REACHED: &[&str] = if cfg!(target_os = "macos") {
 /// messages went each way; and they answer from there, so a dial of an address the host's routes
 /// would not answer from opens and carries. Turned red by a listener's link that names the end its
 /// socket is bound to, `0.0.0.0`, or one that leaves the source of what it sends to the routes.
-#[cfg(feature = "connectivity")]
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
 #[test]
 fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
     let _program = crate::programs::admit();
