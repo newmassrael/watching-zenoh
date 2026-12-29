@@ -682,6 +682,10 @@ struct NetState {
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// How many datagrams were sent, lost ones among them, and the bytes of them all
+    /// ([`Sim::datagrams_sent`]).
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+    datagrams: (usize, usize),
     /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
     #[cfg(all(
         feature = "push",
@@ -1730,6 +1734,11 @@ impl Net {
         let mut state = self.state();
         state.moves += 1;
         *state.addressed.entry(to).or_default() += 1;
+        #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+        {
+            state.datagrams.0 += 1;
+            state.datagrams.1 += bytes.len();
+        }
         #[cfg(feature = "fragment-pacing")]
         {
             let now_us = state.clock.now_us();
@@ -6081,6 +6090,19 @@ impl Sim {
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     pub(super) fn lose_datagram(&self, before: usize) {
         self.net.state().loses = Some(before);
+    }
+
+    /// How many datagrams the ends of the world sent since the simulation began, lost ones among
+    /// them, and the bytes of them all.
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+    pub(super) fn datagrams_sent(&self) -> (usize, usize) {
+        self.net.state().datagrams
+    }
+
+    /// Whether the datagram [`Self::lose_datagram`] named is lost already.
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+    pub(super) fn lost_it(&self) -> bool {
+        self.net.state().loses.is_none()
     }
 
     /// From now on every datagram arrives twice, the second right after the first, as a network that
