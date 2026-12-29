@@ -786,7 +786,7 @@ impl NodeDebt {
     /// third JOIN, having said something before.
     fn owes_tokens(&self) -> bool {
         match self.at() {
-            Self::HOLED => true,
+            Self::HOLED | Self::LOST => true,
             Self::OWED if self.tokens.load(Ordering::Relaxed) != 0 => false,
             Self::OWED if self.why() & Self::WHY_JOINED != 0 => {
                 self.why() & Self::WHY_MISSED != 0 && self.joins() > 2
@@ -3320,10 +3320,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The member at row `row` declared a token by the id of another it held: it numbers them anew,
-    /// and what else it said before is owed where nothing is already.
+    /// What the node of the member at row `row` declared is held no more as it said it, and is owed
+    /// where it is not already: it declared a token by the id of another it held, and so numbers them
+    /// anew, or the address it said all of it at ended.
     #[cold]
-    pub fn note_renumbered(&self, row: usize) {
+    pub fn note_owed(&self, row: usize) {
         if let Some(debt) = self.debt_at(row).filter(|debt| !debt.owed()) {
             debt.unheard();
         }

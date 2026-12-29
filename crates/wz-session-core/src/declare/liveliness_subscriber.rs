@@ -2384,6 +2384,18 @@ impl<P: Storage> RemoteTokens<P> {
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept
         // the row the retraction will name, said again where the peer is asked for all it declares.
+        #[cfg(feature = "session-multicast")]
+        if bound.held && crate::wire_id::entity_sender(id) != 0 {
+            // A member sends from one address at a time, so one that says here what it took back at
+            // another came here after, and holds it anew.
+            let anew = |row: &super::remote::PeerDeclaration<P>| {
+                row.said.taken_back() && row.keyexpr.as_ref() == resolved
+            };
+            if bound.row.is_some_and(anew) {
+                self.0.say(keys, TOKEN, id, said);
+                return DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, None, id));
+            }
+        }
         if bound.held {
             // Another key under it is refused as the repeat of an id zenoh-pico refuses is
             // (`vendor/zenoh-pico/src/session/liveliness.c` @

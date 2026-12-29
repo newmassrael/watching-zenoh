@@ -347,6 +347,7 @@ impl Group {
                 }
                 if let Some(node) = deaf {
                     self.nodes[node].unheard = true;
+                    self.nodes[node].heard.clear();
                 }
             }
         }
@@ -354,7 +355,15 @@ impl Group {
         self.turns.passes(110);
         self.turns.for_ms(10);
         self.hears();
-        self.judges(own)
+        self.judges(own)?;
+        for (at, node) in self.nodes.iter().enumerate() {
+            let stands = node.at.is_some_and(|here| self.whose[here] == Some(at));
+            let untold = |t: &&(u64, usize)| node.heard.contains(&t.0) && !self.alive[t.1];
+            if stands && !node.unheard && node.tokens.iter().any(|t| untold(&t)) {
+                return Err("heard and not told".to_owned());
+            }
+        }
+        Ok(())
     }
 
     /// Have each node take what the session sent since.
@@ -426,7 +435,10 @@ impl Group {
                 };
                 let heard = |at: usize| {
                     let node = &self.nodes[at];
-                    node.at.is_some_and(|here| self.whose[here] == Some(at)) && holds(node)
+                    let heard = |t: &(u64, usize)| t.1 == key && node.heard.contains(&t.0);
+                    node.at.is_some_and(|here| self.whose[here] == Some(at))
+                        && holds(node)
+                        && node.tokens.iter().any(heard)
                 };
                 if own[key] != 0 {
                     // A token its node takes back is told gone whoever else says its key.
