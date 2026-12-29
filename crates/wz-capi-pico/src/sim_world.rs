@@ -970,8 +970,8 @@ impl World {
         self.time.now_ms()
     }
 
-    /// Have the program of `node`, which dialled its one stream, read nothing of it from here on: the
-    /// stream takes `takes` more sends of the far end's and every one after them would block, until
+    /// Have the program of `node` read nothing from here on of the stream it dialled, or of the first
+    /// its listener accepted: the stream takes `takes` more sends of the far end's and every one after them would block, until
     /// [`Self::read_again`].
     #[cfg(all(
         not(wz_additional_apart),
@@ -1000,8 +1000,11 @@ impl World {
         let far = state
             .streams
             .iter()
-            .find_map(|[dial, accepted]| (dial.transport == node.transport()).then_some(*accepted))
-            .expect("the session dialled a stream");
+            .find_map(|&[dial, accepted]| {
+                let of_node = |near: End| near.transport == node.transport();
+                (of_node(dial).then_some(accepted)).or(of_node(accepted).then_some(dial))
+            })
+            .expect("the session holds a stream");
         state.unread.push((far, takes));
     }
 

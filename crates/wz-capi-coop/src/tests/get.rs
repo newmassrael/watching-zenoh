@@ -3054,6 +3054,11 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 
         let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            super::entity_tables::noted(),
+            Some(super::entity_tables::WRITER_GONE)
+        );
         {
             let seen = unsent.lock().unwrap();
             assert_eq!(seen.minted, 1, "one callback for the get");
