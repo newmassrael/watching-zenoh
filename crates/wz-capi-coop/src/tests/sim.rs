@@ -6750,14 +6750,19 @@ impl Sim {
     #[cfg(all(
         feature = "admission-retry",
         feature = "listen",
-        feature = "threads",
         any(
-            all(feature = "push", feature = "model", not(wz_in_place)),
+            feature = "link-facts",
             all(
-                debug_assertions,
-                feature = "query",
-                feature = "queryable",
-                wz_face_places
+                feature = "threads",
+                any(
+                    all(feature = "push", feature = "model", not(wz_in_place)),
+                    all(
+                        debug_assertions,
+                        feature = "query",
+                        feature = "queryable",
+                        wz_face_places
+                    )
+                )
             )
         )
     ))]

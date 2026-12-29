@@ -466,6 +466,69 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
     });
 }
 
+/// A put that states an admission retry is lost once on each link that had no room on its last
+/// pass, whatever it is answered, and in a session its program drives too: no pass follows it. The
+/// CONTROL is the same put whose link has room again in the pause. Turned red by an offer that
+/// counts nothing where the retry ends with it (`Session::given_up_for`), or by one that counts each.
+#[cfg(all(feature = "link-facts", feature = "admission-retry"))]
+#[test]
+fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    let lost = |engine: &IpEngine| {
+        wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
+    };
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            for stalled in [&[0][..], &[0, 1]] {
+                let case = format!("seed {seed:#x}, {congestion:?}, full {stalled:?}");
+                let world = World::under(seed, |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                        .expect("the test build's domain holds every value");
+                    policy
+                });
+                let put = || {
+                    let before = lost(&world.engine);
+                    let answer = world.engine.publish_on_wire_all(
+                        "demo/fill",
+                        &WireKey::literal(),
+                        &[b'r'; 512],
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(congestion)
+                            .with_admission_retry(
+                                AdmissionRetry::new(3, 1_000).expect("further passes"),
+                            ),
+                    );
+                    (answer, lost(&world.engine) - before)
+                };
+                world.stall(stalled);
+                let full = stalled.len() as u64;
+                let spent = if stalled.len() == 2 {
+                    Err(FanoutError::RetrySpent)
+                } else {
+                    Ok(0)
+                };
+                assert_eq!(put(), (spent, full), "{case}");
+                #[cfg(feature = "app-transport")]
+                {
+                    world.engine.driven_by_program();
+                    assert_eq!(put(), (spent, full), "{case}: driven");
+                }
+                let slow: Vec<SocketAddr> = stalled.iter().map(|&n| world.peers[n].1).collect();
+                world
+                    .sim
+                    .beside_a_retry_pause(move || slow.into_iter().for_each(room_again));
+                assert_eq!(put(), (Ok(0), 0), "CONTROL: {case}: room in the pause");
+            }
+        }
+    });
+}
+
 /// A get made inside a reply callback, on the session's reader, which waits for no link's room
 /// either, is told of the peer whose link is full as any other. Turned red as
 /// [`a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full`] is.
