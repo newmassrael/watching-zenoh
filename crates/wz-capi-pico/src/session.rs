@@ -245,6 +245,12 @@ impl<'cfg> ReadEndpoints<'cfg> {
         // An address not read here, a group's or a client build's, is none known to be `tcp/`.
         #[cfg(feature = "app-transport")]
         let mut all_tcp = group.is_none() && (open.listen.is_none() || cfg!(feature = "peer"));
+        // A build without the multicast transport refuses every group for its scheme.
+        if let (true, Some(joined)) = (cfg!(feature = "multicast-transport"), group) {
+            if let Err(code) = crate::endpoint::group_judged(joined) {
+                self.refuse(joined, code);
+            }
+        }
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -9130,8 +9136,16 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // The host made none of what the session's waits are made of: a refusal of the system's
         // that is no task's and no memory's.
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "call-cause")))]
         OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
+        #[cfg(all(windows, feature = "call-cause"))]
+        OpenError::NoWait { code } => crate::call_cause::because(
+            crate::result::Z_ERR_SYSTEM_GENERIC,
+            crate::call_cause::Why::with_native(
+                wz_session_core::link::LinkCauseKind::Other,
+                i32::from_ne_bytes(code.to_ne_bytes()),
+            ),
+        ),
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
@@ -10081,7 +10095,14 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
+        #[cfg(not(feature = "call-cause"))]
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        // A code the system's other refusals are answered with too.
+        #[cfg(feature = "call-cause")]
+        Err(ReadTaskStartRefused::NoThread) => crate::call_cause::because(
+            Z_ERR_SYSTEM_GENERIC,
+            crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NoThread),
+        ),
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
         // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
@@ -11917,6 +11938,21 @@ mod read_task_start_codes {
         );
     }
 
+    /// A start that got no thread is told apart from the system's other refusals, which its code is
+    /// answered for too. Turned red by a start whose cause is not said beside its code.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_start_that_got_no_thread_says_so() {
+        let code =
+            crate::ffi::guarded(|| read_task_start_code(Err(ReadTaskStartRefused::NoThread)));
+        let told = crate::call_cause::last();
+        assert_eq!((code, told.result), (-80, -80));
+        assert_eq!(
+            told.why.kind,
+            wz_session_core::link::LinkCauseKind::NoThread
+        );
+    }
+
     /// Each answer of a stop of the read task: from a callback `_Z_ERR_INVALID`, as zenoh-pico's,
     /// and with `task-deadlines` past the deadline the program stated `Z_ETIMEDOUT`. Turned red by
     /// a stop given up answered as one from a callback.
@@ -12094,11 +12130,8 @@ mod endpoint_refusal_order_tests {
             (&[unnamed.as_str(), UNKNOWN], Z_ERR_CONFIG_LOCATOR_INVALID),
             (&[TAKEN, UNKNOWN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&[UNKNOWN, TAKEN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            (&["tcp/[::1:7447"], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            (
-                &["tcp/127.0.0.256:7447"],
-                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            ),
+            (&["tcp/[::1:7447"], Z_ERR_GENERIC),
+            (&["tcp/127.0.0.256:7447"], Z_ERR_GENERIC),
         ] {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
@@ -12116,8 +12149,8 @@ mod endpoint_refusal_order_tests {
     )]
     fn a_host_no_dial_finds_is_refused_where_the_dials_begin_at_the_first_run() {
         for (dial, code) in [
-            ("tcp/[::1:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            ("tcp/127.0.0.256:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/[::1:7447", Z_ERR_GENERIC),
+            ("tcp/127.0.0.256:7447", Z_ERR_GENERIC),
             ("tcp/localhost:7447", Z_OK),
         ] {
             let dials = [(Z_CONFIG_CONNECT_KEY, dial)];
@@ -12153,6 +12186,28 @@ mod endpoint_refusal_order_tests {
         );
     }
 
+    /// A peer told to join a group on a host no resolver finds is answered as pico's listen answers
+    /// it, and one on a port of 0 as one that names no link, before the open makes anything. Turned
+    /// red by a group left to the join, which answers a link that did not open.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn a_group_on_an_address_no_link_opens_on_is_answered_as_picos_listen_answers_it() {
+        for (group, code) in [
+            ("udp/[::zz]:7447#iface=lo", Z_ERR_GENERIC),
+            (
+                "udp/224.0.0.224:0#iface=lo",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+        ] {
+            let entries = [(Z_CONFIG_MODE_KEY, "peer"), (Z_CONFIG_LISTEN_KEY, group)];
+            assert_eq!(answered(&entries), code, "{group}");
+        }
+    }
+
     /// The listen locator is judged before the connect locators, by the same order, and one that is
     /// no address refuses the open beside a locator it takes. Turned red by the connect locators
     /// judged first, a listen text of no scheme left to the engine, or an open that goes on without
@@ -12172,11 +12227,7 @@ mod endpoint_refusal_order_tests {
             (&unnamed, UNKNOWN, Z_ERR_CONFIG_LOCATOR_INVALID),
             ("127.0.0.1:7447", TAKEN, Z_ERR_CONFIG_LOCATOR_INVALID),
             ("tcp/127.0.0.1", TAKEN, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            (
-                "tcp/[::zz]:7447",
-                TAKEN,
-                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            ),
+            ("tcp/[::zz]:7447", TAKEN, Z_ERR_GENERIC),
             (
                 "udp/127.0.0.1:70000",
                 TAKEN,

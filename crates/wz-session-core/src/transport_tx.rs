@@ -4724,7 +4724,6 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Have the chain any conduit's place keeps under a name `of` answers for be kept under `to`
     /// (`SendPlace::give_chain`), a conduit another holds now waited for.
     #[cfg(all(
-        feature = "replay-cache",
         feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"

@@ -46,6 +46,50 @@ pub(crate) enum Door {
     Get,
 }
 
+#[cfg(not(feature = "call-cause"))]
+pub(crate) use code_at as refusal_code;
+
+/// The code of a call the engine refused at `door` ([`code_at`]), the cause it does not say told
+/// beside it.
+#[cfg(feature = "call-cause")]
+#[inline(never)]
+pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
+    use crate::call_cause::{because, Why};
+    because(code_at(refusal, door), Why::of(kind_at(refusal, door)))
+}
+
+/// Why the engine refused a call at `door`, apart from every other cause the door answers the same
+/// code for. `Unstated` where that code is the one cause's own.
+#[cfg(feature = "call-cause")]
+fn kind_at(refusal: Refusal, door: Door) -> wz_session_core::link::LinkCauseKind {
+    use wz_session_core::link::LinkCauseKind;
+    #[cfg(feature = "query")]
+    let asks = door == Door::Get;
+    #[cfg(not(feature = "query"))]
+    let asks = {
+        let _ = door;
+        false
+    };
+    match refusal {
+        // The one table a get takes a place in is that of the gets that wait for their end.
+        Refusal::TableFull if asks => LinkCauseKind::PendingLimit,
+        Refusal::TableFull | Refusal::NoEntityId => LinkCauseKind::EntityLimit,
+        Refusal::NoRoom => LinkCauseKind::NoMemory,
+        Refusal::Closed | Refusal::NotStarted => LinkCauseKind::WrongState,
+        Refusal::KeyTooLong
+        | Refusal::ExceedsCapacity
+        | Refusal::Unavailable
+        | Refusal::GroupsPastBound => LinkCauseKind::Other,
+        Refusal::NotBuilt
+        | Refusal::NotHonoured(_)
+        | Refusal::KeyHoldsFull
+        | Refusal::KeyOutsideSet
+        | Refusal::KeyRoleUndeclared
+        | Refusal::Cancelled
+        | Refusal::RetractionsOwed => LinkCauseKind::Unstated,
+    }
+}
+
 /// The code of a call the engine refused at `door`: this ABI's one table for the port's
 /// [`Refusal`], each door's row the code zenoh-pico's own door answers for the cause. A plane the
 /// build does not hold, and a statement the engine does not carry out, have no pico code at any
@@ -54,7 +98,7 @@ pub(crate) enum Door {
 /// Out of line: every declaring door reaches it on its refusal path only, and each copy inlined
 /// there carried the whole table folded for its door.
 #[inline(never)]
-pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
+pub(crate) fn code_at(refusal: Refusal, door: Door) -> ZResult {
     if matches!(refusal, Refusal::NotBuilt | Refusal::NotHonoured(_)) {
         return ZEXT_ERR_UNSUPPORTED;
     }
@@ -107,7 +151,7 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
         #[cfg(feature = "liveliness")]
-        Door::Token => refusal_code(refusal, Door::Keyexpr),
+        Door::Token => code_at(refusal, Door::Keyexpr),
         // zenoh-pico has no such door: a closed session answers pico's code for one, and a table at
         // its bound the code pico answers an entity it has no room for.
         #[cfg(any(
@@ -176,7 +220,13 @@ pub(crate) fn declare_refusal_code(
 ) -> ZResult {
     match refused {
         DeclareRefusal::Key(refusal) => refusal_code(refusal, Door::Keyexpr),
+        #[cfg(not(feature = "call-cause"))]
         DeclareRefusal::Id => Z_ERR_GENERIC,
+        #[cfg(feature = "call-cause")]
+        DeclareRefusal::Id => crate::call_cause::because(
+            Z_ERR_GENERIC,
+            crate::call_cause::Why::of(kind_at(Refusal::NoEntityId, door)),
+        ),
         DeclareRefusal::Unlinked => unlinked(),
         DeclareRefusal::Entity(refusal) => refusal_code(refusal, door),
     }
@@ -185,6 +235,42 @@ pub(crate) fn declare_refusal_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Causes one code is answered for are told apart: a get past the ones a session holds waiting,
+    /// a declaration past its table, memory not given, an id not left, and a closed session where a
+    /// door answers the generic code for one. A code of one cause alone tells none. Turned red by a
+    /// kind of the wrong door, or a cause that reads as the code's own.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn causes_that_share_a_code_are_told_apart() {
+        use crate::call_cause::last;
+        use crate::ffi::guarded;
+        use wz_session_core::link::LinkCauseKind;
+
+        let told = |refusal, door| {
+            let code = guarded(|| refusal_code(refusal, door));
+            assert_eq!(code, code_at(refusal, door));
+            assert_eq!(last().result, code);
+            last().why.kind
+        };
+        #[cfg(feature = "query")]
+        assert_eq!(
+            told(Refusal::TableFull, Door::Get),
+            LinkCauseKind::PendingLimit
+        );
+        for door in [Door::Entity, Door::Keyexpr, Door::MatchingListener] {
+            assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);
+            assert_eq!(told(Refusal::NoRoom, door), LinkCauseKind::NoMemory);
+            assert_eq!(told(Refusal::Closed, door), LinkCauseKind::WrongState);
+            assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::Other);
+            assert_eq!(told(Refusal::KeyHoldsFull, door), LinkCauseKind::Unstated);
+        }
+        let code = guarded(|| {
+            declare_refusal_code(DeclareRefusal::Id, Door::WriteFilter, || Z_ERR_GENERIC)
+        });
+        assert_eq!(code, Z_ERR_GENERIC);
+        assert_eq!(last().why.kind, LinkCauseKind::EntityLimit);
+    }
 
     /// A refused declaration of an entity's own key answers the key's door's code whatever door
     /// declared the entity, and a refused entity its own door's: a closed session is the closed

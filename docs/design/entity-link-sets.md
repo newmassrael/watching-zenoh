@@ -197,9 +197,11 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   (`wz_session_core::link_restriction::RowLinks::ruled`, judged by `RowLinks::admits`), reads
   the two as conditions that must both hold (`PATH_AND_PEERS`), admits only the peers the table
   names (`REGISTERED_ONLY`, with `PATH_AND_PEERS`), or lets a subscriber hear every link while its
-  declaration goes to its set alone (`HEAR_ALL`). The pico ABI states it as `link_rule`, appended
-  past the base of the options of the subscriber's, queryable's, querier's and publisher's
-  declaring doors, so a program built before the member states none; a reserved byte set, a bit
+  declaration goes to its set alone (`HEAR_ALL`). `EVERY_LINK`, stated alone, keeps the entity on
+  every link whatever set its row of the key set names; it is read at the declaration
+  (`EntityLinks::with_set`), whose row is the row of no statement. The pico ABI states it as
+  `link_rule`, appended past the base of the options of the subscriber's, queryable's, querier's,
+  publisher's and token's declaring doors, so a program built before the member states none; a reserved byte set, a bit
   no rule names, and any rule in a build without the capability are refused by name.
 - **Not here: a publisher held back on a link until that link has its history.** That is the
   publisher's end of the gate `link-history-gate` keeps (`wz_session_core::link_gate`), whose

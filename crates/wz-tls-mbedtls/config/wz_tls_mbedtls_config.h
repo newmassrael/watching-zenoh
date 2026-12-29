@@ -27,9 +27,8 @@
 /* Pre-shared keys (`psk` feature of the crate, which defines WZ_TLS_PSK): TLS 1.3's external
  * pre-shared key (RFC 8446 section 2.2) with the ephemeral exchange beside it (`psk_dhe_ke`,
  * section 4.2.9), on the suite above, so a key that leaks later opens no session recorded
- * before. The key alone (`psk_ke`) has no such secrecy and is not built; neither is any other
- * version for a stream session of a key (`csrc/wz_tls.c`). */
-#if defined(WZ_TLS_PSK) && !defined(WZ_TLS_PSK_LEGACY)
+ * before. The key alone (`psk_ke`) has no such secrecy and is not built. */
+#if defined(WZ_TLS_PSK)
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
 #endif
 
@@ -39,8 +38,8 @@
  * WZ_TLS_DTLS): DTLS 1.2 (RFC 6347), as the library carries no DTLS 1.3
  * (`vendor/mbedtls/library/ssl_tls.c` @ `"DTLS 1.3 is not yet supported."`). And the legacy
  * suite of a stream's key (`psk-legacy-suite` feature, which defines WZ_TLS_PSK_LEGACY): a
- * stream session of a key on TLS 1.2 and that suite in place of TLS 1.3's, for a peer that speaks
- * no other; TLS 1.3's mode of a key is then not built (above). */
+ * stream session that asks for it (`struct wz_tls_psk`'s `tls12`) takes that suite beside TLS
+ * 1.3's, for a peer that speaks no other. */
 #if defined(WZ_TLS_TLS12_PSK)
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_KEY_EXCHANGE_PSK_ENABLED

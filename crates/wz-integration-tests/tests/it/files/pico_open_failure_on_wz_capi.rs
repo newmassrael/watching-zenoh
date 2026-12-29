@@ -152,6 +152,17 @@ fn probes(dir: &Path) -> (PathBuf, PathBuf) {
 #[test]
 #[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
 fn a_failed_open_names_its_cause_as_the_real_library_does() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_failed_open_names_its_cause_as_the_real_library_does),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
 
@@ -185,6 +196,16 @@ fn a_failed_open_names_its_cause_as_the_real_library_does() {
         // A port of 0 names no link for pico's listen and its open alike.
         ("peer", "listen", one("tcp/127.0.0.1:0")),
         ("client", "connect", one("tcp/127.0.0.1:0")),
+        // A host that is neither an address nor a name is what the resolver's refusal comes to on
+        // the link of the scheme, and a `udp/` one to listen on has no link but a group's.
+        ("client", "connect", one("tcp/[::zz]:7447")),
+        ("client", "connect", one("tcp/[::1:7447")),
+        ("client", "connect", one("tcp/127.0.0.256:7447")),
+        ("client", "connect", one("udp/[::zz]:7447")),
+        ("peer", "listen", one("tcp/[::zz]:7447")),
+        ("peer", "listen", one("udp/[::zz]:7447")),
+        ("peer", "listen", one("udp/[::zz]:7447#iface=lo")),
+        ("peer", "listen", one("udp/224.0.0.225:0#iface=lo")),
         // A client walks every connect locator: one it refuses as it reads it, a scheme it has no
         // link for, is failed for good, and one whose dial is refused is kept to retry, so the
         // walk answers the code of the one it failed.
@@ -339,8 +360,9 @@ fn a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone() {
     }
     let endpoints = [listen.to_owned(), "tcp/[::zz]:7448".to_owned()];
     let code = |exe| open_code(exe, "peer", "listen+connect", &endpoints);
-    // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
-    // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`.
+    // The code each library answers for the endpoint alone
+    // (`a_failed_open_names_its_cause_as_the_real_library_does`),
+    // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_GENERIC = -128`.
     each_its_own(
         &[JudgedCell::named(
             "z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address",
@@ -351,7 +373,7 @@ fn a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone() {
         },
         Answer {
             said: code(&wz),
-            own: "rc=-92".to_owned(),
+            own: "rc=-128".to_owned(),
         },
     );
 }
@@ -392,8 +414,7 @@ fn a_host_that_is_neither_address_nor_name_is_refused_by_wz_alone() {
     for dial in ["tcp/[::1:7448", "tcp/127.0.0.256:7448"] {
         let endpoints = [listen.to_owned(), dial.to_owned()];
         let code = |exe| (dial, open_code(exe, "peer", "listen+connect", &endpoints));
-        // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
-        // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`.
+        // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_GENERIC = -128`.
         each_its_own(
             &[JudgedCell::named(
                 "z_open 0 scene-a-host-that-is-neither-address-nor-name",
@@ -404,7 +425,7 @@ fn a_host_that_is_neither_address_nor_name_is_refused_by_wz_alone() {
             },
             Answer {
                 said: code(&wz),
-                own: (dial, "rc=-92".to_owned()),
+                own: (dial, "rc=-128".to_owned()),
             },
         );
     }
