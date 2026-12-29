@@ -20546,7 +20546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let on = Some(OwedOn::Link(actions));
         // Those of a link that went are left to the read, so none is found gone here.
         let gone = core::cell::Cell::new(0);
-        let _ = self.write_owed(at, on, asks, owed::OwedWalk::Reply, &puts, &gone);
+        let _ = self.write_owed(at, on, asks, owed::WalkBy::Reply, &puts, &gone);
     }
 
     /// Whether the store of place `at` keeps a put first that was made on the link the place holds
