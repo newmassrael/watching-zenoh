@@ -2567,6 +2567,90 @@ mod routed_queries {
         });
     }
 
+    /// Whoever asks through the router is told once that an answer is not whole, before it ends: where the
+    /// program that keeps the query gives the answer up, however often, which takes no other reply from
+    /// there, and where a reply was refused for its size, after which the answer takes others. What waits
+    /// for the end is told the same. The CONTROL is the answer that is whole, of which nobody is told
+    /// anything. Turned red by an answer given up that takes a reply (`LocalFace::answer_reply`), an Err
+    /// told as it is given up and again as it ends, or a wait that reads either as whole
+    /// (`Session::release_routed`).
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn whoever_asks_the_router_is_told_once_of_an_answer_cut() {
+        use wz_capi_port::{AfterAnswer, Awaited};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Cut {
+            No,
+            GivenUp,
+            BySize,
+        }
+        unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
+        each_seed(|seed| {
+            for how in [Cut::No, Cut::GivenUp, Cut::BySize] {
+                let node = AfterAnswer::awaiting(nothing, core::ptr::null_mut(), Awaited::Over);
+                let limits = crate::tests::entity_tables::lowered(|l| {
+                    l.select_max_reply_payload_bytes(Quota::at_most(2))
+                });
+                let sim = Sim::new(seed);
+                let (hub, hub_at) =
+                    handed_hub(&sim, sim.open_ip_on(hub_host(), hub_config().under(limits)));
+                let b = client(&sim, 3, 0xb2, &hub_at);
+                sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+                assert_eq!(hub.route_faces(), 1, "the router holds the face");
+                let kept = keeping(&hub);
+                sim.turns_to_rest();
+                let told: Arc<Mutex<Vec<ReplyKind>>> = Arc::default();
+                let into = told.clone();
+                b.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        ASKED,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(unconsolidated().ask()),
+                    ),
+                    None,
+                    ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        into.lock().unwrap().push(reply.kind);
+                    }),
+                )
+                .expect("the engine asks a get");
+                sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+                let row = kept.lock().unwrap().pop().expect("the kept query");
+                // SAFETY: the node outlives the session, which runs it as the answer ends below.
+                let waits = unsafe { hub.after_answer(row, core::ptr::NonNull::from(&node)) };
+                assert_eq!(waits, Ok(()));
+                let reply = |payload: &[u8]| {
+                    let answer = AnswerParts::keyed(ASKED, payload);
+                    hub.reply_query(row, ASKED, &(&answer).into(), ReplyFrom::default())
+                };
+                assert_eq!(reply(b"ab"), Ok(()), "{how:?}");
+                match how {
+                    Cut::No => assert_eq!(reply(b"cd"), Ok(())),
+                    Cut::GivenUp => {
+                        hub.give_up_answer(row);
+                        hub.give_up_answer(row);
+                        assert_eq!(reply(b"cd"), Err(ReplyError::NoRoom));
+                    }
+                    Cut::BySize => {
+                        assert_eq!(reply(b"abc"), Err(ReplyError::PayloadTooLarge));
+                        assert_eq!(reply(b"cd"), Ok(()));
+                    }
+                }
+                hub.release_query(row);
+                sim.turns_to_rest();
+                assert_eq!(node.was_cut(), how != Cut::No, "{how:?}: the wait");
+                let (put, err) = (ReplyKind::Put, ReplyKind::Err);
+                let expected: &[ReplyKind] = match how {
+                    Cut::No => &[put, put],
+                    Cut::GivenUp => &[put, err],
+                    Cut::BySize => &[put, err, put],
+                };
+                assert_eq!(*told.lock().unwrap(), expected, "{how:?}: the asker");
+            }
+        });
+    }
+
     /// The routing session's get is asked of the faces by the router, and ends with the router's
     /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
     /// ends, with nothing. Turned red by a get the router is not asked (`Session::route_get` in

@@ -25370,6 +25370,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let generation = answer.generation;
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
+            // An answer given up takes no other reply, as a link's takes none (`own_msg`).
+            #[cfg(feature = "replay-cache")]
+            if answer.short {
+                return Err(ReplyError::NoRoom);
+            }
             return self.reply_told(answer, parts, self.answer_own_get(parts));
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
@@ -25794,9 +25799,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(feature = "router")]
         if generation == router_role::ROUTED_QUERY {
-            self.release_routed(rid, release);
+            let whole = self.release_routed(rid, release);
             #[cfg(feature = "replay-cache")]
-            self.run_own_answered(wz_capi_port::QueryRow { generation, rid }, true);
+            self.run_own_answered(wz_capi_port::QueryRow { generation, rid }, whole);
+            #[cfg(not(feature = "replay-cache"))]
+            let _ = whole;
             return;
         }
         // The session's own get is answered to its pending entry, which is the registry's.
@@ -25993,7 +26000,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::give_up_answer`].
     #[cfg(feature = "replay-cache")]
     pub fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
-        self.tell_routed_cut(row);
+        #[cfg(feature = "router")]
+        if row.generation == router_role::ROUTED_QUERY {
+            self.give_up_routed(row.rid);
+            return;
+        }
         self.plane
             .with_holds(|holds| holds.give_up(row.generation, row.rid));
     }
@@ -26017,23 +26028,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .with_holds(|holds| holds.take_raised(generation, rid));
             self.answer(generation, rid, query::Release::Hold, raised);
         }
-    }
-
-    /// Tell the requester of the query `row` names that its answer is given up, where the router handed
-    /// it: no row holds such a query, whose end would leave behind the Err (`Self::write_owed`,
-    /// `Self::cut_own_get`), so it is a reply made here.
-    #[cfg(feature = "replay-cache")]
-    #[cold]
-    #[inline(never)]
-    fn tell_routed_cut(&self, row: wz_capi_port::QueryRow) {
-        #[cfg(feature = "router")]
-        if row.generation == router_role::ROUTED_QUERY {
-            use wz_session_core::query_sink::{ErrParts, QueryAnswer, ReplyFrom};
-            let cut = ErrParts::new(None, None, ReplyParts::CUT_PAYLOAD);
-            // Refused, the query is answered no more, or its router's link has no room.
-            let _ = self.reply_query(row, "", &QueryAnswer::Err(&cut), ReplyFrom::default());
-        }
-        let _ = row;
     }
 
     /// [`Self::run_answered`] for the query `own`, which no link brought: no link's Final told what waits

@@ -462,8 +462,8 @@ fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
 /// its query gave the answer up, as it waits for the end or before it (`Session::give_up_answer`), and
 /// what waits for that end is told so too. The CONTROL is the answer
 /// the program ends whole, which is told nothing. Turned red by an Err told as the answer is given up
-/// and once more as it ends, or by a wait that reads such an answer as whole
-/// (`Session::run_own_answered`).
+/// and once more as it ends, by a wait that reads such an answer as whole
+/// (`Session::run_own_answered`), or by a reply taken after it was given up (`Session::send_reply`).
 #[cfg(feature = "replay-cache")]
 #[test]
 fn an_own_get_is_told_once_of_an_answer_given_up() {
@@ -500,9 +500,18 @@ fn an_own_get_is_told_once_of_an_answer_given_up() {
             if gives_up {
                 engine.give_up_answer(held);
             }
+            let cut = gives_up || awaited == Awaited::OverShort;
+            if cut {
+                let more = engine.reply_query(
+                    held,
+                    "demo/lq/a",
+                    &(&AnswerParts::keyed("demo/lq/a", b"two")).into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                );
+                assert_eq!(more, Err(ReplyError::NoRoom), "given up, it takes no other");
+            }
             engine.release_query(held);
             sim.rest(&engine);
-            let cut = gives_up || awaited == Awaited::OverShort;
             assert_eq!(node.was_cut(), cut, "what the wait is told");
             let leg = leg.lock().unwrap();
             assert!(leg.ended, "the get ended");
