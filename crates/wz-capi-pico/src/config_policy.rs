@@ -5857,18 +5857,18 @@ mod tests {
 mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
-        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, Original,
-        RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait, ORIGINAL_DEFAULTS,
-        ORIGINAL_PROFILES, POLICIES,
+        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, LeaseBesideRead,
+        Original, RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait,
+        ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
-    /// the profile states zenoh-pico's own value of every policy a document may state. The three
-    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace` and
-    /// `tx-held-wait`, are at zenoh-pico's under the profile and at the default where nothing is
+    /// the profile states zenoh-pico's own value of every policy a document may state. The four
+    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace`,
+    /// `lease-beside-read` and `tx-held-wait`, are at zenoh-pico's under the profile and at the default where nothing is
     /// stated.
     #[test]
     fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
@@ -5885,6 +5885,9 @@ mod build_default_tests {
             .expect("a build that holds zenoh-pico's profile holds its drop");
         own.select_keep_alive_pace(KeepAlivePace::Tick)
             .expect("a build that holds zenoh-pico's profile holds its pace");
+        assert_eq!(opened.lease_beside_read(), LeaseBesideRead::DEFAULT.is_on());
+        own.select_lease_beside_read(LeaseBesideRead::Off)
+            .expect("a build that holds zenoh-pico's profile holds its one executor");
         assert_eq!(opened.tx_held_wait(), TxHeldWait::DEFAULT.is_on());
         own.select_tx_held_wait(TxHeldWait::Off)
             .expect("a build that holds zenoh-pico's profile holds its drop at once");

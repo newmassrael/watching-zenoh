@@ -572,8 +572,8 @@ mod tests {
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, HeldPublishDrop, KeepAlivePace, SessionPolicy, TxHeldWait,
-        ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
+        original_default, HeldPublishDrop, KeepAlivePace, LeaseBesideRead, SessionPolicy,
+        TxHeldWait, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
@@ -673,6 +673,7 @@ mod tests {
             let own = [
                 (HeldPublishDrop::POLICY, HeldPublishDrop::EveryFace.id()),
                 (KeepAlivePace::POLICY, KeepAlivePace::Tick.id()),
+                (LeaseBesideRead::POLICY, LeaseBesideRead::Off.id()),
                 (TxHeldWait::POLICY, TxHeldWait::Off.id()),
             ];
             if let Some((_, value)) = own.iter().find(|(id, _)| *id == policy) {
@@ -737,6 +738,9 @@ mod tests {
                         opened
                             .select_held_publish_drop(HeldPublishDrop::EveryFace)
                             .expect("a build that holds the profile holds its drop");
+                        opened
+                            .select_lease_beside_read(LeaseBesideRead::Off)
+                            .expect("a build that holds the profile holds its one executor");
                         opened
                             .select_tx_held_wait(TxHeldWait::Off)
                             .expect("a build that holds the profile holds its drop at once");

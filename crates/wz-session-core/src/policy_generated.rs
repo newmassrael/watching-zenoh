@@ -3359,6 +3359,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
+    ("lease-beside-read", Original::ZenohC, "off"),
+    ("lease-beside-read", Original::Zenoh, "off"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -4192,6 +4194,7 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
+            lease_beside_read: Bound::inside(LeaseBesideRead::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4376,6 +4379,11 @@ impl SessionPolicy {
             self,
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_lease_beside_read,
+            LeaseBesideRead::STATED,
         )?;
         Ok(())
     }
@@ -18556,7 +18564,7 @@ impl LeaseBesideRead {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LEASE_BESIDE_READ");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-lease-beside-read"))
     }
 }
 
@@ -18595,10 +18603,24 @@ impl PolicyValue for LeaseBesideRead {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-lease-beside-read"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-lease-beside-read"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-lease-beside-read"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18623,6 +18645,39 @@ impl LeaseBesideRead {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LeaseBesideRead {
+    /// Whether the build's environment states `lease-beside-read` (`WZ_POLICY_LEASE_BESIDE_READ`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LEASE_BESIDE_READ").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -19921,7 +19976,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
-        Statement::new("lease-beside-read", "off"),
+        Statement::new("lease-beside-read", "on"),
     ]),
 };
 
@@ -20098,7 +20153,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
-        Statement::new("lease-beside-read", "off"),
+        Statement::new("lease-beside-read", "on"),
     ]),
 };
 

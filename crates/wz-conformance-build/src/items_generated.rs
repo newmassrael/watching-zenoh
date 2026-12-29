@@ -1459,7 +1459,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "lease-beside-read",
         "WZ_POLICY_LEASE_BESIDE_READ",
         &["off", "on"],
-        "off",
+        "on",
     ),
 ];
 
@@ -1660,6 +1660,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh-c", "off"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh", "off"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

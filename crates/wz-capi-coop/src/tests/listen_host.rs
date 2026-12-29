@@ -5516,14 +5516,15 @@ fn path_task_reads_its_links_and_no_owner_of_the_pool_does() {
             plain.owners_holding() > 0
         },
     );
-    assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
+    assert!(
+        path_task_names(&plain).is_empty(),
+        "CONTROL: no path, no task"
+    );
     drop(plain_peer);
     drop(plain);
 
     let (listener, endpoint) = listening_on_a_path(RECEIVE, |config| config.lease_ms = 60_000);
-    assert_eq!(listener.path_task_count(), 1);
-    assert_eq!(listener.path_task_name(0), Some(c"own"));
-    assert_eq!(listener.path_task_name(1), None);
+    assert_eq!(path_task_names(&listener), [c"own"]);
     let (heard, threads) = hearing_on_threads(&listener, QUIET);
     let peer = client_to_own(&endpoint, 0xc1);
     until_known(&peer);
@@ -5656,15 +5657,18 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             lease_apart,
             ..RECEIVE
         };
+        #[cfg_attr(not(feature = "lease-beside-read"), allow(unused_mut))]
+        let mut policy = reading_concurrently();
+        // The session's own lease task would keep the link of the CONTROL's path too.
+        #[cfg(feature = "lease-beside-read")]
+        policy
+            .select_lease_beside_read(wz_session_core::policy::LeaseBesideRead::Off)
+            .expect("the build's domain holds it");
         let (listener, endpoint) =
-            listening_on_a_path_under(reading_concurrently(), tasks, |config| {
-                config.lease_ms = 900
-            });
-        assert_eq!(listener.path_task_count(), 1 + usize::from(lease_apart));
-        assert_eq!(
-            listener.path_task_name(1),
-            lease_apart.then_some(c"own/lease")
-        );
+            listening_on_a_path_under(policy, tasks, |config| config.lease_ms = 900);
+        let mut names = vec![c"own"];
+        names.extend(lease_apart.then_some(c"own/lease"));
+        assert_eq!(path_task_names(&listener), names);
         // Entered, and released: the callback waits for the release, up to STALL.
         let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let held = gate.clone();
@@ -5770,11 +5774,9 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
             ..RECEIVE
         };
         let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
-        assert_eq!(listener.path_task_count(), 1 + usize::from(dispatch));
-        assert_eq!(
-            listener.path_task_name(1),
-            dispatch.then_some(c"own/dispatch")
-        );
+        let mut names = vec![c"own"];
+        names.extend(dispatch.then_some(c"own/dispatch"));
+        assert_eq!(path_task_names(&listener), names);
         // Entered, and released: the first callback waits for the release, up to STALL.
         let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let heard: Arc<Mutex<Vec<(usize, u32)>>> = Arc::default();
@@ -5883,7 +5885,8 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
             (0..puts).collect::<Vec<_>>(),
             "heard once each, in order"
         );
-        let thread = listener.path_task_thread(usize::from(dispatch));
+        let hands = if dispatch { c"own/dispatch" } else { c"own" };
+        let thread = listener.path_task_thread(path_door(&listener, hands));
         assert_ne!(thread, 0, "the task that hands the samples runs");
         assert!(
             heard.iter().all(|(on, _)| *on == thread),
@@ -5922,7 +5925,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
         ..RECEIVE
     };
     let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
-    assert_eq!(listener.path_task_name(1), Some(c"own/dispatch"));
+    assert_eq!(path_task_names(&listener), [c"own", c"own/dispatch"]);
     assert_eq!(listener.dispatch_lost(), 0);
     // Entered, and released: the first callback waits for the release, up to STALL.
     let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
@@ -6039,6 +6042,16 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
     drop(listener);
 }
 
+/// The names of the tasks of `session`'s paths, in the order its doors have them: all it counts but
+/// its own lease task, which is no path's.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn path_task_names(session: &Engine) -> Vec<&core::ffi::CStr> {
+    (0..session.path_task_count())
+        .filter_map(|door| session.path_task_name(door))
+        .filter(|name| *name != c"lease")
+        .collect()
+}
+
 /// The door of `session`'s task named `name` ([`Engine::path_task_name`]).
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
@@ -6112,8 +6125,8 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
     .expect("the session opens");
     let (dialler, _) = stepped_listener(engine);
     assert_eq!(
-        dialler.path_task_count(),
-        3,
+        path_task_names(&dialler),
+        [c"pair", c"one", c"pair/lease"],
         "two receive tasks and one lease task"
     );
     let pair = path_door(&dialler, c"pair");

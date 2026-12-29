@@ -3479,7 +3479,7 @@ _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 # ruling covers the policies it names, and no other states its date.
 OWNER_DEFAULT_KEY = "owner_default"
 _OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
-OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "tx-held-wait")}
+OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "lease-beside-read", "tx-held-wait")}
 # The Kconfig symbol under which each policy so ruled defaults to zenoh-pico's own value: that
 # original's defconfig turns it on, so a preset based on it that turns on the capability a policy
 # is carried by keeps zenoh-pico's behaviour until it states another.

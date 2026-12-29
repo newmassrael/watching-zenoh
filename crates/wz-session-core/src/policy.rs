@@ -1276,6 +1276,12 @@ mod tests {
             original_default("group-tx-coalesce", Original::ZenohC),
             None
         );
+        // zenoh sends a link's KeepAlives from its transmit task, so the ABIs that stand for it ask
+        // for no task of the engine's.
+        assert_eq!(
+            original_default("lease-beside-read", Original::Zenoh),
+            Some("off")
+        );
         // zenoh queues a droppable put on each transport's own queue, which is the default, and
         // zenoh-pico's own value is its preset's and its profile's, not what its ABI opens at.
         assert_eq!(
@@ -1615,8 +1621,8 @@ mod tests {
 
     /// Every policy defaults to zenoh-pico's own value, or to the one it promises where its value
     /// breaks its promise, the core's default, but `held-publish-drop` and, in a build that carries
-    /// their code, `keep-alive-pace` and `tx-held-wait`, which default to zenoh's (`owner_default`
-    /// in deploy/wz-config.toml); zenoh and zenoh-c state theirs in `original_default` and their
+    /// their code, `keep-alive-pace`, `tx-held-wait` and `lease-beside-read`, which default to
+    /// zenoh's behaviour (`owner_default` in deploy/wz-config.toml); zenoh and zenoh-c state theirs in `original_default` and their
     /// ABIs open at it. A build whose environment
     /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
     /// a policy only the build decides at that original's value. The TLS refusal is `on` only
@@ -1678,6 +1684,15 @@ mod tests {
         assert!(
             TxHeldWait::STATED || TxHeldWait::DEFAULT == waits,
             "tx-held-wait: a droppable message waits behind another's wait"
+        );
+        let beside = if cfg!(feature = "carries-lease-beside-read") {
+            LeaseBesideRead::On
+        } else {
+            LeaseBesideRead::Off
+        };
+        assert!(
+            LeaseBesideRead::STATED || LeaseBesideRead::DEFAULT == beside,
+            "lease-beside-read: a callback leaves the peers hearing the session"
         );
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On

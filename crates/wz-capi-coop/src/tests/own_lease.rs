@@ -35,7 +35,8 @@ pub(super) const LEASE_MS: u64 = 600;
 const TICK_MS: u64 = LEASE_MS / 3;
 
 /// How many ticks a blocking callback of these tests holds the read for: past a lease of the
-/// session's and one of a peer's whose last word came a tick before it.
+/// session's and one of a peer's whose last word came a tick before it, and with the tick it is
+/// entered in twice the lease.
 pub(super) const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
 /// The reads a test makes in each tick, past what two links have to read and to end in one.
@@ -190,21 +191,26 @@ fn dialling_both(sim: &Sim) -> Stated {
 /// neither link is ended for them once the callback has returned. A put the callback makes last,
 /// answered as sent, reaches the peer that subscribes to it. CONTROL: with the policy off no tick
 /// of the same callback is heard, on either link. So with a keep-alive an interval after a link's
-/// last send as with one at a tick's end. Turned red by a start that makes no lease task
-/// (`Session::start_path_tasks`), or a task that reaches one link of the two
-/// (`PathTaskTable::leases_row`).
+/// last send as with one at a tick's end, and so in a session that states no policy at all. Turned red
+/// by a start that makes no lease task (`Session::start_path_tasks`), a task that reaches one link of
+/// the two (`PathTaskTable::leases_row`), or a `lease-beside-read` that defaults to `off`.
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session() {
     let ways = [
-        (LeaseBesideRead::On, KeepAlivePace::Tick),
+        None,
+        Some((LeaseBesideRead::On, KeepAlivePace::Tick)),
         #[cfg(feature = "keep-alive-after-send")]
-        (LeaseBesideRead::On, KeepAlivePace::AfterLastSend),
-        (LeaseBesideRead::Off, KeepAlivePace::Tick),
+        Some((LeaseBesideRead::On, KeepAlivePace::AfterLastSend)),
+        Some((LeaseBesideRead::Off, KeepAlivePace::Tick)),
     ];
-    for (value, pace) in ways {
+    for stated in ways {
+        let value = stated.map_or(LeaseBesideRead::On, |(value, _)| value);
         drawn_schedules(move |sim| {
             let nodes = two_nodes(sim);
-            let engine = open_paced(sim, dialling_both(sim), value, pace);
+            let engine = match stated {
+                Some((value, pace)) => open_paced(sim, dialling_both(sim), value, pace),
+                None => sim.open(dialling_both(sim)),
+            };
             assert_eq!(engine.faces_up(), 2);
             sim.waits_sleep();
             let over = Arc::<Parker>::default();
