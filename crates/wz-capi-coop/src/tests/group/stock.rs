@@ -213,7 +213,7 @@ fn a_pico_member_holds_what_each_member_declares_on_one_transport() {
 }
 
 /// The CONTROL of the member modelled: of two members made to number alike, it ends its transport at
-/// the second's token and at each answer to a member that joins, and at no subscriber or queryable,
+/// the second's token, once as no member that joins asks for tokens, and at no subscriber or queryable,
 /// of which it holds the first's alone; of two made to number apart it holds both, on one
 /// transport. Turned red by a model that keeps what it is told by member, or that takes a second
 /// key of an id. Run under each seed of `SEEDS`.
@@ -230,8 +230,7 @@ fn a_pico_member_reads_two_members_that_number_alike_as_one() {
             );
             assert_eq!(ended.keys(), [""; 0], "{kind:?}");
             let [standing, _] = group_of(seed, kind, Some([7, 7]));
-            let of_token = matches!(kind, Kind::Token);
-            let reopened = if of_token { 1 + JOINING.len() } else { 0 };
+            let reopened = usize::from(matches!(kind, Kind::Token));
             assert_eq!(standing.reopened, reopened, "{kind:?}");
             assert_eq!(standing.keys(), ["demo/stock/1"], "{kind:?}");
         });
