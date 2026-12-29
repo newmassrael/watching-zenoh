@@ -754,7 +754,12 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = Rc::new(sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None));
-        let (engine, told) = answering_with(1, &sim, &[STAND_IN_AT]);
+        // Another link has the callbacks wait for no room (`Session::leaves_reads`): what they answer is
+        // held. The world turns the reader inside the reply's wait, so a callback that waited behind that
+        // reply in the line would stand on the thread it waits for.
+        let beside_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+        let _other = sim.tcp_stand_in(beside_at, 0xc9, CatchAll::None);
+        let (engine, told) = answering_with(1, &sim, &[STAND_IN_AT, beside_at]);
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let into = kept.clone();
         declare(&engine, "demo/held/**", move |engine, _, row| {
@@ -794,8 +799,11 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
         sim.beside_withheld_room(turns_a_wait);
         let before = told.lock().unwrap().len();
         let came = reply_kept(&engine, row, "demo/held/a", b"kept");
-        let (taken, answered) = (takes.get(), told.lock().unwrap().len() - before);
+        let answers = told.lock().unwrap();
+        let answered = answers[before..].iter().filter(|(came, _)| came.is_ok());
+        let (taken, answered) = (takes.get(), answered.count());
         drop(beside);
+        drop(answers);
         assert_eq!(came, Ok(()), "after {taken} writes, seed {seed:#x}");
         assert!(taken <= TURN, "after {taken} writes, seed {seed:#x}");
         assert!(answered > 0, "CONTROL: the callbacks went on");
