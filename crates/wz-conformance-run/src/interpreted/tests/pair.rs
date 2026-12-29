@@ -90,7 +90,11 @@ impl Pair {
             return false;
         }
         let reason = match self.node.fault {
-            Fault::RefusesSecondUnsaid => return true,
+            Fault::RefusesSecondUnsaid => {
+                // What keeps its session goes on the link it has.
+                self.node.link = LINKS[other];
+                return true;
+            }
             Fault::RefusesSecondAsInvalid => INVALID,
             _ => LINK_MAXIMUM,
         };

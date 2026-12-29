@@ -354,6 +354,9 @@ impl Router {
                     Fault::RoutesBack => to.push(from),
                     Fault::RoutesToOne => to.truncate(1),
                     Fault::RoutesTwice => to.extend(to.clone()),
+                    Fault::RoutesTwiceToLast => to.extend(to.last().copied()),
+                    Fault::RoutesFirstFaceAlone if from != 0 => to.clear(),
+                    Fault::RoutesNoPush => to.clear(),
                     _ => {}
                 }
                 for to in to {
@@ -389,7 +392,14 @@ impl Router {
                     _ => {}
                 }
                 self.owing = to.len();
+                let last = to.last().copied().filter(|_| to.len() > 1);
                 for to in to {
+                    let renamed = fault == Fault::RenamesToLast && Some(to) == last;
+                    let key = if renamed {
+                        format!("{key}x")
+                    } else {
+                        key.clone()
+                    };
                     self.sends(to, now, &[0x1c, OWN_REQUEST], &key, &[0x03]);
                 }
                 if fault == Fault::EndsFirst {
@@ -405,6 +415,9 @@ impl Router {
                     Fault::AnswersOtherId => OWN_REQUEST,
                     _ => request,
                 };
+                if fault == Fault::RoutesNoResponse {
+                    return;
+                }
                 for _ in 0..1 + usize::from(fault == Fault::AnswersTwice) {
                     self.sends(to, now, &[0x1b, request], &key, &body);
                 }

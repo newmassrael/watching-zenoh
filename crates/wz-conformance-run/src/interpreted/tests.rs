@@ -51,10 +51,14 @@ macro_rules! faults {
 faults! {
     /// It adds one to the distance of a queryable it declares for another face.
     AddsHop,
+    /// It answers with a put of nothing where its user answered with a delete.
+    AnswersDeleteAsPut,
     /// It answers an Interest with what it matches of the kinds it does not ask for, too.
     AnswersEveryKind,
     /// It answers an Interest with the first of the kinds it asks for alone.
     AnswersFirstKind,
+    /// It answers an Interest with each declaration twice, under two ids.
+    AnswersInterestTwice,
     /// It answers no Interest.
     AnswersNoInterest,
     /// It answers under another id than the Request's.
@@ -73,6 +77,8 @@ faults! {
     AsksEachStatedLease,
     /// It says of a put to drop that it blocks.
     BlocksDropped,
+    /// It says of a put to drop of another priority than the default one that it blocks.
+    BlocksRanked,
     /// It writes a key expression its user gave otherwise in canon form.
     Canonizes,
     /// It sends its Close before the last put it was given.
@@ -97,6 +103,8 @@ faults! {
     CutsLengths,
     /// It declares each of several queryables on one key expression to a face apart.
     DeclaresEach,
+    /// It declares the first of its entities and no other.
+    DeclaresFirstAlone,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
     DeclaresTwice,
     /// It declares every entity to a peer that did not ask, which it may.
@@ -158,6 +166,8 @@ faults! {
     EndsEverySession,
     /// It ends a Request before it answers it.
     EndsFirst,
+    /// It ends the first Request of its peer and no other.
+    EndsFirstAlone,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
     /// It leaves what follows a final declaration in its Frame.
@@ -172,6 +182,12 @@ faults! {
     EndsLeaseOtherwise,
     /// It ends the link with a message it gives up, as one that took a batch in part must end.
     EndsLinkAtCut,
+    /// It ends its link once its session has opened.
+    EndsLinkAtOpen,
+    /// It ends its open at the OpenAck, with no session.
+    EndsOpenAtAck,
+    /// It ends its open at the InitAck, with no session, and says nothing to its peer.
+    EndsOpenAtInit,
     /// It ends the link over a Push on what is no key expression.
     EndsOverIllFormed,
     /// It ends the session over an OAM.
@@ -182,6 +198,8 @@ faults! {
     EndsOverUnread,
     /// It ends with a declaration of a key expression every one of the same.
     EndsSameKey,
+    /// It ends a Request nobody sent beside each it ends.
+    EndsStray,
     /// It ends a Request twice.
     EndsTwice,
     /// It answers a Close with none, which it need not.
@@ -214,10 +232,14 @@ faults! {
     GivesNoEncoding,
     /// Its subscriber gets no sample.
     GivesNoSample,
+    /// Its upper tester indicates nothing.
+    GivesNone,
     /// It indicates no query and no reply.
     GivesNothing,
     /// Its upper tester indicates something else in the place of the first thing.
     GivesOtherFirst,
+    /// Its upper tester indicates something else in the place of the fourth thing.
+    GivesOtherFourth,
     /// Its upper tester indicates something else in the place of the second thing.
     GivesOtherSecond,
     /// Its upper tester indicates something else in the place of the third thing.
@@ -376,6 +398,8 @@ faults! {
     OpensPastLast,
     /// Its OpenSyn states an initial sequence number past the largest of 16 bits.
     OpensPastShort,
+    /// It makes its session at the InitAck and sends no OpenSyn.
+    OpensUnsaid,
     /// Its OpenSyn gives back another cookie.
     OtherCookie,
     /// Its OpenSyn states a lease the PICS does not.
@@ -386,10 +410,14 @@ faults! {
     OtherVersion,
     /// It goes on with a link its peer said nothing on for the lease the peer stated.
     OutlivesLease,
+    /// The ids of its Requests are past the agreed resolution.
+    PassesRequestIds,
     /// A next sequence number of its Join is past the resolution.
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
     PriorityPassesResolution,
+    /// It sends the first put or delete it was given and no other.
+    PushesOnce,
     /// It gives a Request to all to one queryable.
     ReachesOne,
     /// It takes the body of a Push for a Put, whatever its id.
@@ -402,10 +430,17 @@ faults! {
     RecoversByFrame,
     /// It tells its user that a put it gave up in the middle failed.
     RefusesCutMessage,
+    /// It ends its open before it refuses a peer of its own zenoh id, with a Close of the reason
+    /// invalid.
+    RefusesItselfAfterOpen,
     /// It refuses a peer of its own zenoh id with a Close of the reason invalid.
     RefusesItselfAsInvalid,
     /// It refuses a peer of its own zenoh id at the Open its peer sends, and not at the Init.
     RefusesItselfLate,
+    /// It refuses a peer of its own zenoh id at the Open, with a Close of the reason invalid.
+    RefusesItselfLateAsInvalid,
+    /// It refuses a peer of its own zenoh id at the Open and says nothing.
+    RefusesItselfLateUnsaid,
     /// It closes every link it accepts, at the InitSyn.
     RefusesLink,
     /// It refuses a message that has a node id, as one with an extension it does not know.
@@ -420,8 +455,12 @@ faults! {
     RefusesSecondUnsaid,
     /// It takes no member whose Join states no sizes.
     RefusesUnsized,
+    /// It closes a link over the InitAck of its peer and does not tell its user.
+    RefusesUntold,
     /// It holds what a client declared past the end of its session.
     RemembersPeer,
+    /// It names another key expression in a Request it sends on to the last of several faces.
+    RenamesToLast,
     /// It gives every entity the id of its first.
     RepeatsId,
     /// It gives every Frame the sequence number of its first.
@@ -430,10 +469,18 @@ faults! {
     RepeatsRequestId,
     /// It sends a Push back on the face it came from.
     RoutesBack,
+    /// It sends on what comes on the first of its faces and nothing of another.
+    RoutesFirstFaceAlone,
+    /// It sends no Push on.
+    RoutesNoPush,
+    /// It sends no Response on.
+    RoutesNoResponse,
     /// It sends on to the first of the faces that match, and to no other.
     RoutesToOne,
     /// It sends a Push on twice to each face.
     RoutesTwice,
+    /// It sends a Push on twice to the last of the faces that match.
+    RoutesTwiceToLast,
     /// It sends a Push on to a face that declared nothing the Push matches.
     RoutesUnmatched,
     /// It says the quality of service of a put that has the default one.
@@ -486,6 +533,8 @@ faults! {
     StampsOnlyPuts,
     /// It stamps with a time of its own what its user gave one.
     StampsOwnTime,
+    /// Its InitAck states 64 bits for the request ids of an InitSyn that leaves them unsaid.
+    StatesMostIds,
     /// Its InitAck states 64 bits for each resolution an InitSyn leaves unsaid.
     StatesMostUnsized,
     /// Its Join states no patch.
@@ -504,6 +553,10 @@ faults! {
     StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
+    /// It says nothing more once it has its OpenAck, to its user neither.
+    StaysQuietAtAck,
+    /// It says nothing more once it has its InitAck, to its user neither.
+    StaysQuietAtInit,
     /// It takes the two next sequence numbers of a Join for one another.
     SwapsChannels,
     /// It takes a Join of any frame sequence number resolution for one of its own.
@@ -578,6 +631,8 @@ faults! {
     UndeclaresOtherKey,
     /// It sends a peer the undeclaration of what it declared to it for an Interest that is over.
     UndeclaresToPeer,
+    /// It undeclares an entity under the id of an Interest.
+    UndeclaresUnderId,
     /// It undeclares an entity and does not say so.
     UndeclaresUnsaid,
     /// It undeclares an entity it had not declared to its peer.
@@ -671,6 +726,8 @@ struct Implementation {
     idle: Option<Idle>,
     /// How many things its upper tester was to indicate so far.
     indicated: u8,
+    /// How many puts and deletes it was given so far.
+    given: u16,
 }
 
 /// The time on a link, as one end of it reckons.
@@ -911,12 +968,14 @@ impl Implementation {
     fn indicates(&mut self, now: Instant, of: &str, record: &[&[u8]]) {
         self.indicated += 1;
         let (most, other) = match self.fault {
+            Fault::GivesNone => (0, 0),
             Fault::GivesFirstAlone => (1, 0),
             Fault::GivesTwoAlone => (2, 0),
             Fault::GivesThreeAlone => (3, 0),
             Fault::GivesOtherFirst => (u8::MAX, 1),
             Fault::GivesOtherSecond => (u8::MAX, 2),
             Fault::GivesOtherThird => (u8::MAX, 3),
+            Fault::GivesOtherFourth => (u8::MAX, 4),
             _ => (u8::MAX, 0),
         };
         if self.indicated > most {
@@ -1204,7 +1263,9 @@ impl Implementation {
 
     /// Sends a Push of the Put or the Del `body` on `key`, with the extensions `extensions`.
     fn pushes(&mut self, now: Instant, key: &str, extensions: &[u8], body: &[u8]) {
-        if self.fault == Fault::SendsNothing {
+        self.given += 1;
+        let once = self.fault == Fault::PushesOnce && self.given > 1;
+        if self.fault == Fault::SendsNothing || once {
             return;
         }
         let (flags, key) = self.names(now, key);
@@ -1655,7 +1716,9 @@ impl Implementation {
             let payload = after("payload").map(read_octets).unwrap();
             // Its quality of service, where the command gives a priority: that, and whether it
             // blocks.
+            let ranked = after("priority").is_some_and(|of| of[0] != DATA as u8);
             let blocks = self.fault == Fault::BlocksDropped
+                || self.fault == Fault::BlocksRanked && ranked
                 || after("congestion").is_some_and(|congestion| congestion[0] == BLOCK);
             let qos = after("priority").map(|priority| u8::from(blocks) << 3 | priority[0]);
             let qos = qos.filter(|of| *of != DATA as u8 || self.fault == Fault::SaysDefaultQos);
@@ -1678,7 +1741,7 @@ impl Implementation {
             }
         } else if holds("SESSION_CLOSE") {
             self.idle = None;
-            if self.fault != Fault::ClosesUnsaid {
+            if !matches!(self.fault, Fault::ClosesUnsaid | Fault::SendsNothing) {
                 let reason = u8::from(self.fault == Fault::ClosesOtherReason);
                 self.puts(now, &[0x23, reason]);
             }
@@ -1733,7 +1796,10 @@ impl Implementation {
                 return self.confirms(now, number, 5);
             };
             self.confirms(now, number, 0);
-            let payload = after("payload").map(read_octets).unwrap();
+            let mut payload = after("payload").map(read_octets).unwrap();
+            if let (Fault::SendsOther, Some(first)) = (self.fault, payload.first_mut()) {
+                *first ^= 1;
+            }
             if self.fault == Fault::EndsFirst {
                 self.frames(now, &[0x1a, request]);
             }
@@ -1759,6 +1825,7 @@ impl Implementation {
                 let length = u8::try_from(attachment.len()).unwrap();
                 match self.fault {
                     Fault::LeavesAttachment => vec![0x02],
+                    Fault::AnswersDeleteAsPut => vec![0x01, 0],
                     _ => [&[0x82, 0x42, length], &attachment[..]].concat(),
                 }
             } else {
@@ -1814,7 +1881,11 @@ impl Implementation {
                 for link in self.links.clone() {
                     self.link = link;
                     let (flags, key) = self.names(now, key);
-                    let head = [0x1c | extended | flags, id, 0x02];
+                    let past: &[u8] = match self.fault {
+                        Fault::PassesRequestIds => &[0x80, 0x80, 0x80, 0x80, 0x01],
+                        _ => &[0x02],
+                    };
+                    let head = [&[0x1c | extended | flags, id], past].concat();
                     self.frames(now, &[&head[..], &key, &timed, &query].concat());
                 }
             }
@@ -1847,9 +1918,11 @@ impl Implementation {
         let interest = self.interested(kind, &keyexpr);
         let asked = !self.listens || interest.is_some();
         let full = self.fault == Fault::HoldsFewTokens && self.entities.len() >= 8;
+        let left = self.fault == Fault::DeclaresFirstAlone && !self.entities.is_empty();
         let told = (asked || self.established && self.tells_unasked_too())
             && made
             && !(full && kind == TOKEN)
+            && !left
             && self.fault != Fault::SendsNothing;
         match interest {
             Some(interest) if self.fault == Fault::TellsLaterUnderId => {
@@ -1969,6 +2042,7 @@ impl Implementation {
             // A peer that did not ask was told of nothing.
             _ if !told => {}
             Fault::UndeclaresUnsaid => {}
+            Fault::UndeclaresUnderId => self.frames(now, &[0x3e, 9, undoes, id]),
             Fault::UndeclaresById => self.frames(now, &[0x1e, undoes, id]),
             Fault::DeclaresTwice => {
                 for id in [id, id + 0x10] {
@@ -1997,11 +2071,30 @@ impl Implementation {
     /// Ends the link to a peer of its own zenoh id.
     fn refuses_itself(&mut self, now: Instant) {
         let reason = match self.fault {
-            Fault::RefusesItselfAsInvalid => 0x02,
+            Fault::RefusesItselfAfterOpen
+            | Fault::RefusesItselfAsInvalid
+            | Fault::RefusesItselfLateAsInvalid => 0x02,
             _ => 0x07,
         };
         self.closed = true;
         self.puts(now, &[0x23, reason]);
+    }
+
+    /// Whether it opens a link with a peer of its own zenoh id before it refuses it.
+    fn refuses_itself_late(&self) -> bool {
+        matches!(
+            self.fault,
+            Fault::RefusesItselfLate
+                | Fault::RefusesItselfLateAsInvalid
+                | Fault::RefusesItselfLateUnsaid
+        )
+    }
+
+    /// Tells its user that its open failed, once it has closed the link.
+    fn fails_open(&mut self, now: Instant) {
+        if self.fault != Fault::RefusesUntold {
+            self.confirms(now, 1, 5);
+        }
     }
 
     /// Ends the link its peer closed the session of.
@@ -2035,8 +2128,12 @@ impl Implementation {
         let ends = match (self.fault, request) {
             (Fault::NeverEnds | Fault::EndsFirst, 5) => 0,
             (Fault::EndsTwice, 5) => 2,
+            (Fault::EndsFirstAlone, other) if other != 5 => 0,
             _ => 1,
         };
+        if self.fault == Fault::EndsStray {
+            self.frames(now, &[0x1a, request + 0x20]);
+        }
         for _ in 0..ends {
             self.frames(now, &[0x1a, request]);
         }
@@ -2295,6 +2392,9 @@ impl Implementation {
         }
         for (declared, id, key) in held {
             self.tells_under(now, interest, declared, id, &key);
+            if self.fault == Fault::AnswersInterestTwice {
+                self.tells_under(now, interest, declared, id + 0x10, &key);
+            }
         }
         if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
             self.frames(now, &ends);
@@ -2319,11 +2419,15 @@ impl Implementation {
             of if of & !(EXTENDED | SIZED) == INIT_SYN && self.fault == Fault::Silent => {}
             of if of & !(EXTENDED | SIZED) == INIT_SYN => {
                 let (version, of) = (message[1], message[2]);
+                if self.fault == Fault::RefusesLink {
+                    return self.puts(now, &[0x23, 0x00]);
+                }
                 if version != 9 && self.fault != Fault::TakesOtherVersion {
                     return self.puts(now, &[0x23, 0x02]);
                 }
-                if self.fault == Fault::RefusesLink {
-                    return self.puts(now, &[0x23, 0x00]);
+                if self.fault == Fault::AnswersWithInitSyn {
+                    let syn: [&[u8]; 3] = [&[0x41, 9, 0x31], &ZID, &SIZES];
+                    return self.puts(now, &syn.concat());
                 }
                 assert_eq!(of & 0x0c, 0, "no reserved bit");
                 let (id, rest) = message[3..].split_at(usize::from(of >> 4) + 1);
@@ -2331,7 +2435,7 @@ impl Implementation {
                     return;
                 }
                 self.itself = id == ZID && self.fault != Fault::TakesItself;
-                if self.itself && self.fault != Fault::RefusesItselfLate {
+                if self.itself && !self.refuses_itself_late() {
                     return self.refuses_itself(now);
                 }
                 match of & 0x03 {
@@ -2354,19 +2458,20 @@ impl Implementation {
                     Fault::StatesOwnIds => SIZES[0] & 0x0c | least(0x03),
                     Fault::StatesOwnSizes => SIZES[0],
                     Fault::StatesMostUnsized if unsaid => 0x0f,
+                    Fault::StatesMostIds if unsaid => 0x0e,
                     _ => least(0x0c) | least(0x03),
                 };
                 let sizes = [stated, sizes[1], sizes[2]];
-                if self.fault == Fault::AnswersWithInitSyn {
-                    let syn: [&[u8]; 3] = [&[0x41, 9, 0x31], &ZID, &sizes];
-                    return self.puts(now, &syn.concat());
-                }
                 let as_router = self.is_router != (self.fault == Fault::StatesOtherRole);
                 let of = if as_router { 0x30 } else { 0x31 };
                 let ack: [&[u8]; 5] = [&[0x61, 9, of], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
-            of if of & !IN_SECONDS == OPEN_SYN && self.itself => self.refuses_itself(now),
+            of if of & !IN_SECONDS == OPEN_SYN && self.itself => {
+                if self.fault != Fault::RefusesItselfLateUnsaid {
+                    self.refuses_itself(now);
+                }
+            }
             of if of & !IN_SECONDS == OPEN_SYN => {
                 let (lease, rest) = self.lease_stated(message);
                 assert_eq!(rest[..2], [1, COOKIE as u8]);
@@ -2707,7 +2812,14 @@ impl Implementation {
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK && self.itself => {
+                if self.fault == Fault::RefusesItselfLateUnsaid {
+                    return;
+                }
                 self.refuses_itself(now);
+                return self.fails_open(now);
+            }
+            _ if message[0] & 0x3f == OPEN_ACK && self.fault == Fault::StaysQuietAtAck => return,
+            _ if message[0] & 0x3f == OPEN_ACK && self.fault == Fault::EndsOpenAtAck => {
                 return self.confirms(now, 1, 5);
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
@@ -2724,12 +2836,23 @@ impl Implementation {
                 self.taken = [[first.wrapping_sub(1) & self.largest; PRIORITIES]; 2];
                 self.parted = [[false; PRIORITIES]; 2];
                 self.confirms_made(now, 1, 1);
+                if self.fault == Fault::EndsLinkAtOpen {
+                    self.closed = true;
+                    self.idle = None;
+                    return self.says("ac", now, Vec::new());
+                }
                 return self.keeps(now);
             }
             FRAME | FRAGMENT => return self.takes_numbered(message, now),
             _ => {}
         }
         assert_eq!(message[0] & 0x3f, INIT_ACK);
+        match self.fault {
+            Fault::StaysQuietAtInit => return,
+            Fault::EndsOpenAtInit => return self.confirms(now, 1, 5),
+            Fault::OpensUnsaid => return self.confirms_made(now, 1, 1),
+            _ => {}
+        }
         let zid = 3 + usize::from(message[2] >> 4) + 1;
         let resolution = message[zid];
         let cookie = zid + 4;
@@ -2747,9 +2870,13 @@ impl Implementation {
         let mandatory = extension.is_some_and(|header| header & 0x10 != 0);
         let of = &message[3..zid];
         self.itself = of == ZID && self.fault != Fault::TakesItself;
-        if self.itself && self.fault != Fault::RefusesItselfLate {
+        if self.itself && self.fault == Fault::RefusesItselfAfterOpen {
+            self.confirms(now, 1, 5);
+            return self.refuses_itself(now);
+        }
+        if self.itself && !self.refuses_itself_late() {
             self.refuses_itself(now);
-            return self.confirms(now, 1, 5);
+            return self.fails_open(now);
         }
         let none = of.iter().all(|octet| *octet == 0);
         let reserved = message[2] & 0x0c != 0;
@@ -2760,7 +2887,7 @@ impl Implementation {
             || (extension.is_some() && self.fault == Fault::RefusesOptional);
         if refuses {
             self.puts(now, &[0x23, 0x02]);
-            return self.confirms(now, 1, 5);
+            return self.fails_open(now);
         }
         let mut cookie = message[cookie..cookie + COOKIE].to_vec();
         if self.fault == Fault::OtherCookie {
@@ -3343,6 +3470,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         itself: false,
         idle: None,
         indicated: 0,
+        given: 0,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
@@ -3418,6 +3546,20 @@ fn reasons_to_fail(id: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The fail of a case whose question hangs on the PICS, where the answers of [`answers`] ask the
+/// other one: `a_join_without_sizes_is_of_a_member_of_the_default_ones` has it said.
+const OF_OTHER_ANSWERS: (&str, &str) = (
+    "TP-JOIN-3",
+    "the Push after a Join without S gave no sample, whose sizes are its own",
+);
+
+/// The reasons `result` gives for a fail.
+fn failed_for(result: &TestCaseResult) -> impl Iterator<Item = &str> {
+    let said = result.log.iter();
+    said.filter(|line| line.kind == LogKind::Verdict)
+        .filter_map(|line| line.detail.strip_prefix("fail "))
+}
+
 #[test]
 fn every_case_passes_what_conforms_and_not_what_does_not() {
     let listed = cases(&answers()).unwrap();
@@ -3428,13 +3570,13 @@ fn every_case_passes_what_conforms_and_not_what_does_not() {
     let mut wrong = Vec::new();
     for (id, faults) in &verdicts {
         let mut unseen = reasons_to_fail(id);
+        if id == OF_OTHER_ANSWERS.0 {
+            assert!(unseen.remove(OF_OTHER_ANSWERS.1), "{id} says it");
+        }
         for (fault, verdict) in faults {
             let result = run(id, *fault);
-            let said = result.log.iter();
-            for line in said.filter(|line| line.kind == LogKind::Verdict) {
-                if let Some(reason) = line.detail.strip_prefix("fail ") {
-                    unseen.remove(reason);
-                }
+            for reason in failed_for(&result) {
+                unseen.remove(reason);
             }
             if result.verdict != *verdict {
                 let (is, log) = (result.verdict, result.log);
@@ -3607,6 +3749,10 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
     ] {
         let result = verdict(batch, fault);
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
+        if fault == Fault::RefusesUnsized {
+            let said: Vec<&str> = failed_for(&result).collect();
+            assert_eq!(said, [OF_OTHER_ANSWERS.1]);
+        }
     }
 }
 
