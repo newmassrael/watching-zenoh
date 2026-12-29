@@ -179,7 +179,9 @@ pub struct LastEnd(AtomicU64);
 
 impl LastEnd {
     /// No link has ended.
-    pub const NONE: Self = Self(AtomicU64::new(0));
+    pub const fn none() -> Self {
+        Self(AtomicU64::new(0))
+    }
 
     /// The link `slot` names ended for `cause`.
     #[cold]
@@ -434,7 +436,7 @@ mod tests {
     /// one, and by another slot's end told as its own.
     #[test]
     fn a_write_with_no_link_left_is_told_the_last_end() {
-        let ends = LastEnd::NONE;
+        let ends = LastEnd::none();
         forget();
         ends.on_write();
         assert_eq!(take(), None, "no link has ended");
