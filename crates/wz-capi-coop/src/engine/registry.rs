@@ -2605,11 +2605,11 @@ fn face_set<'f>(
     faces.set_mut(face)
 }
 
-/// Whether the peer of the face of `set` is told every subscriber, an Interest of its having found
-/// no row, as a build whose log says so reads it; never in one that writes no log.
+/// Whether an Interest of the peer of the face of `set` found no row since its link came up, as a
+/// build whose log says so reads it; never in one that writes no log.
 #[cfg(feature = "interest-answer")]
-fn tells_every(set: &mut FaceRow) -> bool {
-    wz_session_core::dropped::DroppedLog::WRITES && set.peer.subscribers_mut().tells_every()
+fn asked_past_rows(set: &mut FaceRow) -> bool {
+    wz_session_core::dropped::DroppedLog::WRITES && set.peer.subscribers_mut().interests_past_rows()
 }
 
 impl Departed {
@@ -2727,8 +2727,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// has no room. With no `sink`, another send holding the face's place, nothing is written: an
     /// answer is kept from where it stands. A face the face table no longer holds owes nothing.
     ///
-    /// Answers whether `read` is the first of the link's Interests that found no row, so its peer
-    /// is told every subscriber from here on ([`tells_every`]).
+    /// Answers whether `read` is the first of the link's Interests that found no row
+    /// ([`asked_past_rows`]).
     #[cfg(feature = "interest-answer")]
     pub(super) fn step_link_answer<S: ResponseSink + DeclareReplySink>(
         &mut self,
@@ -2758,7 +2758,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             *owed = OwedAnswers::default();
             return false;
         };
-        let told_all = tells_every(set);
+        let was_past = asked_past_rows(set);
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
         let burst = sink.map(|sink| (sink, sink.begin_burst()));
@@ -2855,7 +2855,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
         owed.full = owed.head.is_some() && set.peer.subscribers_mut().link_interests_full();
         owed.put_off = PutOff::default();
-        !told_all && tells_every(set)
+        !was_past && asked_past_rows(set)
     }
 
     /// A linked peer's Interest of face `face`, lent where its frame lies, read by a session that
@@ -2898,7 +2898,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             *owed = OwedAnswers::default();
             return Some(false);
         };
-        let told_all = tells_every(set);
+        let was_past = asked_past_rows(set);
         let made_from = app.tables.next_entity_id();
         let read = set.peer.subscribers_mut().owe_link_interest_once(
             &mut app.tables,
@@ -2926,7 +2926,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let mut put_off = super::replay::PutOff::default();
         put_off.put_off();
         owed.put_off = put_off;
-        Some(!told_all && tells_every(set))
+        Some(!was_past && asked_past_rows(set))
     }
 
     /// A peer's Interest of face `face`, lent where its frame lies, read for the key expressions
@@ -5351,7 +5351,7 @@ mod tests {
             0,
             true,
             OnLinkInterest::new(&mut |_, read| {
-                answer = read.kept;
+                answer = Some(read.by.id());
                 KeptTold {
                     subscribers: true,
                     queryables: None,

@@ -435,9 +435,8 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
 /// A coop client's publishers, as many as its session holds at most, against a coop listener's
 /// subscribers, one to each publisher or one for them all, declared before or after them: every
 /// write filter opens, is shut again by the subscribers' ends, and opens for the ones that come
-/// after. So does each of one more publisher than a listener told to keep fewer Interests keeps,
-/// where each has a subscriber on its own key, whose end is told with its declaration once more ahead
-/// of it; but where they stood as it asked, the filter of the one left over stays open past them. Turned red as `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is,
+/// after. The filter of one more publisher than a listener told to keep fewer Interests keeps is open
+/// from its answer on, whatever stands. Turned red as `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is,
 /// and by a client that counts a declaration of an id it holds as another one.
 #[cfg(feature = "interest-answer")]
 #[test]
@@ -452,7 +451,7 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
             .chain([KEPT])
             .filter(|many| *many <= MOST_KEPT)
             .flat_map(|publishers| [(publishers, false, false), (publishers, true, false)])
-            .chain([(KEPT + 1, false, true)]);
+            .chain([(KEPT + 1, false, true), (KEPT + 1, true, true)]);
         for (publishers, wide, past) in cases {
             if !wide && publishers > SUBSCRIBERS {
                 continue;
@@ -510,8 +509,9 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
                         .count()
                 };
                 sim.turns_to_rest();
+                let unkept = usize::from(past);
                 if !first {
-                    assert_eq!(open(), 0, "CONTROL: {case}");
+                    assert_eq!(open(), unkept, "CONTROL: {case}");
                     rows = hears_each(&listener, publishers, wide);
                     sim.turns_to_rest();
                 }
@@ -520,9 +520,7 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
                     listener.undeclare_entity(row);
                 }
                 sim.turns_to_rest();
-                // The end of the answer no row holds is told by none.
-                let unended = usize::from(past && first);
-                assert_eq!(open(), unended, "{case}: the subscribers gone");
+                assert_eq!(open(), unkept, "{case}: the subscribers gone");
                 hears_each(&listener, publishers, wide);
                 sim.turns_to_rest();
                 assert_eq!(open(), filters.len(), "{case}: the subscribers come again");
@@ -1160,10 +1158,12 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
 }
 
 /// The queriers of a client past the Interests its listener keeps are each answered as the kept ones
-/// are, by one declaration under an id of its own, though two queryables meet them all: a client
-/// reads an aggregated answer by its own key, so a queryable told on its wider key leaves its querier
-/// asking nobody. The CONTROL is the queriers whose Interests are kept. Turned red by an answer by
-/// queryable, or by one id for each Interest no row holds (`SubscriberPeer::read_link_interest_as`).
+/// are, by one declaration under an id of its own, though two queryables meet them all, and where
+/// none stands yet, one that is not complete: a client reads an aggregated answer by its own key, so
+/// a queryable told on its wider key, then or later, leaves its querier asking nobody. The CONTROL is
+/// the queriers whose Interests are kept, answered with none where none stands. Turned red by an
+/// answer by queryable, by one id for each Interest no row holds, or by one with nothing where none
+/// stands (`SubscriberPeer::read_link_interest_as`).
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -1174,32 +1174,42 @@ fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
     const QUERIERS: u64 = KEPT + 3;
     let limits = keeping_few();
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (_listener, client, _heard) =
-            a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
-                hold_queryable(listener, "fleet/*");
-                hold_queryable(listener, "fleet/**");
+        for stand in [true, false] {
+            let sim = Sim::new(seed);
+            let (_listener, client, _heard) =
+                a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
+                    if stand {
+                        hold_queryable(listener, "fleet/*");
+                        hold_queryable(listener, "fleet/**");
+                    }
+                });
+            for at in 0..QUERIERS {
+                let ask = InterestAsk {
+                    kinds: InterestKinds::QUERYABLES,
+                    ..of_subscribers(true, true, true)
+                };
+                client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+            }
+            sim.turns_until("the DeclareFinal of every querier's Interest", || {
+                client.seen(|s| (1..=QUERIERS).all(|id| s.interest_finals.contains(&id)))
             });
-        for at in 0..QUERIERS {
-            let ask = InterestAsk {
-                kinds: InterestKinds::QUERYABLES,
-                ..of_subscribers(true, true, true)
-            };
-            client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+            let told = client.seen(|s| s.queryables_told.clone());
+            let answers: Vec<_> = told
+                .iter()
+                .filter(|(asked, _)| asked.is_some_and(|asked| asked != 0))
+                .collect();
+            let asked: Vec<u64> = answers.iter().filter_map(|(asked, _)| *asked).collect();
+            let from = if stand { 1 } else { KEPT + 1 };
+            let one_each: Vec<u64> = (from..=QUERIERS).collect();
+            assert_eq!(asked, one_each, "one to each, stand {stand}");
+            let ids: std::collections::BTreeSet<u64> = answers.iter().map(|(_, id)| *id).collect();
+            assert_eq!(ids.len(), one_each.len(), "seed {seed:#x}: {answers:?}");
+            assert!(!ids.contains(&0));
+            assert!(
+                client.seen(|s| s.queryable_answers.iter().all(|(_, complete)| !complete)),
+                "none is complete, stand {stand}"
+            );
         }
-        sim.turns_until("the DeclareFinal of every querier's Interest", || {
-            client.seen(|s| (1..=QUERIERS).all(|id| s.interest_finals.contains(&id)))
-        });
-        let told = client.seen(|s| s.queryables_told.clone());
-        let answers: Vec<_> = told
-            .iter()
-            .filter(|(asked, _)| asked.is_some_and(|asked| asked != 0))
-            .collect();
-        let asked: Vec<u64> = answers.iter().filter_map(|(asked, _)| *asked).collect();
-        assert_eq!(asked, (1..=QUERIERS).collect::<Vec<_>>(), "one to each");
-        let ids: std::collections::BTreeSet<u64> = answers.iter().map(|(_, id)| *id).collect();
-        assert_eq!(ids.len() as u64, QUERIERS, "seed {seed:#x}: {answers:?}");
-        assert!(!ids.contains(&0));
     });
 }
 
@@ -1576,14 +1586,14 @@ fn a_thousand_publishers_of_a_client_hear_of_one_subscriber() {
 fn told_of_unkept() -> usize {
     let told: Vec<String> = super::warnings::take()
         .into_iter()
-        .filter(|line| line.contains("kept no row of an Interest"))
+        .filter(|line| line.contains("kept no row of a peer's Interest"))
         .collect();
     for line in &told {
         for named in [
             "link to ",
-            "(MAX_INBOUND_SUB_INTERESTS)",
-            "(SESSION_MAX_INBOUND_SUB_INTERESTS)",
-            "told every subscriber",
+            "(MAX_INBOUND_SUB_INTERESTS, ",
+            " SESSION_MAX_INBOUND_SUB_INTERESTS, ",
+            "sends though none hears",
         ] {
             assert!(line.contains(named), "{line}");
         }
@@ -1591,14 +1601,14 @@ fn told_of_unkept() -> usize {
     told.len()
 }
 
-/// A client with one publisher more than its listener is told to keep the Interests of is told of a
-/// subscriber on all their keys that comes later under each key kept and under the subscriber's own,
-/// which opens no filter of zenoh-pico's on another key: the publisher left over hears of it by no
-/// declaration of its key, and the log says so once however many Interests more it asks. One that
-/// stood as they asked is told each under its key. The CONTROLs are the client whose Interests are all
-/// kept, of which the log says nothing, and a subscriber on the left publisher's own key, which opens
-/// its filter. Turned red by a log that says nothing of the first, or says each, and by an Interest
-/// past those kept answered by subscriber (`SubscriberPeer::read_link_interest_as`).
+/// A client with one publisher more than its listener is told to keep the Interests of has that
+/// publisher's filter open from its answer on, so it sends to a subscriber on a wider key that comes
+/// later, stood as it asked or comes after another went, though no declaration on its key could tell
+/// it of one; and the log says once that a row was refused, however many Interests more it asks. The
+/// publishers kept are told as subscribers come and go. The CONTROL is the client whose Interests are
+/// all kept, of which the log says nothing. Turned red by a log that says nothing of the first, or
+/// says each, and by an aggregated Interest past those kept answered by what stands alone
+/// (`AggregateBy::Open`).
 #[cfg(all(feature = "interest-answer", feature = "query"))]
 #[test]
 fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
@@ -1610,29 +1620,36 @@ fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
             for first in [false, true] {
                 let case = format!("seed {seed:#x}: {publishers} publishers, first {first}");
                 let sim = Sim::new(seed);
+                let mut rows = Vec::new();
                 let (listener, client, _heard) =
                     a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
                         if first {
-                            hears_each(listener, publishers, true);
+                            rows = hears_each(listener, publishers, true);
                         }
                     });
                 assert_eq!(told_of_unkept(), 0, "CONTROL: {case}");
                 the_publishers_ask(&sim, &client, publishers);
                 assert_eq!(told_of_unkept(), unkept, "{case}");
+                let every: Vec<u64> = (0..publishers).collect();
+                let past: Vec<u64> = (KEPT..publishers).collect();
                 if !first {
-                    hears_each(&listener, publishers, true);
+                    assert_eq!(
+                        open_filters(&client, publishers),
+                        past,
+                        "{case}: none stands"
+                    );
+                    rows = hears_each(&listener, publishers, true);
                     sim.turns_to_rest();
                 }
-                let told = if first { publishers } else { KEPT };
-                let open: Vec<u64> = (0..told).collect();
-                assert_eq!(open_filters(&client, publishers), open, "{case}");
-                let last = publishers - 1;
-                subscribe(&listener, publisher_key(last));
+                assert_eq!(open_filters(&client, publishers), every, "{case}");
+                for row in rows {
+                    listener.undeclare_entity(row);
+                }
                 sim.turns_to_rest();
-                assert!(
-                    open_filters(&client, publishers).contains(&last),
-                    "CONTROL: {case}: on its own key"
-                );
+                assert_eq!(open_filters(&client, publishers), past, "{case}: it went");
+                hears_each(&listener, publishers, true);
+                sim.turns_to_rest();
+                assert_eq!(open_filters(&client, publishers), every, "{case}: again");
                 assert_eq!(told_of_unkept(), 0, "{case}: no more is said");
             }
         }
@@ -1640,9 +1657,9 @@ fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
 }
 
 /// A client that asks more Interests than the session has rows for leaves every other client the
-/// rows kept for it: each publisher of the second hears of one subscriber on all their keys, though
-/// the first took every row the peers share, some of whose publishers are left without one. Turned
-/// red by a pool whose rows past those kept for each peer are any peer's to the last.
+/// rows kept for it: each publisher of the second is told as one subscriber on all their keys comes,
+/// though the first took every row the peers share, some of whose publishers are left without one,
+/// their filters open before it. Turned red by a pool whose rows past those kept for each peer are any peer's to the last.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
@@ -1670,52 +1687,74 @@ fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
         });
         the_publishers_ask(&sim, &many, MANY);
         the_publishers_ask(&sim, &few, KEPT);
+        assert_eq!(open_filters(&few, KEPT), [0_u64; 0], "seed {seed:#x}: kept");
+        let kept = MANY - open_filters(&many, MANY).len() as u64;
+        assert!(
+            (KEPT + 1..=SESSION - KEPT).contains(&kept),
+            "CONTROL: seed {seed:#x}: {kept} of the first's"
+        );
         hears_each(&listener, MANY, true);
         sim.turns_to_rest();
-        let every: Vec<u64> = (0..KEPT).collect();
-        assert_eq!(open_filters(&few, KEPT), every, "seed {seed:#x}");
-        let open = open_filters(&many, MANY).len() as u64;
-        assert!(
-            (KEPT + 1..=SESSION - KEPT).contains(&open),
-            "CONTROL: seed {seed:#x}: {open} of the first's"
-        );
+        for (client, asked) in [(&few, KEPT), (&many, MANY)] {
+            let every: Vec<u64> = (0..asked).collect();
+            assert_eq!(open_filters(client, asked), every, "seed {seed:#x}");
+        }
     });
 }
 
 /// A client whose Interests the listener keeps each is told a subscriber only where one of them asks
-/// for it; one with an Interest more than the listener keeps is told every subscriber from then on,
-/// one none of its publishers is heard by too, and told each one's end. A subscriber that stood
-/// before, which nothing told the client of, is told ahead of its end, so the client knows what
-/// ended. The CONTROL is the client whose Interests are all kept. Turned red by a client told less
-/// than it asked for, or by the end of a subscriber it was never told of.
+/// for it; so is one with an aggregated Interest more than the listener keeps, which is answered under
+/// its own key; and one with a plain Interest more is told every subscriber from then on, one none of
+/// its Interests asks for too, and each one's end. A subscriber that stood before, which nothing told
+/// the client of, is told ahead of its end, so the client knows what ended. The CONTROL is the client
+/// whose Interests are all kept. Turned red by a client told less than it asked for, by the end of a
+/// subscriber it was never told of, or by one told every subscriber for a publisher past the rows.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_more_than_is_kept_is_told_every_subscriber() {
     let limits = keeping_few();
     each_seed(|seed| {
-        for (publishers, every) in [(KEPT, false), (KEPT + 1, true)] {
-            let case = format!("seed {seed:#x}: {publishers} publishers");
+        for (asked, aggregate) in [
+            (KEPT, false),
+            (KEPT, true),
+            (KEPT + 1, false),
+            (KEPT + 1, true),
+        ] {
+            let case = format!("seed {seed:#x}: {asked} Interests, aggregated {aggregate}");
+            let every = asked > KEPT && !aggregate;
             let sim = Sim::new(seed);
             let mut before = None;
             let (listener, client, _heard) =
                 a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
                     before = Some(subscribe(listener, "other/before"));
                 });
-            the_publishers_ask(&sim, &client, publishers);
-            assert!(
-                held_by(&client).is_empty(),
-                "CONTROL: {case}: none asked for"
-            );
+            for at in 0..asked {
+                client.send(Command::Ask(
+                    at + 1,
+                    of_subscribers(true, true, aggregate),
+                    publisher_key(at),
+                ));
+            }
+            sim.turns_until("the DeclareFinal of every Interest", || {
+                client.seen(|s| (1..=asked).all(|id| s.interest_finals.contains(&id)))
+            });
+            sim.turns_to_rest();
+            let held = || held_by(&client).into_values().collect::<Vec<String>>();
+            let own: Vec<String> = (KEPT..asked)
+                .filter(|_| aggregate)
+                .map(|at| publisher_key(at).to_owned())
+                .collect();
+            assert_eq!(held(), own, "CONTROL: {case}: none other asked for");
             let after = subscribe(&listener, "other/after");
             sim.turns_to_rest();
-            let told: Vec<String> = held_by(&client).into_values().collect();
-            let expected: &[&str] = if every { &["other/after"] } else { &[] };
-            assert_eq!(told, expected, "{case}");
+            let told = every.then(|| String::from("other/after"));
+            let expected: Vec<String> = own.iter().cloned().chain(told).collect();
+            assert_eq!(held(), expected, "{case}");
             for row in before.into_iter().chain([after]) {
                 listener.undeclare_entity(row);
             }
             sim.turns_to_rest();
-            assert!(held_by(&client).is_empty(), "{case}: both gone");
+            assert_eq!(held(), own, "{case}: both gone");
             assert_eq!(
                 client.seen(|s| s.undeclared_subscribers.len()),
                 if every { 2 } else { 0 },

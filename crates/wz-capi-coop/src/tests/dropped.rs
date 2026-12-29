@@ -162,10 +162,7 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
             settle(&sim, &router, &engine, declares(1, "demo/held"));
             assert_eq!(warnings::take(), [""; 0], "CONTROL: {named}, held");
             settle(&sim, &router, &engine, declares(2, "demo/past"));
-            told(
-                false,
-                &format!("kept no row of a {named} the peer declared"),
-            );
+            told(false, &format!("kept no row of a peer's {named} ("));
             settle(&sim, &router, &engine, declares(3, "demo/past/more"));
             told(false, "; 2 so far");
             settle(&sim, &router, &engine, declares(4, "demo/past/again"));
@@ -288,8 +285,8 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
         assert!(past > OWN_ROWS, "key {past} is refused a row kept for it");
         assert_eq!(warned.len(), 1, "{warned:?}");
         for named in [
-            "kept no row of a key the peer declared by an id",
-            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
+            "kept no row of a peer's key id (",
+            " SESSION_MAX_PEER_KEYEXPR_ALIASES, ",
         ] {
             assert!(warned[0].contains(named), "{warned:?}");
         }

@@ -584,8 +584,9 @@ impl OwnZid {
 enum Unasked {
     /// None. The byte zero, which a side of zero bytes holds.
     None = 0,
-    /// Every one that comes and goes since a FUTURE Interest of its found no row, so nothing says
-    /// which ones it is to be told of.
+    /// Every one that comes and goes since a FUTURE Interest of its found no row and was answered
+    /// by no declaration of its own ([`AggregateBy::Open`]), so nothing says which ones it is to be
+    /// told of.
     Since,
     /// Every one, those that stood as its link came up among them.
     Every,
@@ -691,6 +692,10 @@ struct InterestSide<P: Storage = Profile> {
     /// lost.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     unasked: Unasked,
+    /// Whether a FUTURE Interest of the peer's found no row since its link came up, which the
+    /// session's log says once.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    past_rows: bool,
     /// The link of the face this side answers: a subscription restricted to some links is told
     /// to it only where they admit it (`RowLinks::admits`). Zero-sized without `link-sets`.
     face: FaceLink,
@@ -793,8 +798,9 @@ pub struct SubInterestRefusals {
     /// tell the peer that the subscriptions it lacks do not exist.
     pub chains: u32,
     /// FUTURE interests not remembered, because the interest table was full. A
-    /// subscription declared later is not pushed to that publisher, unless its peer is a link's
-    /// that is told only what it asks for, which is told every one from then on. A build that keeps no
+    /// subscription declared later is not pushed to that publisher; a link's peer that is told only
+    /// what it asks for has its aggregated one answered as if one stood ([`AggregateBy::Open`]), and
+    /// for any other is told every one from then on. A build that keeps no
     /// interest (`interest-future` off) remembers none and counts none here.
     pub future_interests: u32,
     /// CURRENT interests read while the answer to another of the same peer was under way, of
@@ -806,7 +812,7 @@ pub struct SubInterestRefusals {
 
 /// A linked peer's CURRENT Interest as an answer written from the session's own tables reads it
 /// (`SubscriberPeer::take_link_interest`): its id, the kinds of declaration it asks for, whether
-/// it asks them aggregated, its key and the id the row the peer's side keeps of it took.
+/// it asks them aggregated, its key and what its aggregated declarations are told by.
 #[cfg(all(
     feature = "storage-profile",
     feature = "declare-subscriber",
@@ -827,9 +833,42 @@ pub struct LinkInterest<'k> {
     pub aggregate: bool,
     /// The key it restricts the declarations to.
     pub key: LinkKey<&'k str>,
-    /// The id its aggregated declarations take: its kept row's, or one whose end is never told;
-    /// `None` where it has none.
-    pub kept: Option<u32>,
+    /// What its aggregated declarations are told by, and whether they wait for one to stand.
+    pub by: AggregateBy,
+}
+
+/// The id the declarations that answer an AGGREGATE Interest take ([`LinkInterest::by`]), and
+/// whether each is told only where an entity stands for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AggregateBy {
+    /// The id `0`, for those that stand as it is answered: nothing is to follow it.
+    Current,
+    /// The id of the row that keeps it: what comes and goes later is told by it.
+    Kept(u32),
+    /// An id of its own, whatever stands, and its end is never told: no row keeps its FUTURE half,
+    /// so nothing could tell it of an entity that comes later on another key, to which its asker,
+    /// told of none on its own, would send nothing.
+    Open(u32),
+}
+
+impl AggregateBy {
+    /// The id the wire carries.
+    pub fn id(self) -> u32 {
+        match self {
+            Self::Current => 0,
+            Self::Kept(id) | Self::Open(id) => id,
+        }
+    }
+
+    /// Whether a row keeps the Interest, and holds what was told by its id.
+    pub fn is_kept(self) -> bool {
+        matches!(self, Self::Kept(_))
+    }
+
+    /// Whether the declarations are told whatever stands.
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
 }
 
 /// The key an Interest restricts what it asks for to ([`LinkInterest::key`]), its text in `K`: `()`
@@ -1283,7 +1322,7 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for OnceAnswer<'_> {
         self.settled = if current
             && self.under_way.is_some_and(|under_way| {
                 LinkInterest {
-                    kept: None,
+                    by: AggregateBy::Current,
                     ..under_way
                 } == *asked
             }) {
@@ -4959,6 +4998,8 @@ impl<P: Storage> Default for InterestSide<P> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
             unasked: Unasked::None,
+            #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+            past_rows: false,
             face: FaceLink::UNNAMED,
             #[cfg(not(feature = "interest-future"))]
             _policy: core::marker::PhantomData,
@@ -5017,6 +5058,8 @@ impl InterestSide<crate::bounded::Static> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
             unasked: Unasked::None,
+            #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+            past_rows: false,
             face: FaceLink::UNNAMED,
             #[cfg(not(feature = "interest-future"))]
             _policy: core::marker::PhantomData,
@@ -5116,7 +5159,8 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Count one FUTURE interest no row could hold: a subscription declared later is not told to
-    /// its peer, unless the peer is a link's told every one from then on ([`Unasked::Since`]).
+    /// its peer, unless the peer is a link's told every one from then on ([`Unasked::Since`]) or
+    /// that a subscription stands ([`AggregateBy::Open`]).
     #[cfg(feature = "interest-future")]
     fn count_unkept_future(&mut self) {
         self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
@@ -5344,6 +5388,7 @@ impl<P: Storage> InterestSide<P> {
         #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
         {
             self.unasked = Unasked::None;
+            self.past_rows = false;
         }
         // The rows the keys lend are kept interests', which a build without them has none of.
         #[cfg(not(feature = "interest-future"))]
@@ -5514,7 +5559,11 @@ impl<P: Storage> InterestSide<P> {
             } else {
                 LinkKey::Every
             },
-            kept: future.then_some(row.aggregate_decl_id),
+            by: if future {
+                AggregateBy::Kept(row.aggregate_decl_id)
+            } else {
+                AggregateBy::Current
+            },
         };
         // A subscriber declared after the Interest was read told the aggregate by the row's id
         // already: the answer, which meets the ones held as it was read, does not tell it again.
@@ -5606,6 +5655,18 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     pub fn itself(&mut self, key: &str) -> Itself {
         let (table, keys) = self.parts();
         table.itself(keys, key)
+    }
+
+    /// Whether a FUTURE Interest of the peer's found no row since its link came up.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn interests_past_rows(&mut self) -> bool {
+        let (table, _) = self.parts();
+        table.interests_past_rows()
     }
 
     /// Whether the peer is told every subscriber since an Interest of its found no row: one that
@@ -5908,7 +5969,7 @@ impl<P: Storage> SubscriberPeer<P> {
             tokens: body.to(),
             aggregate: body.ag(),
             key,
-            kept: None,
+            by: AggregateBy::Current,
         };
         answer.settle(interests, keys, &asked, interest.c());
         let to_keep =
@@ -5920,28 +5981,32 @@ impl<P: Storage> SubscriberPeer<P> {
                 .ok()
         });
         let unkept = to_keep.is_some() && kept.is_none();
+        // One whose key is past the bound names none to answer it under.
+        let open = unkept && asked.aggregate && interest.c() && pattern.is_some();
         if unkept {
             interests.count_unkept_future();
-            if body.su() && interests.unasked == Unasked::None {
+            interests.past_rows = true;
+            if body.su() && !open && interests.unasked == Unasked::None {
                 interests.unasked = Unasked::Since;
             }
         }
         if !interest.c() {
             return A::ENDED;
         }
-        // An aggregate no row holds is answered under its key too, by an id no other declaration
-        // has, and its end is never told: its asker reads its answer by equality of keys and would
-        // send nothing to an entity told on a wider one, where it now sends on past the last.
-        let own_id = if unkept && asked.aggregate {
-            subs.take_entity_id()
-        } else {
-            None
+        let by = match kept {
+            Some(id) => AggregateBy::Kept(id),
+            // The id `0` where the session has handed out every other.
+            None if open => AggregateBy::Open(subs.take_entity_id().unwrap_or_default()),
+            None => AggregateBy::Current,
         };
-        let read = LinkInterest {
-            kept: kept.or(own_id),
-            ..asked
-        };
+        let read = LinkInterest { by, ..asked };
         answer.answer(interests, keys, &*subs, &read)
+    }
+
+    /// Whether a FUTURE Interest of the peer's found no row since its link came up.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn interests_past_rows(&self) -> bool {
+        self.interests.past_rows
     }
 
     /// Whether a plain FUTURE Interest this side keeps asks for a subscriber on `key`, or its peer

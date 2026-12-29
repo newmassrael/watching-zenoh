@@ -10008,7 +10008,7 @@ fn lent_interest(
 fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
     let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
-    use crate::pubsub::{LinkKey, SubscriberPeer};
+    use crate::pubsub::{AggregateBy, LinkKey, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
     let read = |peer: &mut SubscriberPeer,
                 tables: &mut SessionTables<Sinks, Built>,
@@ -10030,10 +10030,10 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                     interest.subscribers,
                     interest.queryables,
                     interest.aggregate,
-                    interest.kept,
+                    interest.by,
                 ));
                 crate::pubsub::KeptTold {
-                    subscribers: interest.aggregate && interest.kept.is_some(),
+                    subscribers: interest.aggregate && interest.by.is_kept(),
                     queryables: None,
                 }
             }),
@@ -10056,18 +10056,22 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
             1,
             "keeps {keeps}: the CURRENT Interest is answered"
         );
-        let (id, subscribers, queryables, aggregate, kept) = answered[0];
+        let (id, subscribers, queryables, aggregate, by) = answered[0];
         assert_eq!(
             (id, subscribers, queryables, aggregate),
             (7, true, false, true),
             "keeps {keeps}: its id and what it asks"
         );
         if !keeps {
-            assert_eq!(kept, None, "CONTROL: no row is kept");
+            assert_eq!(by, AggregateBy::Current, "CONTROL: no row is kept");
             assert_eq!(peer.interest_count(&keys,), 0, "CONTROL: none is held");
             continue;
         }
-        assert_eq!(kept, next, "the row took the tables' next id");
+        assert_eq!(
+            Some(by),
+            next.map(AggregateBy::Kept),
+            "the row took the tables' next id"
+        );
         assert_eq!(peer.interest_count(&keys,), 1, "the FUTURE half is kept");
         let mut told = Vec::new();
         assert!(
@@ -10486,13 +10490,15 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
     }
 }
 
-/// A peer whose FUTURE Interest found no row is told every subscriber that comes or goes from then
-/// on, and that Interest is answered aggregated all the same, by an id of its own, each such one by
-/// another: its asker reads the answer by its own key alone. So until its link is lost, whose next
-/// peer is told what it asks for. The CONTROLs are the Interests a row holds, and a CURRENT one alone
-/// past them, which nothing is to follow. Turned red by a side that counts the Interest it kept
-/// nothing of and tells no more of it, by an answer by subscriber or under an id told before, and by
-/// one that tells the next peer of its place every subscriber.
+/// A peer whose aggregated FUTURE Interest found no row is answered under its key whatever stands, by
+/// an id of its own, each such one by another, and told no subscriber beside: its asker reads the
+/// answer by its own key alone. One whose plain Interest found none is told every subscriber that
+/// comes or goes from then on, until its link is lost, whose next peer is told what it asks for.
+/// Either is said to have asked past the rows until then. The CONTROLs are the Interests a row holds,
+/// and a CURRENT one alone past them, which nothing is to follow. Turned red by a side that counts the
+/// Interest it kept nothing of and tells no more of it, by an answer by subscriber or under an id told
+/// before, by one that tells every subscriber for an Interest answered under its key, and by one that
+/// tells the next peer of its place every subscriber.
 #[cfg(all(
     feature = "alloc",
     feature = "declare-subscriber",
@@ -10503,17 +10509,17 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
 fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
-    use crate::pubsub::SubscriberPeer;
+    use crate::pubsub::{AggregateBy, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
     let mut tables = of_build::<Sinks>();
     let mut peer: SubscriberPeer = SubscriberPeer::default();
-    // Whether the Interest was answered aggregated, and whether by an id no answer before it had.
+    // What the Interest's declarations are told by, and whether it is an id no answer before it had.
     let mut ids = Vec::new();
-    let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool| {
+    let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool, aggregate: bool| {
         let wire = lent_interest(
             id,
             InterestKinds::SUBSCRIBERS,
-            (true, future, true),
+            (true, future, aggregate),
             &std::format!("a/{id}"),
         );
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
@@ -10526,11 +10532,15 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
             0,
             true,
             crate::pubsub::OnLinkInterest::new(&mut |_, read| {
-                answered = Some((
-                    read.aggregate,
-                    read.kept.is_some_and(|own| !ids.contains(&own)),
-                ));
-                ids.extend(read.kept);
+                assert_eq!(read.aggregate, aggregate);
+                let own = read.by.id();
+                answered = Some(match read.by {
+                    AggregateBy::Current => "current",
+                    _ if ids.contains(&own) => "an id told before",
+                    AggregateBy::Kept(_) => "kept",
+                    AggregateBy::Open(_) => "open",
+                });
+                ids.push(own);
                 crate::pubsub::KeptTold::default()
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
@@ -10557,16 +10567,22 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     );
     let bound = u64::try_from(bound).unwrap();
     for id in 0..bound {
-        assert_eq!(ask(&mut peer, id, true), (true, true), "CONTROL: {id}");
+        assert_eq!(ask(&mut peer, id, true, true), "kept", "CONTROL: {id}");
     }
-    assert_eq!(ask(&mut peer, bound, false), (true, false), "CONTROL");
+    assert_eq!(ask(&mut peer, bound, false, true), "current", "CONTROL");
     assert!(!told(&mut peer), "CONTROL: asked by none, every one kept");
+    let past_rows = |peer: &SubscriberPeer| peer.interests_past_rows();
+    assert!(!past_rows(&peer), "CONTROL");
     for past in 1..=2 {
-        assert_eq!(ask(&mut peer, bound + past, true), (true, true), "{past}");
+        assert_eq!(ask(&mut peer, bound + past, true, true), "open", "{past}");
     }
+    assert!(past_rows(&peer), "asked past the rows");
+    assert!(!told(&mut peer), "each is answered under its own key");
+    assert_eq!(ask(&mut peer, bound + 3, true, false), "current");
     assert!(told(&mut peer), "told every subscriber");
     peer.forget_interests(&keys);
     assert!(!told(&mut peer), "the next peer of the place asked nothing");
+    assert!(!past_rows(&peer), "nor past its rows");
 }
 
 /// A declaration that comes or goes is held against the key of each aggregated Interest its peer is
