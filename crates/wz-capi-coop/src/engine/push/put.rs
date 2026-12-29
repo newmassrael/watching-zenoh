@@ -3533,7 +3533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let sent = {
             let droppable = self.kept_drops(&kept, way);
-            self.put_on_group_rows(group_put, droppable, None).answer()
+            self.put_on_group_rows(&group_put, droppable, None).answer()
         };
         #[cfg(wz_send_lock)]
         let sent = self.put_on_group_rows_after_take(group_put, None).answer();
@@ -3799,7 +3799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
-                self.put_on_group_rows(group_put, droppable, groups_to)
+                self.put_on_group_rows(&group_put, droppable, groups_to)
                     .answer(),
             );
         }
@@ -3905,7 +3905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its links or its group, a put that reached the faces is no group's.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups = if joins_groups {
-            wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
+            wait.beside(self.put_on_group_rows(&group_put, droppable, groups_to))
         } else {
             Ok(0)
         };

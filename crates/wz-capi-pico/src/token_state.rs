@@ -137,7 +137,7 @@ unsafe fn token_state(
         token.read_engine(|engine| {
             wz_capi_port::SessionApi::token_state(engine, row).ok_or_else(|| {
                 if engine.is_in_program_call() {
-                    Some(Z_ERR_TRANSPORT_TX_FAILED)
+                    Some(crate::session::refused_in_call())
                 } else if wz_capi_port::SessionApi::is_closed(engine) {
                     None
                 } else {

@@ -477,6 +477,10 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
+    /// A group's member began again at the address this names, with no end of its transport heard
+    /// (`crate::multicast_dispatch::MulticastDispatcher::began_anew`): it numbers what it declares
+    /// anew. Ungated, as the others. `Copy`.
+    MulticastPeerBeganAnew(core::net::SocketAddr),
     /// A group's member was heard by a JOIN at which what it declared is to be asked for, being owed
     /// (`crate::multicast_dispatch::MulticastDispatcher::asks_returned`): after its arrival is
     /// told, and at JOINs after it until its answer was heard; or one at which the last ask is to be

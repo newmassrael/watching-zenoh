@@ -1021,6 +1021,65 @@ fn the_one_row_of_a_table_of_gets_is_answered_past_its_last_name() {
     each_get_is_answered_past_a_rows_names(&sim, sim.config().under(limits));
 }
 
+/// A query whose link agreed on request ids of `code`'s size ends at its deadline unanswered, and
+/// `ids` more, one for each id of the size, are each ended by a Final of their own; the answer to the
+/// first comes only then. No get is handed it, and its Final gives its id back.
+fn a_late_answer_reaches_no_later_get(sim: &Sim, code: u8, ids: usize) {
+    let router = sim.stand_in_with_ids(code);
+    let engine = sim.open(sim.config());
+    settle(sim, &router, &engine, Command::Silence);
+    let asked = || {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|seen| seen.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        (leg, rid)
+    };
+    let answered = |late: Option<u32>| {
+        let (leg, rid) = asked();
+        if let Some(late) = late {
+            router.send(Command::ReplyBatch(late, "demo/g/a", 1));
+        }
+        router.send(Command::EndReplies(rid));
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        let replies = leg.lock().unwrap().replies.len();
+        (replies, rid)
+    };
+    let (first, unanswered) = asked();
+    engine.time_out_every_get();
+    assert!(ended(&first), "CONTROL: its deadline ended it");
+    for at in 1..ids {
+        assert_ne!(answered(None).1, unanswered, "get {at}");
+    }
+    assert_eq!(
+        answered(Some(unanswered)).0,
+        0,
+        "the value of a query that ended {ids} gets ago"
+    );
+    router.send(Command::EndReplies(unanswered));
+    sim.rest(&engine);
+    assert!(
+        (0..ids).any(|_| answered(None).1 == unanswered),
+        "its Final came, so its id is asked under again"
+    );
+}
+
+/// Turned red by an id asked under again while its answer may still come
+/// (`SessionTables::reserve_get`): the 255th get after the one that timed out carries its id, and
+/// is handed its value.
+#[test]
+fn a_late_answer_reaches_no_get_asked_under_eight_bit_ids_after_it() {
+    each_seed(|seed| a_late_answer_reaches_no_later_get(&Sim::new(seed), 0, 0xFF));
+}
+
+/// The same of ids of sixteen bits, whose 65,280th get after it carries its id.
+#[test]
+fn a_late_answer_reaches_no_get_asked_under_sixteen_bit_ids_after_it() {
+    a_late_answer_reaches_no_later_get(&Sim::new(1), 1, 0xFF00);
+}
+
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
 /// comes due, not one idle wait later. The clock moves 10 ms a step. The CONTROL is the leg
 /// halfway: it is still open.
@@ -2995,6 +3054,11 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 
         let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            super::entity_tables::noted(),
+            Some(super::entity_tables::WRITER_GONE)
+        );
         {
             let seen = unsent.lock().unwrap();
             assert_eq!(seen.minted, 1, "one callback for the get");

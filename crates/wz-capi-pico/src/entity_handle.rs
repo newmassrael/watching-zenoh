@@ -159,12 +159,11 @@ pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZRe
     // not used after; a write filter's keeps its key's loan past them, which nothing lets go of.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
     let row = EntityRow::from_bits(handle.entity.get());
-    let found = handle
-        .engine()
-        .map_or(wz_capi_port::Retraction::Closed, |engine| {
-            engine.undeclare_entity(row)
-        });
-    undeclare_code(row, found)
+    let Some(engine) = handle.engine() else {
+        return undeclare_code(row, wz_capi_port::Retraction::Closed);
+    };
+    let found = engine.undeclare_entity(row);
+    crate::session::undeclared(&engine, undeclare_code(row, found))
 }
 
 /// The code the undeclaration of the entity `row` names answers for what it found: `Z_OK`

@@ -1230,6 +1230,21 @@ macro_rules! impl_handle_ownership7 {
 
 pub(crate) use impl_handle_ownership7;
 
+#[cfg(not(feature = "call-cause"))]
+pub(crate) use crate::abi::obj_drop as entity_drop;
+
+/// [`obj_drop`] of an entity, whose undeclaration may be refused: the drop answers nothing, so the
+/// reason is told of no later call.
+///
+/// # Safety
+/// As [`obj_drop`]'s.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) unsafe fn entity_drop(obj: *mut u8, facts: TypeFacts) {
+    // SAFETY: the caller's.
+    crate::call_cause::unanswered(unsafe { obj_retire(obj, crate::result::Z_OK, facts) });
+}
+
 /// The retire family: the doors that let an entity go (pico `z_undeclare_*`, and the `z_*_drop` of
 /// an entity whose drop undeclares it), each a call of [`obj_retire`] with its type's facts,
 /// whose `drop` is the entity's own release, the drop's answer not returned. One row a door,
@@ -1258,7 +1273,7 @@ macro_rules! retire_doors {
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) {
             $crate::abi::owned_row!(drop $Owned, $door);
-            $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
+            $crate::abi::entity_drop(obj.cast(), <$Owned>::facts());
         }
     };
     (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] []) => {

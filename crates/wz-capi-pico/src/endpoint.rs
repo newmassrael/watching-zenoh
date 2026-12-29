@@ -229,6 +229,45 @@ pub(crate) fn group_judged(endpoint: &str, programs: bool) -> Result<(), crate::
     address_judged(view, Side::Dial, programs)
 }
 
+/// Why a scout asks nobody at `locator`, which the reader of a scout's locator `refused`
+/// (`wz_session_core::group_locator::read_udp_endpoint`), as the code `z_open` answers for an
+/// endpoint of the text: no locator, or one whose metadata or config does not read, is
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID`; another scheme names no link a scout asks by; and the address is
+/// judged as a `udp/` dial's ([`address_judged`]). One that passes is a host to look up, which a
+/// scout does not: it names no node now, and is told as a link that did not open.
+#[cfg(any(feature = "scout", feature = "scout-mcu"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn scout_refused(
+    locator: &str,
+    refused: wz_session_core::group_locator::GroupLocatorError,
+) -> crate::result::ZResult {
+    use crate::result::{
+        Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        Z_ERR_TRANSPORT_OPEN_FAILED,
+    };
+    use wz_session_core::group_locator::GroupLocatorError;
+    let view = &read_endpoint(locator);
+    if view.scheme == Scheme::Unnamed || view.address.is_empty() || view.metadata_unread() {
+        return Z_ERR_CONFIG_LOCATOR_INVALID;
+    }
+    if view.scheme != Scheme::Udp {
+        return Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
+    }
+    if let Err(code) = address_judged(view, Side::Dial, false) {
+        return code;
+    }
+    if refused != GroupLocatorError::NotAGroup {
+        return Z_ERR_CONFIG_LOCATOR_INVALID;
+    }
+    #[cfg(feature = "call-cause")]
+    crate::call_cause::because(
+        Z_ERR_TRANSPORT_OPEN_FAILED,
+        crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NameNotFound),
+    );
+    Z_ERR_TRANSPORT_OPEN_FAILED
+}
+
 /// The `tout` of `row`, the text the engine is handed of an endpoint of `scheme`, in
 /// milliseconds: the last one written, as zenoh-pico keeps it ([`last_config_value`]), and `None`
 /// where it states none or its link reads none. Text that is no whole number, or one past the

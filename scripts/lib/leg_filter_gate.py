@@ -86,6 +86,11 @@ profile `SHIPPED` holds, the features its library turns on of `ENGINE` are those
 runs every test of `WHOLE`, `BESIDE` apart. A profile that turns another on asks the leg for it. The features
 of the packages below the engine are not held: a leg builds those with what the engine asks of them.
 
+The fuzz targets of the C interface are built in that form too, by a package whose features each forward to
+the library's of that name (`fuzz_seeds.RESOLVED_PACKAGES`). A profile that turns on a feature no row of it
+forwards leaves those targets unbuilt, which the first build of them would say: of the profile they
+take (`verify_plan.LIBRARY_PROFILE`) each feature is a row.
+
 The census stays the judge of what this cannot read, and this never says more is run than it can
 show: a `cfg` a build script answers is taken as met, a leg's features are never read narrower than
 cargo's, so a feature one may turn on is not shown to be off, and a test a macro makes under a name
@@ -130,11 +135,13 @@ from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import jobs as wz_jobs  # noqa: E402 -- after the path insert
+import fuzz_seeds  # noqa: E402 -- after the path insert
+import jobs as wz_jobs  # noqa: E402
 import lane_digest  # noqa: E402
 import lane_graph  # noqa: E402
 import row_table  # noqa: E402
 import tool_memory  # noqa: E402
+import verify_plan  # noqa: E402
 from git_tree import GitTree, MemoryTree, WorkTree  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
@@ -152,6 +159,8 @@ FORM_TABLES = ("scripts/lib/lane_forms.toml", "scripts/lib/lane_forms_derived.to
 LIBRARY, SHIPPED = "wz-capi-pico", "pico-shipped"
 #: The package of the engine under that interface, and the filter that selects its suite.
 ENGINE, WHOLE = "wz-capi-coop", "tests::"
+#: The profile of `SHIPPED` the fuzz targets of that interface are built in.
+FUZZED = Path(verify_plan.LIBRARY_PROFILE).stem
 #: The features a leg of the engine turns on that say nothing of the form its library ships in: its tests stand on `std`.
 BESIDE = frozenset({"std", "default"})
 #: Where the packages a leg tests are: the workspace the legs' cargo runs in. Its Rust sources and
@@ -1268,6 +1277,29 @@ def ships_unrun(tree) -> list[str]:
     return out
 
 
+def ships_unfuzzed(tree) -> list[str]:
+    """What is wrong of each package the fuzz targets of `LIBRARY` are in, by the features of the profile `FUZZED` it is
+    built with: a feature none of its rows forwards leaves its targets unbuilt."""
+    if LIBRARY not in package_dirs(tree):
+        return []
+    try:
+        wanted = row_table.form(row_table.parse(tree.text(row_table.LANE_FORMS_DERIVED) or ""), SHIPPED, FUZZED).split(",")
+    except row_table.Malformed as said:
+        return [f"{row_table.LANE_FORMS_DERIVED}: {said}: which features the fuzz targets are built with is not read"]
+    out: list[str] = []
+    for package, manifest in fuzz_seeds.RESOLVED_PACKAGES.items():
+        try:
+            rows = fuzz_seeds.forwarded(tree.text(manifest) or "")
+        except fuzz_seeds.FeatureError as said:
+            out.append(f"{manifest}: {said}: which features {package} forwards is not read")
+            continue
+        missing = [name for name in wanted if name not in rows]
+        if missing:
+            out.append(f"{manifest}: no row forwards {', '.join(missing)}, which {FUZZED} turns on: the fuzz targets of {package} "
+                       f"do not build; add `<name> = [\"{LIBRARY}/<name>\"]` for each, and name it in `default`")
+    return out
+
+
 def _say(seen: Verdict, said: list[str], of: str = "") -> int:
     """Prints what a reading found wrong and what it read; 1 where it found anything."""
     for line in said:
@@ -1279,11 +1311,11 @@ def _say(seen: Verdict, said: list[str], of: str = "") -> int:
 
 
 def check(tree, run: Run = in_turn) -> int:
-    """Whether each leg's filter selects a test and a leg runs the engine in each form that ships. How many tests no
-    leg runs is said and refuses nothing."""
+    """Whether each leg's filter selects a test, a leg runs the engine in each form that ships and the fuzz targets build in
+    theirs. How many tests no leg runs is said and refuses nothing."""
     seen = findings(tree, run=run)
     why = _unread(tree, seen)
-    return _say(seen, [*([why] if why is not None else []), *seen.findings, *ships_unrun(tree)])
+    return _say(seen, [*([why] if why is not None else []), *seen.findings, *ships_unrun(tree), *ships_unfuzzed(tree)])
 
 
 #: The line of a call of run-ci.sh in what is found of it, which any change above the call moves.
@@ -1291,8 +1323,8 @@ _CALL_LINE = re.compile("^" + re.escape(RUNCI) + r":\d+ ")
 
 
 def added(base, tip, run: Run = in_turn) -> int:
-    """Whether the change from `base` to `tip` brings no test without a leg, no filter that selects none and no form that
-    ships with no leg of the engine's tests.
+    """Whether the change from `base` to `tip` brings no test without a leg, no filter that selects none, no form that
+    ships with no leg of the engine's tests and no feature of one the fuzz targets are not built with.
     What `base` says already is no finding of the change: it is read only of the packages `tip` leaves something
     of, and of them only the sources the change moves, the others being what they are in `tip`."""
     moved = moved_packages(base, tip)
@@ -1309,10 +1341,12 @@ def added(base, tip, run: Run = in_turn) -> int:
         left = [at for at in left if at[:2] not in had]
         found = {_CALL_LINE.sub("", line) for line in stood.findings}
         wrong = [line for line in wrong if _CALL_LINE.sub("", line) not in found]
-    ships = ships_unrun(tip)
-    if ships:
-        stood_ships = ships_unrun(base)
-        ships = [line for line in ships if line not in stood_ships]
+    ships: list[str] = []
+    for of_form in (ships_unrun, ships_unfuzzed):
+        new = of_form(tip)
+        if new:
+            stood_ships = of_form(base)
+            ships += [line for line in new if line not in stood_ships]
     return _say(seen, [*wrong, *ships, *(f"{_wants_a_leg(*at)}: widen a leg's features or filter, add a leg, or name it in SKIPS of "
                                  f"{CENSUS} with what runs it" for at in left)],
                 "" if moved is None else f", of {len(moved)} package(s) the change moves")
@@ -1529,6 +1563,32 @@ def selftest() -> int:
         ships(form, engine='[package]\nname = "wz-capi-coop"\nversion = "0.1.0"\n')) == 1)
     expect("a tree without the library ships nothing", ships_unrun(MemoryTree(built)) == [])
 
+    # The fuzz targets of the library are built with the profile `FUZZED`, each of whose features a row of theirs forwards.
+    (fuzzed, rows_at), = fuzz_seeds.RESOLVED_PACKAGES.items()
+    taken = ('# the header\n\n# those that ship\n"forms pico-shipped" = "each"\n'
+             f'"forms pico-shipped {FUZZED}" = "peer,push"\n"forms pico-shipped other" = "alone"\n')
+
+    def fuzz_files(rows: str, table: str = taken) -> dict[str, str]:
+        return {**shipping, "crates/wz-capi-pico/Cargo.toml": interface.replace("peer =", "push = []\npeer ="),
+                row_table.LANE_FORMS_DERIVED: table, rows_at: f'[package]\nname = "{fuzzed}"\n\n[features]\n{rows}'}
+
+    def fuzz_of(rows: str) -> list[str]:
+        return ships_unfuzzed(MemoryTree(fuzz_files(rows)))
+
+    forwards = 'default = ["peer", "push"]\npeer = ["wz-capi-pico/peer"]\npush = ["wz-capi-pico/push"]\n'
+    misses = 'default = ["peer"]\npeer = ["wz-capi-pico/peer"]\n'
+    expect("a profile whose every feature the fuzz package forwards passes, whatever another ships with",
+           fuzz_of(forwards) == [], fuzz_of(forwards))
+    # Red if a feature the profile turns on and no row forwards is let past.
+    unfuzzed = fuzz_of(misses)
+    expect("a feature of the profile no row forwards is named", len(unfuzzed) == 1 and unfuzzed[0].startswith(
+        f"{rows_at}: no row forwards push, which {FUZZED} turns on"), unfuzzed)
+    # Red if a manifest that is gone, one that is not read, or a profile the table does not hold, passes.
+    expect("a fuzz package that is not read is a finding", (
+        len(ships_unfuzzed(MemoryTree({**shipping, row_table.LANE_FORMS_DERIVED: taken}))),
+        len(fuzz_of('peer = "x"\n')), len(ships_unfuzzed(MemoryTree(shipping)))) == (1, 1, 1))
+    expect("a tree without the library has no fuzz target of it", ships_unfuzzed(MemoryTree(built)) == [])
+
     # The tests no leg selects: `room` is off by default, `push` is on.
     apart = {"crates/gate/src/apart.rs": ('#[cfg(all(test, windows, feature = "room"))]\nmod other_host {\n    #[test]\n    fn a() {}\n}\n'
                                           '#[cfg(all(test, unix, feature = "room", not(feature = "put")))]\nmod without {\n    #[test]\n'
@@ -1743,6 +1803,19 @@ def selftest() -> int:
 
     # Red if a change of what ships is let past with no leg of its form.
     expect("an item that turns a feature on in what ships owes the engine a leg", ship_item(form) == 1)
+
+    def fuzz_item(rows: str, stood: str = taken.replace("peer,push", "peer")) -> tuple[int, str]:
+        legs = row_table.legs_text([form, "wz-capi-coop|hook|room||"])
+        base, tip = (MemoryTree({**ships_tree, LEGS_TABLE: legs, **fuzz_files(of, table)})
+                     for of, table in ((misses, stood), (rows, taken)))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            return added(base, tip), said.getvalue()
+
+    owed_rows = [fuzz_item(misses), fuzz_item(forwards), fuzz_item(misses, taken)]
+    # Red if a feature turned on in the profile is let past with no row of the fuzz package, or if one main lacks is
+    # found of the item after it.
+    expect("an item that turns a feature on in the profile the fuzz targets take owes them its row",
+           [code for code, _ in owed_rows] == [1, 0, 0], owed_rows)
     expect("what main says already is not named beside what the item adds",
            asked_of["a test with no leg"][1].count("FAIL") == 1, asked_of["a test with no leg"][1])
     # The list the night keeps. Red if a test without a leg is left out of it, if one with a leg is in it, or if a
