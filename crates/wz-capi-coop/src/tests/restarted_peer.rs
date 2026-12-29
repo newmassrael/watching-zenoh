@@ -7,12 +7,15 @@
 //! (`tests::sim`), read on the test's own thread.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::link_step::Message;
 use wz_session_core::locality::Locality;
+use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -173,6 +176,193 @@ fn a_peer_restarted_at_its_address_is_linked_at_once() {
         );
         listening.takes(&sim, &new, &[2]);
         assert_eq!(*listening.lost.lock().unwrap(), 1, "seed {seed:#x}");
+    });
+}
+
+/// A restarted peer the session has no face for beside its old link is left out, the old link going on,
+/// and is linked once that one's lease ended it: what a full table of links costs it.
+#[test]
+fn a_restarted_peer_with_no_face_free_is_linked_once_its_old_lease_ends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.keep_datagrams();
+        let listening = Listening::over(&sim, "udp", |config| CoopConfig {
+            max_faces: 1,
+            ..config
+        });
+        let old = listening.dialled(&sim);
+        let at = sim.kept_datagrams()[0].from;
+        old.freeze();
+        drop(old);
+        let again = || {
+            sim.bind_next_at(at.port());
+            let new = sim.udp_stand_in_dialling(PEER_HOST, LISTENER, PEER_ZID, WhatAmI::Client);
+            listening.settle(&sim);
+            new
+        };
+        let refused = again();
+        assert!(!refused.established(), "seed {seed:#x}: no face is free");
+        assert_eq!(listening.engine.faces_up(), 1, "seed {seed:#x}");
+        assert_eq!(*listening.lost.lock().unwrap(), 0, "seed {seed:#x}");
+        refused.freeze();
+        drop(refused);
+        sim.steps_with_time(&listening.engine, 100, "the old link's lease", || {
+            listening.engine.faces_up() == 0
+        });
+        let new = again();
+        assert!(new.established(), "seed {seed:#x}: the old link is gone");
+        assert_eq!(
+            *listening.told.lock().unwrap(),
+            [Told::Up, Told::Gone, Told::Up],
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// A peer that restarts and dials over TCP comes on a stream of its own, whatever became of its old
+/// one: both links stand, and the old one is its lease's to end.
+#[test]
+fn a_restarted_peers_stream_is_no_other_links() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listening = Listening::over(&sim, "tcp", |config| config);
+        let dialled = || {
+            let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER, PEER_ZID, WhatAmI::Client);
+            listening.settle(&sim);
+            peer
+        };
+        let old = dialled();
+        assert!(old.established(), "CONTROL: seed {seed:#x}");
+        old.freeze();
+        let new = dialled();
+        assert!(new.established(), "seed {seed:#x}");
+        assert_eq!(
+            *listening.told.lock().unwrap(),
+            [Told::Up, Told::Up],
+            "seed {seed:#x}"
+        );
+        listening.takes(&sim, &new, &[2]);
+    });
+}
+
+/// A node that dials from the address of a session of before, whose InitSyn was lost, hears that
+/// session's KeepAlive where its InitAck is due. It ends that session by its Close and dials once more
+/// within the open: a link in less than the time a dial waits before it asks again. CONTROL: a
+/// KeepAlive came to it. Turned red by a dial that ends the open at the first message of another
+/// session (`HandshakeLoss::answers_anew`).
+#[test]
+fn a_dial_that_hears_a_session_of_before_ends_it_and_is_linked() {
+    const LEASE_MS: u64 = 900;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.keep_datagrams();
+        let listening = Listening::on(&sim);
+        let old =
+            sim.dialler()
+                .leasing(LEASE_MS)
+                .udp(PEER_HOST, LISTENER, PEER_ZID, WhatAmI::Client);
+        listening.settle(&sim);
+        assert!(old.established(), "CONTROL: seed {seed:#x}");
+        let at = sim.kept_datagrams()[0].from;
+        old.freeze();
+        drop(old);
+        listening.settle(&sim);
+        let read = listening.engine.clone();
+        let turned = sim.beside_stepping(
+            &listening.engine,
+            Rc::new(move || {
+                for _ in 0..8 {
+                    match read.step_reported(0) {
+                        Ok(report) if report.next_due_ms == 0 => {}
+                        _ => return,
+                    }
+                }
+            }),
+        );
+        sim.spend_idle_waits();
+        sim.waits_block();
+        let before = sim.kept_datagrams().len();
+        let from_us = sim.clock().now_us();
+        sim.bind_next_at(at.port());
+        sim.lose_datagram(0);
+        let engine = sim.open_ip_on(
+            PEER_HOST,
+            super::client_config().dial(vec![format!("udp/{LISTENER}")]),
+        );
+        let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
+        assert!(
+            sim.kept_datagrams()[before..].iter().any(|kept| {
+                kept.to == at
+                    && Message::of_header(kept.bytes.first().copied()) == Message::KeepAlive
+            }),
+            "CONTROL: seed {seed:#x}"
+        );
+        assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
+        assert!(spent_ms < LEASE_MS, "seed {seed:#x}: {spent_ms} ms");
+        drop(turned);
+        listening.settle(&sim);
+        assert_eq!(
+            *listening.told.lock().unwrap(),
+            [Told::Up, Told::Gone, Told::Up],
+            "seed {seed:#x}"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A peer that comes while as many handshakes run as the session admits is taken in the step that
+/// ends one, told by nothing but the times the session's steps report: its InitSyn is off the socket,
+/// read by a link the port took before. CONTROL: none answered it before that. Turned red by a hold of
+/// the ports that outlasts the step (`Session::session_turn`), or a port let go of that keeps the wait
+/// it was named by (`LinkSupervisor::hold_ports`).
+#[test]
+fn a_peer_past_the_handshakes_admitted_is_taken_as_one_ends() {
+    const MOST_ADMITTED: usize = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.keep_datagrams();
+        let listening = Listening::over(&sim, "udp", |config| CoopConfig {
+            accept_pending: config.accept_pending.min(MOST_ADMITTED),
+            ..config
+        });
+        let admitted = super::client_config().accept_pending.min(MOST_ADMITTED);
+        let _peer = listening.dialled(&sim);
+        let init = sim.kept_datagrams()[0].clone();
+        assert_eq!(
+            Message::of_header(init.bytes.first().copied()),
+            Message::InitSyn,
+            "CONTROL: what the peer sent first"
+        );
+        let from = |at: usize| SocketAddr::new(PEER_HOST, 100 + u16::try_from(at).unwrap());
+        let answered = |to: SocketAddr| {
+            sim.kept_datagrams().iter().any(|kept| {
+                kept.to == to && Message::of_header(kept.bytes.first().copied()) == Message::InitAck
+            })
+        };
+        for at in 0..=admitted {
+            sim.send_again(&KeptDatagram {
+                from: from(at),
+                ..init.clone()
+            });
+            listening.settle(&sim);
+            assert_eq!(answered(from(at)), at < admitted, "seed {seed:#x}: {at}");
+        }
+        let within_ms = SessionTimeouts::spec_defaults().accepting_inactivity_ms
+            + SessionTimeouts::spec_defaults().closing_ms;
+        let mut slept_ms = 0;
+        while !answered(from(admitted)) {
+            let due_ms = listening
+                .engine
+                .step_reported(0)
+                .expect("the session stands")
+                .next_due_ms;
+            slept_ms += u64::from(due_ms);
+            assert!(
+                slept_ms <= within_ms + 10,
+                "seed {seed:#x}: asleep for {slept_ms} ms"
+            );
+            sim.advance_ms(u64::from(due_ms));
+        }
     });
 }
 

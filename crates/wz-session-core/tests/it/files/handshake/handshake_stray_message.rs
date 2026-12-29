@@ -247,10 +247,11 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
 }
 
 /// A message only a standing session sends, a KeepAlive, a Frame or a Fragment, that comes where the
-/// OpenAck is due ends the attempt under `fail` told as an OpenAck lost, since its sender opened. The
-/// CONTROLS end it told as a message refused: the same messages where the InitAck is due, whose
-/// sender opened nothing, and a handshake message where the OpenAck is. Turned red by either told as
-/// the other (`step_verdict`).
+/// OpenAck is due ends the attempt under `fail` told as an OpenAck lost, since its sender opened. Where
+/// the InitAck is due it is told, over datagrams, as a session its sender holds with this address
+/// from before. The CONTROLS end it told as a message refused: the same messages there over a stream,
+/// which carries one session alone, and a handshake message where the OpenAck is. Turned red by any
+/// told as another (`step_verdict`).
 #[test]
 fn a_standing_sessions_message_where_the_open_ack_is_due_tells_the_open_ack_was_lost() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
@@ -261,21 +262,32 @@ fn a_standing_sessions_message_where_the_open_ack_is_due_tells_the_open_ack_was_
     let handshake = [craft_initsyn_wire(), craft_initack_wire(&[0x11; 8])];
     let cases = standing
         .iter()
-        .map(|wire| (wire, true, HandshakeLoss::OpenAckLost))
+        .map(|wire| (wire, true, false, HandshakeLoss::OpenAckLost))
         .chain(
             standing
                 .iter()
-                .map(|wire| (wire, false, HandshakeLoss::MessageRefused)),
+                .map(|wire| (wire, false, false, HandshakeLoss::SessionHeld)),
+        )
+        .chain(
+            standing
+                .iter()
+                .map(|wire| (wire, false, true, HandshakeLoss::MessageRefused)),
         )
         .chain(
             handshake
                 .iter()
-                .map(|wire| (wire, true, HandshakeLoss::MessageRefused)),
+                .map(|wire| (wire, true, false, HandshakeLoss::MessageRefused)),
         );
-    for (wire, init_acked, told) in cases {
-        let case = format!("{wire:02x?}, the InitAck came {init_acked}");
-        let (actions, mut engine) =
-            session_under(HandshakeStrayMessage::Fail).expect("the build's domain holds the value");
+    for (wire, init_acked, over_a_stream, told) in cases {
+        let case =
+            format!("{wire:02x?}, the InitAck came {init_acked}, over a stream {over_a_stream}");
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = if over_a_stream {
+            Arc::new(Stream)
+        } else {
+            Arc::new(LifecycleRecordingDriver::default())
+        };
+        let (actions, mut engine) = session_over(HandshakeStrayMessage::Fail, outbound)
+            .expect("the build's domain holds the value");
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
         if init_acked {

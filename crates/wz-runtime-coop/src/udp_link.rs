@@ -3404,6 +3404,84 @@ mod tests {
         assert_eq!(rows.take_for(others), None);
     }
 
+    /// An `InitSyn` from the address of a link not open yet is that link's, and from an open one's
+    /// opens a link beside it, which takes each `InitSyn` and `OpenSyn` from there on and sends its two
+    /// answers alone, the old link going on. Its answer to the Open ends the old one, and it reads
+    /// nothing until that one is gone, whose end its reader is told of. Turned red by a row that ends
+    /// at an `InitSyn` anyone may send, or a new link read beside the one it ended.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn an_open_links_peer_opens_another_beside_it_whose_answer_ends_it() {
+        let mut rows = lent_rows(3, 8);
+        let old = rows.take(0, PEER, b"syn".to_vec()).expect("a row");
+        assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Row(0));
+        assert!(rows.take_fresh(old));
+        assert!(rows.take_for(old).is_some());
+        assert_eq!(
+            rows.route(0, PEER, Message::InitSyn),
+            Route::Row(0),
+            "its link is not open"
+        );
+        assert!(rows.opened(old).is_none(), "CONTROL: it ends no other");
+        assert!(!rows.in_turn(0));
+        assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Opens);
+        assert_eq!(rows.route(0, PEER, Message::OpenSyn), Route::Row(0));
+
+        let new = rows.take(0, PEER, b"first".to_vec()).expect("a row");
+        assert!(rows.in_turn(0));
+        assert!(rows.queue_at(1, true, || Some(b"last".to_vec())));
+        assert!(rows.take_fresh(new));
+        assert_eq!(rows.take_for(new), Some((PEER, b"last".to_vec())));
+        assert_eq!(rows.take_for(new), None, "the InitSyn before it went");
+        for (got, to) in [
+            (Message::InitSyn, 1),
+            (Message::OpenSyn, 1),
+            (Message::Data, 0),
+            (Message::Close, 0),
+        ] {
+            assert_eq!(rows.route(0, PEER, got), Route::Row(to), "{got:?}");
+        }
+        for (got, goes) in [
+            (Message::InitAck, Goes::On),
+            (Message::OpenAck, Goes::On),
+            (Message::Close, Goes::Kept),
+        ] {
+            assert_eq!(rows.goes(new, got), goes, "{got:?}");
+        }
+        assert_eq!(rows.goes(old, Message::Data), Goes::On);
+
+        assert!(rows.opened(new).is_some(), "it ends the old one");
+        assert_eq!(rows.goes(old, Message::Data), Goes::Gone);
+        assert_eq!(rows.route(0, PEER, Message::Data), Route::Row(1));
+        assert!(rows.queue_at(1, false, || Some(b"said".to_vec())));
+        assert!(rows.behind(new) && !rows.holds_for(new));
+        assert!(rows.head_for(new).is_none() && rows.take_for(new).is_none());
+        assert!(rows.holds_for(old) && rows.looked(old));
+
+        assert_eq!(rows.forget(old).0, None, "another link stands there");
+        assert!(!rows.behind(new));
+        assert_eq!(rows.take_for(new), Some((PEER, b"said".to_vec())));
+        assert!(rows.holds_for(new), "its reader is told that it stands");
+        assert!(!rows.looked(new) && !rows.holds_for(new));
+        assert!(!rows.in_turn(0));
+        assert_eq!(rows.forget(new).0, Some(PEER));
+    }
+
+    /// The number of a row passes over those that stand once the count came round. Turned red by two
+    /// rows of one number.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_rows_number_is_no_standing_rows() {
+        let mut rows = lent_rows(3, 3);
+        let mut take = |rows: &mut PortRows<Vec<u8>>, port| {
+            rows.take(0, SocketAddr::from(([192, 0, 2, 9], port)), Vec::new())
+        };
+        assert_eq!(take(&mut rows, 1), Some(0));
+        rows.next_share = u32::MAX;
+        assert_eq!(take(&mut rows, 2), Some(u32::MAX));
+        assert_eq!(take(&mut rows, 3), Some(1), "0 stands");
+    }
+
     /// A datagram for a peer the port took is queued while the peer's backlog has room, and kept
     /// only then: one whose backlog is full has nothing kept (`keep` not called), and a keep that
     /// holds nothing queues nothing. Turned red by a `PortRows::queue_at` that keeps past the
