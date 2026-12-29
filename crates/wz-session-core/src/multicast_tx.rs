@@ -182,7 +182,9 @@ pub fn multicast_tx_publication<'m, R>(
     let qos = crate::sample::QosLevel::DEFAULT;
     let crate::declare_form::GroupKey { mapping_id, suffix } = key;
     let run = crate::byte_run::RunRef::of(value);
-    let body = |out: &mut crate::tx_buf::Layout<'_>| {
+    // Holding the parts themselves: this frame lies under the send of every group's put, and would
+    // hold a reference to each beside them.
+    let body = move |out: &mut crate::tx_buf::Layout<'_>| {
         crate::lent_push::write_publication(out, mapping_id, suffix, kind, &run, sent)
     };
     #[cfg(feature = "transport-stats")]

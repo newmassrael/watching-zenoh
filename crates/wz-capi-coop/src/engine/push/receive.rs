@@ -112,9 +112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
             face,
             sample,
-            came,
+            &came,
             #[cfg(wz_two_ways)]
-            super::two_ways::Way::of(record),
+            record,
         );
         #[cfg(test)]
         if reached > 0 {
@@ -195,9 +195,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
             face,
             &mut sample,
-            came,
+            &came,
             #[cfg(wz_two_ways)]
-            super::two_ways::Way::of(record),
+            record,
         );
     }
 
@@ -235,8 +235,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where its caller made it: the one tail of a lent Push's hand and of its owned projection's, inlined
     /// into each so neither adds a frame. `came` is what the read of the Push found: its key's
     /// delivery plan where the lend read one (`PinnedFanOut::of_peer`), and the class and the link
-    /// the face's peer is gated by and heard through, so the face is not looked up again. A Push of a
-    /// number (`way`) reaches no subscriber handed it already as it came the other way
+    /// the face's peer is gated by and heard through, so the face is not looked up again. A Push whose
+    /// `record` has a number reaches no subscriber handed it already as it came the other way
     /// (`two_ways`). How many subscribers it reached.
     #[inline(always)]
     pub(in crate::engine) fn hand_sample_held(
@@ -244,34 +244,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'_, L, C, Abi>,
         #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))] face: HeldFace,
         sample: &mut SampleRef<'_>,
-        came: PushCame,
-        #[cfg(wz_two_ways)] way: Option<super::two_ways::Way>,
+        came: &PushCame,
+        #[cfg(wz_two_ways)] record: &InPlaceRecord<'_, '_>,
     ) -> usize {
         #[cfg(feature = "link-peer")]
         {
             sample.link_peer = link_peer_of(&held.0.faces, face);
         }
-        let (plan, class, link) = came;
         // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
         // there. None is known by its bytes past the lane (`DirectSink::reads_repeats`): every Push of
         // the path comes here, so none overtakes one waiting.
         #[cfg(feature = "link-dispatch")]
         if let Some(task) = self.paths.dispatch_of_row(face.at()) {
-            let came = super::path_tasks::Came::new(class, link);
-            #[cfg(wz_two_ways)]
-            let came = came.numbered(way.map(|way| (face.at(), way)));
-            if self.dispatch_sample(task, sample, came) {
+            let left = self.dispatch_sample(
+                task,
+                sample,
+                came,
+                #[cfg(wz_two_ways)]
+                (face.at(), record),
+            );
+            if left {
                 return 0;
             }
         }
+        let &(plan, class, link) = came;
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
         #[cfg(wz_two_ways)]
         let mut held = held;
         #[cfg(wz_two_ways)]
         let _runs;
         #[cfg(wz_two_ways)]
-        if let Some(way) = way {
-            (fan, _runs) = self.handed_once(&mut held, fan, (face.at(), way));
+        if let Some(way) = super::two_ways::Way::of(record) {
+            _runs = self.handed_once(&mut held, &mut fan, (face.at(), way));
         }
         let reached = self.pin_and_call(held, Walk::Sample(sample, &mut fan), false);
         #[cfg(test)]
