@@ -100,7 +100,7 @@ fn asked(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn, told: &Told
     let began = sim.clock().now_us();
     router.send(Command::Query(RID, "demo/long/a"));
     sim.steps_until(engine, 0, "the callback to return", || {
-        told.lock().unwrap().len() == usize::from(REPLIES)
+        told.lock().unwrap().len() >= usize::from(REPLIES)
     });
     began
 }
@@ -219,12 +219,12 @@ fn a_reply_waits_beside_another_link_and_reads_it() {
         asked(&sim, &engine, &router, &told);
         let inside = made.get().expect("CONTROL: a wait was made");
         assert!(inside < usize::from(REPLIES), "{inside}, seed {seed:#x}");
-        let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
-        assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
         sim.give_room(STAND_IN_AT);
         sim.steps_until(&engine, 0, "the other's answer", || {
             heard_of(&other, RID).2 == 1 && heard_of(&router, RID).2 == 1
         });
+        let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
+        assert_eq!(came, [Ok(()); 2 * REPLIES as usize], "seed {seed:#x}");
         for peer in [&router, &*other] {
             assert_eq!(heard_of(peer, RID), (usize::from(REPLIES), 0, 1));
         }
