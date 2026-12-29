@@ -4333,12 +4333,11 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// member table is gone.
     fn walk<C: ClockSource + 'static, X, H, E>(
         &mut self,
-        clock: GroupClock<'_, C>,
+        (clock, now_ms): (GroupClock<'_, C>, u64),
         host: &mut H,
         chains: &mut X,
         run: RunRow<'_>,
         #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
-        now_ms: u64,
         hand: &mut E,
     ) -> Option<usize>
     where
@@ -4428,13 +4427,12 @@ impl<T: GroupTransport> GroupPlace<T> {
         };
         let units = self
             .walk(
-                clock,
+                (clock, now_ms),
                 host,
                 chains,
                 run,
                 #[cfg(wz_reads_on)]
                 None,
-                now_ms,
                 hand,
             )
             .unwrap_or(0);
@@ -5241,14 +5239,17 @@ impl<
     }
 
     /// Read what the group's socket holds, handed to nobody: each datagram behind the bytes of its
-    /// source (`super::parked::source_bytes`), into the room `keep` lends for the bytes named or more
-    /// and for as long as it does. Nothing is read of a group whose walk stopped inside a datagram, which
-    /// its receive lends again first.
+    /// source (`super::parked::source_bytes`), into `store` as input of the row and link `of`, for as
+    /// long as the store has room for the longest, the bytes of the links `live` names no more taken
+    /// back for it. Nothing is read of a group whose walk stopped inside a datagram, which its receive
+    /// lends again first. Whether it read any.
     #[cfg(wz_reads_on)]
     pub(super) fn read_ahead(
         &mut self,
-        keep: &mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8]) -> usize) -> bool,
-    ) {
+        store: &super::parked::KeptRequests,
+        of: (usize, u16),
+        live: impl Fn(usize, u16) -> bool + Copy,
+    ) -> bool {
         use super::parked::{source_bytes, SOURCE};
         let batch = usize::from(self.row.slot.run().params.batch_size);
         let least =
@@ -5256,16 +5257,16 @@ impl<
         // SAFETY: as `Self::place_mut`.
         let place = unsafe { self.row.place.as_mut() };
         if place.step.as_ref().is_none_or(SessionStep::resumes) {
-            return;
+            return false;
         }
         let Some(receive) = place.receive_mut() else {
-            return;
+            return false;
         };
         receive.service();
-        let mut took = true;
-        while took {
-            took = false;
-            let kept = keep(least, &mut |room| {
+        let mut any = false;
+        loop {
+            let mut took = false;
+            store.keep_input(of, least, true, live, &mut |room| {
                 let mut wrote = 0;
                 let _ = receive.recv_with(&mut |datagram, source| {
                     took = true;
@@ -5280,9 +5281,10 @@ impl<
                 });
                 wrote
             });
-            if !kept {
-                return;
+            if !took {
+                return any;
             }
+            any = true;
         }
     }
 
@@ -5326,13 +5328,12 @@ impl<
             reasm,
             |chains| {
                 place.walk(
-                    clock,
+                    (clock, now_ms),
                     &mut host,
                     chains,
                     run,
                     #[cfg(wz_reads_on)]
                     kept,
-                    now_ms,
                     hand,
                 )
             },
