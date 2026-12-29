@@ -264,9 +264,10 @@ fn meet<D, W>(
     ([first, second], declared, watched)
 }
 
-/// The end of a token reaches a liveliness subscriber without history as the end alone where its
-/// member never held the token, whether it joined after the token was declared or lost the
-/// declaration. The CONTROLs are the member that heard the declaration, told both, and a token
+/// The end of a token a member never held, whether it joined after the token was declared or lost
+/// the declaration, tells a liveliness subscriber without history of none come alive: of the end
+/// alone in a build that tells one of a token not held (`unheld-token-retraction`), as zenoh does,
+/// and of nothing in any other, as zenoh-pico does. The CONTROLs are the member that heard the declaration, told both, and a token
 /// declared next, told alive to each. Turned red by the token said ahead of its end as news
 /// (`UNASKED_INTEREST_ID` left out of its envelope). Run under each seed of `SEEDS`.
 #[cfg(feature = "liveliness")]
@@ -292,11 +293,12 @@ fn a_tokens_end_tells_a_member_that_never_held_it_of_none_come_alive() {
             let mut told: Vec<_> = told.iter().map(|(kind, key)| (*kind, &key[..])).collect();
             assert_eq!(told.pop(), Some((Put, "demo/ended/new")), "CONTROL");
             let (alive, gone) = ((Put, "demo/ended/0"), (Delete, "demo/ended/0"));
-            if heard == Heard::All {
-                assert_eq!(told, [alive, gone], "CONTROL");
-            } else {
-                assert_eq!(told, [gone], "{heard:?}");
-            }
+            let expected = match heard {
+                Heard::All => vec![alive, gone],
+                _ if cfg!(feature = "unheld-token-retraction") => vec![gone],
+                _ => vec![],
+            };
+            assert_eq!(told, expected, "{heard:?}");
             for member in [second, first] {
                 SessionDrive::close(&*member);
             }
