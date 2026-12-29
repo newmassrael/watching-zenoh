@@ -149,6 +149,8 @@ mod counter;
 mod windows;
 #[cfg(windows)]
 use windows as host;
+#[cfg(windows)]
+pub use windows::image;
 // The host's calls; in a build with the model checker (`model`), the model's on a thread of a
 // model's run and the host's on every other thread.
 #[cfg(all(any(unix, windows), not(feature = "model")))]
@@ -369,11 +371,7 @@ impl RawLock {
     /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
-        preempt();
-        if self.take_free() {
-            return true;
-        }
-        let notes = self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)));
+        let notes = self.try_lock_noted_for(wait_ns);
         debug_assert!(
             notes.is_none_or(|notes| notes == 0),
             "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
@@ -392,6 +390,18 @@ impl RawLock {
             0
         } else {
             self.lock_contended(None).unwrap_or(0)
+        }
+    }
+
+    /// [`Self::try_lock_for`], answering the notes left to the hold the take was handed
+    /// ([`NotedRawMutex::try_lock_noted_for`]): `None` once the time ran out.
+    #[inline(always)]
+    pub fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        preempt();
+        if self.take_free() {
+            Some(0)
+        } else {
+            self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)))
         }
     }
 
@@ -841,6 +851,11 @@ unsafe impl NotedRawMutex for RawLock {
     #[inline]
     fn lock_noted(&self) -> u8 {
         RawLock::lock_noted(self)
+    }
+
+    #[inline]
+    fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        RawLock::try_lock_noted_for(self, wait_ns)
     }
 
     #[inline]

@@ -3274,6 +3274,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // link the session may hold, and of a datagram sorted for it for each slot a datagram
             // holds while it waits.
             if shape.udp_listens > 0 {
+                // Each port reads into a slot of its own, and a datagram waits for its link in
+                // another: of no more slots than ports, none is left to wait in and no port reads.
+                let slots = if slots > shape.udp_listens {
+                    slots
+                } else {
+                    shape.udp_listens.saturating_add(1)
+                };
                 self.laid.transport.port_rx = (self.held(slots), self.laid.transport.link_bytes);
                 self.laid.transport.port_peers = self.laid.transport.links;
                 self.laid.transport.udp_ports = self.held(shape.udp_listens);
