@@ -137,7 +137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "query")]
                 let gets = {
-                    core.time_out_gets(now_us);
+                    time_out_gets(core, now_us);
                     let due_in_us = core
                         .next_get_deadline()
                         .map_or(u64::MAX, |due_us| due_us.saturating_sub(now_us));

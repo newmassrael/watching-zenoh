@@ -1411,7 +1411,9 @@ pub trait BoxedLinkDriver {
 
     /// When the first frame the link keeps is due, on the session's clock in microseconds: `None`
     /// where it keeps none, or where what it keeps waits behind a frame
-    /// its session has not handed it yet, whose hand-over tells the link the time.
+    /// its session has not handed it yet, whose hand-over tells the link the time. One that waits
+    /// for its socket's room alone is due at no time (`due_word::NO_DUE`): a step made once the
+    /// socket has room writes it.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
         None
@@ -1879,7 +1881,32 @@ pub trait BoxedLinkDriver {
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     }
 
-    /// [`Self::tx_slot_send`] of a frame its sender can keep: `None` where the link cannot begin a
+    /// [`Self::tx_slot_send`] of a frame that carries `carried`, which a link that answers a frame
+    /// sent before its wire took it counts where it drops the frame unwritten
+    /// ([`Self::take_unwritten`]). The default is a link that keeps no such count.
+    fn tx_slot_send_carrying(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+        carried: Carried,
+    ) -> LinkSendOutcome {
+        let _ = carried;
+        self.tx_slot_send(slot, start, len, reliability, priority)
+    }
+
+    /// The frames this link answered sent and its wire never took, dropped as the link ended or gave
+    /// up on its wire, and what they carried, since this was last asked: asked of a link that
+    /// writes nothing more, it drops what it holds unwritten first. The default is a link that
+    /// answers a frame sent once its wire took it, or that keeps no count.
+    #[cfg(feature = "link-loss-count")]
+    fn take_unwritten(&self) -> LostFrames {
+        LostFrames::NONE
+    }
+
+    /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
     /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
     /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
     /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
@@ -1894,8 +1921,9 @@ pub trait BoxedLinkDriver {
         len: usize,
         reliability: Reliability,
         priority: crate::qos::Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
-        Some(self.tx_slot_send(slot, start, len, reliability, priority))
+        Some(self.tx_slot_send_carrying(slot, start, len, reliability, priority, carried))
     }
 
     /// [`Self::send_prioritized`] of a frame its sender can keep, handed over as bytes: `None`
@@ -1911,7 +1939,9 @@ pub trait BoxedLinkDriver {
         bytes: &[u8],
         reliability: Reliability,
         priority: crate::qos::Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
+        let _ = carried;
         Some(self.send_prioritized(bytes, reliability, priority))
     }
 
@@ -2053,7 +2083,14 @@ pub trait BoxedLinkDriver {
         priority: crate::qos::Priority,
     ) -> LinkSendOutcome {
         let grant = record.lent.grant;
-        self.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
+        self.tx_slot_send_carrying(
+            grant.slot,
+            grant.headroom,
+            len,
+            reliability,
+            priority,
+            record.carried,
+        )
     }
 
     /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
@@ -2078,6 +2115,101 @@ pub trait BoxedLinkDriver {
     /// The default aborts the slot the record was lent as.
     fn ring_abort(&self, record: RingRecord) {
         self.tx_slot_abort(record.lent.grant.slot);
+    }
+}
+
+/// What a frame handed to its link carries of the session's, for the link to count where it answered
+/// the frame sent and drops it unwritten all the same ([`BoxedLinkDriver::take_unwritten`]).
+/// Nothing in a build that counts no loss (`link-loss-count`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    #[cfg(feature = "link-loss-count")]
+    messages: u16,
+    #[cfg(feature = "link-loss-detail")]
+    framed_data: u16,
+}
+
+impl Carried {
+    /// No message: a KeepAlive's, a handshake message's, a fragment's behind which its chain's last
+    /// is yet to come.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "link-loss-count")]
+        messages: 0,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
+    };
+
+    /// A frame its sender answers for as lost: neither it nor what it carries is the link's to
+    /// count.
+    #[cfg(feature = "link-loss-count")]
+    pub const ANSWERED: Self = Self {
+        messages: u16::MAX,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
+    };
+
+    /// `messages` network messages: no batch holds as many as bound the count.
+    #[cfg(feature = "link-loss-count")]
+    pub const fn messages(messages: u32) -> Self {
+        const MOST: u32 = u16::MAX as u32 - 1;
+        Self {
+            messages: if messages < MOST { messages } else { MOST } as u16,
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: 0,
+        }
+    }
+
+    /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
+    #[cfg(feature = "link-loss-detail")]
+    pub const fn of_data(self, framed_data: u32) -> Self {
+        const MOST: u32 = u16::MAX as u32;
+        Self {
+            framed_data: if framed_data < MOST {
+                framed_data
+            } else {
+                MOST
+            } as u16,
+            ..self
+        }
+    }
+}
+
+/// What a link answered sent and dropped unwritten ([`BoxedLinkDriver::take_unwritten`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostFrames {
+    /// The frames, each whatever it carried, and one the wire took part of among them.
+    pub frames: u32,
+    /// The network messages they carried.
+    pub messages: u32,
+    /// How many of them are data, not a declaration or an interest.
+    #[cfg(feature = "link-loss-detail")]
+    pub framed_data: u32,
+}
+
+#[cfg(feature = "link-loss-count")]
+impl LostFrames {
+    /// Nothing.
+    pub const NONE: Self = Self {
+        frames: 0,
+        messages: 0,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
+    };
+
+    /// One frame more, which carried `carried`, unless its sender answers for it.
+    pub(crate) fn add(&mut self, carried: Carried) {
+        if carried == Carried::ANSWERED {
+            return;
+        }
+        self.frames = self.frames.saturating_add(1);
+        self.messages = self.messages.saturating_add(u32::from(carried.messages));
+        #[cfg(feature = "link-loss-detail")]
+        {
+            self.framed_data = self
+                .framed_data
+                .saturating_add(u32::from(carried.framed_data));
+        }
     }
 }
 
@@ -2133,6 +2265,8 @@ impl TxLent {
 #[derive(Debug, PartialEq, Eq)]
 pub struct RingRecord {
     lent: TxLent,
+    /// What the frame written in it carries.
+    carried: Carried,
 }
 
 // SAFETY: a record's memory is the session's alone from its reservation until it is committed or
@@ -2152,7 +2286,21 @@ impl RingRecord {
     /// committed or given back, as a lent slot's are (`crate::tx_lease::TxLease::lent`), and its
     /// headroom lies within them.
     pub const unsafe fn of(lent: TxLent) -> Self {
-        Self { lent }
+        Self {
+            lent,
+            carried: Carried::NONE,
+        }
+    }
+
+    /// The frame written in the record carries `carried`.
+    #[cfg(feature = "link-loss-count")]
+    pub const fn carrying(self, carried: Carried) -> Self {
+        Self { carried, ..self }
+    }
+
+    /// What the frame written in the record carries.
+    pub const fn carried(&self) -> Carried {
+        self.carried
     }
 
     /// The slot the record was lent as.
@@ -4016,10 +4164,10 @@ pub enum LostCause {
     ClosedHere,
     /// THIS side ended the link on a unit of its framing it cannot read: a length past its receive
     /// buffer, as zenoh-pico's stream read refuses one
-    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), or a
-    /// frame its framing refuses. Not [`Self::PeerClosed`]: the peer ended nothing, and its link
-    /// still takes bytes, so the session's `loss-close` policy decides whether a Close tells it,
-    /// as for a read that failed.
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), a
+    /// frame its framing refuses, or one its buffer's count leaves no room for the rest of. Not
+    /// [`Self::PeerClosed`]: the peer ended nothing, and its link still takes bytes, so the
+    /// session's `loss-close` policy decides whether a Close tells it, as for a read that failed.
     Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
     /// names the kind and its own number (`zext_transport_failed`), or which says the link closed

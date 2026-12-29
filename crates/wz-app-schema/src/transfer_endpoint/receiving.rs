@@ -588,15 +588,20 @@ struct Former {
 }
 
 impl Former {
-    /// Whether a word on it may still come at `now_ms`. A failure is remembered as long as its
-    /// place would have lingered; a message there for a lease, by when its sender takes the id up
-    /// again and a late end is answered done by a stranger as by the place.
-    fn remembers(&self, now_ms: u64, options: &Options) -> bool {
+    /// When no word on it may come any more. A failure is remembered as long as its place would
+    /// have lingered; a message there for a lease, by when its sender takes the id up again and a
+    /// late end is answered done by a stranger as by the place.
+    fn until_ms(&self, options: &Options) -> u64 {
         let ms = match self.word {
             EndWord::There => self.numbers.or_zero(Role::LeaseMs),
             EndWord::NotThere => linger_ms(&self.numbers, options),
         };
-        now_ms < self.heard_ms.saturating_add(ms)
+        self.heard_ms.saturating_add(ms)
+    }
+
+    /// Whether a word on it may still come at `now_ms`.
+    fn remembers(&self, now_ms: u64, options: &Options) -> bool {
+        now_ms < self.until_ms(options)
     }
 
     /// Whether it is a failure of which something may still be asked at `now_ms`, or told.
@@ -1170,7 +1175,9 @@ impl Endpoint<'_, '_> {
             .position(|place| is_free(place) && place.owes.is_none())
             .or_else(|| self.places.iter().position(is_free));
         let gives_way = |place: &PlaceSlot| place.gives_way(now_ms, options, &self.plan);
-        let at = free.or_else(|| self.places.iter().position(gives_way));
+        let at = free
+            .or_else(|| self.places.iter().position(gives_way))
+            .or_else(|| self.forgetting());
         // What opens with its first piece is not answered, so there is nothing to judge.
         let offered = message.class == Class::Offer;
         let decides = self.options.decides;
@@ -1182,7 +1189,13 @@ impl Endpoint<'_, '_> {
         }
         let place = self.places.get_mut(at).ok_or(Refusal::Busy)?;
         if free.is_none() && is_asked_of(&self.plan, place.unfinished) {
-            place.former = place.remembered();
+            let own = place.remembered();
+            let former = core::mem::replace(&mut place.former, own);
+            let stays = |former: &Former| former.stays(now_ms, &self.options, &self.plan);
+            if let Some(former) = former.filter(stays) {
+                let until_ms = former.until_ms(&self.options);
+                self.names_lost_until = self.names_lost_until.max(until_ms);
+            }
         }
         place.numbers = message.numbers.of_transfer();
         place.numbers.set(Role::PieceBytes, piece_bytes);
@@ -1195,6 +1208,27 @@ impl Endpoint<'_, '_> {
         };
         self.take(at, event, heard.now_ms);
         Ok(())
+    }
+
+    /// The place of a transfer that is over that is given away though the failure it remembers from
+    /// before is still to be told apart, whose name is then lost: the one last heard longest ago.
+    /// `None` where an end may be asked under that name, or none is over.
+    #[inline(never)]
+    fn forgetting(&self) -> Option<usize> {
+        if !tells_the_rest(&self.plan) || self.plan.class(Class::End).is_some() {
+            return None;
+        }
+        let over = |place: &PlaceSlot| {
+            let state = place.state();
+            matches!(state, ReceivingState::Returned | ReceivingState::Lost)
+        };
+        // What the program is still to be told of is said by the place alone.
+        let said = |place: &PlaceSlot| !place.passed && !place.former.is_some_and(|f| f.passed);
+        let places = self.places.iter().enumerate();
+        places
+            .filter(|(_, place)| over(place) && said(place))
+            .min_by_key(|(_, place)| place.former.map_or(0, |former| former.heard_ms))
+            .map(|(at, _)| at)
     }
 
     /// The program's word on the transfer offered that holds `place`: it is taken, or refused for
@@ -1280,8 +1314,16 @@ impl Endpoint<'_, '_> {
         }
         if place.is_none() && self.plan.class(Class::Offer).is_none() {
             // A place that named it was at a later message of the name already.
-            if at.is_none() && self.goes_on(heard) {
-                return None;
+            if at.is_none() {
+                if self.goes_on(heard) {
+                    return None;
+                }
+                // It may be the rest of a message whose name is lost. Opened with it, that one
+                // would be handed over whole without what came before.
+                if heard.now_ms < self.names_lost_until {
+                    self.pass_over(heard);
+                    return None;
+                }
             }
             // Nothing is answered, so a transfer that cannot be taken is passed over.
             if self.open(heard) == Err(Refusal::Busy) {
@@ -1314,29 +1356,51 @@ impl Endpoint<'_, '_> {
         })
     }
 
-    /// The message whose first piece is `heard` is taken by no place: where a message is told by its
-    /// name alone, a place that has no failure to remember keeps it, as nothing in the pieces after
-    /// it says that they are not the first.
+    /// The message the piece `heard` is of is taken by no place: where a message is told by its name
+    /// alone, a place that has no failure to remember keeps it, as nothing in the pieces after it
+    /// says that they are not the first, and the program is told of it at its last. With no such
+    /// place the name is lost, and what is under no known name opens nothing while its rest may come.
     #[inline(never)]
     fn pass_over(&mut self, heard: &Heard<'_>) {
-        if !tells_the_rest(&self.plan) || is_last(&heard.message) {
+        if !tells_the_rest(&self.plan) {
             return;
         }
+        let last = is_last(&heard.message);
         let (now_ms, options, plan) = (heard.now_ms, &self.options, &self.plan);
         let mut formers = self.places.iter_mut().map(|place| &mut place.former);
         let stays = |former: &Former| former.stays(now_ms, options, plan);
-        if let Some(former) = formers.find(|former| !former.as_ref().is_some_and(stays)) {
-            let mut numbers = heard.message.numbers.of_transfer();
-            numbers.set(Role::LeaseMs, options.lease_ms);
-            numbers.set(Role::Reason, 0);
-            *former = Some(Former {
-                numbers,
-                heard_ms: now_ms,
-                word: EndWord::NotThere,
-                why: Failure::Incomplete,
-                cut_short: true,
-                passed: false,
-            });
+        let kept = formers.find(|former| !former.as_ref().is_some_and(stays));
+        let mut numbers = heard.message.numbers.of_transfer();
+        numbers.set(Role::LeaseMs, options.lease_ms);
+        numbers.set(Role::Reason, 0);
+        let name = Former {
+            numbers,
+            heard_ms: now_ms,
+            word: EndWord::NotThere,
+            why: Failure::Incomplete,
+            cut_short: !last,
+            passed: last,
+        };
+        match kept {
+            Some(former) => *former = Some(name),
+            None if last => self.message_lost(),
+            None => {
+                let until_ms = name.until_ms(options);
+                self.names_lost_until = self.names_lost_until.max(until_ms);
+            }
+        }
+    }
+
+    /// Count a message passed over up to its last piece that no place could keep the name of to tell
+    /// the program. The log tells of the first and of each doubling.
+    #[cold]
+    fn message_lost(&mut self) {
+        self.messages_lost = self.messages_lost.saturating_add(1);
+        if self.messages_lost.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "transfer: {} messages found no place and were passed over untold",
+                self.messages_lost
+            );
         }
     }
 

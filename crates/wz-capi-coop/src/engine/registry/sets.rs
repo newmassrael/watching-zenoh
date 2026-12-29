@@ -116,7 +116,7 @@ impl SetSource {
 
     /// What each pool of the session's peers' rows holds now, read through its key arena: read by
     /// the tests of faces beside the dial role's.
-    #[cfg(all(test, wz_face_spans, any(feature = "listen", feature = "group")))]
+    #[cfg(all(test, wz_face_spans, wz_counts_others))]
     pub(super) fn pool_counts(&self) -> Option<wz_session_core::peer_tables::PeerPoolCounts> {
         wz_session_core::peer_tables::peer_pool_counts(self.keys)
     }

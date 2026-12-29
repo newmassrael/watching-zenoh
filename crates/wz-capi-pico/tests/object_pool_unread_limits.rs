@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! The object pools of a build whose config cannot state the values a program holds apart from any
-//! session (no `config-limits`): the limits key is held unread, so an open asks the build's held
-//! values, and pools a program reserved below them refuse it as out of memory.
+//! session (no `config-limits`): an open asks the build's held values, and pools a program reserved
+//! below them refuse it as out of memory. A config that states the limits key, which no open of
+//! such a build reads, is refused for the key.
 //!
 //! A process of its own, as the pools are the process's. `object_pool_doors` holds the same
 //! reservation where the key is read and an open that states the reserved counts is admitted.
@@ -38,7 +39,7 @@ use wz_capi_pico::object_pool::{
     zext_object_pool_get_kind, zext_object_pool_kind_t, zext_object_pool_release,
     zext_object_pool_reserve, ZEXT_OBJECT_POOL_CLASSES, ZEXT_OBJECT_POOL_KIND_PAYLOAD,
 };
-use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
     Z_OK,
@@ -80,12 +81,13 @@ fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
 }
 
-/// An open over pools reserved with a payload arena of 4,096 bytes, whose config states through the
-/// limits key the held values the reservation holds, is refused before it dials as out of memory:
-/// the key is unread, so the open asks what a build whose memory is taken whole holds, which is
-/// more. The refusal is counted, the config is consumed, nothing is taken, and the pools are given
-/// up after. Turned red by a build without the key that reads it after all, by an open that asks nothing when its config
-/// states none, or by a refusal that takes a slot or goes uncounted.
+/// An open over pools reserved with a payload arena of 4,096 bytes is refused before it dials as out
+/// of memory: it asks what a build whose memory is taken whole holds, which is more. The refusal is
+/// counted, the config is consumed, nothing is taken, and the pools are given up after. One whose
+/// config states the held values the reservation holds through the limits key is refused for the
+/// key, before the pools are asked. Turned red by a build without the key that opens past it, by an
+/// open that asks nothing when its config states none, or by a refusal that takes a slot or goes
+/// uncounted.
 #[test]
 fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
     let counts = zext_object_pool_counts_t {
@@ -116,17 +118,21 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
         );
         let world = World::new();
         let streams = Streams::new();
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        streams.carry(&mut cfg);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                Streams::LOCATOR.as_ptr()
-            ),
-            Z_OK
-        );
+        let listening = || {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            streams.carry(&mut cfg);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut cfg),
+                    Z_CONFIG_LISTEN_KEY,
+                    Streams::LOCATOR.as_ptr()
+                ),
+                Z_OK
+            );
+            cfg
+        };
+        let mut cfg = listening();
         let stated = CString::new(format!("HELD_PAYLOAD_BYTES={}", counts.payload_bytes))
             .expect("a statement");
         assert_eq!(
@@ -136,9 +142,11 @@ fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
                 stated.as_ptr()
             ),
             Z_OK,
-            "the key is held, as zenoh-pico's config holds a key it does not know"
+            "the insert records it"
         );
-        assert_eq!(refused(), 0);
+        assert_eq!(world.open(&mut cfg).err(), Some(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!((in_use(), refused()), (0, 0), "the pools were not asked");
+        let mut cfg = listening();
         assert_eq!(world.open(&mut cfg).err(), Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
         assert_eq!((in_use(), refused()), (0, 1), "counted, and nothing taken");
         drop(streams);
