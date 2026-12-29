@@ -1230,12 +1230,21 @@ impl Told {
         engine: &Engine,
     ) -> Option<ZResult> {
         let whole = declared.is_some_and(|declared| declared.declared_whole_on(engine));
-        match (self, whole) {
-            (Self::Key, true) => None,
-            (Self::Filter, true) => Some(Z_ERR_GENERIC),
-            (Self::Interest, true) => Some(Z_ERR_TRANSPORT_TX_FAILED),
-            _ => Some(Z_ERR_TRANSPORT_NOT_AVAILABLE),
+        let code = match (self, whole) {
+            (Self::Key, true) => return None,
+            (Self::Filter, true) => Z_ERR_GENERIC,
+            (Self::Interest, true) => Z_ERR_TRANSPORT_TX_FAILED,
+            _ => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        };
+        #[cfg(feature = "call-cause")]
+        {
+            use crate::call_cause::{because, Why};
+            engine.note_last_end();
+            if let Some(ended) = wz_session_core::write_failure::take() {
+                because(code, Why::of_links(ended));
+            }
         }
+        Some(code)
     }
 }
 
@@ -8581,7 +8590,8 @@ unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResul
     }
     #[cfg(feature = "admin-space")]
     if opening.start_admin_space {
-        let code = crate::admin_space::zp_start_admin_space(z_session_loan_mut(zs));
+        let code =
+            crate::ffi::step(|| crate::admin_space::zp_start_admin_space(z_session_loan_mut(zs)));
         if code != Z_OK {
             return code;
         }
@@ -9107,6 +9117,38 @@ fn host_links(
 /// of its own, and one body keeps one table of its arms.
 #[inline(never)]
 pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
+    let code = open_refusal_code(refused);
+    #[cfg(feature = "call-cause")]
+    if let Some(why) = open_refusal_why(refused) {
+        return crate::call_cause::because(code, why);
+    }
+    code
+}
+
+/// What a refused open says beside its code: which endpoint came to no link, and why. A refused
+/// open leaves no session to ask of its endpoints (`zext_session_get_endpoint`).
+#[cfg(feature = "call-cause")]
+fn open_refusal_why(refused: &wz_capi_coop::OpenError) -> Option<crate::call_cause::Why> {
+    use crate::call_cause::Why;
+    use wz_capi_coop::OpenError;
+    use wz_session_core::link::LinkCauseKind;
+    match refused {
+        OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at) => {
+            Some(Why::of_endpoint(at))
+        }
+        OpenError::NoEndpoint => Some(Why::of(LinkCauseKind::Endpoint)),
+        #[cfg(windows)]
+        OpenError::NoWait { code } => Some(Why::with_native(
+            LinkCauseKind::Other,
+            i32::from_ne_bytes(code.to_ne_bytes()),
+        )),
+        _ => None,
+    }
+}
+
+/// The code of [`coop_open_refusal`], for a call that tells it as a value of its own and does not
+/// answer it.
+pub(crate) fn open_refusal_code(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
     match refused {
@@ -9157,16 +9199,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // The host made none of what the session's waits are made of: a refusal of the system's
         // that is no task's and no memory's.
-        #[cfg(all(windows, not(feature = "call-cause")))]
+        #[cfg(windows)]
         OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
-        #[cfg(all(windows, feature = "call-cause"))]
-        OpenError::NoWait { code } => crate::call_cause::because(
-            crate::result::Z_ERR_SYSTEM_GENERIC,
-            crate::call_cause::Why::with_native(
-                wz_session_core::link::LinkCauseKind::Other,
-                i32::from_ne_bytes(code.to_ne_bytes()),
-            ),
-        ),
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
@@ -9474,6 +9508,55 @@ mod coop_open_refusal_tests {
     use wz_capi_coop::OpenError;
     use wz_session_core::limit_binding::Quota;
 
+    /// An open refused for one endpoint writes the thread's record with the endpoint's slot, why it came
+    /// to no link and the stack's number: a dial refused, a name with no address, and a port another
+    /// socket holds, each behind the one code. Turned red by an arm that notes nothing
+    /// (`super::open_refusal_why`).
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_refused_open_writes_its_endpoints_cause() {
+        use crate::call_cause::{last, Why};
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let refused = |at, cause: LinkCause| {
+            EndpointRefusal::new(at, Refusal::Link(LinkOpenError::Refused.told_by(|| cause)))
+        };
+        for (at, cause) in [
+            (
+                EndpointAt::Dial(0),
+                LinkCause::new(LinkCauseKind::Refused, 111),
+            ),
+            (
+                EndpointAt::Dial(1),
+                LinkCause::new(LinkCauseKind::NameNotFound, 0),
+            ),
+            (
+                EndpointAt::Listen(0),
+                LinkCause::new(LinkCauseKind::NoSocket, 98),
+            ),
+        ] {
+            let refused = refused(at, cause);
+            let open = match at {
+                EndpointAt::Listen(_) => OpenError::Listen(refused),
+                _ => OpenError::Unreachable(refused),
+            };
+            let code = crate::ffi::guarded(|| coop_open_refusal(&open));
+            assert_eq!(code, Z_ERR_TRANSPORT_OPEN_FAILED, "{open:?}");
+            assert_eq!(last().result, code);
+            assert_eq!(
+                last().why,
+                Why {
+                    kind: cause.kind,
+                    native: cause.native,
+                    links_lost: 0,
+                    slot: at.slot().map(|slot| slot.get()),
+                },
+                "{open:?}"
+            );
+        }
+    }
+
     /// An engine that found no address of the node's to head a derived zid answers the code that
     /// names the missing own address, the code the open's reading answers a config with no
     /// listener and no `zext/owned-address`. Turned red by the arm falling to the failed open.
@@ -9503,10 +9586,7 @@ mod coop_open_refusal_tests {
     fn a_link_the_memory_had_no_room_for_is_out_of_memory() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
         use wz_session_core::transport_refusal::LinkOpenError;
-        let refusal = |why| EndpointRefusal {
-            endpoint: EndpointAt::Dial(0),
-            why: Refusal::Link(why),
-        };
+        let refusal = |why| EndpointRefusal::new(EndpointAt::Dial(0), Refusal::Link(why));
         let no_room = if wz_capi_coop::LINK_MEMORY_REFUSES {
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         } else {
@@ -9545,10 +9625,10 @@ mod coop_open_refusal_tests {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
         use wz_session_core::transport_refusal::HandshakeLoss;
         let first = |why| {
-            coop_open_refusal(&OpenError::Unreachable(EndpointRefusal {
-                endpoint: EndpointAt::Dial(0),
+            coop_open_refusal(&OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
                 why,
-            }))
+            )))
         };
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer)),
@@ -9629,10 +9709,10 @@ mod coop_open_refusal_tests {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
         use wz_session_core::transport_refusal::DialRefused;
         let first = |why| {
-            coop_open_refusal(&OpenError::Unreachable(EndpointRefusal {
-                endpoint: EndpointAt::Dial(0),
+            coop_open_refusal(&OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
                 why,
-            }))
+            )))
         };
         assert_eq!(
             first(Refusal::NoAnswerInTime),
@@ -10218,10 +10298,10 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
-    match session_of(zs) {
+    guarded(|| match session_of(zs) {
         Ok(handle) => read_task_stop_code(handle.drive.stop_read_task()),
         Err(refused) => refused,
-    }
+    })
 }
 
 /// pico `zp_start_lease_task`: starts nothing, as pico's does not, the lease being checked by the
@@ -10240,14 +10320,14 @@ pub unsafe extern "C" fn zp_start_lease_task(
     options: *const c_void,
 ) -> ZResult {
     tell_start_options("zp_start_lease_task", options);
-    match session_of(zs) {
+    guarded(|| match session_of(zs) {
         Ok(handle) if handle.drive.is_closed() => Z_ERR_SESSION_CLOSED,
         #[cfg(feature = "lease-beside-read")]
         Ok(handle) => read_task_start_code(handle.drive.start_own_lease_task()),
         #[cfg(not(feature = "lease-beside-read"))]
         Ok(_) => Z_OK,
         Err(refused) => refused,
-    }
+    })
 }
 
 /// pico `zp_stop_lease_task` — a no-op in pico 1.10.1 too. A session whose `lease-beside-read`
@@ -10260,13 +10340,15 @@ pub unsafe extern "C" fn zp_start_lease_task(
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_lease_task(zs: *mut z_loaned_session_t) -> ZResult {
-    #[cfg(feature = "lease-beside-read")]
-    if let Ok(handle) = session_of(zs) {
-        handle.drive.stop_own_lease_task();
-    }
-    #[cfg(not(feature = "lease-beside-read"))]
-    let _ = zs;
-    Z_OK
+    guarded(|| {
+        #[cfg(feature = "lease-beside-read")]
+        if let Ok(handle) = session_of(zs) {
+            handle.drive.stop_own_lease_task();
+        }
+        #[cfg(not(feature = "lease-beside-read"))]
+        let _ = zs;
+        Z_OK
+    })
 }
 
 /// pico `zp_spin_once` — no-op (the drive loop IS the executor this pumps).

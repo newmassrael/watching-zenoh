@@ -162,6 +162,27 @@ fn a_name_with_no_address_is_told_so_until_its_link_is_up() {
     SessionDrive::close(&*engine);
 }
 
+/// An open refused for its one endpoint tells why with the refusal: a name with no address, and a node
+/// that listens nowhere. Turned red by a refusal that keeps no cause (`EndpointRefusal::cause`).
+#[test]
+fn a_refused_open_tells_why_its_endpoint_came_to_no_link() {
+    let sim = Sim::new(1);
+    for (dial, kind) in [
+        (
+            "tcp/router.lab:7447".to_owned(),
+            LinkCauseKind::NameNotFound,
+        ),
+        (format!("tcp/{NOBODY}"), LinkCauseKind::Refused),
+    ] {
+        let config = client_config().dial(vec![dial.clone()]);
+        let Err(OpenError::Unreachable(refused)) = opened(&sim, config) else {
+            panic!("{dial} is reached, or refused as no endpoint of the config");
+        };
+        assert_eq!(refused.endpoint.slot(), LinkSlot::dial(0), "{dial}");
+        assert_eq!(refused.cause, LinkCause::new(kind, 0), "{dial}");
+    }
+}
+
 /// An endpoint whose datagrams nothing answers is told as out of time: what a node that is not
 /// there, and one that takes no word of a peer with another key, come to alike. Turned red by a
 /// handshake given up that is told by no kind (`Refusal::link_cause`).
