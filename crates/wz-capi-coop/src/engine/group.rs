@@ -253,8 +253,9 @@ pub(super) struct GroupSlot<
     /// The group as the open was handed it, its endpoint read once into what each join is opened
     /// from ([`JoinsToRead::read_into`]): the session's one copy of the group, its endpoint's text as written
     /// in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
-    /// endpoint names no group.
-    join: ReadJoin,
+    /// endpoint names no group. Written after the open only by the join that names the interface the
+    /// endpoint leaves to it (`EngineState::choose_interface`), and read through [`Self::join`].
+    join: core::cell::UnsafeCell<ReadJoin>,
     /// The port the group's first join was joined on, kept for every join after it
     /// ([`JoinedGroup`]); `None` before the first join the stack kept. A build whose joiners
     /// keep no port (no `group-port-kept`, no program's transport) holds none.
@@ -292,7 +293,10 @@ impl<
             core::ptr::addr_of_mut!((*at).stats)
                 .write(core::cell::UnsafeCell::new(GroupStats::default()));
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
-            joins.read_into(join, core::ptr::addr_of_mut!((*at).join));
+            joins.read_into(
+                join,
+                core::cell::UnsafeCell::raw_get(core::ptr::addr_of!((*at).join)),
+            );
             #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
             core::ptr::addr_of_mut!((*at).port).write(Cell::new(None));
             MemberPlace::init_in_keyed(
@@ -312,10 +316,18 @@ impl<
         }
     }
 
+    /// The group as the open was handed it.
+    fn join(&self) -> &ReadJoin {
+        // SAFETY: the join lies whole in the row, written over only as the group is joined, under
+        // the session's lock and with the row's read slot held (`EngineState::choose_interface`);
+        // what reads it holds one of the two while the reference lives.
+        unsafe { &*self.join.get() }
+    }
+
     /// The UDP group the row's endpoint names, as the open read it; `None` for an endpoint of
     /// another kind or one that names no group.
     fn udp(&self) -> Option<&wz_session_core::group_locator::UdpGroup> {
-        self.join.endpoint.as_ref().ok()?.locator().udp()
+        self.join().endpoint.as_ref().ok()?.locator().udp()
     }
 }
 
@@ -922,7 +934,7 @@ impl<
 
     /// The group the session joins by row `row`, as its open was handed it; `None` past the rows.
     pub(super) fn join(self, row: usize) -> Option<&'a ReadJoin> {
-        self.row(row).map(|slot| &slot.join)
+        self.row(row).map(GroupSlot::join)
     }
 
     /// What the joins of the group `row` are opened from; `None` past the rows, or for an
@@ -1976,6 +1988,71 @@ pub(super) trait GroupFaces<
     /// holds shared memory to read and send through. `None` for any other group.
     #[cfg(feature = "transport-shm")]
     fn group_shm(&self, row: usize) -> Option<&crate::SessionShm>;
+}
+
+/// The interface a group is joined on where its endpoint leaves it to the stack (`#iface=auto`):
+/// named in the group's row ahead of its join, so the join, each join after it and what reads the
+/// group's endpoint have the name as if it were written there.
+#[cfg(feature = "group-host")]
+pub(super) trait GroupInterface {
+    /// Have the stack name the interface of the config's group `row`, about to be joined, where its
+    /// endpoint leaves it to the stack and no join of it was kept: whether it named one, whose join
+    /// [`Self::settle_interface`] is told the end of. Called with the row's read slot held.
+    fn choose_interface(&mut self, row: usize) -> bool;
+
+    /// The join of the config's group `row` on the interface [`Self::choose_interface`] named came
+    /// to a link, `joined`, or to none. The group keeps the interface it was joined on, and says so
+    /// in the log; one it was not joined on is let go of, and chosen again at the next join.
+    fn settle_interface(&mut self, row: usize, joined: bool);
+}
+
+// Out of line, so nothing of the choice lies on the frame the join runs under.
+#[cfg(feature = "group-host")]
+impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> GroupInterface
+    for super::EngineState<L, C, Abi>
+{
+    #[inline(never)]
+    fn choose_interface(&mut self, row: usize) -> bool {
+        let Some(slot) = super::groups_of(&self.faces).row(row) else {
+            return false;
+        };
+        // Joined on an interface called `auto`, which the group stays on.
+        #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+        if slot.port.get().is_some() {
+            return false;
+        }
+        if !slot.udp().is_some_and(|group| group.iface_is_auto()) {
+            return false;
+        }
+        // SAFETY: the state is the lock's, the caller holds the read slot, and the reference made
+        // above is gone, so nothing else reads the join (`GroupSlot::join`).
+        let join = unsafe { &mut *slot.join.get() };
+        join.endpoint
+            .as_mut()
+            .is_ok_and(|plan| self.engine.transport.choose_group_interface(plan))
+    }
+
+    #[inline(never)]
+    fn settle_interface(&mut self, row: usize, joined: bool) {
+        let Some(slot) = super::groups_of(&self.faces).row(row) else {
+            return;
+        };
+        // The stack joined it, whatever became of its link: the next join is of the same group.
+        #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+        let joined = joined || slot.port.get().is_some();
+        if joined {
+            wz_session_core::diag_info!(
+                "group {}: joined on the first interface of the host that carries it (#iface=auto)",
+                slot.udp().map_or("", |group| group.endpoint())
+            );
+            return;
+        }
+        // SAFETY: as in `Self::choose_interface`.
+        if let Ok(plan) = &mut unsafe { &mut *slot.join.get() }.endpoint {
+            // No longer than the text the name took the place of.
+            let _ = plan.name_iface(wz_session_core::group_locator::IFACE_AUTO);
+        }
+    }
 }
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>

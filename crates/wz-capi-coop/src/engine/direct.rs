@@ -11558,6 +11558,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ringer = None;
         #[cfg(wz_place_waits)]
         let placing = &mut *self.placing;
+        #[cfg(feature = "group-host")]
+        let chosen = super::group::GroupInterface::choose_interface(state, row);
         let joined = state.join_group(
             HeldFace::new(at, id),
             row,
@@ -11584,6 +11586,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             },
         );
+        #[cfg(feature = "group-host")]
+        if chosen {
+            super::group::GroupInterface::settle_interface(state, row, joined.is_ok());
+        }
         let Err(why) = joined else {
             return join_answered(
                 state,

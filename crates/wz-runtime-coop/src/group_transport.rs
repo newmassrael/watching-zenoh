@@ -1307,6 +1307,16 @@ pub trait GroupJoiner<L: RxBytes = ByteBuf> {
         joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Self::Transport>, wz_session_core::transport_refusal::LinkOpenError>;
 
+    /// Name in `group`, whose endpoint leaves its interface to the joiner (`#iface=auto`,
+    /// [`UdpGroup::iface_is_auto`](wz_session_core::group_locator::UdpGroup::iface_is_auto)), the
+    /// interface it is joined on: whether one was named. Asked ahead of a group's join until one was
+    /// joined. Where none is, the join that follows is of an interface called `auto`. The provided
+    /// form names none, for a joiner whose interfaces are not a host's.
+    fn choose_interface(&self, group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
+        let _ = group;
+        false
+    }
+
     /// By what each group this joiner joins is handed its own datagrams alone, so groups that share
     /// a port may be joined side by side ([`GroupsApart`]). The provided form tells nothing, and a
     /// session over it is refused two groups on one port.
@@ -1381,8 +1391,9 @@ pub enum GroupsApart {
 impl GroupsApart {
     /// What `one` and `other`, two groups on one port, take to be told apart. Two that share an
     /// address, a group's own or one of its `#join=` list, are told apart by their interfaces alone,
-    /// where both name one, each by its name or each by an address of it: an interface not named is
-    /// the host's to choose, and a name and an address may be of one interface.
+    /// where both name one, each by its name or each by an address of it: an interface not named, and
+    /// one left to the joiner (`#iface=auto`), is chosen later, and a name and an address may be of
+    /// one interface.
     pub fn of_pair(
         one: &wz_session_core::group_locator::UdpGroup,
         other: &wz_session_core::group_locator::UdpGroup,
@@ -1394,6 +1405,10 @@ impl GroupsApart {
             hears(other, one.group().ip()) || one.joins().iter().any(|at| hears(other, *at));
         if !shares {
             return Self::ByAddress;
+        }
+        // Either may come to be joined on the interface the other names.
+        if one.iface_is_auto() || other.iface_is_auto() {
+            return Self::Never;
         }
         let by_address = |iface: &str| iface.parse::<core::net::IpAddr>().is_ok();
         match (one.iface(), other.iface()) {
@@ -1545,6 +1560,12 @@ mod tests {
                 "udp/239.1.1.1:7447#iface=192.0.2.1",
                 KEPT,
                 GroupsApart::Never,
+            ),
+            ("udp/239.1.1.1:7447#iface=auto", KEPT, GroupsApart::Never),
+            (
+                "udp/239.1.1.2:7447#iface=auto",
+                KEPT,
+                GroupsApart::ByAddress,
             ),
             (
                 "udp/239.1.1.1:7447#iface=192.0.2.1",
