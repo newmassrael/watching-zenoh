@@ -1724,6 +1724,8 @@ impl OwnerPool {
     /// Whether every owner whose thread runs waits marked blocked, or none runs: what one of them reads
     /// on no other takes.
     #[cfg(wz_replies_wait)]
+    #[cold]
+    #[inline(never)]
     pub(crate) fn none_left_to_read(&'static self) -> bool {
         (0..self.places().len()).all(|member| !self.alive(member) || self.blocked(member))
     }
@@ -1732,6 +1734,8 @@ impl OwnerPool {
     /// left no owner to read them (`Self::none_left_to_read`): each once, in the order of its number,
     /// called with the pool's lock let go of.
     #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
     pub(crate) fn read_others_on(&'static self, session: usize) {
         let mut from = 0;
         loop {
