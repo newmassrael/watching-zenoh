@@ -3486,7 +3486,8 @@ mod tests {
         /// order, and none given up. The CONTROLS are that the frames are held as the asker is gone, that
         /// the link is full, and that the session waits for one query more in the one case and not in the
         /// other. Turned red by an end that puts them as any other put, which such a thread gives up where
-        /// a link is full.
+        /// a link is full, or by a query of the asker's that is let go of and not over, its link gone, which
+        /// what waits for it then waits on.
         #[test]
         fn what_an_answer_held_reaches_a_full_link_behind_its_end() {
             const EVENTS: usize = 3;

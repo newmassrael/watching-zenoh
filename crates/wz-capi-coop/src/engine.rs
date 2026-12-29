@@ -27387,6 +27387,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // marks its face as owed it, for the walk of what the links are owed.
         if let Some(at) = end.owed_at.get().filter(|_| !end.took.get()) {
             self.mark_row_at(at);
+            // Its link went, so no look comes for it: the row is let go of here, and the answer over.
+            if answered == Some(true) {
+                self.send_owed_at(at);
+            }
         }
         // The session a step ended has no link to send on: its hold is let go of alone.
         if answered.is_none() {
