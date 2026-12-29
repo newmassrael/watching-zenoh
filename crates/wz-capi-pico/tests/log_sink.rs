@@ -417,6 +417,120 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     unset();
 }
 
+/// An advanced publisher or subscriber past those its session holds is refused for want of memory,
+/// and the log says why once: by the name of the limit that bounds them and the number it admits.
+/// Turned red by a refusal with no record, by one that names the other's limit, or by a declaration
+/// that was admitted and told of.
+#[cfg(all(
+    feature = "advanced",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread"
+))]
+#[test]
+fn an_advanced_entity_past_the_sessions_limit_is_told_of_by_the_limits_name() {
+    use streams::Streams;
+    use world::World;
+    use wz_capi_pico::advanced::{
+        ze_declare_advanced_publisher, ze_declare_background_advanced_subscriber,
+    };
+    use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_config_default, z_loaned_sample_t,
+        z_owned_config_t, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        Z_CONFIG_LISTEN_KEY,
+    };
+    use wz_session_core::caps::{MAX_ADVANCED_PUBLISHERS, MAX_ADVANCED_SUBSCRIBERS};
+
+    unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut c_void) {}
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: a config of this frame, which the open consumes.
+    let node = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        streams
+            .open_with(&world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, Streams::LOCATOR)])
+            .expect("a session of the world opens")
+    };
+    // SAFETY: the session and the key are live for each declaration, and every entity is left to
+    // the session, whose close ends it.
+    let declare = |subscriber: bool| unsafe {
+        let session = z_session_loan(&*node);
+        let mut key = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"probe/told".as_ptr()),
+            Z_OK
+        );
+        let key = z_view_keyexpr_loan(&key);
+        if subscriber {
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(unheard), None, std::ptr::null_mut()),
+                Z_OK
+            );
+            ze_declare_background_advanced_subscriber(
+                session,
+                key,
+                z_closure_sample_move(&mut closure),
+                std::ptr::null_mut(),
+            )
+        } else {
+            let mut publisher = std::mem::zeroed();
+            ze_declare_advanced_publisher(session, &mut publisher, key, std::ptr::null())
+        }
+    };
+    let told = || {
+        wz_session_core::diag::flush();
+        let records = kept
+            .records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|seen| seen.message.starts_with("an advanced "))
+            .map(|seen| seen.message.clone())
+            .collect::<Vec<_>>();
+        records
+    };
+    for (subscriber, admitted, message) in [
+        (
+            false,
+            MAX_ADVANCED_PUBLISHERS,
+            format!(
+                "an advanced publisher is refused: the session holds {MAX_ADVANCED_PUBLISHERS}, \
+                 as many as MAX_ADVANCED_PUBLISHERS admits"
+            ),
+        ),
+        (
+            true,
+            MAX_ADVANCED_SUBSCRIBERS,
+            format!(
+                "an advanced subscriber is refused: the session holds {MAX_ADVANCED_SUBSCRIBERS}, \
+                 as many as MAX_ADVANCED_SUBSCRIBERS admits"
+            ),
+        ),
+    ] {
+        let before = told();
+        for at in 0..admitted {
+            assert_eq!(declare(subscriber), Z_OK, "{at} of {admitted}");
+        }
+        assert_eq!(told(), before, "those admitted are not told of");
+        assert_eq!(declare(subscriber), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(told().last(), Some(&message));
+        assert_eq!(told().len(), before.len() + 1, "told once");
+    }
+    world.close(node);
+    unset();
+}
+
 /// In sessions the application drives, every record is handed on their drive thread, the end of
 /// the dialler's link among them, which the listener's close makes and the dialler's step writes
 /// and hands on. Turned red by a delivery on a thread of the library, a step that hands nothing

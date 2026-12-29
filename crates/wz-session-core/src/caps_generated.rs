@@ -81,6 +81,16 @@ const fn no_os_or(no_os: usize, own: usize) -> usize {
     }
 }
 
+/// The default of a limit in a build for a target of 32-bit addresses (`narrow`), whose process
+/// has few to spare for what a session reserves; else the declared `own`.
+const fn narrow_or(narrow: usize, own: usize) -> usize {
+    if cfg!(target_pointer_width = "64") {
+        own
+    } else {
+        narrow
+    }
+}
+
 /// `value`, raised to `each` of `of` and `plus` more: what a derived limit the build states no
 /// value of holds at the least.
 const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
@@ -244,11 +254,11 @@ pub(super) const ADVANCED_CACHE_BYTES: usize = limit(
 );
 pub(super) const MAX_ADVANCED_PUBLISHERS: usize = limit(
     option_env!("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS"),
-    no_os_or(8, 100),
+    no_os_or(8, narrow_or(32, 100)),
 );
 pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize = limit(
     option_env!("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS"),
-    no_os_or(8, 100),
+    no_os_or(8, narrow_or(32, 100)),
 );
 pub(super) const MAX_SAMPLE_MISS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS"), 4);

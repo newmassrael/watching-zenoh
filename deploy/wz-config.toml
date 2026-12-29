@@ -6880,6 +6880,10 @@ reason = "No key of upstream's configuration bounds the advanced publishers a se
 value = 8
 reason = "A microcontroller's image reserves every place at its open, whether a publisher is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
 
+[limit.narrow]
+value = 32
+reason = "A session reserves the addresses of every place at its open, and a process of 32-bit addresses has at most 4 GiB of them for all it holds. The value is the advanced subscribers' there, so a program that pairs the two is refused by neither first."
+
 [[limit]]
 id = "MAX_ADVANCED_SUBSCRIBERS"
 kconfig = "WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS"
@@ -6915,6 +6919,10 @@ reason = "No key of upstream's configuration bounds the advanced subscribers a s
 [limit.no_os]
 value = 8
 reason = "A microcontroller's image reserves every place, and the bytes each subscriber holds samples back in, at its open, whether a subscriber is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
+
+[limit.narrow]
+value = 32
+reason = "A session reserves the addresses of every place at its open, each with ADVANCED_SUBSCRIBER_PENDING_BYTES to hold samples back in, 1 MiB: 100 of them are 100 MiB of a process that has at most 4 GiB of addresses for all it holds, and 32 are 32 MiB."
 
 [[limit]]
 id = "MAX_SAMPLE_MISS_LISTENERS"

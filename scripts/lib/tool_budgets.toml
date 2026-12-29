@@ -2186,7 +2186,7 @@ mem_mb = 512
 where = "local"
 
 [tool."wz_config.py --selftest"]
-mem_mb = 192
+mem_mb = 256
 where = "local"
 
 [tool."wz_key_set.py"]

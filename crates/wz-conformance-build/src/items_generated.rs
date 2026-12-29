@@ -722,6 +722,15 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS", 16016),
 ];
 
+/// The name Cargo states the width of the target's addresses by, in bits.
+pub const TARGET_WIDTH_STATED_BY: &str = "CARGO_CFG_TARGET_POINTER_WIDTH";
+/// Each limit whose default is its own in a build for a target of narrower addresses than 64
+/// bits, as the session core compiles it there: its environment name and that value.
+pub const NARROW_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 32),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 32),
+];
+
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and its declared default, zenoh-pico's own value.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[

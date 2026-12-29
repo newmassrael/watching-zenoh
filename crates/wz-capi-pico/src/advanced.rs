@@ -3344,16 +3344,6 @@ mod tests {
         } else {
             caps::MAX_ADVANCED_SUBSCRIBERS
         };
-        println!(
-            "advanced places: {:?} {:?}, a hold-back of {} bytes",
-            crate::object_slot::object_place(
-                wz_session_core::session_tables::EntityKind::AdvancedPublisher
-            ),
-            crate::object_slot::object_place(
-                wz_session_core::session_tables::EntityKind::AdvancedSubscriber
-            ),
-            wz_session_core::cache_arena::HOLD_BACK_BYTES
-        );
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
