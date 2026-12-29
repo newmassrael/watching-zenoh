@@ -14596,7 +14596,7 @@ impl<
     }
 
     /// Route a Put of this node's own session addressed to the one node `node` names
-    /// ([`publish_to`](Self::publish_to)): stamped as every Put of the session is, and sent to
+    /// (`OwnSends::to`): stamped as every Put of the session is, and sent to
     /// that node's face alone, under the rewrite its region sends a Put of this node's with (a
     /// leaf's, or a mesh's origin with a fresh hop budget), when that node declared a subscriber
     /// that matches `keyexpr` ([`node_declares`](Self::node_declares)) or the session's writes
@@ -15042,7 +15042,7 @@ impl<
     /// Whether the one node `node` names, compared as
     /// [`wz_session_core::peer_target::names_node`] compares a node, declared what `plane` counts
     /// on `keyexpr`: what a write filter or a matching listener addressed to that node reads, and
-    /// what decides whether [`publish_to`](Self::publish_to) sends that node a Put. The
+    /// what decides whether [`publish_own`](Self::publish_own) sends that node a Put. The
     /// declarations of the face whose peer is that node alone are read
     /// ([`node_declares`](Self::node_declares)); a node no face reaches declares nothing, and
     /// none of the node's own session counts. `keyexpr` is the session's, as

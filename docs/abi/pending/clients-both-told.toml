@@ -4,7 +4,8 @@ A put, a publisher's put and a delete that may not be dropped (`Z_CONGESTION_CON
 session that routes, as one that listens does once a client has dialled it, answer as the same write
 of a session that does not: `Z_EGENERIC` where a standing client's link had no room for the message
 within its wait and another's took it, and where no link had room. Before, they answered 0 whatever
-the links came to. Read of a session kept through such a wait (`tx-expiry-keeps-session`); one that
+the links came to, and asked each link for room once: they wait for it now as the other session's do,
+so a client that reads again within the wait is sent the message. Read of a session kept through such a wait (`tx-expiry-keeps-session`); one that
 closes the link instead, the default, answers 0 as before, and so does a write that may be dropped.
 '''
 change = "meaning"

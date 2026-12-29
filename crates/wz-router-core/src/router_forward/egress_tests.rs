@@ -1908,7 +1908,7 @@ fn add_blocked_destination(fwd: &RouterForwarder, face: FaceId, peer: Zid) {
 
 /// What the links of its destinations made of a put that may not be dropped comes back to the
 /// publisher, the sends that waited included: no one else says that one of them never got it.
-/// Turned red by `WaitingPush::send` keeping its link's answer to itself, and by the sends that left
+/// Turned red by `OwedPush::send` keeping its link's answer to itself, and by the sends that left
 /// inside the route left out.
 #[test]
 fn a_blocking_local_put_tells_what_its_destinations_links_made_of_it() {
