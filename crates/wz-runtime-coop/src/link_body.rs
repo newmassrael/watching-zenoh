@@ -756,7 +756,7 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(all(wz_requests_stay, feature = "keeps-rest"))]
-    fn serve_for_room(&self) {
+    fn serve_for_room(&self) -> bool {
         on_flow!(self, flow => flow.serve_for_room())
     }
 

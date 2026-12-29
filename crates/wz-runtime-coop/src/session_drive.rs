@@ -743,10 +743,13 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// The link's service in the place of [`Self::service`] while its session leaves a query it was
     /// handed unread, having no room for its answer: what the link owes is written, what its peer sent
     /// behind that query is read, so that a peer that left is found, and the tick's wait is for the
-    /// link's room and not for its input, which waits already. The provided form is the service.
+    /// link's room and not for its input, which waits already. Answers whether bytes moved between the
+    /// link and its peer since this was last asked, either way: what says that a peer nothing is read
+    /// of lives. The provided form is the service, and cannot tell.
     #[cfg(all(wz_requests_stay, wz_link_owes))]
-    fn serve_for_room(&self) {
+    fn serve_for_room(&self) -> bool {
         self.service();
+        false
     }
 
     /// Whether what either end sends over the link may be lost on its way with nothing told to
@@ -1715,8 +1718,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(all(wz_requests_stay, wz_link_owes))]
-    fn serve_for_room(&self) {
-        (**self).serve_for_room();
+    fn serve_for_room(&self) -> bool {
+        (**self).serve_for_room()
     }
 
     fn loses_untold(&self) -> bool {
@@ -1879,8 +1882,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(all(wz_requests_stay, wz_link_owes))]
-    fn serve_for_room(&self) {
-        (**self).serve_for_room();
+    fn serve_for_room(&self) -> bool {
+        (**self).serve_for_room()
     }
 
     fn loses_untold(&self) -> bool {
@@ -2043,8 +2046,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(all(wz_requests_stay, wz_link_owes))]
-    fn serve_for_room(&self) {
-        (**self).serve_for_room();
+    fn serve_for_room(&self) -> bool {
+        (**self).serve_for_room()
     }
 
     fn loses_untold(&self) -> bool {
@@ -6347,16 +6350,17 @@ impl<
     }
 
     /// The link's service while its session leaves a query unread for want of room to answer it
-    /// ([`SessionDatagramLink::serve_for_room`]), and the lease of a peer that waits for that answer:
-    /// it is heard, its input lying here unread. One that is gone is told by its stack, which holds
-    /// what it does not acknowledge.
+    /// ([`SessionDatagramLink::serve_for_room`]). Its lease is kept by the bytes that move and not by
+    /// the input that waits, which may be a stopped peer's last, so two nodes that each wait for the
+    /// other's room end their link as one of them stopping does.
     #[cold]
     #[inline(never)]
     fn wait_for_room(&self) {
         #[cfg(all(wz_requests_stay, wz_link_owes))]
         {
-            self.link.serve_for_room();
-            self.hear_unread(self.actions().clock.now_monotonic_ms(), false);
+            if self.link.serve_for_room() {
+                wz_session_core::drive::hear_moved(self.actions());
+            }
         }
     }
 

@@ -658,8 +658,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(all(wz_requests_stay, feature = "keeps-rest"))]
-    fn serve_for_room(&self) {
-        self.0.serve_for_room();
+    fn serve_for_room(&self) -> bool {
+        self.0.serve_for_room()
     }
 
     fn loses_untold(&self) -> bool {

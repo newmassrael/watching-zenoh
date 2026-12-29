@@ -3994,6 +3994,13 @@ pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
     }
 }
 
+/// Count the peer of `actions`' link heard now: bytes moved between the two, though the link holds
+/// its input unread for want of room to answer it (`wz_requests_stay`).
+#[cfg(wz_requests_stay)]
+pub fn hear_moved<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) {
+    actions.stamp_rx_activity();
+}
+
 /// How long after a look at a lease that found nothing to judge it by the next one is made
 /// ([`put_off_lease`]), in milliseconds: long enough that a link looked at so for long costs its
 /// reader little, and short beside any lease.
