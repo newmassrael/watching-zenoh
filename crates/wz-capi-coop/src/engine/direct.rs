@@ -1933,28 +1933,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
     /// have joined after the last one left, and drops what a node it does not know sends, so what
     /// the program sends from here on reaches it (`MulticastDispatcher::take_owed_join`). Under the
-    /// group row's send place, taken with the session's lock let go of (`Self::answer_member`).
+    /// group row's send place, waited for while another thread holds it, with the session's lock
+    /// let go of (`Self::answer_member`). Whether none is owed any more: not where the socket had
+    /// no room for it.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
-    fn answer_arrival(&mut self) {
+    fn answer_arrival(&mut self) -> bool {
         if !self
             .group
             .as_ref()
             .is_some_and(|group| group.notes.take_owed_join())
         {
-            return;
+            return true;
         }
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
-            return;
+            return true;
         };
         let mut turn = self.engine.place_turn();
         let (key, _) = turn.split();
-        group
-            .notes
-            .hold_row(key, super::group::LendTx::new(&mut |tx| tx.join_ahead()));
+        let mut left = false;
+        group.notes.hold_row(
+            key,
+            super::group::LendTx::new(&mut |tx| left = tx.join_or_owe()),
+        );
+        left
     }
 
     /// Ask the group for what its members declared, as a member let go of at its lease was met
@@ -3103,9 +3108,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
-            self.answer_arrival();
+            let answered = self.answer_arrival();
             #[cfg(feature = "threads")]
             self.hold();
+            if let Some(group) = self.group.as_ref().filter(|_| !answered) {
+                group.notes.owe_join();
+            }
         }
         #[cfg(all(feature = "group", feature = "router"))]
         if let Some(group) = &mut self.group {

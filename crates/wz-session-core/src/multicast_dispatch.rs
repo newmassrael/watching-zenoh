@@ -2461,7 +2461,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
-                self.owes_join.store(1, Ordering::Relaxed);
+                self.owe_join();
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
             }
@@ -2649,6 +2649,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.store(0, Ordering::Relaxed);
         }
         owed
+    }
+
+    /// The link had no room for the JOIN [`Self::take_owed_join`] owed: it is owed still, to the
+    /// session's next step.
+    pub fn owe_join(&self) {
+        self.owes_join.store(1, Ordering::Relaxed);
     }
 
     /// The host asked the group for what its members declared: what is lost of a member from here

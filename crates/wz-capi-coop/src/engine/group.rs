@@ -3241,7 +3241,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
         if join {
-            let _ = self.join_at_once();
+            let _ = self.join_or_owe();
         }
         if let Some(end) = end_tick {
             *end.next_ms = wz_session_core::drive::end_group_tick(
@@ -4274,6 +4274,14 @@ impl<
     /// which the caller sends. Under the session's lock.
     pub(super) fn take_owed_join(&self) -> bool {
         self.member_table().is_some_and(MemberTable::take_owed_join)
+    }
+
+    /// The JOIN of [`Self::take_owed_join`] did not leave: the group's next step sends it, due at
+    /// once. Under the session's lock.
+    pub(super) fn owe_join(&self) {
+        if let Some(table) = self.member_table() {
+            table.owe_join();
+        }
     }
 
     /// The group was asked by `id` for what its members declared, as one that was lost returned

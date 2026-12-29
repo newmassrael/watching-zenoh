@@ -6745,6 +6745,40 @@ mod mapped {
         });
     }
 
+    /// The JOIN a member met is answered with stays owed while the group's socket has no room for
+    /// it, and leaves once it has, not at the beacon a minute away. The CONTROL is the first, which
+    /// met the second and could tell it nothing. Turned red by a refused JOIN taken for a sent one
+    /// (`MulticastDispatcher::owe_join`, `GroupTx::own_sends`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_met_while_the_socket_is_full_is_answered_once_it_has_room() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let [first, second] = [1, 2].map(|member| {
+                turns
+                    .open(&network, member, slow_config(member))
+                    .expect("the member joins")
+            });
+            // The answer as the second is met, then the one a step sends in its place.
+            for refused in ["as it is met", "by a step"] {
+                network.no_room.lock().unwrap().push(1);
+                network.writable(1);
+                turns.until("CONTROL: the first's JOIN to find no room", || {
+                    network.no_room.lock().unwrap().is_empty()
+                });
+                assert_eq!(first.group_member_zids().len(), 1, "CONTROL: {refused}");
+                assert_eq!(network.beacons_of(1), 1, "CONTROL: {refused}");
+                assert!(second.group_member_zids().is_empty(), "{refused}");
+            }
+            network.writable(1);
+            turns.until("the second to meet the first", || {
+                second.group_member_zids().len() == 1
+            });
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
     /// A member sends a JOIN for each member it meets at the most, and none for one it knows, so
     /// the answers of members that open together end. The CONTROL is each member's list of the
     /// others. Turned red by a JOIN of a known member answered
