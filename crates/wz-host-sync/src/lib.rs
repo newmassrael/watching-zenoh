@@ -370,8 +370,11 @@ impl RawLock {
     /// [`Self::lock`] for no longer than `wait_ns`: whether the lock was taken. A thread that waits
     /// is in the lock's line as one that takes it does, so a release that comes within the wait
     /// hands it the lock however soon the holder takes it again; one whose time runs out counts
-    /// itself out and is handed nothing, once a thread given the lock as this one came took it. As
-    /// POSIX's `pthread_mutex_timedlock`.
+    /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
+    ///
+    /// It may end later than `wait_ns`: one that came while a release had handed the lock to a thread
+    /// not awake yet waits past its time until that thread woke and took it, however long the host
+    /// takes to run it.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
         let notes = self.try_lock_noted_for(wait_ns);

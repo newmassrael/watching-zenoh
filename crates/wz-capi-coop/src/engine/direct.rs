@@ -19246,10 +19246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         wz_owes_answers,
-        any(
-            all(feature = "grow-with-peers", not(wz_one_lock)),
-            all(feature = "push", wz_behind_waiters)
-        )
+        any(all(feature = "grow-with-peers", not(wz_one_lock)), feature = "push")
     ))]
     pub(crate) fn owes_answers_room(&self) -> bool {
         self.next_owed_place(0).is_some()
@@ -23794,8 +23791,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the next connection that waits on the ports, as [`Self::accept_links`] does, where the
     /// session gives it no face (`untaken`): taken into a place of this frame and closed there,
     /// told why first where the session holds as many links as it may and its `link-refusal`
-    /// policy says so or the link's peer reads no end of it (`refuse_with_reason`), else unread,
-    /// and told in the log at the first such link and at each doubling (`tell_unplaced`).
+    /// policy says so (`refuse_with_reason`), else unread, and told in the log at the first such
+    /// link and at each doubling (`tell_unplaced`).
     /// What the walk of the ports came to: `None` with no connection left, a port's refusal, or
     /// `Ok` with the connection closed. Out of line and cold: the frame holds a link's place only
     /// for a connection past what the session holds.
@@ -24168,7 +24165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass(false, None, &mut no_room);
         #[cfg(wz_request_planned)]
         if let Some(own) = own.filter(|_| !no_room.is_empty()) {
-            super::replay::SendTo::on_wait(own);
+            super::replay::SendTo::on_wait(own, &no_room);
         }
         let wait = SendWait::of(false).says_no_leg();
         #[cfg(all(wz_behind_waiters, wz_replies_wait))]
@@ -29037,8 +29034,8 @@ mod hold_tests {
 
 /// Tell of `opened`, a link taken off a port that the session gives no face (`untaken`), before it
 /// goes: the log at the first such link and at each doubling (`tell_unplaced`), and its peer where
-/// the session holds as many links as it may and its `link-refusal` policy says so or the link's
-/// peer reads no end of it (`refuse_with_reason`).
+/// the session holds as many links as it may and its `link-refusal` policy says so
+/// (`refuse_with_reason`).
 #[cfg(feature = "listen")]
 #[cold]
 #[inline(never)]
@@ -29058,17 +29055,11 @@ fn close_unplaced<
         let most = full.then_some(core.engine.config.max_faces);
         tell_unplaced(opened, most, so_far);
     }
-    if full {
-        let ends = core.engine.policy.link_refusal() == wz_session_core::policy::LinkRefusal::Fin;
-        // A port of a build with none of these features gives streams alone, each with an end.
-        let endless = cfg!(any(
-            feature = "udp-listen",
-            feature = "quic-datagram",
-            feature = "app-transport"
-        ));
-        if !ends || endless {
-            refuse_with_reason(opened, ends);
-        }
+    if full
+        && core.engine.policy.link_refusal()
+            == wz_session_core::policy::LinkRefusal::CloseWithReason
+    {
+        refuse_with_reason(opened);
     }
 }
 
@@ -29104,8 +29095,7 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
 }
 
 /// Tell the peer of `opened`, a link taken off a port that the session has no room for, why it
-/// goes before it goes, but where the session's `link-refusal` is `fin` (`ends`) and the peer
-/// reads the link's end (`LinkKind::brings_each_once`), which then says it alone: a Close of the
+/// goes before it goes, where the session's `link-refusal` is `close-with-reason`: a Close of the
 /// link with the reason upstream gives a link past the count it holds (`io/zenoh-transport/src/unicast/universal/transport.rs`
 /// @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), which a peer's handshake reads
 /// in place of its answer. The link is closed behind it as any is, its stream ended and what came
@@ -29115,30 +29105,18 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
 #[cfg(feature = "listen")]
 fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &PlacedBody<B, N>,
-    ends: bool,
 ) {
     use wz_runtime_coop::session_drive::SessionDatagramLink as _;
     use wz_session_core::link::BoxedLinkDriver as _;
     let sink = opened.sink();
-    if ends
-        && wz_session_core::link::LinkKind::brings_each_once(
-            sink.batch_length_prefixed(),
-            sink.link_kind(),
-        )
-    {
-        return;
-    }
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
     // A peer that dials writes its first message and waits: a few reads take what it sent, and
-    // answer the opening of a framing that has one, behind which alone the Close leaves. A link
-    // still here under `ends` is no stream.
+    // answer the opening of a framing that has one, behind which alone the Close leaves.
     const READS: usize = 4;
-    if !ends {
-        for _ in 0..READS {
-            if !pump.recv_with(&mut |_| {}) {
-                break;
-            }
+    for _ in 0..READS {
+        if !pump.recv_with(&mut |_| {}) {
+            break;
         }
     }
     let mut storage = [0u8; 4];

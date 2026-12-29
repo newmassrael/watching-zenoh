@@ -192,7 +192,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// Keep `node` until what it waits for of `row` has come, `waits` saying whether it has not: whether
-    /// it is kept for that query, and not past the table for want of a place
+    /// it is kept for that query, and not past the table for want of a place, or for its turn alone
     /// (`AnswerWaits::keep_past`).
     ///
     /// # Safety
@@ -204,17 +204,19 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         waits: impl FnOnce(QueryRow) -> bool,
     ) -> Result<bool, AfterRefused> {
         // SAFETY: the caller's.
-        #[cfg(wz_owes_answers)]
-        let room = unsafe { node.as_ref() }.awaited() == wz_capi_port::Awaited::Room;
+        let awaited = unsafe { node.as_ref() }.awaited();
         let mut nodes = self.nodes.lock();
         // Told before the row is read: an answer that ends after the read finds it told, and looks.
         self.waits.store(true, Ordering::SeqCst);
-        let kept = if waits(row) {
+        let kept = if awaited == wz_capi_port::Awaited::Turn {
+            // SAFETY: the caller's, whose node stands as one kept for a query does.
+            unsafe { nodes.keep_past(node) }.map(|()| false)
+        } else if waits(row) {
             // SAFETY: the caller's.
             match unsafe { nodes.keep(node, (row.generation, row.rid)) } {
                 // Under the hold that found no place, so none comes unseen between the two.
                 #[cfg(wz_owes_answers)]
-                Err(AfterRefused::Full) if room => {
+                Err(AfterRefused::Full) if awaited == wz_capi_port::Awaited::Room => {
                     // SAFETY: the caller's, whose node stands as one kept for a query does.
                     unsafe { nodes.keep_past(node) }.map(|()| false)
                 }

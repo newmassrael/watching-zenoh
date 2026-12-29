@@ -293,7 +293,7 @@ impl Json5Value {
     ///
     /// The two differ only in numbers, and only for the spellings JSON5 admits
     /// and JSON does not -- a leading `+`, a hex literal, a bare leading or
-    /// trailing `.`, a leading zero. Carried verbatim into a document a JSON
+    /// trailing `.` -- and a leading zero of a number built by hand. Carried verbatim into a document a JSON
     /// reader parses, one of those makes the whole document unreadable; the
     /// admin plane's storage bodies are such documents, and upstream renders
     /// the same config through `serde_json`, which only ever writes decimal.
@@ -1121,8 +1121,6 @@ mod tests {
             ("-0x0", "0"),
             (".5", "0.5"),
             ("5.", "5.0"),
-            ("007", "7"),
-            ("-007.50", "-7.50"),
             ("1.e5", "1.0e5"),
             ("+.5E-3", "0.5E-3"),
             ("0", "0"),
@@ -1139,6 +1137,11 @@ mod tests {
         // Inside structure too, and nothing but numbers moves.
         let v = parse("{ a: [0x10, 'x', +2], b: null }").unwrap();
         assert_eq!(v.to_json_text(), r#"{"a":[16,"x",2],"b":null}"#);
+        // The parser yields no leading zero; a number built by hand may hold one.
+        for (number, json) in [("007", "7"), ("-007.50", "-7.50")] {
+            let v = Json5Value::Number(String::from(number));
+            assert_eq!(v.to_json_text(), json, "{number}");
+        }
         // A hex literal no 128-bit integer holds is kept exact, as a string.
         let wide = alloc::format!("0x1{}", "0".repeat(32));
         assert_eq!(
@@ -1200,6 +1203,21 @@ mod tests {
             // Numbers of no digits, which JSON's own writer has as `null`.
             ("[Infinity, -Infinity, NaN, -NaN]", Some("[null,null,null,null]")),
             ("{a: {b: Infinity}}", Some(r#"{"a":{"b":null}}"#)),
+            // A whole part is `0` or begins with another digit; the digits of a fraction, of an
+            // exponent and of a hexadecimal number begin with any.
+            ("[0, -0, 0.07, .07, 1e07, 0x07]", Some("[0,0,0.07,0.07,10000000.0,7]")),
+            ("007", None),
+            ("-07", None),
+            ("[+00]", None),
+            ("{a: 00.5}", None),
+            ("01e3", None),
+            ("08", None),
+            // A string ends on the line it begins in, but past an escaped end of it.
+            ("'a\nb'", None),
+            ("\"a\rb\"", None),
+            ("{'a\r\nb': 1}", None),
+            ("'\\n\n'", None),
+            ("'a\tb'", Some(r#""a\tb""#)),
             ("Infinit", None),
             ("[nan]", None),
             ("[-Inf]", None),
