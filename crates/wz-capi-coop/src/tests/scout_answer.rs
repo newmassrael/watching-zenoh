@@ -116,6 +116,7 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
     };
     let sockets = AskSockets {
         interface: Some("127.0.0.1"),
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::On,
     };
