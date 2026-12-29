@@ -124,7 +124,7 @@ fn numbers(queue: &RecordQueue, table: &CacheTable) -> Vec<u32> {
 /// cache's. Turned red by an eviction that lets go of a sample of another queue.
 #[test]
 fn a_cache_filling_the_arena_leaves_another_caches_samples_standing() {
-    let mut span = Span::of_blocks(2 * LEAST_BLOCK + 8 * BLOCK);
+    let mut span = Span::of_blocks(2 * QUEUE_BYTES + 8 * BLOCK);
     let mut table = span.table();
     let busy = RecordQueue::declare(&mut table, 100).expect("a free block");
     let quiet = RecordQueue::declare(&mut table, 100).expect("a free block");
@@ -190,7 +190,7 @@ fn caches_within_their_share_keep_all_whatever_the_others_put() {
 /// lets go of its own there.
 #[test]
 fn a_cache_within_its_share_lets_none_go_for_holes_that_lie_apart() {
-    let mut span = Span::of_blocks(3 * LEAST_BLOCK + 9 * BLOCK);
+    let mut span = Span::of_blocks(3 * QUEUE_BYTES + 9 * BLOCK);
     let mut table = span.table();
     let evict = Overflow::EvictOldest;
     let [own, other, third] =
@@ -292,7 +292,7 @@ fn a_sample_takes_the_bytes_it_has() {
 fn the_room_an_admission_took_is_held_for_its_put() {
     let payload = [5; 200];
     let long = block_of(2 + payload.len());
-    let mut span = Span::of_blocks(2 * LEAST_BLOCK + long);
+    let mut span = Span::of_blocks(2 * QUEUE_BYTES + long);
     let mut table = span.table();
     let first = RecordQueue::declare(&mut table, 10).expect("a free block");
     let second = RecordQueue::declare(&mut table, 10).expect("a free block");
@@ -321,7 +321,7 @@ fn the_room_an_admission_took_is_held_for_its_put() {
 /// another cache's sample counted among the room.
 #[test]
 fn a_refused_put_lets_nothing_go() {
-    let mut span = Span::of_blocks(2 * LEAST_BLOCK + 4 * BLOCK);
+    let mut span = Span::of_blocks(2 * QUEUE_BYTES + 4 * BLOCK);
     let mut table = span.table();
     let other = RecordQueue::declare(&mut table, 10).expect("a free block");
     let queue = RecordQueue::declare(&mut table, 10).expect("a free block");
@@ -359,7 +359,7 @@ fn a_refused_put_lets_nothing_go() {
 /// lay (its neighbour's link, or its queue's first or last), or a block moved from under its put.
 #[test]
 fn samples_between_a_caches_own_are_moved_for_its_put() {
-    let mut span = Span::of_blocks(3 * LEAST_BLOCK + 7 * BLOCK);
+    let mut span = Span::of_blocks(3 * QUEUE_BYTES + 7 * BLOCK);
     let mut table = span.table();
     let evict = Overflow::EvictOldest;
     let [own, other, third] =
@@ -523,7 +523,7 @@ fn gathering_leaves_every_cache_its_samples_in_order() {
 /// red by a refusal while the bytes are there.
 #[test]
 fn a_cache_that_refuses_is_admitted_to_holes_gathered() {
-    let mut span = Span::of_blocks(2 * LEAST_BLOCK + 6 * BLOCK);
+    let mut span = Span::of_blocks(2 * QUEUE_BYTES + 6 * BLOCK);
     let mut table = span.table();
     let refuse = Overflow::RefuseNew;
     let stays = RecordQueue::declare(&mut table, 10).expect("a free block");
@@ -800,7 +800,7 @@ fn a_record_lays_a_source_in_the_bytes_its_numbers_need() {
 /// declaration that takes nothing, or one refused while a block is free.
 #[test]
 fn a_declaration_needs_a_free_block() {
-    let mut span = Span::of_blocks(2 * LEAST_BLOCK);
+    let mut span = Span::of_blocks(2 * QUEUE_BYTES);
     let mut table = span.table();
     let one = RecordQueue::declare(&mut table, 1).expect("a free block");
     let _two = RecordQueue::declare(&mut table, 1).expect("a free block");
