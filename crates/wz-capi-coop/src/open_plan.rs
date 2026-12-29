@@ -398,6 +398,11 @@ impl PlannedOpen {
                     "a listening peer routes nothing between its clients: its router does not do {why}"
                 );
             }
+            if let Some(value) = not_run_on_node(&plan, is_node) {
+                wz_session_core::diag_warn!(
+                    "a node's router does not do {value}: what it states holds for the session alone"
+                );
+            }
             if is_node {
                 (ask, None)
             } else {
@@ -650,6 +655,15 @@ fn keeps_clients_apart(plan: &OpenPlan, routes: bool) -> Option<&'static str> {
         .kept_from_node()
         .or_else(|| uncarried_on_node(plan))
         .or((!plan.link_weights.is_empty()).then_some("a repeated link weight"))
+}
+
+/// The policy value `plan` states, by its policy's name, that the router of the node it opens does
+/// not do: a session stated a node opens as one all the same, where a peer keeps from being one.
+#[cfg(feature = "router")]
+fn not_run_on_node(plan: &OpenPlan, is_node: bool) -> Option<&'static str> {
+    is_node
+        .then(|| plan.session_policy.kept_from_node())
+        .flatten()
 }
 
 /// Whether the session `plan` opens as no node becomes one with its first link to a remote south of
@@ -1282,8 +1296,19 @@ pub(crate) mod tests {
             .select_entity_link_restriction(on)
             .is_ok()
         {
+            assert_eq!(not_run_on_node(&restricted, false), None, "CONTROL");
+            assert_eq!(
+                not_run_on_node(&restricted, true),
+                Some("entity-link-restriction"),
+                "a node of the same value"
+            );
             assert_eq!(said(restricted), Some("entity-link-restriction"));
         }
+        assert_eq!(
+            not_run_on_node(&listening("router", PORT, ""), true),
+            None,
+            "CONTROL"
+        );
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         {
             const GROUPS: &str =
