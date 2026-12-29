@@ -15694,8 +15694,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Read what the peers of the links that wrote all they held send, at `now_us` of the drain of
-    /// the others, waiting for none, unless a reader sits in the seat: the drain takes as long as its
-    /// slowest link, and a peer that no one reads meanwhile may be waiting to send before it reads on.
+    /// the others, waiting for none, unless a reader of another thread sits in the seat: the drain
+    /// takes as long as its slowest link, and a peer that no one reads meanwhile may be waiting to send
+    /// before it reads on. A close made inside a call of this thread's own read finds that read in the
+    /// seat, with the read slot of the row it turns: the links are read where their faces' places hold
+    /// them, no slot taken again (`LinkSupervisor::read_out_turn`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn read_out_beside_the_drain(&self, now_us: u64) {
         // A peer that stands closed on this thread reads in its turns alone.
@@ -15707,13 +15710,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let seat = self.seat.sit_after_a_mark(self);
         #[cfg(not(feature = "threads"))]
         let seat = self.seat.sit(self);
-        if seat.is_some() {
+        #[cfg(feature = "threads")]
+        let mine = seat.is_none() && self.seat.sits_here();
+        #[cfg(not(feature = "threads"))]
+        let mine = seat.is_none();
+        // Another read may turn a row beside this one's, each under its row's slot, which is tried.
+        #[cfg(wz_leaders)]
+        let by_rows = seat.is_some() || (mine && !self.sole_reader);
+        #[cfg(not(wz_leaders))]
+        let by_rows = seat.is_some();
+        if by_rows {
             self.close_rows(&mut HoldersWait::none(), |_, read| {
                 if let Some(pump) = pump_of(read) {
                     self.read_out_turn(pump.link(), now_us);
                 }
                 true
             });
+        } else if mine {
+            #[cfg(all(wz_send_lock, wz_in_place))]
+            let _send = self.send_held();
+            let held = self.lock_called();
+            let core = &held.0;
+            core.engine
+                .transport
+                .links
+                .read_out_turn(&core.faces, now_us);
         }
     }
 
@@ -20128,11 +20149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .and_then(|mark| self.answers_owed.first_at(at).map(|of| (mark, of)));
             let kept = kept_by.and_then(owed::OwesMark::first_refused);
             // A refused query holds no row, so none of its is short.
-            let whole = |of| wz_session_core::query_plane::RowFinal {
-                of,
-                short: false,
-                untold: false,
-            };
+            let whole = wz_session_core::query_plane::RowFinal::whole;
             let owed = reply
                 .map(|(_, of)| whole(of))
                 .or(kept.map(whole))
@@ -20140,7 +20157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     next.take()
                         .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)))
                 });
-            let Some(wz_session_core::query_plane::RowFinal { of, short, untold }) = owed else {
+            let Some(owed) = owed else {
                 // What a send that waits for the link's room was held back for left.
                 #[cfg(wz_behind_waiters)]
                 if mark.is_some_and(|mark| !mark.owes()) {
@@ -20148,10 +20165,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 return true;
             };
+            let wz_session_core::query_plane::RowFinal {
+                of, short, untold, ..
+            } = owed;
             let Some(answered) = answers(&of) else {
                 return false;
             };
             let on = on.as_ref().filter(|_| answered);
+            // Their makers make the replies they were refused no more.
+            #[cfg(feature = "link-facts")]
+            if let (1.., Some(OwedOn::Link(actions))) = (owed.unsaid, on) {
+                actions.count_refused_lost(owed.unsaid);
+                self.plane.with_holds(|holds| holds.refused_said(&of));
+            }
             let in_row = reply.is_none() && kept.is_none();
             let asked = match (reply.is_some(), in_row) {
                 (true, _) => ask,
@@ -20353,6 +20379,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions.set_room_ask(asked);
         #[cfg(any(wz_answers_go_on, wz_replies_wait))]
         actions.set_chain_sender(before);
+        #[cfg(feature = "link-facts")]
+        reply.counted.set(sent.is_err());
         let sent = sent?;
         // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
         // none to write again; a writer that waits for room comes back with it, and its caller is
@@ -20632,12 +20660,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// `puts` kept for the link of `generation` at `place` were given up as their node was let go of, so
-    /// they are that link's loss.
-    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    /// `messages` for the link of `generation` at `place` were given up with no send of it that says
+    /// so, so they are that link's loss: puts kept for it as their node was let go of, or a reply
+    /// refused to its maker.
+    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", feature = "link-facts")))]
     #[cold]
     #[inline(never)]
-    pub(super) fn puts_lost(&self, place: u32, generation: u64, puts: u32) {
+    pub(super) fn given_up_on(&self, place: u32, generation: u64, messages: u32) {
         let Some(face) = self.direct.get(place as usize) else {
             return;
         };
@@ -20651,7 +20680,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             part: RowTx::Link(session),
         }) = send.as_mut().and_then(|send| send.tx())
         {
-            session.actions.count_refused_lost(puts);
+            session.actions.count_refused_lost(messages);
         }
     }
 
