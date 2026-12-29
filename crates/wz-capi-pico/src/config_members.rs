@@ -1019,19 +1019,13 @@ impl Unread {
     /// Tell the log they are what `before` says: nothing where there are none.
     pub(crate) fn tell(self, before: &str) {
         if self != Self::default() {
-            self.tell_in(Told::new(before));
+            crate::told_names::tell_names(before, &mut |told| {
+                for bit in self.bits() {
+                    Self::write_name(bit, told);
+                    told.end_name();
+                }
+            });
         }
-    }
-
-    // Only an open that has something to tell comes here.
-    #[cold]
-    #[inline(never)]
-    fn tell_in(self, mut told: Told<'_>) {
-        for bit in self.bits() {
-            Self::write_name(bit, &mut told);
-            told.end_name();
-        }
-        told.finish();
     }
 
     /// The bits of them, in the table's order.

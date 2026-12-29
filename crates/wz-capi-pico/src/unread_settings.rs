@@ -23,7 +23,7 @@ use crate::config::{
     Z_CONFIG_SESSION_ZID_KEY,
 };
 use crate::session::{names_no_link, OpenReading};
-use crate::told_names::Told;
+use crate::told_names::tell_names;
 
 /// pico `Z_CONFIG_SCOUTING_WHAT_KEY`, which a build without scouting has no name of.
 const SCOUTING_WHAT_KEY: u8 = 0x48;
@@ -215,25 +215,14 @@ impl Read<'_, '_> {
         {
             const FIRST_TLS: u32 =
                 key_bit(crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY).trailing_zeros();
-            let of_tls = self.tls_keys_read(false);
+            let of_tls = crate::tls_config::session_keys_read(
+                self.cfg,
+                self.reading.open,
+                self.reading.endpoints,
+            );
             read |= u32::from(of_tls).rotate_left(FIRST_TLS);
         }
         read
-    }
-
-    /// `crate::tls_config::session_keys_read` of the config.
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    fn tls_keys_read(&self, tells: bool) -> u16 {
-        crate::tls_config::session_keys_read(
-            self.cfg,
-            self.reading.open,
-            self.reading.endpoints,
-            tells,
-        )
     }
 
     /// Whether `key` is one of `read`, or the limits' own, which a build that reads it alone admits.
@@ -246,23 +235,26 @@ impl Read<'_, '_> {
     }
 
     /// Tell the log the keys that hold a value the session does not read, once a value.
-    // Out of line: the line is let go before the open tells the rest.
-    #[inline(never)]
     fn tell_unread_keys(&self) {
         let read = self.keys_read();
-        let mut told = Told::new("z_open: the config holds keys this session does not read: ");
-        for key in self.cfg.entries.keys() {
-            if !Self::is_read(read, key) {
-                told.push("0x");
-                for digit in [key >> 4, key & 0xf] {
-                    let at = usize::from(digit);
-                    let digit = "0123456789ABCDEF".get(at..at.saturating_add(1));
-                    told.push(digit.unwrap_or_default());
-                }
-                told.end_name();
-            }
+        let held = || self.cfg.entries.keys();
+        if held().all(|key| Self::is_read(read, key)) {
+            return;
         }
-        told.finish();
+        tell_names(
+            "z_open: the config holds keys this session does not read: ",
+            &mut |told| {
+                for key in held().filter(|key| !Self::is_read(read, *key)) {
+                    told.push("0x");
+                    for digit in [key >> 4, key & 0xf] {
+                        let at = usize::from(digit);
+                        let digit = "0123456789ABCDEF".get(at..at.saturating_add(1));
+                        told.push(digit.unwrap_or_default());
+                    }
+                    told.end_name();
+                }
+            },
+        );
     }
 
     /// Whether the config states a mode its listen locator overrides, a session that listens being
@@ -292,7 +284,7 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    read.tls_keys_read(true);
+    crate::tls_config::tell_keys_passed_over(cfg, reading.open, reading.endpoints);
     #[cfg(feature = "config-policy")]
     crate::told_names::tell(
         "z_open: the config states policies this build has not: ",
@@ -307,18 +299,25 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
     );
     #[cfg(feature = "config-limits")]
     {
-        let mut told =
-            Told::new("z_open: ZEXT_CONFIG_LIMITS_KEY states limits this build has not: ");
         let limits = cfg.get(crate::config_limits::ZEXT_CONFIG_LIMITS_KEY);
+        let limits = limits.unwrap_or_default();
         // The key's text was judged as it was inserted, so each item is a name and its count.
-        for item in split_byte(limits.unwrap_or_default(), b',') {
-            let name = split_once_byte(item, b'=').map_or("", |(name, _)| name.trim_ascii());
-            if NO_READER_LIMITS.contains(&name) {
-                told.push(name);
-                told.end_name();
-            }
+        let unread = || {
+            split_byte(limits, b',')
+                .map(|item| split_once_byte(item, b'=').map_or("", |(name, _)| name.trim_ascii()))
+                .filter(|name| NO_READER_LIMITS.contains(name))
+        };
+        if unread().next().is_some() {
+            tell_names(
+                "z_open: ZEXT_CONFIG_LIMITS_KEY states limits this build has not: ",
+                &mut |told| {
+                    for name in unread() {
+                        told.push(name);
+                        told.end_name();
+                    }
+                },
+            );
         }
-        told.finish();
     }
 }
 
@@ -326,16 +325,23 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
 /// the order its document states them.
 #[cfg(feature = "config-document")]
 pub(crate) fn tell_runtime_limits(stated: &[wz_session_core::policy_document::LimitStatement<'_>]) {
-    let mut told = Told::new("the runtime's document states limits this build has not: ");
-    for limit in stated.iter().map(|statement| statement.limit) {
+    let limits = stated.iter().map(|statement| statement.limit);
+    let unread = limits.filter(|limit| {
         let place = wz_session_core::policy_document::runtime_limit(limit);
         let bit = place.map_or(0, |place| 1u128.rotate_left(place as u32));
-        if NO_READER_RUNTIME_LIMIT_PLACES & bit != 0 {
-            told.push(limit);
-            told.end_name();
-        }
+        NO_READER_RUNTIME_LIMIT_PLACES & bit != 0
+    });
+    if unread.clone().next().is_some() {
+        tell_names(
+            "the runtime's document states limits this build has not: ",
+            &mut |told| {
+                for limit in unread.clone() {
+                    told.push(limit);
+                    told.end_name();
+                }
+            },
+        );
     }
-    told.finish();
 }
 
 /// Tell the log that `door` was handed the attributes of a thread, which it does not read: the

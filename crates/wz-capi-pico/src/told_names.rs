@@ -15,28 +15,24 @@ const APART: &str = ", ";
 /// Writes the name at a place of a table of names, a piece at a time ([`Told::push`]).
 pub(crate) type NameAt = fn(usize, &mut Told<'_>);
 
-/// The line being told: what its names are, and the names.
+/// The line being told: what its names are, and the names. [`tell_names`] makes it.
 pub(crate) struct Told<'b> {
     before: &'b str,
     /// Where a line goes once no other name fits in it.
     log: fn(&str),
-    line: [u8; ROOM],
+    line: &'b mut [u8; ROOM],
     len: usize,
     /// Where the last whole name ends.
     whole: usize,
 }
 
 impl<'b> Told<'b> {
-    /// The line of no name yet, whose names are what `before` says.
-    pub(crate) fn new(before: &'b str) -> Self {
-        Self::told_to(before, |line| wz_session_core::diag_warn!("{line}"))
-    }
-
-    fn told_to(before: &'b str, log: fn(&str)) -> Self {
+    /// The line of no name yet, made in `line`, whose names are what `before` says.
+    fn new(before: &'b str, log: fn(&str), line: &'b mut [u8; ROOM]) -> Self {
         let mut told = Self {
             before,
             log,
-            line: [0; ROOM],
+            line,
             len: 0,
             whole: 0,
         };
@@ -91,31 +87,45 @@ impl<'b> Told<'b> {
     }
 }
 
-/// Tell the log, as a warning, that the names `name` writes of `places`, a bit a place, are what
-/// `before` says, in as many lines as they take: nothing where there are none.
+/// Tell the log, as a warning, that the names `names` writes, each ended ([`Told::end_name`]), are
+/// what `before` says, in as many lines as they take. A caller asks first whether there is one: the
+/// line is made on the stack of this call.
+pub(crate) fn tell_names(before: &str, names: &mut dyn FnMut(&mut Told<'_>)) {
+    tell_to(before, |line| wz_session_core::diag_warn!("{line}"), names);
+}
+
+// The one frame that holds a line, and only an open that has something to tell comes here.
+#[cold]
+#[inline(never)]
+fn tell_to(before: &str, log: fn(&str), names: &mut dyn FnMut(&mut Told<'_>)) {
+    let mut line = [0; ROOM];
+    let mut told = Told::new(before, log, &mut line);
+    names(&mut told);
+    told.finish();
+}
+
+/// [`tell_names`] of those `name` writes of `places`, a bit a place: nothing where there are none.
 pub(crate) fn tell(before: &str, places: u128, name: NameAt) {
     if places != 0 {
-        tell_in(Told::new(before), places, name);
+        tell_names(before, &mut |told| write_places(places, name, told));
     }
 }
 
-// Only an open that has something to tell comes here.
-#[cold]
-#[inline(never)]
-fn tell_in(mut told: Told<'_>, places: u128, name: NameAt) {
+/// Write the name `name` writes of each of `places`.
+fn write_places(places: u128, name: NameAt, told: &mut Told<'_>) {
     let mut left = places;
     while left != 0 {
-        name(left.trailing_zeros() as usize, &mut told);
+        name(left.trailing_zeros() as usize, told);
         told.end_name();
         left &= left.wrapping_sub(1);
     }
-    told.finish();
 }
 
 /// The name `name` writes of `place`.
 #[cfg(all(test, feature = "config-document"))]
 pub(crate) fn name_of(place: usize, name: NameAt) -> String {
-    let mut told = Told::new("");
+    let mut line = [0; ROOM];
+    let mut told = Told::new("", |_| (), &mut line);
     name(place, &mut told);
     told.end_name();
     told.text().to_string()
@@ -133,7 +143,7 @@ mod tests {
     /// The lines `places` are told in.
     fn lines(before: &str, places: u128, name: NameAt) -> Vec<String> {
         let log = |line: &str| LINES.with_borrow_mut(|lines| lines.push(line.to_string()));
-        tell_in(Told::told_to(before, log), places, name);
+        tell_to(before, log, &mut |told| write_places(places, name, told));
         LINES.take()
     }
 
