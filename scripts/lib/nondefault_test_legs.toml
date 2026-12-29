@@ -7912,6 +7912,27 @@
 "wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
 "wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
 
+# The same in a build of one thread, whose program's own step is all that reads and writes.
+"wz-capi-pico:piece_put:c1307801" = "wz-capi-pico|hook|piece_put|"
+"wz-capi-pico:piece_put:c1307801 -default" = ""
+"wz-capi-pico:piece_put:c1307801 app-transport" = ""
+"wz-capi-pico:piece_put:c1307801 config-drive" = ""
+"wz-capi-pico:piece_put:c1307801 config-limits" = ""
+"wz-capi-pico:piece_put:c1307801 config-policy" = ""
+"wz-capi-pico:piece_put:c1307801 connectivity" = ""
+"wz-capi-pico:piece_put:c1307801 link-facts" = ""
+"wz-capi-pico:piece_put:c1307801 link-tcp" = ""
+"wz-capi-pico:piece_put:c1307801 link-udp" = ""
+"wz-capi-pico:piece_put:c1307801 os-host" = ""
+"wz-capi-pico:piece_put:c1307801 peer" = ""
+"wz-capi-pico:piece_put:c1307801 publication-reached-targets" = ""
+"wz-capi-pico:piece_put:c1307801 replay-cache" = ""
+"wz-capi-pico:piece_put:c1307801 segment-sender" = ""
+"wz-capi-pico:piece_put:c1307801 session-step" = ""
+"wz-capi-pico:piece_put:c1307801 single-thread" = ""
+"wz-capi-pico:piece_put:c1307801 time-base" = ""
+"wz-capi-pico:piece_put:c1307801 transfer-sender" = ""
+
 # A message put in pieces to two peers of the simulated world, one of which reads nothing, through
 # each door that cuts one, and what one piece's put leaves the message to do.
 "wz-capi-pico:piece_put:e0f8645d" = "wz-capi-pico|hook|piece_put|"
@@ -7920,8 +7941,10 @@
 "wz-capi-pico:piece_put:e0f8645d config-limits" = ""
 "wz-capi-pico:piece_put:e0f8645d config-policy" = ""
 "wz-capi-pico:piece_put:e0f8645d connectivity" = ""
+"wz-capi-pico:piece_put:e0f8645d face-send-places" = ""
 "wz-capi-pico:piece_put:e0f8645d link-facts" = ""
 "wz-capi-pico:piece_put:e0f8645d peer" = ""
+"wz-capi-pico:piece_put:e0f8645d publication-reached-targets" = ""
 "wz-capi-pico:piece_put:e0f8645d replay-cache" = ""
 "wz-capi-pico:piece_put:e0f8645d segment-sender" = ""
 "wz-capi-pico:piece_put:e0f8645d session-step" = ""
