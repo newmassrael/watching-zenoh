@@ -10826,8 +10826,10 @@ impl<
         if !self.taken_keys.takes(&keyexpr) {
             return;
         }
-        // Two gateways carry one publication to a peer node while it hands over from one to the other.
-        if tier == NORTH_REGION && !inbound_is_mcast && self.heard_again(inbound, &keyexpr, push) {
+        // Two gateways carry one publication to a peer node while it hands over from one to the other,
+        // and the older of them carries back what the node sent north by the new one: what comes from
+        // elsewhere is kept, and never dropped.
+        if !inbound_is_mcast && self.heard_again(inbound, &keyexpr, push) && tier == NORTH_REGION {
             return;
         }
         // The §5.18 forward-path stamp, taken ONCE, by the first block below whose
@@ -14494,6 +14496,9 @@ impl<
             return;
         };
         let push: &PushOwned = &stamped;
+        if destination.allows_remote() {
+            self.keep_own_push(keyexpr, push);
+        }
         // A publication given no time leaves with the node's, and the session's own subscribers
         // are handed that time too: upstream's session binds one time for both legs
         // (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`).
@@ -14578,6 +14583,7 @@ impl<
             return;
         };
         let push: &PushOwned = &stamped;
+        self.keep_own_push(keyexpr, push);
         let settled = ForwardStamp::settled(push);
         let rewrite = match self.mesh_hat(state.runtime.tier) {
             Some(hat) => Rewrite::originated(hat.net.node_count() as u16),

@@ -1947,6 +1947,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Plain(params) => params.destination.allows_remote(),
             PutBy::Bare(..) => true,
         };
+        // Before any link is written: a gateway may carry it back before the last is.
+        #[cfg(feature = "gossip")]
+        if remote && self.gateways.hears_twice() {
+            self.keep_own_put(put);
+        }
         #[cfg(all(
             feature = "replay-cache",
             wz_owes_answers,
@@ -6879,6 +6884,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // take, which reads the faces it goes to.
         #[cfg(all(wz_prepared_puts, feature = "replay-cache"))]
         if self.answered.asks() && self.answered.takes_apart(kept_left_by(&own)) {
+            return None;
+        }
+        // So is one that may be named while a gateway may carry it back, which keeps its name
+        // (`Self::keep_own_put`).
+        #[cfg(all(wz_prepared_puts, feature = "gossip"))]
+        if own.body.is_some() && self.gateways.hears_twice() {
             return None;
         }
         #[cfg(wz_prepared_puts)]

@@ -15,9 +15,15 @@
 //! the mark is carried by both, which the peers behind them know again (`wz_router_core::heard_again`)
 //! and a node beyond the region may hear twice.
 
+#[cfg(feature = "push")]
+use super::super::push::put::{PutBy, PutNamed, PutOn};
 use super::super::*;
 use super::SessionGossip;
 use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "push")]
+use wz_router_core::heard_again::OWN;
+#[cfg(feature = "push")]
+use wz_session_core::{message_name::MessageName, sample::SampleKind, source_info::SourceInfo};
 
 /// What a message asks first, with nothing of the session held.
 #[derive(Debug, Default)]
@@ -29,8 +35,8 @@ pub(in crate::engine) struct GatewayWords {
 }
 
 impl GatewayWords {
-    /// Whether a publication can come by two of the session's links.
-    #[cfg(wz_push_runs)]
+    /// Whether a publication can come by two of the session's links, or come back by one.
+    #[cfg(feature = "push")]
     pub(in crate::engine) fn hears_twice(&self) -> bool {
         self.hears_twice.load(Ordering::Acquire)
     }
@@ -103,6 +109,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_push_runs))]
         let _ = heard_twice;
+    }
+
+    /// Keep the name of `put`, which the session is about to send to its links, where it says one: an
+    /// older gateway that has not read yet that the session holds a new one carries back to it what the
+    /// new one was sent, and the session knows it for its own.
+    #[cfg(feature = "push")]
+    #[cold]
+    #[inline(never)]
+    pub(in crate::engine) fn keep_own_put(&self, put: &PutOn<'_>) {
+        let said = match put.by {
+            PutBy::Options(opts) => {
+                let sample = opts.loopback_record("", put.payload);
+                sample.name().map(|name| (sample.kind, name))
+            }
+            PutBy::Bare(_, own) => own.body.and_then(|body| {
+                let stamp = body.timestamp.as_ref();
+                let is_put = body.kind == SampleKind::Put;
+                let name = MessageName::of(
+                    stamp.map(|stamp| (stamp.time, stamp.zid_prefix())),
+                    body.source_info.as_ref().map(SourceInfo::view),
+                    Some(if is_put { put.payload } else { &[] }),
+                )?;
+                Some((body.kind, name))
+            }),
+            PutBy::Plain(_) => None,
+        };
+        let (Some((kind, name)), Some(mut held)) = (said, self.live()) else {
+            return;
+        };
+        let core = &mut *held.0;
+        let keyexpr = match put.named {
+            PutNamed::Given { keyexpr, .. } => Some(keyexpr),
+            PutNamed::Row(filter) => row_of(filter)
+                .and_then(|row| tables(&core.app).kept_write_filter(row))
+                .map(|row| row.key()),
+        };
+        if let (Some(keyexpr), Some(gossip)) = (keyexpr, core.engine.gossip.as_mut()) {
+            let _ = gossip
+                .heard
+                .again(OWN, keyexpr, kind == SampleKind::Put, name);
+        }
     }
 
     /// The faces of `reached` a message passes by now, `None` where it goes to each.

@@ -6594,6 +6594,79 @@ mod two_gateways {
         Nothing,
     }
 
+    impl Named {
+        /// The options of the put `number` of the node whose zid is `id` four times over, to what
+        /// `to` admits.
+        fn said(self, id: u8, number: u32, to: Locality) -> PublishOptions<'static> {
+            let (said, id) = (PublishOptions::put().with_locality(to), [id; 4]);
+            match self {
+                Self::Stamp => said.with_timestamp(
+                    TimestampHint::new(u64::from(number), &id).expect("a short id"),
+                ),
+                Self::Source => said.with_source_info(SourceInfo::new(&id, 1, number)),
+                Self::Nothing => said,
+            }
+        }
+    }
+
+    /// What a peer sends north by its new gateway, while the older one has not read that the peer
+    /// holds that, comes back to it by the older, which reads itself the peer's one gateway. The
+    /// peer's own subscriber hears a put that says its time or its source once all along, whether the
+    /// peer made it or a client of its node did. One that says neither is heard twice for that time:
+    /// a router stamps the copy it carries. Turned red by a peer that keeps no name of what it sends
+    /// (`Session::keep_own_put`, `OnTables::keep_own_push`), and by a node that keeps none of what its
+    /// clients send.
+    #[test]
+    fn what_a_peer_sends_does_not_come_back_to_it() {
+        for (named, comes) in [(Named::Stamp, 1), (Named::Source, 1), (Named::Nothing, 2)] {
+            for (kind, by_client) in [
+                (Peer::Plain, false),
+                (Peer::Node, false),
+                (Peer::Node, true),
+            ] {
+                each_seed(|seed| {
+                    let late = Late::unread(seed, kind);
+                    let [first, second, last] = HOSTS;
+                    let at_peer = format!("tcp/{}:{PEER_PORT}", host(last));
+                    let south = by_client.then(|| client(&late.sim, 6, 0xd6, &at_peer));
+                    late.sim.carry_input_at(at(first));
+                    settle(&late.sim);
+                    let mut number = 0;
+                    let mut times = || {
+                        number += 1;
+                        let (from, id) = match &south {
+                            Some(client) => (client, 0xd6),
+                            None => (&late.peer, 0xc5),
+                        };
+                        let before = heard(&late.hears).len();
+                        from.publish_on_wire_all(
+                            KEY,
+                            &WireKey::literal(),
+                            b"up",
+                            &named.said(id, number, Locality::Any),
+                        )
+                        .expect("a put the links carry");
+                        settle(&late.sim);
+                        heard(&late.hears).len() - before
+                    };
+                    let unread = times();
+                    late.sim.hold_input_at(at(first));
+                    late.sim.carry_input_at(at(second));
+                    settle(&late.sim);
+                    let between = times();
+                    late.sim.carry_input_at(at(first));
+                    settle(&late.sim);
+                    assert_eq!(
+                        [unread, between, times()],
+                        [1, comes, 1],
+                        "{named:?}, by a client: {by_client}, a node: {}, seed {seed}",
+                        kind == Peer::Node
+                    );
+                });
+            }
+        }
+    }
+
     /// A peer of the region with two gateways puts, and its neighbour, linked to it and to the first
     /// gateway, hears the put over their own link and the copy that crosses the north by the second
     /// gateway, the greater, and comes back by the first. That lasts until both gateways hold the
@@ -6644,14 +6717,7 @@ mod two_gateways {
                 let mut number = 0;
                 let mut times = || {
                     number += 1;
-                    let said = PublishOptions::put().with_locality(Locality::Remote);
-                    let said = match named {
-                        Named::Stamp => said.with_timestamp(
-                            TimestampHint::new(u64::from(number), &[0xc7]).expect("a short id"),
-                        ),
-                        Named::Source => said.with_source_info(SourceInfo::new(&[0xc7], 1, number)),
-                        Named::Nothing => said,
-                    };
+                    let said = named.said(0xc7, number, Locality::Remote);
                     let before = heard(&hears).len();
                     neighbour
                         .publish_on_wire_all(KEY, &WireKey::literal(), b"near", &said)

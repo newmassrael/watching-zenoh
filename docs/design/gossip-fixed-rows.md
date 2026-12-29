@@ -255,14 +255,14 @@ faces do (`router_forward/handing_over.rs`), and go on where the session it was 
 
 **A receiver that knows the second** (`wz_router_core::heard_again`). A peer linked to a gateway and
 to another node keeps the names of the last 256 publications it heard, each with the link it came by
-first: its key, whether it is a Put, and its timestamp or its source with its payload. A name that
+first, and of those it sent, which an older gateway may carry back to it: its key, whether it is a Put, and its timestamp or its source with its payload. A name that
 comes again by another link is dropped; by the same link it is the publisher's to send twice, and is
 handed on. A name the ring let go of is heard twice, never lost.
 
 What is promised of a peer of a region with gateways, and what is not:
 
 - A publication that carries a timestamp or a source is heard once, and none is lost, while a gateway
-  comes or goes.
+  comes or goes, by the peer that sent it as by another.
 - One that carries neither may be heard twice while its receiver is linked to fewer of the region's
   gateways than its sender is known to be. Nothing on the wire says that two copies are one: a router
   stamps the copy it carries and the direct one stays bare. Upstream hands both on too. A publisher
