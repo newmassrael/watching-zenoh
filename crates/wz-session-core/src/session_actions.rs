@@ -2576,10 +2576,10 @@ impl<R: SessionRuntime> LinkState<R> {
 const HANDSHAKE_LOSS_SHIFT: u32 = 40;
 /// The bits of an end cause word the loss is held in.
 const HANDSHAKE_LOSS_MASK: u64 = 0b111 << HANDSHAKE_LOSS_SHIFT;
-/// The bit of the same word, above the loss, of a Close by which the peer refused one message of the
-/// handshake and not the link (`SessionLinkActions::note_peer_close`).
+/// The bit of the same word, above the loss, of a Close by which the peer ended one try of the
+/// handshake and refused no link (`SessionLinkActions::note_peer_close`).
 #[cfg(feature = "codec-frame")]
-const REFUSED_A_MESSAGE: u64 = 1 << (HANDSHAKE_LOSS_SHIFT + 3);
+const ENDED_ONE_TRY: u64 = 1 << (HANDSHAKE_LOSS_SHIFT + 3);
 /// Where the same word holds the reason the peer's Close of the handshake named, above the loss:
 /// its byte, then a bit that tells a reason of zero from none.
 #[cfg(feature = "call-cause")]
@@ -12393,14 +12393,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `INVALID` over a link that may bring a message twice, or late, refuses that message and not the
     /// link: a node that waits for an OpenSyn closes on a second InitSyn so
     /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-    /// `"Received invalid message instead of an OpenSyn on {}: {:?}",`).
+    /// `"Received invalid message instead of an OpenSyn on {}: {:?}",`). Nor does `EXPIRED` there refuse
+    /// it: the time of the place the peer held for this try is over, and another is given its own.
     #[cfg(all(feature = "codec-close", wz_frame_admission))]
     pub(crate) fn note_peer_close(&self, reason: u8) {
         use crate::link::{LinkCause, LinkCauseKind};
         let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer;
         let mut beside = u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT;
-        if reason == CloseReason::Invalid as u8 && !self.link.brings_each_once() {
-            beside |= REFUSED_A_MESSAGE;
+        const INVALID: u8 = CloseReason::Invalid as u8;
+        const EXPIRED: u8 = CloseReason::Expired as u8;
+        if matches!(reason, INVALID | EXPIRED) && !self.link.brings_each_once() {
+            beside |= ENDED_ONE_TRY;
         }
         #[cfg(feature = "call-cause")]
         {
@@ -12502,14 +12505,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ended (`HandshakeLoss::answers_anew`): so too where it let the link go with no word, over one
     /// that may lose what either end sends. A node that refuses a dial says so there
     /// (`Self::refuse_link`), and one that heard nothing more within its own time says nothing:
-    /// its answer was lost. And so too where it refused one message alone (`Self::note_peer_close`).
+    /// its answer was lost. And so too where its Close ended one try alone (`Self::note_peer_close`).
     #[cfg(feature = "codec-frame")]
     pub fn answers_anew(&self) -> bool {
         use crate::link::LinkCauseKind;
         use crate::transport_refusal::HandshakeLoss;
         self.handshake_loss().is_some_and(|loss| {
             loss.answers_anew()
-                || self.end_cause.load(Ordering::Acquire) & REFUSED_A_MESSAGE != 0
+                || self.end_cause.load(Ordering::Acquire) & ENDED_ONE_TRY != 0
                 || loss == HandshakeLoss::LinkLost
                     && self.end_cause().kind == LinkCauseKind::ClosedByPeer
                     && !self.link.brings_each_once()
