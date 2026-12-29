@@ -905,8 +905,20 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &P::Keys,
         asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool,
     ) {
+        let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
+        self.mark_unheard_of(keys, &kinds, asks);
+    }
+
+    /// [`Self::mark_unheard`] of `kinds` alone, the marks of the others left as they are.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn mark_unheard_of(
+        &mut self,
+        keys: &P::Keys,
+        kinds: &[DeclKind],
+        asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool,
+    ) {
         use crate::id_map::IdMap;
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+        for &kind in kinds {
             let unheard = asks(kind, None);
             // SAFETY: as `declared_ref`'s.
             let mut rows =
@@ -1517,6 +1529,20 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     pub fn mark_unheard(&mut self, asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool) {
         let (peer, keys) = self.parts();
         peer.mark_unheard(keys, asks);
+    }
+
+    /// [`Self::mark_unheard`] of every subscriber and queryable, as the peer is asked for those alone:
+    /// a token an ask made before is still to be answered of stays marked by it.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn mark_entities_unheard(&mut self) {
+        let (peer, keys) = self.parts();
+        let kinds = [DeclKind::Subscriber, DeclKind::Queryable];
+        peer.mark_unheard_of(keys, &kinds, &mut |_, _| true);
     }
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
