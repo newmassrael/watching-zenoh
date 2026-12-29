@@ -649,7 +649,8 @@ fn main() {
     // Where a face's send place is held apart from the session's lock (not one place for every
     // face, not the one-lock form's flag, not one thread's one link), a droppable publish that
     // finds the place held waits for its turn on it (`Session::place_in_turn`): a send that waits
-    // for its link's room holds no place, so every holder lets go once its write is done.
+    // for its link's room holds no place, so every holder of a link's lets go once its write is
+    // done. A group's send waits for its socket with the place held, which the turn's own bound ends.
     let place_turns = pushes && !one_lock && !one_send_place && (threads || takes_faces);
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");

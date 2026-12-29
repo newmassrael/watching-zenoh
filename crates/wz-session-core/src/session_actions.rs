@@ -18452,6 +18452,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// The lease the link advertises: the session's, or the one the statement it goes by names.
+    #[cfg(feature = "link-settings")]
+    pub fn own_lease_ms(&self) -> u64 {
+        self.lease_terms().own_ms
+    }
+
     /// The keepalive interval in milliseconds: the session's
     /// [`KeepAliveConf`](crate::session_init_params::KeepAliveConf) applied to
     /// the smaller of the two leases the link's ends said, whichever interface
