@@ -2569,8 +2569,10 @@ mod stream_state {
         /// heard of it on the clock of the peer's reader in the low, naught before the first turn
         /// that reads it. Told once, before any close reads it, and written under a hold after.
         quiet: C::Word,
-        /// What the stack counted of the peer when the link's close last asked ([`Self::counted`]).
-        /// Read and written under a hold.
+        /// What the stack counted of the peer when the link's close last asked ([`Self::counted`]),
+        /// read and written under a hold; and before the close begins, when the session's look first
+        /// found the stream taking nothing of what it is owed ([`Self::nothing_taken_ms`]), which
+        /// the close that begins forgets: no one asks both at once, so the two share the word.
         counted: AtomicU32,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
@@ -2679,6 +2681,27 @@ mod stream_state {
             heard.wrapping_sub(1).wrapping_add(quiet_us)
         }
 
+        /// How long, in milliseconds up to `now_ms`, the stream took nothing of what it was owed at
+        /// each of the session's looks, `untaken` being this one: naught at the first that finds it
+        /// so, and at one that does not, which forgets those before it. The session's one judge of
+        /// the link's deadlines asks, so no two looks race.
+        #[cfg(feature = "reader-never-waits")]
+        pub(in crate::stream_link) fn nothing_taken_ms(&self, now_ms: u64, untaken: bool) -> u32 {
+            if !untaken {
+                self.counted.store(0, Ordering::Relaxed);
+                return 0;
+            }
+            // Naught stands for no such look, so the clock's own naught is told as one.
+            let now = (now_ms as u32).max(1);
+            match self.counted.load(Ordering::Relaxed) {
+                0 => {
+                    self.counted.store(now, Ordering::Relaxed);
+                    0
+                }
+                since => now.wrapping_sub(since),
+            }
+        }
+
         /// Whether what the stack counts of the peer, `counts`, moved since this was last asked, under
         /// `_tx`: it sent bytes, or its stack took some.
         pub(in crate::stream_link) fn counted(
@@ -2745,6 +2768,8 @@ mod stream_state {
         pub(in crate::stream_link) fn begin_close(&self, _tx: &TxHold<'_, C>) -> bool {
             !self.closing.load(Ordering::Relaxed) && {
                 self.closing.store(true, Ordering::Relaxed);
+                #[cfg(feature = "reader-never-waits")]
+                self.counted.store(0, Ordering::Relaxed);
                 true
             }
         }
@@ -3209,6 +3234,24 @@ mod tx_half {
     #[cfg(feature = "keeps-rest")]
     const TOOK: u8 = 1 << 3;
 
+    /// The stream took bytes of what it was owed since the session last looked
+    /// (`TxHalf::owes_untaken`): apart from [`TOOK`], which another asker takes.
+    #[cfg(feature = "reader-never-waits")]
+    const TOOK_SINCE_LOOK: u8 = 1 << 4;
+
+    /// What the stream took of what it was owed, as each asker finds it (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const TOOK_MARKS: u8 = {
+        #[cfg(feature = "reader-never-waits")]
+        {
+            TOOK | TOOK_SINCE_LOOK
+        }
+        #[cfg(not(feature = "reader-never-waits"))]
+        {
+            TOOK
+        }
+    };
+
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
 
@@ -3281,7 +3324,8 @@ mod tx_half {
             } else {
                 0
             };
-            self.word.store(owed | (word & TOOK), Ordering::Release);
+            self.word
+                .store(owed | (word & TOOK_MARKS), Ordering::Release);
         }
 
         /// Whether the stream took bytes of what it was owed since this was last asked. Asked with
@@ -3291,6 +3335,19 @@ mod tx_half {
         pub(super) fn take_took(&self) -> bool {
             self.word.load(Ordering::Relaxed) & TOOK != 0
                 && self.word.fetch_and(!TOOK, Ordering::Relaxed) & TOOK != 0
+        }
+
+        /// Whether the ring owed its stream a record as the last hold let go, and the stream took no
+        /// byte of what it was owed since this was last asked. Asked with no hold, as
+        /// [`Self::take_took`] is: a holder beside it may leave the bytes just taken told twice,
+        /// never untold.
+        #[cfg(feature = "reader-never-waits")]
+        pub(super) fn owes_untaken(&self) -> bool {
+            let word = self.word.load(Ordering::Relaxed);
+            if word & TOOK_SINCE_LOOK != 0 {
+                self.word.fetch_and(!TOOK_SINCE_LOOK, Ordering::Relaxed);
+            }
+            word & (OWED | TOOK_SINCE_LOOK) == OWED
         }
 
         /// Whether the ring owed its stream a record as the last hold of the half let go, read
@@ -3475,7 +3532,7 @@ mod tx_half {
         /// The stream took bytes of what the ring owes it ([`TxHalf::take_took`]).
         #[cfg(feature = "keeps-rest")]
         pub(super) fn note_took(&self) {
-            self.mark(TOOK);
+            self.mark(TOOK_MARKS);
         }
 
         #[cfg(feature = "keeps-rest")]
@@ -12540,6 +12597,37 @@ mod tests {
             assert_eq!(link.took_owed(), took, "{takes} taken");
             assert!(!link.took_owed(), "said once");
         }
+    }
+
+    /// A link says how long its stream took nothing of what it is owed, from the first look that found
+    /// it so: naught once a byte is taken, and while nothing is owed, and beside the other asker of
+    /// what was taken, whose question leaves it its answer. A close that begins forgets it, so its
+    /// first count of the peer is one the link never saw. Turned red by a look that keeps its start
+    /// past a byte taken, that starts while nothing is owed, or that shares the mark
+    /// (`TxHalf::take_took`).
+    #[cfg(feature = "reader-never-waits")]
+    #[test]
+    fn a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed() {
+        let link = trying();
+        assert_eq!(link.takes_nothing_ms(500), 0, "nothing owed");
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert!(link.owes(), "CONTROL: a rest is owed");
+        link.pipe().takes.set(Some(0));
+        assert_eq!(link.takes_nothing_ms(1_000), 0, "the first look");
+        link.service();
+        assert_eq!(link.takes_nothing_ms(1_700), 700);
+        link.pipe().takes.set(Some(1));
+        link.service();
+        assert!(link.took_owed(), "CONTROL: a byte was taken");
+        link.pipe().takes.set(Some(0));
+        assert_eq!(link.takes_nothing_ms(2_000), 0, "a byte taken since");
+        assert_eq!(link.takes_nothing_ms(2_100), 0, "the first look after it");
+        assert_eq!(link.takes_nothing_ms(2_350), 250);
+        link.pipe().takes.set(None);
+        link.service();
+        assert!(!link.owes(), "CONTROL: the rest is written");
+        assert_eq!(link.takes_nothing_ms(3_000), 0);
+        assert_eq!(link.takes_nothing_ms(9_000), 0, "nothing owed");
     }
 
     /// A frame the session hands over as bytes is copied into the ring and sent from there: while

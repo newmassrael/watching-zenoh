@@ -425,6 +425,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.set_lease(lease_ms))
     }
 
+    // Out of line: the session's look at a link it bounds is its one caller.
+    #[cfg(feature = "reader-never-waits")]
+    #[inline(never)]
+    fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        on_flow!(self, flow => flow.takes_nothing_ms(now_ms))
+    }
+
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
     #[inline(always)]
     fn tx_slot_abort(&self, slot: TxSlot) {

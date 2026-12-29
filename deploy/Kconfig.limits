@@ -1216,6 +1216,19 @@ config WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER
 	  65535, the count a session holds: a build that states more does not compile.
 	  It is read only when that policy is on.
 
+config WZ_LIMIT_LINK_TX_NO_PROGRESS_MS
+	int "LINK_TX_NO_PROGRESS_MS"
+	depends on WZ_CAP_READER_NEVER_WAITS
+	range 0 4294967295
+	default 0
+	help
+	  How long, in milliseconds, a stream link may owe its peer bytes of which the
+	  peer takes none before the link is ended, as one whose peer fell silent for a
+	  whole lease is. A byte taken starts the time again. The link ends no sooner
+	  than this and at most as long again after it. 0, the default, never ends a link
+	  for it: a peer that goes on speaking and reads nothing, whose program holds its
+	  reader for a while, keeps its link, and its lease alone ends one that is gone.
+
 config WZ_LIMIT_DATAGRAM_FRAGMENT_BURST
 	int "DATAGRAM_FRAGMENT_BURST"
 	range 0 4294967295

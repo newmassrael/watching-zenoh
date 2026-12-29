@@ -326,6 +326,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_took()
     }
 
+    // A datagram is taken whole as it is sent, so a datagram link owes nothing.
+    #[cfg(feature = "reader-never-waits")]
+    pub(crate) fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        self.stream().map_or(0, |state| {
+            state.nothing_taken_ms(now_ms, self.tx.owes_untaken())
+        })
+    }
+
     // A datagram socket's stack counts nothing of its peer.
     pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         self.stream()?;

@@ -464,9 +464,21 @@ struct CountingLink {
     lends: AtomicBool,
     /// The memory of each slot lent, by its number.
     slots: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
+    /// The clock's millisecond the link's stream takes nothing from on.
+    #[cfg(feature = "reader-never-waits")]
+    untaken_from_ms: core::sync::atomic::AtomicU64,
+    /// How many times the session asked how long the stream took nothing.
+    #[cfg(feature = "reader-never-waits")]
+    looks: AtomicUsize,
 }
 
 impl BoxedLinkDriver for CountingLink {
+    #[cfg(feature = "reader-never-waits")]
+    fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        u32::try_from(now_ms - self.untaken_from_ms.load(Ordering::SeqCst)).expect("a short test")
+    }
+
     fn tx_slot_acquire(
         &self,
         want: usize,
@@ -11238,6 +11250,64 @@ mod link_stamps {
             holds, 0,
             "the stamps and the peer's lease are read under no lock"
         );
+    }
+
+    /// A session that bounds how long its peer may take nothing ends the link once it has for that
+    /// long, as one whose lease ran out and no sooner, and is due then; one that bounds nothing asks
+    /// its link nothing. Turned red by timers that leave the bound out of the due, that end the link
+    /// before the bound, or that ask a link the bound of naught names.
+    #[cfg(feature = "reader-never-waits")]
+    #[test]
+    fn a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one() {
+        use crate::driver_loop::IterationEvent;
+        use crate::lease::LeaseCheckOutcome;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+
+        const FROM_MS: u64 = 100;
+        for (bound_ms, ends) in [(0, false), (300, true)] {
+            let link = alloc::sync::Arc::new(super::CountingLink::default());
+            link.untaken_from_ms.store(FROM_MS, Ordering::SeqCst);
+            let mut params = super::params();
+            params
+                .limits
+                .select_link_tx_no_progress_ms(bound_ms)
+                .expect("the test build keeps the limit's whole range");
+            let actions = Actions::new_generic(super::sink_of(&link), params, super::StillClock)
+                .expect("the heap has room");
+            let mut engine = machine(&actions);
+            establish(&actions.link);
+            actions
+                .link
+                .fact_established_at(|slot| *slot = Some(FROM_MS));
+            let end_ms = FROM_MS + 300;
+            assert!(
+                super::lapse_ms(FROM_MS, actions.adopted_lease_ms()) > end_ms,
+                "CONTROL: the lease has time left"
+            );
+            let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+            let mut outcomes = alloc::vec::Vec::new();
+            let mut sink = |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Lease(outcome) = event {
+                    outcomes.push(outcome);
+                }
+            };
+            for now_ms in [FROM_MS, end_ms - 1] {
+                timers.fire_due(&mut engine, &*actions, now_ms, &mut sink);
+            }
+            let due_ms = timers.due_ms(&mut engine, &*actions, end_ms - 1);
+            timers.fire_due(&mut engine, &*actions, end_ms, &mut sink);
+            let looks = link.looks.load(Ordering::SeqCst);
+            if ends {
+                assert_eq!(outcomes, [LeaseCheckOutcome::Expired], "at the bound alone");
+                assert!(due_ms.is_some_and(|due_ms| due_ms <= end_ms), "{due_ms:?}");
+                assert!(looks > 0);
+            } else {
+                assert!(outcomes.is_empty(), "{outcomes:?}");
+                assert_eq!(looks, 0, "a session that bounds nothing asks nothing");
+            }
+        }
     }
 
     /// What a timer sends it sends under the hold of the driver's sends, and a tick the line spoke

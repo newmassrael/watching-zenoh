@@ -1213,6 +1213,19 @@ pub const TX_EXPIRY_CLOSE_AFTER: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
+/// Where [`super::LINK_TX_NO_PROGRESS_MS`] is bound.
+#[cfg(feature = "reader-never-waits")]
+pub const LINK_TX_NO_PROGRESS_MS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Live),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::Timing,
+};
+
 /// Where [`super::DATAGRAM_FRAGMENT_BURST`] is bound.
 pub const DATAGRAM_FRAGMENT_BURST: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,

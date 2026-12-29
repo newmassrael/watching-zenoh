@@ -1438,6 +1438,17 @@ pub trait BoxedLinkDriver {
         let _ = lease_ms;
     }
 
+    /// How long, in milliseconds up to `now_ms` on the session's clock, the link has owed its
+    /// stream bytes and seen it take none, counted from the first of these questions that found it
+    /// so: naught where it owes nothing or the stream took some since the last. A session that
+    /// bounds it (`LINK_TX_NO_PROGRESS_MS`) asks, and none else. The default is a link that owes
+    /// nothing between two sends. A driver that WRAPS another must forward this.
+    #[cfg(feature = "reader-never-waits")]
+    fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        let _ = now_ms;
+        0
+    }
+
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
     /// and answer whether it will: the seam that lets a session stage frames and have the link
     /// pull them when it has room, which is zenoh's transmission pipeline (its writer takes

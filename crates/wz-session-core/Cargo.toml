@@ -2098,6 +2098,13 @@ told-link-facts = []
 # `reader-never-waits` name it. On by default.
 told-rows = []
 
+# `reader-never-waits`: a session whose links keep what their streams did not take and write it on
+# from any step asks each, as it reads its deadlines, how long its stream took nothing of what it is
+# owed (`BoxedLinkDriver::takes_nothing_ms`), and ends one past `LINK_TX_NO_PROGRESS_MS` as it ends
+# one whose lease ran out. Off by default: named by the cooperative engine's feature of the same
+# name, whose links alone answer. Without it a statement of the limit is refused by name.
+reader-never-waits = []
+
 # `told-group-faces`: a row's told set has a place for each group a session's task cells hold beside
 # its links, where `told-rows` keeps one; without it for one group, the session's transport. Named by
 # the cooperative engine's `multicast-beside-unicast`.
@@ -2490,6 +2497,7 @@ link-socket-place = "upstream: zenoh's links are placed by three keys of their e
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
+reader-never-waits = "use: A session whose peer speaks and never reads can be given a bound on how long that may last, apart from the lease."
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
