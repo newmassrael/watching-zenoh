@@ -644,6 +644,52 @@ fn mutual_tls_of_the_sessions_keys_opens_whichever_of_them_and_the_endpoint_is_s
     }
 }
 
+/// The chain file of `cert` named `times` times over: a chain as long as an authority's of several
+/// certificates, whose end is `cert`.
+fn repeated(cert: &str, times: usize) -> String {
+    format!("{}\n", cert.trim_end()).repeat(times)
+}
+
+/// The keys of a listener that presents `chain`, and of a dial that presents it under mutual TLS to
+/// a listener of `cert`, both ends of the key `key`.
+fn presenting(chain: &str, cert: &str, key: &str) -> [Vec<(u8, CString)>; 2] {
+    let mutual = || (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"true".to_owned());
+    let listens = vec![
+        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, base64_of(chain)),
+        (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, base64_of(key)),
+        roots(cert),
+        mutual(),
+    ];
+    let dials = vec![
+        (
+            Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
+            base64_of(chain),
+        ),
+        (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, base64_of(key)),
+        roots(cert),
+        mutual(),
+        name_check(c"false"),
+    ];
+    [listens, dials]
+}
+
+/// A listener and a dial of mutual TLS that each present a chain of several certificates open a
+/// session that carries a put each way: a chain of an authority's intermediates is longer than a
+/// short message of the handshake. Turned red by a channel that sends no message past 1,500 bytes.
+#[test]
+fn a_chain_of_several_certificates_is_presented_by_the_listener_and_the_dial() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (cert, key) = localhost_cert_key_pem();
+    let [listens, dials] = presenting(&repeated(&cert, 6), &cert, &key);
+    let listener = listen_by(&time, "", &listens);
+    let dialer = opened(
+        dial_with(&time, &[&listener.at("127.0.0.1")], &dials),
+        "the dial that presents a chain of six",
+    );
+    carries_each_way(&dialer, &listener);
+}
+
 /// The text of a value this file made.
 fn text(value: &CStr) -> &str {
     value.to_str().expect("a UTF-8 path")
