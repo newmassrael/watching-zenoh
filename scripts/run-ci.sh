@@ -22999,6 +22999,13 @@ PY
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
         cargo test -p wz-capi-pico --features connect-joins-group,config-policy,connectivity "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
+    # One session of the pico C ABI in two groups on one port, on a device each and on one, with no
+    # `group-shared-port` and through the `dtls/` links' stack, which stands between the session
+    # and its groups in a build that has them. Serial, for the group space.
+    wz_test_args wz-capi-pico groups_on_one_port
+    _runci_leg a-pico-c-abi-session-holds-two-groups-on-one-port -- _runci_guarded_test "M a pico C ABI session holds two groups on one port" \
+        cargo test -p wz-capi-pico --features session-groups,link-dtls "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --test-threads=1
     _runci_legs_close
 }
 
