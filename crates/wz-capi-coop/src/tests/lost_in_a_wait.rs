@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FanoutError, ListenerAsk, SubscriberSink, WireKey};
+use wz_capi_port::{BatchStep, FanoutError, ListenerAsk, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SendWithoutLink;
@@ -215,6 +215,41 @@ fn told_as_the_peer_leaves(
 ) -> (Told, u64, bool) {
     let sim = Sim::new(seed);
     let (_router, engine) = session_of(&sim, session, unsent);
+    let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+    let (told, heard) = (0..FILL)
+        .map(|_| call.make(&engine))
+        .find(|_| left_at.get().is_some())
+        .expect("CONTROL: a call waits for room");
+    let after_us = since(&sim, &left_at);
+    // A session its program reads finds its link's end by the next read, or in the call by the
+    // write that failed, and tells a get's callback of it by a read of the program either way; one
+    // read beside the call found and told it there.
+    #[cfg(any(not(feature = "threads"), wz_in_place))]
+    if told == Told::Sent {
+        sim.reads_until(&engine, "the program's read to tell the link's end", || {
+            engine.faces_up() == 0 && heard.as_ref().is_none_or(has_ended)
+        });
+    }
+    (
+        told,
+        after_us,
+        heard.is_none_or(|heard| says_the_rest(told, &heard)),
+    )
+}
+
+/// How long ago, in microseconds, the peer left as `left_at` says ([`leaves_in_the_next_wait`]).
+fn since(sim: &Sim, left_at: &Cell<Option<u64>>) -> u64 {
+    let left_at = left_at.get().expect("CONTROL: the peer left in that wait");
+    sim.clock().now_us().saturating_sub(left_at)
+}
+
+/// Withhold the room of the link of `engine` from here on, its peer leaving by `leaves` inside the
+/// next wait for it, some way into that wait: when it left, once it did.
+fn leaves_in_the_next_wait(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    leaves: Leaves,
+) -> Rc<Cell<Option<u64>>> {
     sim.withhold_room(STAND_IN_AT);
     let left_at = Rc::new(Cell::new(None));
     let (mark, clock) = (Rc::clone(&left_at), sim.clock());
@@ -231,26 +266,9 @@ fn told_as_the_peer_leaves(
             let _ = wz_capi_port::SessionDrive::read(&*beside, false);
         }
     });
-    let (told, heard) = (0..FILL)
-        .map(|_| call.make(&engine))
-        .find(|_| left_at.get().is_some())
-        .expect("CONTROL: a call waits for room");
-    let left_at = left_at.get().expect("the peer left in that call");
-    let after_us = sim.clock().now_us().saturating_sub(left_at);
-    // A session its program reads finds its link's end by the next read, or in the call by the
-    // write that failed, and tells a get's callback of it by a read of the program either way; one
-    // read beside the call found and told it there.
-    #[cfg(any(not(feature = "threads"), wz_in_place))]
-    if told == Told::Sent {
-        sim.reads_until(&engine, "the program's read to tell the link's end", || {
-            engine.faces_up() == 0 && heard.as_ref().is_none_or(has_ended)
-        });
-    }
-    (
-        told,
-        after_us,
-        heard.is_none_or(|heard| says_the_rest(told, &heard)),
-    )
+    #[cfg(not(all(feature = "threads", not(wz_in_place))))]
+    let _ = engine;
+    left_at
 }
 
 /// Whether the callback `heard` is of has ended.
@@ -425,6 +443,80 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
                 });
             }
         }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every way a peer leaves.
+const LEAVES: [Leaves; 4] = [
+    Leaves::Close,
+    Leaves::CloseThenEnd,
+    Leaves::End,
+    Leaves::Reset,
+];
+
+/// A client's flush that waits for its link to write the window returns as the link's peer leaves,
+/// however it leaves, and answers its puts unwritten, or written in a session that accepts a message
+/// no link sent. CONTROL: the flush waited. Turned red by a flush that waits for the room of a link
+/// whose peer left to the end of its wait (`Session::batch_written`).
+#[test]
+fn a_flush_whose_peer_leaves_in_its_wait_returns_then() {
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for (unsent, answer) in [
+        (SendWithoutLink::Refuse, Some(false)),
+        (SendWithoutLink::Accept, Some(true)),
+    ] {
+        for leaves in LEAVES {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_router, engine) = session_of(&sim, Session::Client, unsent);
+                assert_eq!(engine.batch_door(BatchStep::Start), Some(true));
+                assert_eq!(Call::Blocking.make(&engine).0, Told::Sent, "in the window");
+                let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+                let wrote = engine.batch_door(BatchStep::Flush);
+                let after_us = since(&sim, &left_at);
+                if wrote != answer || after_us > ANSWERS_US {
+                    wrong.borrow_mut().push(format!(
+                        "{unsent:?} {leaves:?}: {wrote:?} after {after_us} us (seed {seed:#x})"
+                    ));
+                }
+            });
+        }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A declaration that waits for its link's room, in a session that tells its peer of each as it is
+/// made, returns as the link's peer leaves. CONTROL: one of them waited. Turned red by a change that
+/// waits for the room of a link whose peer left to the end of its wait (`replay::at_once`).
+#[cfg(wz_told_at_once)]
+#[test]
+fn a_declaration_whose_peer_leaves_in_its_wait_returns_then() {
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for leaves in LEAVES {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+            let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+            (0..FILL)
+                .map(|one| {
+                    engine.declare_entity_on_wire(
+                        &format!("demo/own/{one}"),
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
+                    )
+                })
+                .find(|_| left_at.get().is_some())
+                .expect("CONTROL: a declaration waits for room");
+            let after_us = since(&sim, &left_at);
+            if after_us > ANSWERS_US {
+                let late = format!("{leaves:?}: after {after_us} us (seed {seed:#x})");
+                wrong.borrow_mut().push(late);
+            }
+        });
     }
     let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
