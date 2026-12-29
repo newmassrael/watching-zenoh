@@ -25,7 +25,7 @@ use super::{
     each_seed, member_config, members_know_each_other, open_member, Network, Turns, WorldMember,
     GROUP,
 };
-use crate::tests::group_said::walk_datagram;
+use crate::tests::group_wire::walk_datagram;
 use crate::EngineHold;
 
 /// A declaration as the group carries it: its kind, the entity's id, and whether a queryable
