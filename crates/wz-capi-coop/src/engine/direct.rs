@@ -1506,6 +1506,28 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// The walk of a group's datagrams goes on under the session's lock (`EventSink::goes_on`). A
+    /// group's walk takes it again behind a call, to judge its members or to read what a member's
+    /// row keeps (`EventSink::hold`), so unlike a link's its hold does not say that nothing was
+    /// called: the KeepAlives are looked at, and the lock is let go of for one that may be due, as
+    /// none is sent under it.
+    #[cfg(all(wz_keeps_between, feature = "threads", feature = "group"))]
+    fn goes_on_held(&mut self, now_ms: Option<u64>) {
+        let due = &self.engine.due;
+        if !due.keeps_in_read() {
+            return;
+        }
+        let now_us = match now_ms {
+            Some(now_ms) => (self.engine.epoch_us).saturating_add(now_ms.saturating_mul(1000)),
+            None => due.now_us(),
+        };
+        if due.may_owe_keeps(now_us) {
+            self.let_go();
+            self.engine.send_keep_alives_due(now_us);
+            self.take_again();
+        }
+    }
+
     /// The hold the step is made under, no longer one kept between two declarations
     /// (`Self::end_declare`).
     #[cfg(feature = "threads")]
@@ -3583,6 +3605,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // that called nothing (`Self::held`), and a build of one thread knows whether a delivery ended.
     #[cfg(wz_keeps_between)]
     fn goes_on(&mut self, now_ms: Option<u64>) {
+        #[cfg(all(feature = "threads", feature = "group"))]
+        if self.group.is_some() && self.held.is_some() {
+            self.goes_on_held(now_ms);
+            return;
+        }
         #[cfg(feature = "threads")]
         let called = self.held.is_none();
         #[cfg(not(feature = "threads"))]
@@ -11636,7 +11663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // Endpoints that have no open wait for them leave the session open here.
                 if matches!(waits, OpenWaits::Nothing) {
-                    self.links_held.store(held::NONE, Ordering::Release);
+                    self.opening_over();
                 } else {
                     let _ = self.settle_opening();
                 }
@@ -11676,8 +11703,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(SessionClosed);
             }
         }
-        self.links_held.store(held::NONE, Ordering::Release);
+        self.opening_over();
         Ok(())
+    }
+
+    /// Note the opening the session's steps make over, and whether it left a dial never up that is
+    /// tried again, so a get of any other session asks nothing of its dials
+    /// (`Session::tells_links_ahead`).
+    #[cold]
+    fn opening_over(&self) {
+        #[cfg(feature = "query")]
+        if wz_session_core::session_tables::MAY_TELL_CUT
+            && self.live().is_some_and(|live| super::dials_ahead(&live.0))
+        {
+            self.links_held.store(held::DIALS_ON, Ordering::Release);
+            return;
+        }
+        self.links_held.store(held::NONE, Ordering::Release);
     }
 
     /// The groups of the open: the face of each made (`Self::make_groups`), then its row's first
@@ -13413,7 +13455,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link the set holds no more waits for a buffer, and one that waits for the holder of
             // its place is woken for by it: neither is among what the wait found.
             let read = facts.read();
+            // Asked for its room by another reader since its step read what it owes, which wrote its
+            // due over the asker's (`Self::ask_room`): turned, its step has the set wait for the room.
+            #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+            let asked = face.words.owes.asks_room() && !read.waits_for_room;
+            #[cfg(not(all(wz_owes_answers, feature = "replay-cache")))]
+            let asked = false;
             let waits = !(came
+                || asked
                 || owned.on.is_none()
                 || Self::waits_for_place(read)
                 || read.holds_input
@@ -18898,6 +18947,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.words.owes.end_link();
         }
         self.arm_pump(face, due_us);
+        // The read waits for the link's room no more, and an answer may have come to wait for it since the
+        // step read what the face owes, whose asker wakes no read it finds waiting (`Self::ask_room`).
+        #[cfg(all(wz_owes_answers, feature = "replay-cache", feature = "threads"))]
+        if told.is_change() && !left.waits_room {
+            cold_path();
+            crate::atomic::fence(Ordering::SeqCst);
+            if face.words.owes.asks_room() {
+                self.arm_pump_earlier(face, 0);
+            }
+        }
         #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
         if self.answered.asks() {
             self.puts_come_again(face, debts);
@@ -20356,10 +20415,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = self.face_answered(row).filter(|face| !face.owed_spent()) else {
             return false;
         };
-        self.answers_owed.ask_room(&face.words.owes);
-        // The reader looks again by itself at the end of the pass that asked.
-        if !self.waits_for_no_room() {
-            self.wake_face(face);
+        if self.answers_owed.ask_room(&face.words.owes) {
+            // Before the read is asked what it waits for: a step that read its mark before this, and has
+            // it wait for the room no more, finds the mark there (`Self::walk`).
+            crate::atomic::fence(Ordering::SeqCst);
+            // A read that waits for this link's room already comes by itself, once there is some. Any
+            // other is told, whatever thread asks: each reader waits on links of its own.
+            if !face.site.facts().read().waits_for_room {
+                self.wake_face(face);
+            }
         }
         true
     }
@@ -26032,8 +26096,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Step the session's first group by one run of waits in its receive, a datagram read after
     /// each (`Self::step_group`), `wait` run in place of each: whether the receive holds a
     /// datagram after it, the run ending where it answers none. `None` where the session holds no
-    /// group's session or another read holds the row's slot. Compiled where its reader is:
-    /// `tests::group`.
+    /// group's session or another read holds the row's slot. Compiled where its readers are:
+    /// `tests::group` and `tests::group_beside`.
     #[cfg(all(
         test,
         feature = "std",

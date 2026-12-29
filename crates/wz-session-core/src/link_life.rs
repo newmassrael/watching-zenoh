@@ -1964,6 +1964,20 @@ impl UnicastLink {
             }
     }
 
+    /// Whether the link is one of the session's own endpoints that it dials, or is to dial again, and
+    /// that never came up. Not one lost since, one given up, nor one the session dials for a node named
+    /// apart from its endpoints or accepted on a port.
+    pub fn is_ahead(&self) -> bool {
+        matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
+            && !self.data.has_been_up
+            && matches!(
+                self.engine.get_current_state(),
+                UnicastLinkState::Dialing
+                    | UnicastLinkState::Handshaking
+                    | UnicastLinkState::Backoff
+            )
+    }
+
     /// What is left at `now_us` of the open's retry of a link that has not been up, as a retry
     /// counted from then ([`RetryPace::left`]): what the faces the session adds once this one is
     /// up are given.
@@ -5849,6 +5863,56 @@ mod tests {
             "CONTROL: dialled again after its loss"
         );
         assert!(!up.dial_once_more(2 * MS), "a link that was up");
+    }
+
+    /// A link is ahead from its first dial until it is up or given up, through the waits of its retry,
+    /// and never again: not while a lost one is dialled again. One accepted on a port and one of a node
+    /// named apart from the session's endpoints never are. Turned red by a link read ahead by its phase
+    /// alone (`has_been_up` left out of `UnicastLink::is_ahead`), or by any role read as the dial's.
+    #[test]
+    fn a_link_is_ahead_until_it_was_up_or_given_up() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::For { ms: 100 },
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.rest_when_unreached();
+        assert!(!link.is_ahead(), "not opened");
+        link.input(LinkInput::Open, 0);
+        assert!(link.is_ahead(), "its first dial");
+        assert!(link.input(LinkInput::DialRefused, 1).backs_off());
+        assert!(link.is_ahead(), "tried again");
+        link.input(LinkInput::Tick, 100 * MS);
+        link.input(LinkInput::DialRefused, 100 * MS);
+        assert_eq!(link.phase(), LinkPhase::Closed);
+        assert!(!link.is_ahead(), "given up");
+
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        bring_up(link, 0);
+        assert!(!link.is_ahead(), "up");
+        assert!(link.input(LinkInput::Ended, 1).backs_off());
+        assert!(!link.is_ahead(), "lost, and dialled again");
+
+        for (role, input, ahead) in [
+            (LinkRole::Added { row: 0 }, LinkInput::Open, true),
+            (LinkRole::Attached, LinkInput::Open, false),
+            (LinkRole::Taken, LinkInput::Taken, false),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let link = UnicastLink::init_in(&mut slot, times, role, 1);
+            link.input(input, 0);
+            assert!(
+                matches!(
+                    link.phase(),
+                    LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
+                ),
+                "CONTROL: {role:?}: {:?}",
+                link.phase()
+            );
+            assert_eq!(link.is_ahead(), ahead, "{role:?}");
+        }
     }
 
     /// A link the session goes on without rests where no endpoint answered its open: no session
