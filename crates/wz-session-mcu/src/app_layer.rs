@@ -209,6 +209,17 @@ pub trait SessionEvents {
     fn on_record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.on_event(IterationEvent::InPlace(record));
     }
+
+    /// Whether the session leaves a peer's query unread, its link having no room to answer it, as
+    /// [`EventSink::leaves_request`](wz_session_core::driver_loop::EventSink::leaves_request) is
+    /// asked. A layer around a [`SlotDispatch`] asks that one. Defaults to no, which is right for a
+    /// layer that answers no query: one that does and leaves none loses the answers its link has no
+    /// room for, each told to its queryable
+    /// ([`ReplyError::NoRoom`](wz_session_core::query_sink::ReplyError::NoRoom)).
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        let _ = wire;
+        false
+    }
 }
 
 /// The application layer of one session on the slot profile: each iteration's event
@@ -325,6 +336,14 @@ where
             self.requesters.replies.sweep_timed_out(now_ms);
             self.publish_wake_deadline();
         }
+    }
+
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        let handle = &*self.handle;
+        let mut peers = handle.peers().borrow_mut();
+        peers
+            .queries
+            .leaves_request(wire, || handle.takes_answer_now())
     }
 }
 

@@ -1951,6 +1951,45 @@ impl ReplyOut for QueryResponder<'_> {
     }
 }
 
+#[cfg(all(test, wz_requests_stay))]
+mod answer_place_tests {
+    use super::QueryPeer;
+    use crate::answer_place::{AnswerPlace, AnswerRun};
+    use crate::query_sink::ReplyError;
+
+    /// A Request is left unread where the link takes no answer, and read where it takes one; behind
+    /// its hand it is left again only where its dispatch left it midway, for as long as the link
+    /// takes nothing more, and the next Request begins at none of its answers. Turned red by a place
+    /// one query leaves to another, or by a query left for good.
+    #[test]
+    fn a_request_is_left_for_room_and_no_longer() {
+        let mut peer = QueryPeer::new();
+        assert!(peer.leaves_request(40, || false), "no room, so unread");
+        assert_eq!(peer.answer_place(), AnswerPlace::NONE);
+        assert!(!peer.leaves_request(40, || true));
+        assert_eq!(peer.answer_place(), AnswerPlace::BEGUN);
+        assert!(
+            !peer.leaves_request(0, || unreachable!("asked before the read")),
+            "answered whole"
+        );
+        assert_eq!(peer.answer_place(), AnswerPlace::NONE);
+
+        assert!(!peer.leaves_request(40, || true));
+        let run = AnswerRun::from(peer.answer_place(), true);
+        assert!(run.asks(true));
+        assert_eq!(run.answer(|| Ok(())), Ok(()));
+        assert_eq!(run.answer(|| Err(ReplyError::NoRoom)), Ok(()), "put off");
+        let midway = run.place();
+        peer.set_answer_place(midway);
+        assert!(peer.leaves_request(0, || true), "handed again");
+        assert!(peer.leaves_request(40, || false), "and not before room");
+        assert!(!peer.leaves_request(40, || true));
+        assert_eq!(peer.answer_place(), midway, "it goes on where it was left");
+        peer.set_answer_place(AnswerPlace::NONE);
+        assert!(!peer.leaves_request(0, || true), "over");
+    }
+}
+
 /// What the wire dispatch of a [`QueryableRegistry`] hands a matched query to: a sink called with
 /// the query's record ([`QueryRef`]) and the responder over the session's stage
 /// ([`QueryResponder`]) as its own type, through [`crate::query_sink::QuerySinkOf`]. A sink of
@@ -1998,6 +2037,12 @@ impl<Row: ResponderSink, Id> QueryDelivered<(), Id> for Row {
         responder: &mut QueryResponder<'_>,
     ) {
         if let Some(row) = row.held() {
+            #[cfg(wz_requests_stay)]
+            if !responder.replies.asks(
+                crate::query_sink::QuerySinkOf::<QueryResponder<'_>>::answers_again(row, query),
+            ) {
+                return;
+            }
             crate::query_sink::QuerySinkOf::handle_typed(row, query, responder);
         }
     }
@@ -2129,6 +2174,9 @@ pub struct QueryPeer {
     /// How the face's session reads which reply keys a query of its peer accepts
     /// ([`Self::set_reply_keys`]): zenoh's reading until the session states another.
     reply_keys: crate::reply_acceptance::ReplyKeyDialect,
+    /// How far the answering of the query at the front of the link's input went.
+    #[cfg(wz_requests_stay)]
+    place: crate::answer_place::AnswerPlace,
     /// transport-shm -- the receive side of shared memory for the VALUE of a
     /// query: the same state a push and a reply have (the negotiated capability,
     /// the resolver, the means of acknowledging the peer's slices, the drop
@@ -2142,7 +2190,7 @@ pub struct QueryPeer {
 // SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
 // nothing until the session states them); no refusal is a zero count; the policy value is a
 // `ZeroOption` of none, read as the build's default; the reply-key dialect's zero is `Zenoh`
-// (`ReplyKeyDialect` is `repr(u8)` with `Zenoh = 0`); the shared-memory state is `ZeroEmpty`; no
+// (`ReplyKeyDialect` is `repr(u8)` with `Zenoh = 0`); no query waits at `AnswerPlace`'s zero bytes; the shared-memory state is `ZeroEmpty`; no
 // queryables Interest is owed (`owed` false, the key an empty bounded string).
 unsafe impl crate::bounded::ZeroEmpty for QueryPeer {}
 
@@ -2185,9 +2233,53 @@ impl QueryPeer {
             oversize_refused: 0,
             unanswerable_final: crate::bounded::ZeroOption::NONE,
             reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
+            #[cfg(wz_requests_stay)]
+            place: crate::answer_place::AnswerPlace::NONE,
             #[cfg(feature = "transport-shm")]
             shm: crate::extshm::ShmReceiveState::new(),
         }
+    }
+
+    /// Whether the walk of the link's input leaves a Request of this peer unread, as
+    /// [`EventSink::leaves_request`](crate::driver_loop::EventSink::leaves_request) is asked: before
+    /// it is read, `wire` its most bytes, where the link `takes` no answer now; and behind its hand,
+    /// `wire` zero, where the rest of its answers wait for room. A session with an allocator keeps
+    /// what it owes, and leaves none.
+    pub fn leaves_request(&mut self, wire: usize, takes: impl FnOnce() -> bool) -> bool {
+        #[cfg(wz_requests_stay)]
+        {
+            use crate::answer_place::AnswerPlace;
+            let midway = self.place.midway();
+            if wire != 0 && !takes() {
+                return true;
+            }
+            if !midway {
+                // Said to the dispatch: its query is asked of here, so one it leaves is left.
+                self.place = if wire == 0 {
+                    AnswerPlace::NONE
+                } else {
+                    AnswerPlace::BEGUN
+                };
+            }
+            wire == 0 && midway
+        }
+        #[cfg(not(wz_requests_stay))]
+        {
+            let _ = (wire, takes);
+            false
+        }
+    }
+
+    /// How far the answering of the query at the front of the link's input went.
+    #[cfg(wz_requests_stay)]
+    pub(crate) fn answer_place(&self) -> crate::answer_place::AnswerPlace {
+        self.place
+    }
+
+    /// The query's dispatch left it at `place`.
+    #[cfg(wz_requests_stay)]
+    pub(crate) fn set_answer_place(&mut self, place: crate::answer_place::AnswerPlace) {
+        self.place = place;
     }
 
     /// Hold the queries from a peer to the sizes the session's creator resolved: a query whose

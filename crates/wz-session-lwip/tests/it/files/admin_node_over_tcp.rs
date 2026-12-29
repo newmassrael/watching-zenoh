@@ -284,6 +284,10 @@ impl<const S: usize> SessionEvents for Counted<S> {
         }
         self.layer.on_record(record);
     }
+
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.layer.leaves_request(wire)
+    }
 }
 
 impl<const S: usize> SessionFactory<Frozen, Driver> for Factory<S> {

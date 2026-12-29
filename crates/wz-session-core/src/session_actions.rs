@@ -4121,16 +4121,23 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
-        let _ = self.send_reply_or_err(parts);
+    fn send_reply_parts(
+        &self,
+        parts: &crate::reply_stage::ReplyParts<'_>,
+    ) -> crate::response_sink::ReplySent {
+        match self.send_reply_or_err(parts) {
+            Err(ReplyError::NoRoom) => Err(SendWireError::NoRoom),
+            // One nothing could be written of is counted, and no room sends it.
+            _ => Ok(()),
+        }
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
-        self.send_response_final(request_id, qos);
+    ) -> crate::response_sink::ReplySent {
+        self.send_final(request_id, qos)
     }
 
     // The replies of a drain and the `Final` that ends them leave as one frame. The window is
@@ -21711,6 +21718,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = (sink, waits);
             Ok(())
+        }
+    }
+
+    /// Whether the link takes an answer to its peer's query now: what a session with no allocator,
+    /// which neither waits for that room nor keeps the answer, asks before it reads the query
+    /// ([`QueryPeer::leaves_request`](crate::query::QueryPeer::leaves_request)). A link that is gone
+    /// holds nothing back, and a session that keeps what it owes asks nothing.
+    #[inline]
+    pub fn takes_answer_now(&self) -> bool {
+        #[cfg(wz_requests_stay)]
+        {
+            use crate::link::{LinkRoom, RoomWait};
+            self.link.tx.hold().is_none_or(|link| {
+                let now = RoomWait::Drop { wait_us: 0 };
+                let (class, priority) = (
+                    crate::reliability::Reliability::Reliable,
+                    crate::qos::Priority::Data,
+                );
+                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+            })
+        }
+        #[cfg(not(wz_requests_stay))]
+        {
+            true
         }
     }
 

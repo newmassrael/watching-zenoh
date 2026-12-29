@@ -6916,6 +6916,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// [`crate::session_drive::SessionDatagramLink::serve_for_room`]. A datagram's peer is told of no
+    /// room, and leaves its link by nothing a read ahead finds.
+    #[cfg(all(wz_requests_stay, feature = "keeps-rest"))]
+    pub(crate) fn serve_for_room(&self) {
+        if self.datagram().is_some() {
+            self.service();
+            return;
+        }
+        self.write_rest();
+        // A link whose peer left writes nothing more, which the room asked of it next says.
+        self.read_ahead(crate::session_drive::ReadBy::Sender);
+        if !self.gone() && !self.owner_waits_input() {
+            self.waited_to_write();
+        }
+    }
+
     /// A tick's wait for the socket's input, by the right its reads go by where no receive holds it
     /// (`StreamSocket::wait_readable_by`).
     fn wait_for_input<W: Side>(&self, socket: &ErasedSocket<P, C, W>) {

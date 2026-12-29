@@ -517,6 +517,10 @@ where
             self.inner.wake_now();
         }
     }
+
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.inner.leaves_request(wire)
+    }
 }
 
 impl<C, K, D, const SAMPLES: usize, const INFLIGHT: usize, const ROWS: usize>

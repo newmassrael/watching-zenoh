@@ -740,6 +740,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         true
     }
 
+    /// The link's service in the place of [`Self::service`] while its session leaves a query it was
+    /// handed unread, having no room for its answer: what the link owes is written, what its peer sent
+    /// behind that query is read, so that a peer that left is found, and the tick's wait is for the
+    /// link's room and not for its input, which waits already. The provided form is the service.
+    #[cfg(all(wz_requests_stay, wz_link_owes))]
+    fn serve_for_room(&self) {
+        self.service();
+    }
+
     /// Whether what either end sends over the link may be lost on its way with nothing told to
     /// either, as a datagram socket's is: a dial of the endpoint is then not left to wait for an
     /// answer that may never come (`UnicastLink::ask_in_turns`). The provided form says it is not: a
@@ -1705,6 +1714,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).take_back(store)
     }
 
+    #[cfg(all(wz_requests_stay, wz_link_owes))]
+    fn serve_for_room(&self) {
+        (**self).serve_for_room();
+    }
+
     fn loses_untold(&self) -> bool {
         (**self).loses_untold()
     }
@@ -1864,6 +1878,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).take_back(store)
     }
 
+    #[cfg(all(wz_requests_stay, wz_link_owes))]
+    fn serve_for_room(&self) {
+        (**self).serve_for_room();
+    }
+
     fn loses_untold(&self) -> bool {
         (**self).loses_untold()
     }
@@ -2021,6 +2040,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn take_back(&self, store: &dyn InputStore) -> bool {
         (**self).take_back(store)
+    }
+
+    #[cfg(all(wz_requests_stay, wz_link_owes))]
+    fn serve_for_room(&self) {
+        (**self).serve_for_room();
     }
 
     fn loses_untold(&self) -> bool {
@@ -5865,7 +5889,15 @@ impl<
             Opened::Raised => return None,
             Opened::Ready => {}
         }
-        self.wait_in_link(runtime, transport);
+        #[cfg(all(wz_requests_stay, wz_link_owes))]
+        let stopped = transport.rx().resumes_datagram();
+        #[cfg(not(all(wz_requests_stay, wz_link_owes)))]
+        let stopped = false;
+        if stopped {
+            self.wait_for_room();
+        } else {
+            self.wait_in_link(runtime, transport);
+        }
         self.actions().offer_kept_under(on_event);
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
@@ -6093,7 +6125,7 @@ impl<
     #[inline(always)]
     fn is_short<R: RxReassembly>(turn: &mut InputTurn<'_, R>, unit: HeldUnit) -> bool {
         // SAFETY: as in `Self::take_input_now`: the unit is not over yet.
-        cfg!(feature = "alloc")
+        cfg!(any(feature = "alloc", wz_requests_stay))
             && turn.resumes_datagram()
             && !turn.ends_datagram(unsafe { unit.bytes() }.len())
     }
@@ -6312,6 +6344,20 @@ impl<
             }
         }
         Opened::Ready
+    }
+
+    /// The link's service while its session leaves a query unread for want of room to answer it
+    /// ([`SessionDatagramLink::serve_for_room`]), and the lease of a peer that waits for that answer:
+    /// it is heard, its input lying here unread. One that is gone is told by its stack, which holds
+    /// what it does not acknowledge.
+    #[cold]
+    #[inline(never)]
+    fn wait_for_room(&self) {
+        #[cfg(all(wz_requests_stay, wz_link_owes))]
+        {
+            self.link.serve_for_room();
+            self.hear_unread(self.actions().clock.now_monotonic_ms(), false);
+        }
     }
 
     /// The link's service of a loop that waits in its link ([`Self::step`]): for a link that

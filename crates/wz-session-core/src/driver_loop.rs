@@ -1117,6 +1117,9 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
     // (`crate::link::UnitFrame`): what a dispatch takes a value's or an attachment's range of.
     #[cfg(feature = "rx-shared-bytes")]
     frame: Option<&'f crate::link::RxBytes>,
+    // Whether the walk hands the record again where its host leaves it.
+    #[cfg(wz_requests_stay)]
+    comes_again: bool,
     _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
 }
 
@@ -1284,8 +1287,18 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             literal: None,
             #[cfg(feature = "rx-shared-bytes")]
             frame: None,
+            #[cfg(wz_requests_stay)]
+            comes_again: false,
             _frame: core::marker::PhantomData,
         }
+    }
+
+    /// Whether this Query is handed again by a later walk where its host leaves it
+    /// ([`EventSink::leaves_request`]): one its link holds where it lies. Never a publication's
+    /// Request, which its subscribers were handed already.
+    #[cfg(wz_requests_stay)]
+    pub(crate) fn comes_again(&self) -> bool {
+        self.comes_again && !self.carries_publication()
     }
 
     /// The frame the record lies in, where the link lent it as shareable storage: a value or an
@@ -2170,6 +2183,10 @@ pub trait EventSink {
     /// and of one in fragments, known by the first byte of its chain, before the last is taken. The
     /// walk of one left stops before it, so a host that leaves one says so of [`Self::reads_on`]
     /// too, or the same Request is read again at once. Defaults to `false`.
+    ///
+    /// A session with no allocator whose link holds its Requests (`wz_requests_stay`) is asked behind
+    /// each Request handed too, with `wire` 0: whether that Request is to be handed again, its
+    /// answers having left in part ([`crate::query::QueryPeer::leaves_request`]).
     fn leaves_request(&mut self, wire: usize) -> bool {
         let _ = wire;
         false
@@ -2347,6 +2364,9 @@ pub(crate) struct RecordPlace<'c, 'f> {
         feature = "storage-profile"
     ))]
     pub(crate) kept: Option<&'f str>,
+    /// Whether a Request is handed again where its host leaves it.
+    #[cfg(wz_requests_stay)]
+    pub(crate) comes_again: bool,
     // The lifetimes of the columns and the frame, held where the build borrows none of them.
     pub(crate) _lent: core::marker::PhantomData<(&'c mut (), &'f ())>,
 }
@@ -2908,6 +2928,8 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         kept,
+        #[cfg(wz_requests_stay)]
+        comes_again,
         ..
     } = place;
     // A kept Request was judged as it was first read, so it is not asked of again. Asked of a
@@ -2943,6 +2965,11 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             let mut record = record;
             record.frame = frame;
             record
+        };
+        #[cfg(wz_requests_stay)]
+        let record = InPlaceRecord {
+            comes_again,
+            ..record
         };
         #[cfg(all(
             feature = "codec-frame",
@@ -3460,7 +3487,14 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         }
         // One place makes the record and hands it on, whichever column it goes on with. A record
         // left is handed once its read has returned (`Self::asked_read`).
-        hand_lent_record(one, *self.place, &mut *self.on_event, true);
+        #[cfg(not(wz_requests_stay))]
+        let place = *self.place;
+        #[cfg(wz_requests_stay)]
+        let place = RecordPlace {
+            comes_again: self.may_stop,
+            ..*self.place
+        };
+        hand_lent_record(one, place, &mut *self.on_event, true);
         self.dispatched = true;
         // What the member's row keeps is asked of the next record before it is handed.
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3527,6 +3561,11 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         let passes = self.lends && self.on_event.passes_interests();
         self.dispatched |= passes;
         passes
+    }
+
+    #[cfg(wz_requests_stay)]
+    fn stays(&mut self) -> bool {
+        self.lends && self.may_stop && self.on_event.leaves_request(0)
     }
 
     // No record of the frame is read between one left and its hand, so the aliases and the
@@ -6023,6 +6062,76 @@ mod rejoined_frame_tests {
         );
         assert!(failed.is_none(), "the message walks");
         assert_eq!((sink.0, sink.1), (true, 2), "held again after both records");
+    }
+}
+
+/// The walk of a link that holds its Requests for a session with no allocator.
+#[cfg(all(test, wz_requests_stay))]
+mod staying_walk_tests {
+    use super::{EventSink, InPlaceRecord, IterationEvent, LentWalk};
+    use alloc::vec::Vec;
+
+    /// A host that leaves the Request it was handed as often as `again` says, and notes of each it is
+    /// handed whether it comes again.
+    struct Host {
+        again: usize,
+        handed: Vec<bool>,
+    }
+
+    impl EventSink for Host {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+            self.handed.push(record.comes_again());
+        }
+
+        fn leaves_request(&mut self, wire: usize) -> bool {
+            if wire != 0 || self.again == 0 {
+                return false;
+            }
+            self.again -= 1;
+            true
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    fn walk(payload: &[u8], may_stop: bool, host: &mut Host) -> (usize, bool) {
+        let mut walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            payload,
+            true,
+            1,
+            crate::qos::Priority::Data,
+            may_stop,
+        );
+        host.walk_lent(&mut walk).expect("the payload walks")
+    }
+
+    /// A Request its host leaves behind its hand is where the walk stops, and where the next one
+    /// begins: it is handed again and the one behind it once. A walk that may not stop, the CONTROL,
+    /// asks nothing and says of no Request that it comes again. Turned red by a walk that stops
+    /// behind the Request, which loses the rest of its answers, or that asks of a datagram its link
+    /// does not keep.
+    #[test]
+    fn a_request_left_behind_its_hand_is_handed_again() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let payload = [&query[..], &query, &query].concat();
+        let mut host = Host {
+            again: 2,
+            handed: Vec::new(),
+        };
+        assert_eq!(walk(&payload, true, &mut host), (0, true), "at the first");
+        assert_eq!(walk(&payload, true, &mut host), (0, true), "again");
+        assert_eq!(walk(&payload, true, &mut host), (payload.len(), false));
+        assert_eq!(host.handed, [true; 5], "twice left, then all three");
+        let mut host = Host {
+            again: 1,
+            handed: Vec::new(),
+        };
+        assert_eq!(walk(&payload, false, &mut host), (payload.len(), false));
+        assert_eq!(host.handed, [false; 3], "CONTROL: it may not stop");
+        assert_eq!(host.again, 1, "CONTROL: and asks nothing");
     }
 }
 

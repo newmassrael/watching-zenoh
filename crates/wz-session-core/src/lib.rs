@@ -2420,6 +2420,11 @@ pub mod query;
 #[cfg(feature = "storage-profile")]
 pub mod reply_stage;
 
+// Where the answering of a query stands on a session with no allocator, whose link holds the query
+// until it has room for the rest of its answers. Its rules are tested in every build.
+#[cfg(any(wz_requests_stay, all(test, feature = "storage-profile")))]
+mod answer_place;
+
 // A reply handed on as its queryable makes it, held to the session's payload bound and to no
 // count of rows: what a callback that runs with no lock of the session held answers through.
 #[cfg(feature = "storage-profile")]

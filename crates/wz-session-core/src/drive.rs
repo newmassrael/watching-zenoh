@@ -1488,14 +1488,19 @@ impl DatagramReader {
     }
 
     /// Whether the dispatch of the datagram last lent stopped before its end, so its link is to
-    /// keep it and lend it again. Never, with no allocator: such a build keeps no datagram.
+    /// keep it and lend it again. With no allocator, only at a Request the session has no room to
+    /// answer (`wz_requests_stay`).
     #[inline]
     pub fn resumes(&self) -> bool {
         #[cfg(feature = "alloc")]
         {
             self.resume.at.is_some()
         }
-        #[cfg(not(feature = "alloc"))]
+        #[cfg(wz_requests_stay)]
+        {
+            self.resume.stay.is_some()
+        }
+        #[cfg(not(any(feature = "alloc", wz_requests_stay)))]
         {
             false
         }
@@ -1552,11 +1557,80 @@ impl Default for DatagramReader {
     }
 }
 
+/// Where the dispatch of a datagram its link keeps stopped at a Request ([`DatagramResume`]), in the
+/// four bytes a session of the slot profile keeps of it: the message, as its offset in the datagram,
+/// and where in the message, zero for no stop, one for a stop before the message and else two more
+/// than the offset of the record.
+#[cfg(wz_requests_stay)]
+#[derive(Clone, Copy, Default)]
+struct RequestStay {
+    unit: u16,
+    record: u16,
+}
+
+#[cfg(wz_requests_stay)]
+impl RequestStay {
+    /// Whether a stop anywhere in a datagram of `len` bytes has a place here. One of none is read to
+    /// its end.
+    fn holds(len: usize) -> bool {
+        len < u16::MAX as usize - 1
+    }
+
+    fn is_some(self) -> bool {
+        self.record != 0
+    }
+
+    /// The stop as the walk of the datagram reads it.
+    fn get(self) -> Option<(usize, Option<usize>)> {
+        self.is_some().then(|| {
+            let record = self.record.checked_sub(2).map(usize::from);
+            (usize::from(self.unit), record)
+        })
+    }
+
+    /// The stop at `record` of the message at `unit`, in a datagram that has a place here
+    /// ([`Self::holds`]).
+    fn at(unit: usize, record: Option<usize>) -> Self {
+        let short = |at: usize| u16::try_from(at).unwrap_or(u16::MAX);
+        Self {
+            unit: short(unit),
+            record: record.map_or(1, |record| short(record.saturating_add(2))),
+        }
+    }
+}
+
+#[cfg(all(test, wz_requests_stay))]
+mod request_stay_tests {
+    use super::RequestStay;
+
+    /// A stop reads back as it was made, wherever in the longest datagram that has a place it is, and
+    /// none is told from a stop before a message, whose `Frame` is still to be admitted. Turned red by
+    /// a stop before a message read back as one at its first record, or by an offset cut short.
+    #[test]
+    fn a_stop_reads_back_as_it_was_made() {
+        assert_eq!(RequestStay::default().get(), None);
+        let longest = usize::from(u16::MAX) - 2;
+        assert!(RequestStay::holds(longest) && !RequestStay::holds(longest + 1));
+        for stop in [
+            (0, None),
+            (0, Some(0)),
+            (7, Some(3)),
+            (longest, Some(longest)),
+        ] {
+            let stay = RequestStay::at(stop.0, stop.1);
+            assert!(stay.is_some());
+            assert_eq!(stay.get(), Some(stop));
+        }
+    }
+}
+
 /// Where the dispatch of a datagram its link keeps stopped ([`DatagramReader`]). Holds nothing
-/// in a build with no allocator, which keeps no datagram.
+/// in a build that keeps no datagram.
 #[cfg(feature = "codec-frame")]
 #[derive(Default)]
 struct DatagramResume {
+    #[cfg(wz_requests_stay)]
+    stay: RequestStay,
     /// The transport message to read next, as its offset in the datagram, and, for a `Frame`
     /// some of whose records were handed, where its next record starts, as an offset in that
     /// message. That `Frame` was admitted (its SN taken, its bytes counted) when it was first
@@ -1729,10 +1803,12 @@ pub fn dispatch_datagram_in<
     on_event: &mut F,
 ) -> DatagramPath {
     // A link that keeps its datagram is read where it lies and stopped where the host has no
-    // room, to go on from there when the link lends it again; with no allocator, none keeps it.
+    // room, to go on from there when the link lends it again; with no allocator, only for a Request.
     #[cfg(feature = "alloc")]
     let kept = datagram.kept();
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(wz_requests_stay)]
+    let kept = datagram.kept() && RequestStay::holds(datagram.bytes.len());
+    #[cfg(not(any(feature = "alloc", wz_requests_stay)))]
     let kept = false;
     let (unit, frame) = datagram.parts();
     account_datagram(unit, kept, reader, read_for.actions);
@@ -1897,10 +1973,12 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     on_event: &mut F,
     units: impl FnMut(&[u8], Option<usize>, &mut F) -> UnitRead,
 ) -> Option<DatagramPath> {
-    // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
+    // Only a kept datagram has a step to go on from.
     #[cfg(feature = "alloc")]
     let from = if kept { resume.at.take() } else { None };
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(wz_requests_stay)]
+    let from = core::mem::take(&mut resume.stay).get().filter(|_| kept);
+    #[cfg(not(any(feature = "alloc", wz_requests_stay)))]
     let from: Option<(usize, Option<usize>)> = None;
     // The walk a group member's datagram is walked by too, inlined here.
     let (path, stop) = crate::unit_walk::walk_units(datagram, from, kept, on_event, units);
@@ -1913,7 +1991,11 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
             resume.at = Some((unit, record));
         }
     }
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(wz_requests_stay)]
+    if let Some((unit, record, _)) = stop {
+        resume.stay = RequestStay::at(unit, record);
+    }
+    #[cfg(not(any(feature = "alloc", wz_requests_stay)))]
     let _ = (stop, resume);
     path
 }
@@ -3136,7 +3218,8 @@ where
             .actions
             .rx_frame_sn_admits(read_for.peer, priority, reliable, sn)
     {
-        if may_stop {
+        // A build that keeps a datagram for a Request alone cannot tell this stop from that one.
+        if may_stop && cfg!(not(wz_requests_stay)) {
             return (DatagramPath::FragmentHeld, 0, true);
         }
         crate::diag_debug!(

@@ -35,6 +35,11 @@ const LINK_PARKS: &str = "DEP_WZ_SESSION_CORE_LINK_PARKS";
 /// link answers whether a frame waits in its ring behind a batch still being written.
 const BANDS_SHARE_RING: &str = "DEP_WZ_SESSION_CORE_BANDS_SHARE_RING";
 
+/// Whether a session leaves a Request its link has no room to answer unread, as the session core's
+/// build script says it (its `wz_requests_stay`): read as the cfg of the same name, under which the
+/// session's step keeps the unit it stopped in and waits for its link's room.
+const REQUESTS_STAY: &str = "DEP_WZ_SESSION_CORE_REQUESTS_STAY";
+
 /// Whether a link's transmit ring keeps more than one record in this build
 /// (`wz_session_core::tx_ring::RING_RECORDS`): read as the cfg `wz_many_records`, which only
 /// the tests of a write of several records ask.
@@ -126,6 +131,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed={BANDS_SHARE_RING}");
     if std::env::var(BANDS_SHARE_RING).is_ok_and(|share| share == "1") {
         println!("cargo:rustc-cfg=wz_bands_share_ring");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_requests_stay)");
+    println!("cargo:rerun-if-env-changed={REQUESTS_STAY}");
+    if std::env::var(REQUESTS_STAY).is_ok_and(|stay| stay == "1") {
+        println!("cargo:rustc-cfg=wz_requests_stay");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_many_records)");
     println!("cargo:rerun-if-env-changed={MANY_RECORDS}");
