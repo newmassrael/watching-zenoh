@@ -1498,6 +1498,9 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             (ValueForm::WaitBeforeDrop, OneValue::Whole(us)) => {
                 self.rows.said.waits.before_drop_us = Some(us);
             }
+            (ValueForm::MaxWaitBeforeDropFragments, OneValue::Whole(us)) => {
+                self.rows.said.waits.drop_fragments_us = Some(us);
+            }
             (ValueForm::WaitBeforeClose, OneValue::Whole(us)) => {
                 self.rows.said.waits.before_close_us = Some(us);
             }
@@ -3384,10 +3387,12 @@ mod tests {
         assert_eq!(waits(&config), StatedWaits::default());
         let stated = StatedWaits {
             before_drop_us: Some(500_000),
+            drop_fragments_us: Some(7),
             before_close_us: Some(0),
         };
-        let both = "drop: { wait_before_drop: 500000 }, block: { wait_before_close: 0 }";
-        assert_eq!(config.document(&text(both)), Z_OK);
+        let all = "drop: { wait_before_drop: 500000, max_wait_before_drop_fragments: 7 }, \
+                   block: { wait_before_close: 0 }";
+        assert_eq!(config.document(&text(all)), Z_OK);
         assert_eq!(waits(&config), stated);
         assert_eq!(config.resolved(), stating_nothing(), "no policy");
         assert_eq!(
@@ -3402,8 +3407,8 @@ mod tests {
         assert_eq!(
             waits(&config),
             StatedWaits {
-                before_drop_us: None,
                 before_close_us: Some(9),
+                ..StatedWaits::default()
             }
         );
         assert_eq!(config.document("{ mode: \"client\" }"), Z_OK);
