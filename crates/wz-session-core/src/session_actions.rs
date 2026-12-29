@@ -717,6 +717,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// Why the send that ended the link's sends failed, a word of
+    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
+    /// learns of the link's end is told, and no other send reads. Cleared by [`SessionLinkActions::reset_for_reopen`].
+    #[cfg(feature = "call-cause")]
+    send_ended: AtomicU64,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`) and the `lose-link` time of
     /// `declaration-sync-timeout`: `0` while it has sent none, and `u64::MAX` while no engine has
@@ -1110,11 +1115,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Of the place the link is made in, so a reopen leaves it.
     #[cfg(feature = "call-cause")]
     link_slot: AtomicU8,
-    /// Why the send that ended the link's sends failed, a word of
-    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
-    /// learns of the link's end is told. Cleared by [`SessionLinkActions::reset_for_reopen`].
-    #[cfg(feature = "call-cause")]
-    send_ended: AtomicU64,
     /// Whether the peer's Init announced the key table the build was made with
     /// (`crate::extkeytable`): only then does a put name a key of the table by its id with nothing
     /// declared, and does the link's peer have an id of it read there. Written by the admission
