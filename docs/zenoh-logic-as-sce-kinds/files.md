@@ -793,6 +793,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/transfer_sender.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_sender/piece_put_world.rs` | excluded: test | A message put in pieces to two peers of the simulated world, one of which reads nothing; compiled only under `#[cfg(test)]` (`transfer_sender.rs`). |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
+| `crates/wz-capi-pico/src/unload.rs` | S12 | |
 | `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
@@ -925,6 +926,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/unix/pairs.rs` | S9 | |
 | `crates/wz-host-sync/src/unix/timespec.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
+| `crates/wz-host-sync/src/windows/image.rs` | S9 | |
 | `crates/wz-host-sync/src/wipe.rs` | S9 | |
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
