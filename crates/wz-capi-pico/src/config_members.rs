@@ -1730,9 +1730,11 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 }
 
 /// Whether `locator` is an endpoint of `list` some open of this build takes, by the open's own
-/// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
+/// judgement of it: a group to join by the reading its join is made of, and every other by the
 /// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
-/// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
+/// text it refuses. A `udp/` endpoint that names an interface is a group's to listen on alone: to
+/// connect to it is one dialled out of that interface, or the group of a session that joins one it
+/// connects to. What only the session tells (its role, `listen-port-zero`, whether its transport
 /// carries datagrams) stays the open's to refuse. A `?` or a `#` with nothing after it is
 /// taken, as the open reads it as none written; one that writes a value the open would read as none
 /// or as another's ([`loses_no_value`]) is refused.
@@ -1748,14 +1750,12 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     if !loses_no_value(text) {
         return Err(Refused);
     }
-    if crate::session::is_group_endpoint(text) {
-        return parse_group_locator(text, PairRule::OF_THE_BUILD)
-            .map(|_| ())
-            .map_err(|_| Refused);
-    }
     let takes = |side| crate::endpoint::checked(text, side).is_ok();
+    let group = crate::session::is_group_endpoint(text);
+    let joins = || parse_group_locator(text, PairRule::OF_THE_BUILD).is_ok();
     let taken = match list {
-        Listed::Connect => takes(Side::Dial) || takes(Side::Peer),
+        Listed::Connect => takes(Side::Dial) || takes(Side::Peer) || (group && joins()),
+        Listed::Listen if group => joins(),
         Listed::Listen => takes(Side::Listen {
             port_zero: true,
             udp: true,

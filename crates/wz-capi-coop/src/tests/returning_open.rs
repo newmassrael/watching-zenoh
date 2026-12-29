@@ -745,6 +745,50 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A peer that goes on without its endpoints gives a silent one the connect timeout it states at each
+/// round of dials and not the first alone, so an endpoint that comes later is linked within one walk
+/// of the silent ones stated before it and one wait of the retry, however the open left its dials.
+/// Turned red by a round after the first whose dials have the handshake's own time
+/// (`LinkData::dial_end`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn an_endpoint_that_comes_later_waits_out_the_stated_time_of_each_before_it() {
+    const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
+    let longest_wait_ms = u64::from(wz_session_core::link_life::RetryPace::MOST_MS);
+    let wrong = std::cell::RefCell::new(Vec::<String>::new());
+    each_seed(|seed| {
+        for (stated_ms, silent) in STATED_MS.into_iter().flat_map(|ms| [(ms, 1), (ms, 2)]) {
+            let walk_ms = silent as u64 * stated_ms;
+            // Past the first round, within the silent dials of the second.
+            let comes_ms = walk_ms + 500;
+            let by_ms = comes_ms + walk_ms + longest_wait_ms;
+            for until in LEAVING {
+                let sim = Sim::new(seed);
+                let config = dialling_past(&sim, DIALLERS[2], stated_ms, &SILENT[..silent], true);
+                let from_us = sim.clock().now_us();
+                let mut there = None;
+                let (engine, took_ms) = stepped_ms(&sim, config, until, 40_000, |engine| {
+                    if there.is_none() && (sim.clock().now_us() - from_us) / 1000 >= comes_ms {
+                        assert_eq!(engine.faces_up(), 0, "CONTROL: nobody is there yet");
+                        there = Some(sim.tcp_stand_in(STAND_IN_AT, 0x0b, CatchAll::None));
+                    }
+                    engine.faces_up() == 1
+                });
+                if took_ms > by_ms || engine.faces_up() != 1 {
+                    wrong.borrow_mut().push(format!(
+                        "seed {seed:#x}: {stated_ms} ms, past {silent}, {until:?}: {} up at \
+                         {took_ms} ms, due by {by_ms}",
+                        engine.faces_up()
+                    ));
+                }
+                SessionDrive::close(&*engine);
+            }
+        }
+    });
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A session told to fail on an endpoint it does not reach is ended by its steps with an open's
 /// partial connectivity where one dialled besides the dial role's answers nobody, its first link
 /// up; the CONTROL is not told so and stays open. Turned red by an opening the steps call done once
