@@ -80,10 +80,12 @@ by the config's rows (`CONFIG_ENTRIES`) and nothing else.
 (***) A peer waited for in vain loses that message alone, counted in its link's
 `messages_lost_this_life`; the messages after it are dropped there at once while the link has no
 room, until the peer took one message more, and from then on one is waited for again: a peer slower
-than its sender holds it for one wait at most for each message it takes. While another thread's put
-waits for a peer's room, a droppable one is dropped there at once and counted, whatever wait is
-stated: only a build with `tx-held-wait`, under that policy, has it wait out of its own
-`wait_before_drop`. At a `wait_before_drop` of 0 a message is dropped behind another thread's put
+than its sender holds it for one wait at most for each message it takes. One wait in vain is that of
+every such message until the peer takes more, so the first that is refused may come back with no wait:
+the one before it waited the whole of it, found room at its end and answered as sent. While another
+thread's put waits for a peer's room, a droppable one may be dropped there at once, and is then counted, whatever
+wait is stated: only a build with `tx-held-wait`, under that policy, has it wait out of its own
+`wait_before_drop`. At a `wait_before_drop` of 0 a message may be dropped behind another thread's put
 that is writing to the same peer though the peer has room, as zenoh-pico's is in a client and on a
 group (`src/transport/common/tx.c`, its try of the transmit lock); a zenoh-pico peer's put takes the
 lock of its peers first and waits there with no bound. A program that does not want the drop states a
@@ -98,6 +100,23 @@ and the pico key's UUID form are not mapped yet); a `namespace` other than `null
 prefix every key the session names); a `scouting/multicast/interface` other than `"auto"` (the scouting group's
 locator takes no interface part here). An empty endpoint list states nothing.
 
+Taken by the door and refused by the open, with `ZEXT_ERR_UNSUPPORTED` and the member's name in the log,
+before anything is dialled or bound: a member that asks for a protection no session gives, because a
+session opened over it would carry what its config says it must not. It is refused at the open and not
+at the door so that a later document may take the ask back, and so that its code is not that of a
+document that is wrong. What asks, and what states zenoh's own nothing and opens:
+
+| member | asks | does not ask |
+|---|---|---|
+| `access_control` | `enabled: true` | `null`, no `enabled`, `enabled: false` |
+| `low_pass_filter` | a list that holds a filter | `null`, `[]` |
+| `transport/auth` | any value in it | `null` and objects of `null` |
+| `transport/link/tls` | any value in it | `null`, `false`; `verify_name_on_connect`, `so_sndbuf` and `so_rcvbuf` whatever they state |
+| `transport/link/protocols` | a list without the link of an endpoint the config names | `null`, `[]`, a list that has it |
+
+The keys `Z_CONFIG_USER_KEY` and `Z_CONFIG_PASSWORD_KEY`, which no link of zenoh-pico's reads either, are
+refused the same way unless their value is empty. No value of any of them is written in the log.
+
 ## 3. The four rules
 
 **Rule 1, precedence: the call order decides the numbered keys.** The document writes each key it
@@ -107,7 +126,7 @@ after an insert replaces it for the keys the file states and no other. A second 
 keys it states; a key only the first stated keeps its value. The `zext` layer keeps its order-free
 layering (`zext_config_set_policy` and `zext_config_set_profile` over the document, whatever the order; a
 second document replaces the first's layer whole, whether or not it has a `zext` member). What a member beside
-`zext` states that no key holds, the waits of `congestion_control` and the keys of `scouting/gossip`, stands as
+`zext` states that no key holds, the waits of `congestion_control`, the keys of `scouting/gossip` and the protections asked for, stands as
 a key's value does, until a document states it again; the entries of `zext/listen-entries` go with the listen
 list they name.
 Reason: pico's config is one flat map of numbered keys whose values `zp_config_get` lends back,
@@ -125,7 +144,8 @@ reader refuses a name zenoh's config does not have at each level it walks: the t
 `transport/link/tx/queue/congestion_control` with its `drop` and `block`; and every name it refuses today
 inside `zext`, and the retired `wz`. A member zenoh has and no session of this ABI a use for (`routing`,
 the rest of `transport`, `plugins`, `adminspace`, `connect/retry`, ...) is stepped over,
-still checked as JSON5 and for depth: it tunes a zenoh runtime a pico session has no counterpart of,
+still checked as JSON5 and for depth, and named in the log as the session opens where it states
+something other than `null`, `false` or empty: it tunes a zenoh runtime a pico session has no counterpart of,
 and the file a zenoh-c program opens with must open here too. Below a stepped-over member the names
 are not checked against zenoh's schema (this reader holds the names it walks, not zenoh's whole
 schema). `scouting/gossip` is stepped over by this table and, in a build with the `gossip`

@@ -99,12 +99,8 @@ impl Receiver {
             };
         }
         let from = socket_addr_of(&name, msg.msg_namelen).ok_or(libc::EAFNOSUPPORT)?;
-        let (to, interface) = if msg.msg_flags & libc::MSG_CTRUNC != 0 {
-            (None, None)
-        } else {
-            // SAFETY: `msg` is the header the host filled, its control buffer still live.
-            unsafe { destination_of(&msg) }
-        };
+        // SAFETY: `msg` is the header the host filled, its control buffer still live.
+        let (to, interface) = unsafe { destination_told(&msg) };
         Ok(Some(Arrival {
             len: wide(got),
             from,
@@ -185,11 +181,11 @@ impl Receiver {
         let taken = wide(taken).min(slots);
         for (i, (msg, name)) in msgs.iter().zip(&names).enumerate().take(taken) {
             let from = socket_addr_of(name, msg.msg_hdr.msg_namelen).ok_or(libc::EAFNOSUPPORT)?;
-            let (to, interface) = if C == 0 || msg.msg_hdr.msg_flags & libc::MSG_CTRUNC != 0 {
+            let (to, interface) = if C == 0 {
                 (None, None)
             } else {
                 // SAFETY: `msg`'s header is one the host filled, its control buffer still live.
-                unsafe { destination_of(&msg.msg_hdr) }
+                unsafe { destination_told(&msg.msg_hdr) }
             };
             each(
                 i,
@@ -272,6 +268,27 @@ fn socket_addr_of(name: &libc::sockaddr_storage, len: libc::socklen_t) -> Option
         }
         _ => None,
     }
+}
+
+/// The words of the control buffer the destination of one datagram fills, of either family: what a
+/// reader that asked for nothing beside it gives its receive.
+pub const DESTINATION_WORDS: usize =
+    // SAFETY: `CMSG_SPACE` only computes.
+    (unsafe { libc::CMSG_SPACE(size_of::<libc::in6_pktinfo>() as c_uint) } as usize)
+            .div_ceil(size_of::<u64>());
+
+/// The destination address and arrival interface `msg` tells of its datagram, `None` for either
+/// not told: neither where the host cut its control messages short, since the one kept may not be
+/// the one sent, or where the socket asked for none ([`ask_destination`]).
+///
+/// # Safety
+/// `msg` is a header `recvmsg` filled, whose control buffer is live.
+pub unsafe fn destination_told(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
+    if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+        return (None, None);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { destination_of(msg) }
 }
 
 /// The destination address and arrival interface the control messages of `msg` give, `None` for

@@ -1219,6 +1219,27 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         &self.sns
     }
 
+    /// The number the last frame of the channel took on the ring of `ring`, before its first the one
+    /// before that, or `None` while a frame or the rest of a chain waits in the place: a peer told
+    /// the number then would pass over what comes behind it.
+    #[cfg(all(feature = "codec-frame", feature = "transport-keepalive", wz_data_send))]
+    pub(crate) fn last_left(&self, ring: Sn, priority: Priority, reliable: bool) -> Option<Sn> {
+        let state = &self.state;
+        let waits = state.head.is_some();
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+        let waits = waits || state.kept.is_some();
+        #[cfg(all(
+            feature = "tx-fragment-credit",
+            wz_place_keeps,
+            all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc")
+            )
+        ))]
+        let waits = waits || state.stop.is_some();
+        (!waits).then(|| crate::sn::decrement(ring, self.sns.count(priority, reliable)))
+    }
+
     /// The numbers its frames take, to start them again or take one for a frame written
     /// elsewhere.
     pub fn numbers_mut(&mut self) -> &mut PlaceSn<[[Sn; 2]; C]> {
@@ -5075,6 +5096,61 @@ mod tests {
             "begun before the hold"
         );
         assert!(socket.seen().len() > 2, "to its end");
+    }
+
+    /// The last number of a lane is told while nothing waits in its place alone: not between the
+    /// fragments of a chain kept there, whose peer would let go of those it has at a number it had,
+    /// and again once the chain is done. Turned red by a number told while a chain is kept
+    /// (`SendPlace::last_left`).
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "transport-keepalive"
+    ))]
+    #[test]
+    fn a_lanes_last_number_is_not_told_between_the_fragments_of_a_chain() {
+        let conf = waits(0);
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        let told = |place: &Place| place.last_left(place.numbers().ring(), Priority::DEFAULT, true);
+        let before = told(&place).expect("nothing waits");
+        assert_eq!(
+            crate::sn::increment(place.numbers().ring(), before),
+            place.next_sn(Priority::DEFAULT, true),
+            "CONTROL: the number before the first"
+        );
+        keep_a_chain(&mut place, &socket, &conf);
+        assert_eq!(told(&place), None, "the rest of the chain waits");
+        let rest = PushDeadline::probe(false, &conf).of_sender(7);
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, false), LONG, rest),
+            Ok(PushOutcome::Pushed)
+        );
+        let last = told(&place).expect("the chain is done");
+        assert_eq!(
+            crate::sn::increment(place.numbers().ring(), last),
+            place.next_sn(Priority::DEFAULT, true),
+            "its last fragment's"
+        );
+    }
+
+    /// The last number of a lane is not told while a datagram the socket refused waits in its place:
+    /// told ahead of it, it would have the peer drop it. Turned red as the test above.
+    #[test]
+    #[cfg(all(wz_place_keeps, feature = "transport-keepalive"))]
+    fn a_lanes_last_number_is_not_told_ahead_of_a_kept_datagram() {
+        let socket = Socket::with_room(0);
+        let mut place = place(64, true);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"a"),
+            PushOutcome::Pushed
+        );
+        assert!(place.holds(), "CONTROL: it waits");
+        let told = |place: &Place| place.last_left(place.numbers().ring(), Priority::DEFAULT, true);
+        assert_eq!(told(&place), None);
+        socket.room.set(1);
+        assert!(!place.offer_held(&socket), "CONTROL: it left");
+        assert_eq!(told(&place), Some(crate::sn::from_wire(0)));
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that
