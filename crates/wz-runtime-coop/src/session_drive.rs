@@ -4816,12 +4816,13 @@ where
     if engine.get_current_state() != SessionFsmUnicastState::LinkOpening {
         return;
     }
-    let event = match link.sealed() {
-        Ok(false) => return,
-        Ok(true) => SessionFsmUnicastEvent::LinkOpened,
-        Err(_) => SessionFsmUnicastEvent::LinkLost,
-    };
-    wz_session_core::drive::step_session(engine, event, sink);
+    match link.sealed() {
+        Ok(false) => {}
+        Ok(true) => {
+            wz_session_core::drive::step_session(engine, SessionFsmUnicastEvent::LinkOpened, sink)
+        }
+        Err(cause) => wz_session_core::drive::link_not_made(engine, cause, sink),
+    }
 }
 
 /// R311lw — the static parameterization of one `run_session` drive: the
@@ -8344,19 +8345,31 @@ mod wake_budget_tests {
 
     /// An initiator whose link failed to be made ends, and one whose link is never made is given
     /// up at its opening's deadline and not before. Turned red by a failure read as a link under
-    /// way, or an opening with no deadline.
+    /// way, one whose cause is dropped, or an opening with no deadline.
     #[cfg(feature = "dtls")]
     #[test]
     fn an_initiator_whose_link_is_not_made_ends() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        use wz_session_core::transport_refusal::HandshakeLoss;
         let link = Rc::new(Recording::default());
-        link.sealed.set(Some(Err(LostCause::OsError(0))));
+        let refused = LinkCause::new(LinkCauseKind::Secure, -7);
+        link.sealed.set(Some(Err(LostCause::Stated(refused))));
         let (_hold, mut pump, now_ms) = pump_over(link, SessionRole::Initiator);
         let mut sink = |_event: IterationEvent<'_, '_>| {};
         assert!(matches!(
             pump.service_due(now_ms, &mut sink),
             Some(DriverOutcome::Terminated)
         ));
+        // A build that tells why a call failed keeps why the link was not made; no message of the
+        // session's was answered either way.
+        let actions = pump.record.session.actions();
+        if LostCause::of_channel(-7).link_cause().kind == LinkCauseKind::Secure {
+            assert_eq!(actions.end_cause(), refused);
+            assert_eq!(actions.handshake_loss(), Some(HandshakeLoss::Unanswered));
+        } else {
+            assert_eq!(actions.end_cause(), LinkCause::UNSTATED);
+        }
 
         let link = Rc::new(Recording::default());
         link.sealed.set(Some(Ok(false)));
