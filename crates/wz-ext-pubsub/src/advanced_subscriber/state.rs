@@ -1698,12 +1698,11 @@ impl HostOut {
 /// handed by its host once the step let go of the state ([`Run`]).
 #[cfg(feature = "advanced-recovery")]
 struct Outlet<'a> {
+    /// The state it reaches into, which no other step does meanwhile.
+    _of: core::marker::PhantomData<&'a mut State>,
     held: Option<Held>,
     /// What the hold-back does with a sample it has no room for.
     overflow: Overflow,
-    /// The samples lost that no miss listener is told of.
-    #[cfg(feature = "advanced-history")]
-    lost: &'a mut u64,
     /// The host's job outlet, where an engine's host walks the machine.
     #[cfg(feature = "engine-host")]
     host: Option<HostOut>,
@@ -2961,10 +2960,9 @@ impl State {
         (
             &mut self.sources,
             Outlet {
+                _of: core::marker::PhantomData,
                 held: self.held,
                 overflow: self.overflow,
-                #[cfg(feature = "advanced-history")]
-                lost: &mut self.lost,
                 #[cfg(feature = "engine-host")]
                 host: self.host,
                 source_jobs: self.marks.has(Self::SOURCE_JOBS) && jobs_now,
