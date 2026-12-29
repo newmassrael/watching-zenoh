@@ -130,8 +130,9 @@ the rest of `transport`, `plugins`, `adminspace`, `connect/retry`, ...) is stepp
 still checked as JSON5 and for depth: it tunes a zenoh runtime a pico session has no counterpart of,
 and the file a zenoh-c program opens with must open here too. Below a stepped-over member the names
 are not checked against zenoh's schema (this reader holds the names it walks, not zenoh's whole
-schema). `scouting/gossip` is stepped over by this table and, in a build with the `gossip`
-capability, read by the gossip reader from the same member (`crate::gossip`), each reader taking
+schema). `transport/unicast` bounds the sessions a listener admits, so a document that states it is
+taken and the log says, as a warning, that the member changes nothing. `scouting/gossip` is
+stepped over by this table and, in a build with the `gossip` capability, read by the gossip reader from the same member (`crate::gossip`), each reader taking
 its part of `scouting`.
 Reason: a misspelt member silently stepped over is a session that opens on defaults the program did
 not choose; zenoh-c refuses it, and so does this reader.

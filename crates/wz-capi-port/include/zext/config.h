@@ -125,7 +125,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
- * has and a zenoh-pico session has no counterpart of is stepped over. The waits
+ * has and a zenoh-pico session has no counterpart of is stepped over;
+ * transport/unicast (accept_pending and the members beside it) is told in the
+ * log as a warning, since it changes nothing here. The waits
  * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
  * reads them (a negative one is no end), are the session's: a message that may
  * not be dropped is given up once a peer took nothing for

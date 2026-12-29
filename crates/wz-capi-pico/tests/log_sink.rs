@@ -371,6 +371,58 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
     unset();
 }
 
+/// A document that states `transport/unicast` is taken whatever its `accept_pending` is, writes no
+/// key by it, and the log says once that the member changes nothing; one that states `transport`
+/// without it says nothing, the CONTROL. Turned red by a member stepped over in silence, by one
+/// refused, or by a warning for a document that states none.
+#[cfg(feature = "config-document")]
+#[test]
+fn a_document_that_states_accept_pending_is_taken_and_the_sink_told_it_is_not_read() {
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let told = || {
+        wz_session_core::diag::flush();
+        let mut told = kept.messages("session");
+        told.retain(|(_, message)| message.contains("transport/unicast"));
+        told
+    };
+    let apply = |document: &str| {
+        let document = std::ffi::CString::new(document).expect("no NUL");
+        // SAFETY: a config of this frame, let go of here, and a text live for the call.
+        unsafe {
+            let mut cfg = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let taken = zext_config_apply_document(z_config_loan_mut(&mut cfg), document.as_ptr());
+            z_config_drop(z_config_move(&mut cfg));
+            taken
+        }
+    };
+    assert_eq!(
+        apply("{ transport: { multicast: { max_sessions: 2 }, link: { rx: {} } } }"),
+        Z_OK
+    );
+    assert_eq!(told(), [], "CONTROL: a document that states none");
+    for (before, value) in ["1", "11", "0", "1000", "\"x\""].into_iter().enumerate() {
+        assert_eq!(told().len(), before);
+        let document = format!("{{ transport: {{ unicast: {{ accept_pending: {value} }} }} }}");
+        assert_eq!(apply(&document), Z_OK, "{value}");
+        let told = told();
+        assert_eq!(told.len(), before + 1, "{value}: {told:?}");
+        assert!(
+            told.iter()
+                .all(|(level, message)| *level == ZEXT_LOG_LEVEL_WARN
+                    && message.contains("accept_pending")),
+            "{told:?}"
+        );
+    }
+    unset();
+}
+
 /// An open whose endpoint refuses the dial tells the library's log why, named by the endpoint,
 /// and the record reaches the sink by the open's return. Turned red by a refusal kept with no
 /// record, or a record left in the ring past the open.
