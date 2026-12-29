@@ -249,6 +249,8 @@ use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 #[cfg(feature = "listen")]
 use wz_session_core::diag::Doublings;
+#[cfg(all(feature = "shared-key-ids", feature = "group"))]
+use wz_session_core::driver_loop::KeyTableReading;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::face_send::Holder;
@@ -16464,11 +16466,15 @@ enum TablesOf {
     Link,
     /// The group of the config's row: it negotiates nothing of shared memory with its members.
     /// The row is read for what the group states apart from a link, which only a build with
-    /// shared memory or the members' keyexprs holds.
+    /// shared memory, the members' keyexprs or the shared key ids holds.
     #[cfg(feature = "group")]
     Group(
         #[cfg_attr(
-            not(any(feature = "transport-shm", feature = "multicast-declarations")),
+            not(any(
+                feature = "transport-shm",
+                feature = "multicast-declarations",
+                feature = "shared-key-ids"
+            )),
             allow(dead_code)
         )]
         usize,
@@ -16636,7 +16642,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn link_tables(&mut self, face: HeldFace, of: TablesOf) {
         // Nothing but these sets a group's face apart from a link's.
-        #[cfg(not(any(feature = "transport-shm", feature = "multicast-declarations")))]
+        #[cfg(not(any(
+            feature = "transport-shm",
+            feature = "multicast-declarations",
+            feature = "shared-key-ids"
+        )))]
         let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
@@ -16674,7 +16684,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .join(at)
                 .is_some_and(|join| join.declarations.keeps_members_keyexprs()),
         };
+        // A group has no handshake to say what its members hold, so the form stated for it says
+        // it as the group is joined; a link's receive tells its own.
+        #[cfg(all(feature = "shared-key-ids", feature = "group"))]
+        let group_ids = match of {
+            TablesOf::Link => None,
+            TablesOf::Group(at) => {
+                let form = self
+                    .engine
+                    .transport
+                    .key_forms
+                    .form_of(Some(EndpointAt::Group(at)));
+                Some(form == KeyWireForm::Shared && tables(&self.app).shared_key_ids().is_some())
+            }
+        };
         if let Some(set) = self.faces.set_mut(face) {
+            #[cfg(all(feature = "shared-key-ids", feature = "group"))]
+            if let Some(read) = group_ids {
+                set.follow_link(IterationEvent::KeyTable(
+                    KeyTableReading::UNAGREED.with_dictionary(read),
+                ));
+            }
             set.answer_unresolved_with(answer);
             set.read_reply_keys_in(reply_keys);
             #[cfg(feature = "transport-shm")]

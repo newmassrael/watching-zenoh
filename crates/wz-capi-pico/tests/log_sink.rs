@@ -916,6 +916,9 @@ fn no_record_at_any_level_holds_the_key_of_an_endpoint() {
         for beside in [
             format!("psk={KEY}"),
             format!("pks={KEY};psk_identity=n"),
+            KEY.to_string(),
+            format!("psk_identity=n;{KEY}"),
+            format!("{KEY}==;psk_identity=n"),
             format!("psk={KEY}zz;psk_identity=n"),
             format!("psk={KEY};psk_identity=n;min_tls_version=1.1"),
             format!("psk_identity=n;psk={KEY};psk={KEY};unheard_of={KEY}"),

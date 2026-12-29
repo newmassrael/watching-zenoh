@@ -70,7 +70,10 @@ extern "C" {
  * link tells whether it was the key or the identity.
  *
  * zp_config_get hands back an endpoint as the program wrote it, its psk
- * included. No log line, report or locator told to a peer holds the key.
+ * included. No locator told to a peer holds the key. A log line shows the key's
+ * length in its place where it is written under psk, under a name that is none
+ * of an endpoint's, or under no name; a key written as the value of another of
+ * an endpoint's names (iface=KEY) is shown there as that name's value is.
  * Requires: link-tls-psk; a dtls link: link-dtls; min_tls_version=1.2:
  * link-tls-psk-legacy-suite. */
 

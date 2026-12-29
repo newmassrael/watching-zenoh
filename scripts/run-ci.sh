@@ -22738,8 +22738,8 @@ PY
     _runci_leg scout-fan-out-reaches-a-second-interface -- _runci_guarded_test "M scout fan-out reaches a second interface" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored
-    # Open-debt item 902 -- a datagram link whose interface is removed is LOST
-    # at its next failed write, group link and dial link both. Removing the
+    # Open-debt item 902 -- a group link whose interface is removed is LOST at its
+    # next failed write, and a dial link loses that write alone. Removing the
     # interface is the point, which the stack's privilege allows. Each leg asserts
     # that the read half stays silent after the removal, so a stack whose
     # `recvfrom` does fail cannot pass it.

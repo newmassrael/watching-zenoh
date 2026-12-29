@@ -1359,18 +1359,21 @@ fn key_name_at(at: usize) -> &'static str {
 }
 
 /// Whether the value an endpoint gives `name` is shown where its text is
-/// (`crate::endpoint::ShownEndpoint`): the name is one the build knows, and holds no secret. The
-/// value of any other name is never shown, since a name no reader knows may be a secret's own
-/// mistyped. The names beside those of [`LinkKey`] are the two of zenoh's metadata and, in a build
-/// that reads an endpoint by zenoh's rule, the ones its links and its runtime read by readers of
-/// their own; compared in place, for a table of them would hold addresses a shared library's
-/// loader relocates.
-pub(crate) fn shows_the_value_of(name: &str) -> bool {
-    LinkKey::TABLE
+/// (`crate::endpoint::ShownEndpoint`), as the name holds no secret; `None` for a name the build
+/// does not know, whose value is never shown, since it may be a secret's own mistyped. The names
+/// beside those of [`LinkKey`] are the two of zenoh's metadata and, in a build that reads an
+/// endpoint by zenoh's rule, the ones its links and its runtime read by readers of their own;
+/// compared in place, for a table of them would hold addresses a shared library's loader
+/// relocates.
+pub(crate) fn shows_the_value_of(name: &str) -> Option<bool> {
+    let key = LinkKey::TABLE
         .iter()
         .enumerate()
-        .any(|(at, key)| key.shows_its_value() && key_name_at(at) == name)
-        || matches!(name, "rel" | "prio")
+        .find(|(at, _)| key_name_at(*at) == name);
+    if let Some((_, key)) = key {
+        return Some(key.shows_its_value());
+    }
+    let beside = matches!(name, "rel" | "prio")
         || (const { !PairRule::OF_THE_BUILD.is_pico() }
             && matches!(
                 name,
@@ -1386,7 +1389,8 @@ pub(crate) fn shows_the_value_of(name: &str) -> bool {
                     | "tls_handshake_timeout_ms"
                     | "close_link_on_expiration"
                     | "file_mask"
-            ))
+            ));
+    beside.then_some(true)
 }
 
 /// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets

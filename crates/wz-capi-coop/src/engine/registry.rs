@@ -2852,10 +2852,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
     }
 
-    /// Have the tables of face `face` take `event`, its link's report of how the build's key
-    /// table is read (`FaceRow::follow_link`); a face the face table no longer holds takes
+    /// Have the tables of face `face` take `event`, its link's report of how an undeclared
+    /// id is read (`FaceRow::follow_link`); a face the face table no longer holds takes
     /// nothing.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub(super) fn follow_link(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
         if let Some(set) = self.state.faces.set_mut(face) {
             set.follow_link(event);

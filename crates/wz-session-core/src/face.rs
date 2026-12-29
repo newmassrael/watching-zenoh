@@ -602,11 +602,15 @@ pub enum RowEnds {
         dst: LentEnd,
     },
     /// The link to a member of a group: the address the member's datagrams come from, whose
-    /// locator the kind of the group's members names; this node's end is the group's locator
-    /// ([`FaceLinkRow::group`]).
+    /// locator the kind of the group's members names.
     Member {
         /// The address the member's datagrams come from.
         at: core::net::SocketAddr,
+        /// The address this node's datagrams to the group leave from, as upstream's multicast link
+        /// names its source (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+        /// `fn get_src(&self) -> &Locator {`); `None` for a transport that sends from no address it
+        /// can name, whose end is the group's locator ([`FaceLinkRow::group`]).
+        from: Option<core::net::SocketAddr>,
     },
     /// Two locators written whole, as an engine that reports its faces by their snapshots keeps
     /// them and as a row is handed to a reader ([`LinkTexts::read`]), each an entry of the table
@@ -1009,8 +1013,9 @@ impl FaceLinkRow {
     }
 
     /// Write the locator of the peer's end (`peer`) or of this one into `out`, its texts read
-    /// from `texts`: this end of a group member's row is the group's locator, the peer's the
-    /// member's as the kind of the group's members names it.
+    /// from `texts`: this end of a group member's row is the address the group is sent to from, or
+    /// the group's locator where none is known, the peer's the member's as the kind of the group's
+    /// members names it.
     #[inline]
     fn write_end<T: RowTexts + ?Sized, W: TextOut + ?Sized>(
         &self,
@@ -1024,10 +1029,12 @@ impl FaceLinkRow {
                 let end = if peer { dst } else { src };
                 crate::link::write_locator(kind, end.lent(texts), out);
             }
-            RowEnds::Member { at } => {
+            RowEnds::Member { at, from } => {
                 let endpoint = self.group_endpoint(texts);
                 if peer {
                     member_end(at, endpoint, out);
+                } else if let Some(from) = from {
+                    member_end(from, endpoint, out);
                 } else if let Some(endpoint) = endpoint {
                     out.push_str(group_locator(endpoint));
                 }
@@ -1235,8 +1242,8 @@ impl FirstLink {
 #[cfg(feature = "session-multicast")]
 impl FaceLinkRow {
     /// `peer`, a member of a group as the group's face holds it among its peers, as its row: the
-    /// transport [`FaceSnapshot::of_group_member`] reports and its one link, from the group's
-    /// locator to the address the member's datagrams come from, held as the address, on a link of
+    /// transport [`FaceSnapshot::of_group_member`] reports and its one link, from the address the
+    /// group is sent to from (`from`) to the one the member's datagrams come from, on a link of
     /// `kind`, the kind the group's members are reached on ([`member_link_kind`]). The row names
     /// the group's endpoint by `group`, its row of the session's list of groups, and copies no
     /// text of it, so an engine reads its members with nothing allocated.
@@ -1247,6 +1254,7 @@ impl FaceLinkRow {
         group: EndpointId,
         kind: Option<LinkKind>,
         is_shm: bool,
+        from: Option<core::net::SocketAddr>,
     ) -> Self {
         let mut zid = [0u8; 16];
         for (into, byte) in zid.iter_mut().zip(peer.zid.as_slice()) {
@@ -1260,7 +1268,10 @@ impl FaceLinkRow {
             is_shm,
             link: 0,
             links: 1,
-            ends: RowEnds::Member { at: peer.addr },
+            ends: RowEnds::Member {
+                at: peer.addr,
+                from,
+            },
             kind,
             mtu: 0,
             group: Some(group),
@@ -2331,7 +2342,7 @@ mod tests {
         let endpoints = ["udp/224.0.0.224:7447", endpoint];
         let list = Groups(&endpoints);
         let kind = member_link_kind(endpoint);
-        let row = FaceLinkRow::of_group_peer(&member, EndpointId::new(1), kind, true);
+        let row = FaceLinkRow::of_group_peer(&member, EndpointId::new(1), kind, true, None);
         assert_eq!(
             (row.zid, row.whatami, row.is_multicast, row.is_shm, row.link),
             (
@@ -2346,7 +2357,7 @@ mod tests {
         assert_eq!(row.src_text(&list), snapshot.src_text(&held));
         assert_eq!(row.dst_text(&list), "udp/192.0.2.9:7447");
         assert_eq!(row.dst_text(&list), snapshot.dst_text(&held));
-        let RowEnds::Member { at } = row.ends else {
+        let RowEnds::Member { at, .. } = row.ends else {
             panic!(
                 "a member's row holds its ends as a member's: {:?}",
                 row.ends
@@ -2363,9 +2374,10 @@ mod tests {
     }
 
     /// Every row of a group's members names the one endpoint the session's list holds by its row,
-    /// and reads the group's locator off it as this node's end: the endpoint without its metadata
-    /// and config. Turned red by a member's row that names another row of the list, or a locator
-    /// read past a `?` or a `#`.
+    /// and reads this node's end as the address the group is sent to from, or, where none is known,
+    /// as the group's locator off that endpoint, without its metadata and config. Turned red by a
+    /// member's row that names another row of the list, a locator read past a `?` or a `#`, or a
+    /// known address passed over for the group's.
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_members_row_names_the_endpoint_its_group_holds_by_its_row() {
@@ -2379,14 +2391,18 @@ mod tests {
         let list = Groups(&endpoints);
         let group = EndpointId::new(0);
         let kind = member_link_kind(joined);
-        let first = FaceLinkRow::of_group_peer(&member(1), group, kind, false);
-        let second = FaceLinkRow::of_group_peer(&member(2), group, kind, false);
+        let first = FaceLinkRow::of_group_peer(&member(1), group, kind, false, None);
+        let second = FaceLinkRow::of_group_peer(&member(2), group, kind, false, None);
         let copy = first;
         for row in [&first, &second, &copy] {
             assert_eq!(row.group, Some(group));
             assert_eq!(row.src_text(&list), "udp/239.1.2.3:7447");
         }
         assert_eq!(second.dst_text(&list), "udp/192.0.2.2:7447");
+        let from = Some(core::net::SocketAddr::from(([192, 0, 2, 9], 40_404)));
+        let sent = FaceLinkRow::of_group_peer(&member(2), group, kind, false, from);
+        assert_eq!(sent.src_text(&list), "udp/192.0.2.9:40404");
+        assert_eq!(sent.dst_text(&list), "udp/192.0.2.2:7447");
         for (endpoint, locator) in [
             ("udp/239.1.2.3:7447", "udp/239.1.2.3:7447"),
             ("udp/239.1.2.3:7447#iface=lo", "udp/239.1.2.3:7447"),
@@ -2472,7 +2488,7 @@ mod tests {
             };
             let list = Groups(&["udp/224.0.0.1:1", "udp/239.1.2.3:7447#iface=lo"]);
             let kind = member_link_kind(list.0[1]);
-            let row = FaceLinkRow::of_group_peer(&member, EndpointId::new(1), kind, false);
+            let row = FaceLinkRow::of_group_peer(&member, EndpointId::new(1), kind, false, None);
             let (copy, texts) = LinkTexts::read(&row, &list);
             assert_eq!(copy.group_endpoint(&texts), Some(list.0[1]));
             assert_eq!(
@@ -2513,6 +2529,7 @@ mod tests {
             EndpointId::new(0),
             member_link_kind(endpoint),
             false,
+            None,
         );
         assert_eq!(
             (row.dst_text(&list).as_str(), row.kind),
@@ -2718,6 +2735,7 @@ mod tests {
             EndpointId::new(0),
             member_link_kind(endpoint),
             false,
+            None,
         );
         let link = LinkSnapshot::of_row(&row, &Groups(&endpoints)).expect("a member's link");
         assert_eq!(
