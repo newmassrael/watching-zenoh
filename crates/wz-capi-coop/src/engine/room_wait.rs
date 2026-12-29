@@ -404,7 +404,7 @@ impl SendWait {
 
     /// The wait of an answer where `answer`: one spent is refused alone, and leaves what the session
     /// holds for its link, each told its maker as sent, to the read (`Session::settle_unread`).
-    #[cfg(all(wz_behind_waiters, wz_replies_wait))]
+    #[cfg(all(wz_plans, wz_behind_waiters, wz_replies_wait))]
     pub(super) fn of_an_answer(self, answer: bool) -> Self {
         Self { answer, ..self }
     }
