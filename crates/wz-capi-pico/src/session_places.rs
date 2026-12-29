@@ -201,13 +201,11 @@ impl PicoPlaces {
     }
 
     /// The session's value, which stands while the places do.
-    #[cfg(feature = "publisher-settings")]
     pub(crate) fn value(&mut self, (): ()) -> NonNull<crate::session_value::SessionValue> {
         self.value_at()
     }
 
     /// [`Self::value`], read where the places are lent to read alone.
-    #[cfg(feature = "publisher-settings")]
     pub(crate) fn value_at(&self) -> NonNull<crate::session_value::SessionValue> {
         self.value
     }

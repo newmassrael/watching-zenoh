@@ -373,13 +373,14 @@ mod heapless_tests {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::WhatAmI;
 
-    /// A build whose sessions keep no value makes the session's state with the heap full, so its
-    /// open has no refusal of memory here, and the state's time gives from the session's own last
-    /// time given. Turned red by the last time given taken from the heap in
-    /// `PicoSessionExt::make_in`, which the refusal leaves the state without.
+    /// The session's state is made with the heap full, so its open has no refusal of memory here,
+    /// and the state's time gives from the session's own last time given. Turned red by the last
+    /// time given taken from the heap in `PicoSessionExt::make_in`, which the refusal leaves the
+    /// state without.
     #[test]
     fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
         let mut place = MaybeUninit::<PicoSessionExt>::uninit();
+        let value = crate::session_value::SessionValue::new();
         crate::test_heap::refused(|| {
             // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
             unsafe {
@@ -387,6 +388,7 @@ mod heapless_tests {
                     NonNull::from(&mut place).cast(),
                     ExtParts {
                         mode: WhatAmI::Client,
+                        stamps: false,
                         policy: &SessionPolicy::defaults(),
                         #[cfg(wz_limits_told)]
                         limits: super::LimitsTold::of(
@@ -396,6 +398,7 @@ mod heapless_tests {
                         link_sets: crate::link_table::LinkSets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
+                        value: NonNull::from(&value),
                     },
                 )
             }
