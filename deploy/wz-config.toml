@@ -9937,7 +9937,13 @@ while it sends them. A declaration made while the replay runs is sent in its tur
 everything it depends on; the retraction of one the peer was never told of
 sends nothing. Until the replay ended, a query of that peer waits for its
 answer, and a message longer than a batch waits to be sent on that link: a
-peer may end a link on a fragment that comes before that end. Where the
+peer may end a link on a fragment that comes before that end. A put of one that
+may not be dropped returns once the turns left were taken: after the
+declarations left, divided by DECLARATION_SYNC_BURST_MESSAGES, times
+DECLARATION_SYNC_INTERVAL_MS. The declarations that go out are its progress, so
+wait_before_close ends neither the put nor the link meanwhile. One that may be
+dropped waits its wait_before_drop at most: it is then dropped on that link
+alone, which counts it lost, and goes to every other. Where the
 replay ends with the DeclareFinal of the initial interest, the
 declaration-sync-final-in-burst policy says which turn sends it.
 '''
