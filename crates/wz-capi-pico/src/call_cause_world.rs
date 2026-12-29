@@ -91,6 +91,29 @@ enum Declared {
 }
 
 impl Declared {
+    /// Undeclare it, declared on `zs`: what the call answered.
+    #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+    unsafe fn undeclare(mut self, zs: *const z_loaned_session_t) -> ZResult {
+        match &mut self {
+            Declared::Keyexpr(key) => z_undeclare_keyexpr(zs, z_keyexpr_move(key)),
+            Declared::Publisher(publisher) => {
+                crate::pubsub::z_undeclare_publisher(z_publisher_move(publisher))
+            }
+            Declared::Querier(querier) => {
+                crate::querier::z_undeclare_querier(z_querier_move(querier))
+            }
+            Declared::Subscriber(subscriber) => {
+                z_undeclare_subscriber(z_subscriber_move(subscriber))
+            }
+            Declared::Queryable(queryable) => {
+                crate::query::z_undeclare_queryable(z_queryable_move(queryable))
+            }
+            Declared::Token(token) => {
+                crate::liveliness::z_liveliness_undeclare_token(z_liveliness_token_move(token))
+            }
+        }
+    }
+
     /// Let go of it, declared on `zs`.
     unsafe fn let_go(mut self, zs: *const z_loaned_session_t) {
         match &mut self {
@@ -665,4 +688,89 @@ fn a_put_after_its_link_was_reset_tells_the_reset() {
         }
         world.end([client, listening]);
     }
+}
+
+/// A call that has a message to send over the one link of its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sends {
+    /// The declaration of an entity.
+    Declares(Kind),
+    /// Its undeclaration.
+    Undeclares(Kind),
+    /// A get.
+    Get,
+}
+
+/// A call whose message is the first over a link the network reset, before the session read the
+/// link's end, tells the reset and its number, as a put does: every kind's declaration and
+/// undeclaration, and a get. The CONTROL is the same call made before the reset, which the link
+/// takes. Turned red by a refusal that is told as another failure with no number.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_call_that_meets_its_links_reset_tells_the_reset() {
+    let undeclares = [
+        Kind::Keyexpr,
+        Kind::Subscriber,
+        Kind::LivelinessSubscriber,
+        Kind::Queryable,
+        Kind::Token,
+    ];
+    let calls = KINDS
+        .map(Sends::Declares)
+        .into_iter()
+        .chain(undeclares.map(Sends::Undeclares))
+        .chain([Sends::Get]);
+    let mut untold = Vec::new();
+    for call in calls {
+        let world = World::new();
+        let listening = world.listening();
+        let client = world.dialling();
+        world.turns_to_rest();
+        // SAFETY: a session of the world's; every value is this frame's until the call takes it.
+        let make = |of: Option<Declared>, on: &str| unsafe {
+            let zs = z_session_loan(client.place());
+            match (call, of) {
+                (Sends::Declares(kind), _) => declare(kind, zs, on).0,
+                (Sends::Undeclares(_), Some(made)) => made.undeclare(zs),
+                _ => {
+                    let mut closure: z_owned_closure_reply_t = zeroed();
+                    assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+                    let closure = z_closure_reply_move(&mut closure);
+                    z_get(zs, &key(on), c"".as_ptr(), closure, null_mut())
+                }
+            }
+        };
+        // SAFETY: as above.
+        let held = |on: &str| match call {
+            Sends::Undeclares(kind) => {
+                let (code, made) = unsafe { declare(kind, z_session_loan(client.place()), on) };
+                assert_eq!(code, Z_OK);
+                Some(made)
+            }
+            _ => None,
+        };
+        let (first, second) = (held("demo/first"), held("demo/second"));
+        world.turns_to_rest();
+        assert_eq!(make(first, "demo/first"), Z_OK, "CONTROL: {call:?}");
+        world.turns_to_rest();
+        world.refuse_dials();
+        world.fault(&client, Fault::Reset);
+        let before = fail_for_a_key();
+        let code = make(second, "demo/second");
+        let told = Failure {
+            serial: before.serial.wrapping_add(1),
+            result: code,
+            why: Why {
+                kind: LinkCauseKind::Reset,
+                native: 104,
+                links_lost: 1,
+                slot: LinkSlot::dial(0).map(LinkSlot::get),
+            },
+        };
+        if code == Z_OK || last() != told {
+            untold.push((call, code, last().why));
+        }
+        world.end([client, listening]);
+    }
+    assert_eq!(untold, []);
 }
