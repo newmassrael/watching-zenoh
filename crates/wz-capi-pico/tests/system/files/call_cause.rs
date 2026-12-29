@@ -386,43 +386,41 @@ pub(super) mod stand_ins {
                 })
                 .map(|dial| CString::new(dial).expect("a locator holds no NUL"))
                 .collect();
-            std::thread::scope(|threads| {
-                let (over, ended) = std::sync::mpsc::channel::<()>();
-                if up.is_some() {
-                    let at = &at;
-                    threads.spawn(move || {
-                        let _held = answered(at);
-                        let _ = ended.recv();
-                    });
+            // Not joined: a dial that never comes would leave it waiting for one.
+            let (over, ended) = std::sync::mpsc::channel::<()>();
+            if up.is_some() {
+                std::thread::spawn(move || {
+                    let _held = answered(&at);
+                    let _ = ended.recv();
+                });
+            }
+            let before = record().serial;
+            // SAFETY: owned values of zero bits are null; every pointer is to a value of this
+            // frame, and the open takes the config.
+            let code = unsafe {
+                let mut config: z_owned_config_t = core::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                let stated = [
+                    (Z_CONFIG_MODE_KEY, c"peer"),
+                    (Z_CONFIG_LISTEN_KEY, c"tcp/127.0.0.1:0"),
+                    (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
+                ];
+                let dials = dials.iter().map(|at| (Z_CONFIG_CONNECT_KEY, at.as_c_str()));
+                for (key, value) in stated.into_iter().chain(dials) {
+                    let config = z_config_loan_mut(&mut config);
+                    assert_eq!(zp_config_insert(config, key, value.as_ptr()), Z_OK);
                 }
-                let before = record().serial;
-                // SAFETY: owned values of zero bits are null; every pointer is to a value of this
-                // frame, and the open takes the config.
-                let code = unsafe {
-                    let mut config: z_owned_config_t = core::mem::zeroed();
-                    assert_eq!(z_config_default(&mut config), Z_OK);
-                    let stated = [
-                        (Z_CONFIG_MODE_KEY, c"peer"),
-                        (Z_CONFIG_LISTEN_KEY, c"tcp/127.0.0.1:0"),
-                        (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
-                    ];
-                    let dials = dials.iter().map(|at| (Z_CONFIG_CONNECT_KEY, at.as_c_str()));
-                    for (key, value) in stated.into_iter().chain(dials) {
-                        let config = z_config_loan_mut(&mut config);
-                        assert_eq!(zp_config_insert(config, key, value.as_ptr()), Z_OK);
-                    }
-                    let mut session: z_owned_session_t = core::mem::zeroed();
-                    z_open(&mut session, z_config_move(&mut config), null())
-                };
-                let told = record();
-                drop(over);
-                let number = std::io::Error::from_raw_os_error(told.native).kind();
-                (
-                    (code, told.result, told.serial.wrapping_sub(before)),
-                    (told.kind, told.slot, told.links_lost),
-                    number,
-                )
-            })
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                z_open(&mut session, z_config_move(&mut config), null())
+            };
+            let told = record();
+            drop(over);
+            let number = std::io::Error::from_raw_os_error(told.native).kind();
+            (
+                (code, told.result, told.serial.wrapping_sub(before)),
+                (told.kind, told.slot, told.links_lost),
+                number,
+            )
         };
         let rows = [(1, None, 0), (2, Some(0), 1), (2, Some(1), 0)];
         let told = rows.map(|(dials, up, _)| ((dials, up), told_of(dials, up)));
