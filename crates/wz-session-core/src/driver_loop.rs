@@ -561,6 +561,12 @@ pub enum IterationEvent<'a, 'f> {
     /// it has nobody to tell ([`IterationEvent::undecoded`] reads it in any build). `Copy`.
     #[cfg(feature = "log")]
     Undecoded(crate::dropped::Undecoded),
+    /// An answer sent in fragments was longer than the longest message the session rejoins, and is
+    /// lost, by what its first bytes say it answers: told ahead of the drop
+    /// ([`IterationEvent::ReassemblyDropped`]) and of the end of its answers, which comes behind it,
+    /// so a host tells who asked that a reply is missing. A message whose staged bytes end before
+    /// the id it answers is told by the drop alone. `Copy`.
+    AnswerOverlong(crate::network_message::Answered),
 }
 
 /// How the readers of a link's records read an id of the build's key table that no declaration
@@ -1789,8 +1795,11 @@ pub trait EventSink {
     /// made under: a link has one writer at a time, as zenoh-pico's read and lease tasks send under
     /// the transmit lock its puts take
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_zp_unicast_send_keep_alive`).
-    /// Whether the step was run: with `waits` it always is, behind a send that holds the link;
-    /// without, not while one does, and the read goes on. A step that can be made later is asked
+    /// With `waits` the step is always run, behind a send that holds the link; without, not while
+    /// one does, and the read goes on. Whether the step is done with for this turn: run, or kept out
+    /// by a send whose let go has the host make the session's next step due
+    /// (`SessionLinkActions::due_as_let_in`); `false` for one the next turn is to ask for at once,
+    /// this one having waited for the link in its turn. A step that can be made later is asked
     /// for without: a read that waits for a send which waits for its peer to read, whose own read
     /// waits the same way, reads nothing until one of the sends gives up. A sink around another
     /// asks that one. Defaults to running it, for a host whose read makes every send.
@@ -4167,6 +4176,7 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
 {
     use crate::reassembly_dispatch::ChainBytes;
     let (reliable, sn, priority) = (fragment.reliable, fragment.sn, fragment.priority);
+    let overlong = crate::network_message::answers_overlong(reasm.overrun(&plan, &fragment));
     let mut dropped_by_decode = None;
     let ingested = reasm.ingest_keeping_planned(
         fragment,
@@ -4188,6 +4198,12 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         )));
     }
     if let Some(reason) = ReassemblyDropReason::from_ingest(ingested) {
+        // A fragment out of its order ends the chain for that, whatever it would have added.
+        if let Some(answered) =
+            overlong.filter(|_| reason == ReassemblyDropReason::CapacityOverflow)
+        {
+            sink.event(IterationEvent::AnswerOverlong(answered));
+        }
         sink.event(IterationEvent::ReassemblyDropped(reason));
     }
 }

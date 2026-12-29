@@ -1,0 +1,12 @@
+summary = '''
+A get, a querier's and a liveliness get too, one of whose replies was longer than the longest message
+the session rejoins is told so: its reply closure is called once more, after the last reply and before
+the drop, with an error reply, `Reply lost`, where no other cause of a cut answer came before. Before,
+the reply was dropped with a line in the log alone, and the get ended as one answered whole. A session
+that routes sends that error back, in the reply's place, to the node that asked. A reply whose first
+fragment alone is past that length names no get, and is told in the log alone. The session policy
+`get-tells-cut-short` stated `off` tells none.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a get whose reply was dropped for its length is told by the error reply every other lost reply has is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-28"

@@ -344,7 +344,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Room for a frame in `lane`, lent with `lend`. The stream is asked only where the last frame
     /// found it full (`TxHalf::met_full`), and for its writes' word where they say nothing of the
     /// room left (`StreamSocket::WRITES_NOW`): a message that may be dropped is then dropped before
-    /// a byte of it is written. A frame that asks for bytes and is lent none has no room, whatever the
+    /// a byte of it is written. A question that lends nothing and waits for nothing always asks: its
+    /// sender is told whether a send would wait. A frame that asks for bytes and is lent none has no room, whatever the
     /// stream says. One that may not be dropped and is lent its room asks nothing: it waits in
     /// its write, as zenoh-pico's waits. The link's send half is not held across the wait, which is a
     /// write's ([`Self::wait_room`]). A link that has ended answers room, so the send that follows
@@ -357,8 +358,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     ) -> (RoomAnswer, Option<TxLent>) {
         let mut answer = RoomAnswer::at_once(LinkRoom::Free);
         let waits_in_write = lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
+        let asks = !lend && wait.wait_us() == 0;
         if !waits_in_write
-            && (self.tx.met_full() || !self.stream_socket().writes_now())
+            && (asks || self.tx.met_full() || !self.stream_socket().writes_now())
             && !self.unwritable()
         {
             let (room, waited_us) = self.wait_room(&mut wait.wait_us(), false);
