@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use wz_capi_pico::advanced::*;
 use wz_capi_pico::*;
 
-use crate::streams::Streams;
+use crate::streams::{Answers, Dialled, Streams};
 use crate::world::World;
 
 type Told = Mutex<Vec<u32>>;
@@ -135,6 +135,15 @@ enum Meet {
     /// The publisher's node dials the subscriber's, which declares its subscriber this many turns
     /// after that node's open, or before it for none.
     Dialled(Option<u32>),
+    /// The subscriber's node dials another publisher's node and this one's, dialled `second` or
+    /// first: the dials of one of the two, the other publisher's where `other`, are answered as
+    /// `till` says until this many turns after the subscriber was declared, and then at once.
+    Dialling {
+        second: bool,
+        other: bool,
+        till: Answers,
+        turns: u32,
+    },
     /// As `Dialled(None)`, past another publisher's node, which stands linked: each a peer, or each a
     /// client, which ends no declarations.
     Second { peers: bool },
@@ -282,6 +291,80 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
             put_on(&publisher, case.puts);
             nodes = vec![hears, writes];
         }
+        Meet::Dialling {
+            second,
+            other: other_waits,
+            till,
+            turns,
+        } => {
+            let at = Streams::at(7448);
+            let waits: &CStr = if other_waits { Streams::LOCATOR } else { &at };
+            let other = streams.open_listening(&world, &mut config(case.writes));
+            let idle = self::publisher(&other, &key);
+            let listens = [(Z_CONFIG_LISTEN_KEY, at.as_c_str())];
+            let writes = streams.open_with(&world, &mut config(case.writes), &listens);
+            let writes = writes.expect("the listener opens");
+            (held, publisher) = begun(&writes);
+            let mut cfg = config(case.hears);
+            let stated = zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_MODE_KEY,
+                c"peer".as_ptr(),
+            );
+            assert_eq!(stated, Z_OK);
+            let mut dials = [
+                (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+                (Z_CONFIG_CONNECT_KEY, at.as_c_str()),
+            ];
+            // The session dials what its config lists last first.
+            if second {
+                dials.reverse();
+            }
+            let from = streams.next_session();
+            if till == Answers::Refused {
+                let retried = zp_config_insert(
+                    z_config_loan_mut(&mut cfg),
+                    Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                    c"10000".as_ptr(),
+                );
+                assert_eq!(retried, Z_OK);
+            }
+            streams.answer_dials(from, waits, till);
+            let hears = streams
+                .open_with(&world, &mut cfg, &dials)
+                .expect("the open answers before its links stand");
+            world.for_ms(50);
+            let dials = streams.dials(from, waits);
+            assert_eq!(
+                world.faces_up(&hears),
+                u16::from(other_waits != second),
+                "CONTROL: the other link is up where it is dialled first, {case:?}"
+            );
+            assert!(
+                dials.iter().all(|dial| *dial == Dialled::default())
+                    && (till == Answers::Refused || dials.len() == 1),
+                "CONTROL: none was answered yet, {case:?}: {dials:?}"
+            );
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            for _ in 0..turns {
+                world.turn();
+            }
+            streams.answer_dials(from, waits, Answers::AtOnce);
+            put_on(&publisher, case.puts);
+            world.for_ms(15_000);
+            assert_eq!(world.faces_up(&hears), 2, "CONTROL: both are up, {case:?}");
+            let handed = told.lock().unwrap().clone();
+            retract(subscriber, publisher, held);
+            let mut idle = idle;
+            let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut idle));
+            assert_eq!(retracted, Z_OK);
+            for node in [hears, writes, other] {
+                world.close(node);
+            }
+            return handed;
+        }
         Meet::Dialled(turns) => {
             let hears = streams.open_listening(&world, &mut config(case.hears));
             let before = turns.is_none().then(|| joins(&hears));
@@ -417,6 +500,60 @@ fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
         }
     }
     all_whole(&forms);
+}
+
+/// A subscriber declared while its session's first dials are out is handed what the node at the end
+/// of each keeps, whichever of the endpoints answers last and detecting late publishers or not: what
+/// an open that waited for its links would have had the declaration ask. Turned red by a history
+/// asked of the links that stand alone (`Session::opening_node_after` answering that none comes).
+#[test]
+fn a_subscriber_declared_while_its_node_dials_is_handed_each_nodes_cache() {
+    let mut forms = Vec::new();
+    for (second, other) in [(false, false), (true, false), (true, true)] {
+        for turns in [0, 1, 40] {
+            let meet = Meet::Dialling {
+                second,
+                other,
+                till: Answers::Late,
+                turns,
+            };
+            for puts in [0, 10] {
+                for detects in [false, true] {
+                    forms.push((meet, puts, detects));
+                }
+            }
+        }
+    }
+    all_whole(&forms);
+}
+
+/// A node whose first dial was refused comes late when a later dial reaches it, so a subscriber
+/// declared meanwhile asks it for its cache only where it detects late publishers, as upstream's
+/// does. Turned red by an opening that stands past its first dials (`GetRoom::opened`).
+#[test]
+fn a_node_reached_by_a_later_dial_is_asked_where_late_publishers_are_detected() {
+    let _program = crate::programs::admit();
+    for detects in [false, true] {
+        let case = Case {
+            writes: None,
+            hears: None,
+            extra: 0,
+            meet: Meet::Dialling {
+                second: true,
+                other: false,
+                till: Answers::Refused,
+                turns: 0,
+            },
+            puts: 0,
+            detects,
+        };
+        // SAFETY: every value is a live local of the call, let go of once.
+        let handed = unsafe { joined_late(case) };
+        assert!(
+            whole(&handed, if detects { BEFORE } else { 0 }),
+            "{case:?}: {handed:?}"
+        );
+    }
 }
 
 /// A subscriber whose node is dialled by the publisher's is handed the same, declared before that

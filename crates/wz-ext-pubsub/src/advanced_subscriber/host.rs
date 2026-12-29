@@ -65,7 +65,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
     EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply, MadeSample,
-    Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
+    OpeningNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::bounded::{left_empty, ZeroEmpty};
 use wz_session_core::cache_arena::CacheTable;
@@ -74,11 +74,13 @@ use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::held_place::LateAt;
 use wz_session_core::locality::Locality;
+use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_parts::{QueryAsk, QueryParts};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
@@ -1872,9 +1874,19 @@ enum GetOn<'a> {
     Source(&'a [u8], u32),
     /// A late publisher's token's own key expression, the one its cache queryable is declared on.
     Token(&'a str),
-    /// The startup get's key, asked of the node a link reaches alone ([`links::addressed`]).
-    #[cfg(feature = "link-history-gate")]
-    Peer(wz_session_core::link_gate::GateKey),
+    /// The startup get's key, asked of the node a link reaches alone ([`addressed`]).
+    Peer(SessionZid),
+}
+
+/// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is
+/// asked nothing, and the get ends at once.
+fn addressed(query: QueryAsk<'_>, peer: SessionZid) -> QueryAsk<'_> {
+    QueryAsk {
+        allowed_destination: Locality::Remote,
+        target_peer: Some(peer),
+        node_fallback: NodeFallback::Nothing,
+        ..query
+    }
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
@@ -1894,12 +1906,7 @@ fn ask<E: SubscriberHost>(
     // Written where this call keeps it, for the two keys the subscriber derives.
     let mut key = FixedKey::new();
     let keyexpr = match on {
-        GetOn::History => {
-            history_key(&mut key, shared.base());
-            key.finish()
-        }
-        #[cfg(feature = "link-history-gate")]
-        GetOn::Peer(_) => {
+        GetOn::History | GetOn::Peer(_) => {
             history_key(&mut key, shared.base());
             key.finish()
         }
@@ -1912,9 +1919,8 @@ fn ask<E: SubscriberHost>(
     match keyexpr {
         Ok(keyexpr) => {
             let query = asked(shared, parameters, timeout_ms);
-            #[cfg(feature = "link-history-gate")]
             let query = match on {
-                GetOn::Peer(peer) => links::addressed(query, peer),
+                GetOn::Peer(peer) => addressed(query, peer),
                 _ => query,
             };
             issue_get(shared, keyexpr, &query, finish)
@@ -2022,6 +2028,54 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     for _ in 0..1 + u8::from(last) {
         finish_get(shared, Finish::History);
     }
+    // SAFETY: the caller's.
+    unsafe { ask_opening(shared) };
+}
+
+/// Ask its history of each node the links of the session's opening came to since the last one
+/// asked, of it alone, and note whether more may come: a subscriber declared before its session's
+/// first dials were answered then has the history of every node an open that waited for them would
+/// have had it ask, detecting late publishers or not. A node that comes once the opening is over is
+/// asked by its tokens alone, as upstream asks it. Called before the entry of a walk is read, as
+/// [`ask_awaited`] is.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_opening<E: SubscriberHost>(shared: &Shared<E>) {
+    // SAFETY: the caller's.
+    let engine = unsafe { asks_nodes(shared) }
+        .then(|| E::upgrade(&shared.engine))
+        .flatten();
+    let awaited = loop {
+        // SAFETY: the caller's.
+        let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
+        let Some(next) = engine
+            .as_ref()
+            .map(|engine| engine.opening_node_after(since))
+        else {
+            break false;
+        };
+        let OpeningNode::Came { count, node } = next else {
+            break next == OpeningNode::Awaited;
+        };
+        // SAFETY: the caller's.
+        unsafe {
+            decide(shared, |state| {
+                state.note_nodes(count);
+                state.open_global_history_slot();
+            });
+            ask_history(
+                shared,
+                node.map_or(GetOn::History, GetOn::Peer),
+                Finish::History,
+                false,
+            );
+        }
+    };
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.await_opening(awaited)) };
 }
 
 /// Whether the subscriber asks nodes for a history that may wait for one.
@@ -2369,6 +2423,11 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     if unsafe { decide(shared, |state| state.awaits_node()) } {
         // SAFETY: as above.
         unsafe { ask_awaited(shared) };
+    }
+    // SAFETY: as above.
+    if unsafe { decide(shared, |state| state.awaits_opening()) } {
+        // SAFETY: as above.
+        unsafe { ask_opening(shared) };
     }
     let room = match entry {
         Entry::GetRoom { last: false } => RoomWord::Came,
