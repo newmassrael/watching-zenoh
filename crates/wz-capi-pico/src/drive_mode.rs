@@ -9,7 +9,7 @@
 //! default) or by the application (`docs/design/app-driven-session.md`).
 //! Driven by the application, the session starts no read task whatever the open's options say,
 //! and the thread that opened it is its drive thread: every call into the program's transport is
-//! made on it (`wz_session_core::app_transport`, the transport bound to it), and the calls whose
+//! made on it (`wz_session_core::app_transport`, each of its links that thread's), and the calls whose
 //! work is the drive's own (a step, the close) are refused on any other thread. The open only
 //! begins its dial, the steps complete the handshake, and a write made while no link is up is
 //! refused and counted (`wz_capi_coop::OpenUntil::DialBegun`).
@@ -26,7 +26,7 @@ use core::hint::cold_path;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "app-transport")]
-use wz_session_core::app_transport::{AppTransport, DriveRefused, TransportHold};
+use wz_session_core::app_transport::TransportHold;
 
 #[cfg(feature = "config-drive")]
 use crate::abi::z_loaned_config_t;
@@ -88,12 +88,12 @@ pub unsafe extern "C" fn zext_config_set_drive(
     })
 }
 
-/// The drive thread of a session the application drives: the thread that opened it, and the
-/// program's transport bound to it for as long as the session holds this.
+/// The drive thread of a session the application drives: the thread that opened it, on which alone
+/// the program's transport is called for the session's links for as long as the session holds this.
 pub(crate) struct DriveThread {
     /// The opening thread's word (`wz_platform::os::current_word`).
     word: usize,
-    /// The program's transport the session opened over, bound to `word` by this session.
+    /// The program's transport the session opened over, whose calls for its links are `word`'s.
     #[cfg(feature = "app-transport")]
     transport: Option<TransportHold>,
     /// Whether a step of the session is under way, on the drive thread.
@@ -103,20 +103,16 @@ pub(crate) struct DriveThread {
 
 impl DriveThread {
     /// The calling thread as the drive thread of a session about to open, over `transport` when
-    /// the config hands it one, which is bound to this thread first: refused with
-    /// `ZEXT_ERR_NOT_DRIVE_THREAD` when another thread holds the transport's binding.
+    /// the config hands it one, whose links are opened as this thread's ([`Self::word`],
+    /// `SessionTransport::driven_on`). Refused where the transport names no thread.
     pub(crate) fn bind(
         #[cfg(feature = "app-transport")] transport: Option<&TransportHold>,
     ) -> Result<Self, ZResult> {
         let word = wz_platform::os::current_word();
         #[cfg(feature = "app-transport")]
-        if let Some(transport) = transport {
-            match transport.bind_drive() {
-                Ok(_) => {}
-                Err(DriveRefused::OtherThread) => return Err(ZEXT_ERR_NOT_DRIVE_THREAD),
-                // The pico transport is always made with the reader of the calling thread.
-                Err(DriveRefused::NoThread) => return Err(crate::result::ZEXT_ERR_UNSUPPORTED),
-            }
+        if transport.is_some_and(|transport| transport.caller() != word) {
+            // The pico transport is always made with the reader of the calling thread.
+            return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
         }
         Ok(Self {
             word,
@@ -125,6 +121,12 @@ impl DriveThread {
             #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
             stepping: AtomicBool::new(false),
         })
+    }
+
+    /// The drive thread's word, as the program's transport names threads.
+    #[cfg(feature = "app-transport")]
+    pub(crate) const fn word(&self) -> usize {
+        self.word
     }
 
     /// Whether the calling thread is the drive thread.
@@ -260,22 +262,15 @@ pub(crate) fn drive_call<R>(
     Ok(drive_thread.step(call))
 }
 
-/// The session lets the transport's binding go; what other threads left due is made then.
+/// The session's drive is over, its links let go of; what other threads left due for them is made
+/// then.
 #[cfg(feature = "app-transport")]
 impl Drop for DriveThread {
     fn drop(&mut self) {
         if let Some(transport) = self.transport.take() {
-            transport.release_drive(self.word);
+            transport.end_drive(self.word);
         }
     }
-}
-
-/// The refusal of a session the library drives opened over a transport an application-driven
-/// session bound to its drive thread: the read task would call the transport from a thread of its
-/// own.
-#[cfg(feature = "app-transport")]
-pub(crate) fn refuses_library_drive(transport: &AppTransport) -> Option<ZResult> {
-    transport.is_bound().then_some(ZEXT_ERR_NOT_DRIVE_THREAD)
 }
 
 #[cfg(all(test, feature = "config-drive"))]
@@ -401,13 +396,13 @@ mod world_tests {
 
     /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
     #[derive(Clone, Copy)]
-    struct Place(*const z_owned_session_t);
+    pub(super) struct Place(*const z_owned_session_t);
 
     // SAFETY: the test's session stands until the other thread is joined.
     unsafe impl Send for Place {}
 
     impl Place {
-        fn of(node: &Node) -> Self {
+        pub(super) fn of(node: &Node) -> Self {
             Self(node.place())
         }
 
@@ -424,7 +419,7 @@ mod world_tests {
     };
 
     /// How many links of `node`'s session are up.
-    fn faces_up(node: &Node) -> usize {
+    pub(super) fn faces_up(node: &Node) -> usize {
         // SAFETY: a session of the world's, whose handle stands while the test holds the node.
         unsafe { session_handle(z_session_loan(node.place())) }
             .map_or(0, |handle| engine_held(handle).faces_up())
@@ -439,11 +434,16 @@ mod world_tests {
 
     /// A put of one byte on `demo/a` on `node`'s session, and what it answered.
     fn put(node: &Node) -> ZResult {
+        put_at(Place::of(node))
+    }
+
+    /// [`put`] on the session at `at`, from whichever thread calls it.
+    pub(super) fn put_at(at: Place) -> ZResult {
         let mut owned = z_owned_bytes_t::null_value();
         // SAFETY: a null payload of this frame, and one byte valid for the call.
         let copied = unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, b"v".as_ptr(), 1) };
         assert_eq!(copied, Z_OK);
-        put_owned(node, owned, None)
+        put_owned_on(at.session(), owned, None)
     }
 
     /// A put of `payload` on `demo/a` on `node`'s session under `congestion`, the payload
@@ -632,7 +632,7 @@ mod world_tests {
 
     /// A subscriber of `demo/a` on `node`'s session, counting what it hears into `heard`, which
     /// stands until the subscriber is let go of.
-    fn subscribe(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
+    pub(super) fn subscribe(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
         let context = core::ptr::from_ref(heard).cast_mut().cast::<c_void>();
         // SAFETY: every pointer is to a live value of this frame or the node's session; each
         // owned block starts null.
@@ -1518,8 +1518,8 @@ mod settle_tests {
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
     };
-    use wz_session_core::app_transport::{AppPort, AppTransport, TransportHold};
-    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
+    use wz_session_core::limits::SessionLimits;
 
     use super::*;
 
@@ -1558,7 +1558,7 @@ mod settle_tests {
         }
     }
 
-    /// A transport that can be bound to a drive thread, and what its program was told to close.
+    /// A transport that names the thread it is called on, and what its program was told to close.
     fn bindable() -> (Arc<Closes>, TransportHold) {
         let closes = Arc::new(Closes::default());
         let transport = AppTransport::over_port(
@@ -1569,13 +1569,13 @@ mod settle_tests {
         (closes, transport)
     }
 
-    /// A stream link of `transport`, let go of on another thread, which leaves its close due.
-    fn released_elsewhere(transport: &AppTransport) -> LinkHandle {
-        let link = transport.begin_open(
-            AppLinkKind::StreamDial,
-            "tcp/192.0.2.1:7447",
-            Quota::at_most(64),
-        );
+    /// A stream link over `transport` of the session `drive` drives, let go of on another thread,
+    /// which leaves its close due.
+    fn released_elsewhere(drive: &DriveThread, transport: &TransportHold) -> LinkHandle {
+        let link = SessionTransport::new(transport.clone(), &SessionLimits::defaults())
+            .driven_on(drive.word())
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a row of the heap");
         std::thread::scope(|scope| {
             scope.spawn(|| transport.release(link));
         });
@@ -1588,8 +1588,8 @@ mod settle_tests {
     #[test]
     fn a_step_makes_the_close_another_thread_left_due() {
         let (closes, transport) = bindable();
-        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        let link = released_elsewhere(&transport);
+        let drive = DriveThread::bind(Some(&transport)).expect("the transport names the opener");
+        let link = released_elsewhere(&drive, &transport);
         assert!(
             closes.made().is_empty(),
             "CONTROL: another thread may not call the program"
@@ -1606,8 +1606,8 @@ mod settle_tests {
     #[test]
     fn a_step_body_starts_with_nothing_due() {
         let (closes, transport) = bindable();
-        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-        let link = released_elsewhere(&transport);
+        let drive = DriveThread::bind(Some(&transport)).expect("the transport names the opener");
+        let link = released_elsewhere(&drive, &transport);
         assert_eq!(drive.step(|| closes.made()), [link], "made before the body");
         assert!(
             !transport.with(|table| table.owes_calls()),
@@ -1621,10 +1621,10 @@ mod settle_tests {
     #[test]
     fn a_step_that_fails_or_unwinds_still_makes_what_is_due() {
         let (closes, transport) = bindable();
-        let drive = DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+        let drive = DriveThread::bind(Some(&transport)).expect("the transport names the opener");
         let mut failed = None;
         let answer = drive.step(|| {
-            failed = Some(released_elsewhere(&transport));
+            failed = Some(released_elsewhere(&drive, &transport));
             Err::<(), _>("closed")
         });
         assert_eq!(answer, Err("closed"));
@@ -1633,7 +1633,7 @@ mod settle_tests {
         let mut unwound = None;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drive.step(|| -> u8 {
-                unwound = Some(released_elsewhere(&transport));
+                unwound = Some(released_elsewhere(&drive, &transport));
                 panic!("a callback of the step unwinds")
             })
         }));
@@ -1669,13 +1669,13 @@ mod one_thread_world_tests {
 
     /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
     #[derive(Clone, Copy)]
-    struct Place(*const z_owned_session_t);
+    pub(super) struct Place(*const z_owned_session_t);
 
     // SAFETY: the test's session stands until the other thread is joined.
     unsafe impl Send for Place {}
 
     impl Place {
-        fn of(node: &Node) -> Self {
+        pub(super) fn of(node: &Node) -> Self {
             Self(node.place())
         }
 
@@ -1692,14 +1692,14 @@ mod one_thread_world_tests {
     };
 
     /// How many links of `node`'s session are up.
-    fn faces_up(node: &Node) -> usize {
+    pub(super) fn faces_up(node: &Node) -> usize {
         // SAFETY: a session of the world's, whose handle stands while the test holds the node.
         unsafe { session_handle(z_session_loan(node.place())) }
             .map_or(0, |handle| engine_held(handle).faces_up())
     }
 
     /// A put of one byte on `demo/a` on the session at `at`, and what it answered.
-    fn put_at(at: Place) -> ZResult {
+    pub(super) fn put_at(at: Place) -> ZResult {
         let session = at.session();
         // SAFETY: a session of the world's, standing for the call; every other pointer is to a
         // value of this frame.
@@ -1733,7 +1733,7 @@ mod one_thread_world_tests {
 
     /// A subscriber of `demo/a` on `node`'s session, counting what it hears into `heard`, which
     /// stands until the subscriber is let go of.
-    fn subscribe(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
+    pub(super) fn subscribe(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
         let context = core::ptr::from_ref(heard).cast_mut().cast::<c_void>();
         // SAFETY: every pointer is to a live value of this frame or the node's session; each
         // owned block starts null.
@@ -1879,5 +1879,193 @@ mod one_thread_world_tests {
         // SAFETY: the subscriber declared above, let go of once, before its counter.
         unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
         world.end([driven, listening]);
+    }
+}
+
+/// Two sessions over one transport of the program's, in the simulated world (`crate::sim_world`),
+/// each driven by the application or by the library, in every order they can open in: each speaks
+/// with the node it dialled as it would over a transport of its own.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod shared_transport_tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[cfg(not(feature = "multi-thread"))]
+    use super::one_thread_world_tests::{faces_up, put_at, subscribe, Place};
+    #[cfg(feature = "multi-thread")]
+    use super::world_tests::{faces_up, put_at, subscribe, Place};
+    use crate::result::Z_OK;
+    use crate::sim_world::{Hand, Node, World};
+    use crate::{z_subscriber_drop, z_subscriber_move};
+
+    /// Who drives a session.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Drive {
+        Application,
+        Library,
+    }
+
+    /// The puts each session makes, and the node they dialled.
+    const PUTS: usize = 4;
+
+    /// A session of the pair, and the thread that puts on it where that is not the test's.
+    struct Member {
+        node: Node,
+        puts_on: Option<Arc<Hand>>,
+    }
+
+    impl Member {
+        /// The session's put, on the thread that puts on it, and what it answered.
+        fn put(&self) -> crate::result::ZResult {
+            let at = Place::of(&self.node);
+            match &self.puts_on {
+                Some(hand) => hand.run(move || put_at(at)),
+                None => put_at(at),
+            }
+        }
+    }
+
+    /// Every put of `members` that answered `Z_OK` is heard by the listening node, and every put of
+    /// the listening node by each member, the world turned to its rest after each round of them. What
+    /// a round did not carry ends them there, as a put after a lost one waits for its room.
+    fn carries(world: &World, listening: &Node, members: &[Member]) -> Result<(), String> {
+        let heard = AtomicUsize::new(0);
+        let came: Vec<AtomicUsize> = members.iter().map(|_| AtomicUsize::new(0)).collect();
+        let mut subscribers = vec![subscribe(listening, &heard)];
+        subscribers.extend(
+            members
+                .iter()
+                .zip(&came)
+                .map(|(member, came)| subscribe(&member.node, came)),
+        );
+        // Each side is told the other's subscriber.
+        let _ = world.turn_until(|| world.rests());
+        let said = (1..=PUTS).try_for_each(|round| {
+            let took = members.iter().filter(|member| member.put() == Z_OK).count();
+            assert_eq!(put_at(Place::of(listening)), Z_OK);
+            let _ = world.turn_until(|| world.rests());
+            let heard = heard.load(Ordering::SeqCst);
+            let came: Vec<_> = came
+                .iter()
+                .map(|came| came.load(Ordering::SeqCst))
+                .collect();
+            let all = took == members.len()
+                && heard == round * members.len()
+                && came.iter().all(|&came| came == round);
+            all.then_some(()).ok_or_else(|| {
+                format!(
+                    "round {round}: {took} of {} puts answered 0, {heard} heard in all, and of the \
+                     node's the sessions heard {came:?}",
+                    members.len()
+                )
+            })
+        });
+        for mut subscriber in subscribers {
+            // SAFETY: the subscriber declared above, let go of once, before its counter.
+            unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+        }
+        said
+    }
+
+    /// The session `drive` drives, opened over the transport of `members`' first and joined to
+    /// them once its link is up. Where the arm has threads, the library's is read on a thread of its
+    /// own, as its read task is; where it is `apart`, it is opened and put on there too, and one
+    /// the application drives is driven there.
+    fn joins(
+        world: &Arc<World>,
+        members: &mut Vec<Member>,
+        drive: Drive,
+        apart: bool,
+    ) -> Result<(), String> {
+        let driven = drive == Drive::Application;
+        let hand = cfg!(feature = "multi-thread").then(Hand::new);
+        let puts_on = hand.clone().filter(|_| apart);
+        let steps_on = hand.filter(|_| apart || !driven);
+        let over = members.first().map(|member| &member.node);
+        let node = world
+            .try_dialling_over(over, driven, puts_on.as_ref(), steps_on.as_ref())
+            .map_err(|code| format!("the open answered {code}"))?;
+        members.push(Member { node, puts_on });
+        let up = world.turn_until(|| members.iter().all(|member| faces_up(&member.node) == 1));
+        up.then_some(())
+            .ok_or_else(|| String::from("a link is not up"))
+    }
+
+    /// The pair in the order of `drives`, on the test's thread or, where `apart`, on two: the
+    /// library's sessions, or the second of two of the application's, on one of their own. What
+    /// went wrong, if anything did.
+    fn pair(drives: [Drive; 2], apart: bool) -> Result<(), String> {
+        let [first, second] = drives.map(|drive| apart && drive == Drive::Library);
+        let second = second || (apart && drives == [Drive::Application; 2]);
+        let world = World::new();
+        let listening = world.listening();
+        let mut members = Vec::new();
+        let said = joins(&world, &mut members, drives[0], first)
+            .and_then(|()| carries(&world, &listening, &members))
+            .map_err(|wrong| format!("CONTROL: the first alone: {wrong}"))
+            .and_then(|()| joins(&world, &mut members, drives[1], second))
+            .and_then(|()| carries(&world, &listening, &members));
+        let nodes = members.into_iter().map(|member| member.node);
+        world.end(nodes.chain([listening]));
+        said
+    }
+
+    /// Whoever drives each of two sessions over one transport, whichever of them opens first, both
+    /// opens stand, every put either answers `Z_OK` to is heard by the node it dialled, and each
+    /// hears every put of that node's. CONTROL: the first, alone, does both.
+    fn speaks(drives: [Drive; 2], apart: bool) {
+        assert_eq!(pair(drives, apart), Ok(()));
+    }
+
+    #[test]
+    fn the_librarys_session_opens_beside_the_applications() {
+        speaks([Drive::Application, Drive::Library], false);
+    }
+
+    #[test]
+    fn the_applications_session_opens_beside_the_librarys() {
+        speaks([Drive::Library, Drive::Application], false);
+    }
+
+    #[test]
+    fn two_sessions_of_the_library_share_a_transport() {
+        speaks([Drive::Library; 2], false);
+    }
+
+    #[test]
+    fn two_sessions_of_the_application_share_a_transport() {
+        speaks([Drive::Application; 2], false);
+    }
+
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn the_librarys_session_opens_beside_the_applications_on_its_own_thread() {
+        speaks([Drive::Application, Drive::Library], true);
+    }
+
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn the_applications_session_opens_beside_the_librarys_of_its_own_thread() {
+        speaks([Drive::Library, Drive::Application], true);
+    }
+
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn two_sessions_of_the_library_share_a_transport_from_two_threads() {
+        speaks([Drive::Library; 2], true);
+    }
+
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn two_sessions_of_the_application_share_a_transport_from_two_threads() {
+        speaks([Drive::Application; 2], true);
     }
 }

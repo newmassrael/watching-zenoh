@@ -305,7 +305,12 @@ typedef uint8_t zext_link_address_family_t;
  *
  * THREADS. The session calls open, send, close and drained from its own
  * threads (the thread that steps the session, or one that writes to it), one
- * call at a time per link. A call may call back into the transport (report
+ * call at a time per link; for a link of a session the application drives, on
+ * that session's drive thread alone (THE DRIVE OF A SESSION, in
+ * zext/session.h). A transport that carries links of more than one thread's
+ * work, those of several sessions or of one the library drives, has calls for
+ * two different links made at once, on two threads: what the program keeps
+ * for more than one link it guards itself. A call may call back into the transport (report
  * CLOSED from inside close, hand bytes to another link from inside send). It
  * may call any function of the session whose link it is on as well, and none
  * of them waits there for the call to return: the session's locks may be held

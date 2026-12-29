@@ -1273,6 +1273,10 @@ struct HostMade<'a> {
     /// The limits the links over the program's transport hold their queues to.
     #[cfg(feature = "app-transport")]
     app_limits: &'a wz_session_core::limits::SessionLimits,
+    /// The word of the session's drive thread, on which alone the program's transport is called for
+    /// its links (`SessionTransport::driven_on`); 0 for a session the library drives.
+    #[cfg(all(feature = "config-drive", feature = "app-transport"))]
+    drive: usize,
 }
 
 // SAFETY: the clock goes to the host's links and their secure channel made here alone, and the
@@ -1324,6 +1328,8 @@ impl HostMade<'_> {
             transport,
             #[cfg(feature = "app-transport")]
             app_limits,
+            #[cfg(all(feature = "config-drive", feature = "app-transport"))]
+            drive,
         } = self;
         // Only the `tls/` links' handshake counts on the session's clock among the host's links,
         // and the waits of the links over the program's transport on a session's time base.
@@ -1405,13 +1411,15 @@ impl HostMade<'_> {
         #[cfg(feature = "app-transport")]
         let links: Links = match transport {
             Some(transport) => {
-                let app = wz_capi_coop::app_link::AppLinks::new(
-                    wz_session_core::app_transport::SessionTransport::new(transport, app_limits),
-                )
-                .counted_by::<wz_capi_coop::LinkCount>()
-                .placed_in::<Place>()
-                .drawing::<host::Entropy>()
-                .waited_by_owner();
+                let transport =
+                    wz_session_core::app_transport::SessionTransport::new(transport, app_limits);
+                #[cfg(feature = "config-drive")]
+                let transport = transport.driven_on(drive);
+                let app = wz_capi_coop::app_link::AppLinks::new(transport)
+                    .counted_by::<wz_capi_coop::LinkCount>()
+                    .placed_in::<Place>()
+                    .drawing::<host::Entropy>()
+                    .waited_by_owner();
                 #[cfg(feature = "time-base")]
                 let app = match clock.link_clock() {
                     Some(clock) => app.counted_on(clock),
@@ -1448,9 +1456,9 @@ fn open_planned(
         let at_link = plan.session_policy.tls_material_at_link();
         (plan, tls, unread, own_tls, at_link)
     };
-    // A session the application drives binds the program's transport to the opening thread, its
-    // drive thread, before anything is dialled; one the library drives is refused a transport an
-    // application-driven session holds bound, whose read task would call it from its own thread.
+    // The links of a session the application drives are opened as the opening thread's, its drive
+    // thread, over whichever transport the program hands it: the transport may carry the links of
+    // other sessions, each called for where its own session is driven.
     #[cfg(feature = "config-drive")]
     let app_driven = keeps.app_driven();
     #[cfg(all(feature = "config-drive", feature = "app-transport"))]
@@ -1460,13 +1468,6 @@ fn open_planned(
                 .map_err(NotOpened::Refused)?,
         )
     } else {
-        if let Some(code) = keeps
-            .transport
-            .as_deref()
-            .and_then(crate::drive_mode::refuses_library_drive)
-        {
-            return Err(NotOpened::Refused(code));
-        }
         None
     };
     #[cfg(all(feature = "config-drive", not(feature = "app-transport")))]
@@ -1688,6 +1689,10 @@ fn open_planned(
                 transport,
                 #[cfg(feature = "app-transport")]
                 app_limits: &limits,
+                #[cfg(all(feature = "config-drive", feature = "app-transport"))]
+                drive: drive_thread
+                    .as_ref()
+                    .map_or(0, crate::drive_mode::DriveThread::word),
             },
         })
         .clocked(&mut parts)?,

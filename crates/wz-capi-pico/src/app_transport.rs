@@ -280,9 +280,9 @@ pub unsafe extern "C" fn zext_transport_new(
         };
         let calls =
             PortCalls::of_program(calls.context, open, send, close, calls.drained, calls.drop);
-        // A session the application drives binds the transport to its drive thread, which the
-        // transport names by the calling thread's word: the cooperative engine's sessions alone.
-        // The single-threaded arm binds it only where a session may be driven so.
+        // The links of a session the application drives are called for on its drive thread, which
+        // the transport names by the calling thread's word: the cooperative engine's sessions
+        // alone. The single-threaded arm names it only where a session may be driven so.
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         let thread: Option<fn() -> usize> = Some(wz_platform::os::current_word);
         #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
