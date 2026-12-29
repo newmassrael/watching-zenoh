@@ -585,9 +585,10 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * where its writes go.
  *
  * Since the same revision, max_links says how many links taken on this endpoint
- * the session holds at once, 1 to 65535; a peer past them is refused at the end
- * of its handshake, as a second link to a node the session holds is, and never
- * was a peer of the session. 0 for the session's limit alone, which holds beside
+ * the session holds at once, 1 to 65535; a peer past them is refused in place
+ * of the answer to its first message, or at the end of its handshake where
+ * another took the last place meanwhile, and never was a peer of the session.
+ * 0 for the session's limit alone, which holds beside
  * every max_links. A link counts from the end of its handshake until it is
  * gone, so a peer that ends none keeps no other out. An endpoint of several
  * addresses counts each address by itself. */

@@ -113,13 +113,14 @@ fn two_entries_that_state_no_budget_share_the_sessions() {
 }
 
 /// Two addresses that state one link each hold one each: a peer on the second is taken beside the
-/// first's, and one more on the first is refused as it ends its handshake, though the session holds
+/// first's, and one more on the first is refused as it names itself, though the session holds
 /// room for it. Turned red by a count of every address's links together, or by one port's links
 /// counted on another's (`LinkBook::port_is_full`).
 #[cfg(feature = "link-capacity")]
 #[test]
 fn each_address_holds_the_links_it_states_by_itself() {
-    use super::listen::{answer_init_ack, init_acked, read_to_end};
+    use super::listen::{init_syn, read_to_end};
+    use wz_runtime_coop::stream_link::StreamSocket;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (engine, _) = world_listener_on(&sim, SESSION_HOST, |config| {
@@ -137,9 +138,8 @@ fn each_address_holds_the_links_it_states_by_itself() {
         let _held = super::listen::world_client(&sim, &first, 3, 0xc1);
         let _beside = super::listen::world_client(&sim, &second, 4, 0xc2);
         sim.turns_until("a link on each address", || listener.faces_up() == 2);
-        let mut past = raw_dial(&first, 5);
-        let ack = init_acked(&sim, &mut past, 0xc3);
-        answer_init_ack(&mut past, &ack);
+        let past = raw_dial(&first, 5);
+        past.write(&init_syn(0xc3)).expect("the InitSyn goes");
         let mut read = Vec::new();
         sim.turns_with_time(10, "the link past the count to be refused", || {
             read_to_end(&past, &mut read)
