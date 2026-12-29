@@ -4575,6 +4575,11 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
 
+# Sessions of a key over a network that shows, repeats, loses and disorders what it carries, and a
+# dial of another key or another name (`link-dtls`).
+"wz-capi-coop:tests::psk_sessions:::0cdc68d1" = "wz-capi-coop|hook|tests::psk_sessions::|"
+"wz-capi-coop:tests::psk_sessions:::0cdc68d1 link-dtls" = ""
+
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
 "wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
