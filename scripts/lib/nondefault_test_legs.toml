@@ -7887,7 +7887,8 @@
 # The sets of links the entities of a closed key set name, and the numbers the open judges, on
 # sessions of the simulated world (`entity-link-table` with `key-set-closed`, and the document's
 # sets, their group rows named by id with `named-link-sets`), an entity declared with the open among
-# them (`open-declared`); the leg above reads the build without a key set.
+# them (`open-declared`) and one that states every link (`entity-link-rules`); the leg above reads
+# the build without a key set.
 "wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::|"
 "wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
@@ -7895,6 +7896,7 @@
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-limits" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-policy" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 connectivity" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 entity-link-rules" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 entity-link-table" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 key-set-closed" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""
