@@ -637,8 +637,9 @@ impl MulticastPeerActions for PeerBinding {
 /// Whether what a member declared is owed: it declared some of it where this node did not hear, and
 /// it, which knows of no loss, says none of it again of itself. A member is owed for that was let
 /// go of while it stood, and was met again, its loss having taken all of it back; one that stood in
-/// the group before this session joined; and one whose reliable channel lost a number, which may
-/// have been a declaration's. The host asks for it ([`MulticastDispatcher::asks_returned`]) until it
+/// the group before this session joined; one whose reliable channel lost a number, which may
+/// have been a declaration's; and one that began again at its address, of which this node holds what
+/// it declared before. The host asks for it ([`MulticastDispatcher::asks_returned`]) until it
 /// heard the answer to its end with nothing of the member's reliable channel missing, each datagram
 /// of the ask and of the answer being one the group may lose. The member's JOINs are the beat, so no
 /// timer runs; a member that answers no Interest is asked at beats further apart each time, up to
@@ -801,6 +802,14 @@ impl Return {
         }
     }
 
+    /// The member began again at its address, and declares what it says from here on alone: owed from
+    /// the next of its JOINs that is counted, so it has said by then what it opened with.
+    fn began_again(&self) {
+        self.lost();
+        self.step(Self::LOST, Self::HOLED);
+        self.joins.store(2, Ordering::Relaxed);
+    }
+
     /// The group was asked, and with it for tokens by `tokens` asks of their own. An ask with none
     /// leaves those the member has not answered unanswered.
     fn asked(&self, tokens: u8) {
@@ -848,6 +857,21 @@ impl Return {
             self.state.store(to | self.why() & !ends, Ordering::Relaxed);
         }
     }
+}
+
+/// The next number of the DEFAULT conduit's reliable channel a JOIN states: its own, or that
+/// priority's of the pairs it states by priority.
+fn next_reliable(
+    baseline: &JoinBaseline,
+    qos_next_sns: Option<&[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+) -> sn::Sn {
+    #[cfg(feature = "transport-qos")]
+    if let Some(sns) = qos_next_sns {
+        return crate::qos::Priority::DEFAULT.of(sns).reliable;
+    }
+    #[cfg(not(feature = "transport-qos"))]
+    let _ = qos_next_sns;
+    sn::from_wire(baseline.next_sn_reliable)
 }
 
 /// Say in the log that the member at `src` is asked no more for what it declares.
@@ -919,6 +943,9 @@ struct PeerSlot<W: MemberRow> {
     told: W::Told,
     /// Whether what the member declared is owed, and where the asking for it stands.
     back: Return,
+    /// The next number of its reliable channel the member's JOIN heard last stated
+    /// ([`Self::began_again`]): its low bits, which the member's ring is read in.
+    stated: u32,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
     offered_qos: bool,
@@ -1001,6 +1028,7 @@ impl<W: MemberRow> PeerSlot<W> {
                 chains: _,
                 told: _,
                 back: _,
+                stated: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
@@ -1030,6 +1058,7 @@ impl<W: MemberRow> PeerSlot<W> {
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             addr_of_mut!((*at).back).write(Return::new(Owes::Nothing));
+            addr_of_mut!((*at).stated).write(0);
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
@@ -1061,6 +1090,7 @@ impl<W: MemberRow> PeerSlot<W> {
         qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
     ) {
         let mask = sn::mask_from_res(baseline.sn_res);
+        self.stated = sn::to_wire(next_reliable(&baseline, qos_next_sns.as_ref())) as u32;
         // R311y227 — a qos peer's JOIN `ext_qos` carries a DISTINCT next-SN pair
         // per priority, so seed each conduit from its OWN origin (NOT the
         // single-origin unicast seed — that would stale-drop a high-priority
@@ -1082,6 +1112,16 @@ impl<W: MemberRow> PeerSlot<W> {
             sn::from_wire(baseline.next_sn_best_effort),
         );
         self.rx.hold_to(baseline.lease_ms);
+    }
+
+    /// Whether a JOIN of the member that states `sent` next, a number it was heard to send, on the ring
+    /// of `sn_res` is the first word of a member that began again: it states no more than the member's
+    /// JOIN before it did. One that arrives behind the frames it was sent ahead of states more, the
+    /// member having sent since.
+    fn began_again(&self, sn_res: u8, sent: sn::Sn) -> bool {
+        let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
+        let back = self.stated.wrapping_sub(sn::to_wire(sent) as u32) & ring;
+        back <= ring >> 1
     }
 
     /// Whether a new member may take the row: no member stands in it ([`Self::stands`]), and its
@@ -2644,7 +2684,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 };
                 // Its JOIN states the next number it sends: one it sent and this node did not hear is
                 // told so with nothing after it, the last of what it said lost.
-                let sent = sn::from_wire(baseline.next_sn_reliable);
+                let sent = next_reliable(&baseline, qos_next_sns.as_ref());
                 if peer.rx.gates().lost_before(sent) {
                     peer.back.lost();
                 }
@@ -2666,6 +2706,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 if opened_anew {
                     self.owes_join.store(1, Ordering::Relaxed);
+                    if !judges_rejoin && peer.began_again(baseline.sn_res, sent) {
+                        peer.back.began_again();
+                        self.asks_from_ms =
+                            self.asks_from_ms.max(pause_after(now_ms, &self.config));
+                    }
                 }
                 // Under zenoh's rule a member's JOIN of its admission's terms is a message heard
                 // from it, and seeds nothing.
@@ -6371,9 +6416,14 @@ mod tests {
         assert!(d.asks_returned(), "CONTROL: asked at its return");
         d.note_asked(0, 0);
         let now = core::cell::Cell::new(100_000);
+        let next = core::cell::Cell::new(0);
         let join_at = |d: &mut MulticastDispatcher<2>| {
+            let states = JoinBaseline {
+                next_sn_reliable: next.get(),
+                ..sn0()
+            };
             assert_eq!(
-                d.ingest_join(ZID_A, SRC_A, sn0(), now.get()),
+                d.ingest_join(ZID_A, SRC_A, states, now.get()),
                 JoinOutcome::Refreshed
             );
             d.asks_returned()
@@ -6415,11 +6465,62 @@ mod tests {
         assert_eq!(heard(&d, false, 1), gap, "none of the reliable ones");
         assert_eq!(heard(&d, true, 0), Some(RxAdmit::Accept));
         assert!(d.note_answered(0, || true), "the whole of it");
+        next.set(1);
         assert!((0..256).all(|_| !join(&mut d)), "and heard whole then");
         assert!(d.ends_ask(), "the ask is to be ended");
         d.note_ask_ended();
         assert!(!d.ends_ask() && !d.asking(), "once");
         assert!(d.returned_at(0), "it stays the one that returned");
+    }
+
+    /// A member that begins again at its address, which its JOIN says by a number no higher than its
+    /// JOIN before it stated and heard already, is asked for what it declares at the next of its JOINs
+    /// past the pause of an ask, and for its tokens with it, once: what it says in between is said
+    /// before. The CONTROLs are JOINs that go on from what was heard, over the end of the ring too,
+    /// and one that arrives behind a frame it was sent ahead of, none of which owes anything. Turned
+    /// red by a JOIN read by what was heard alone (`PeerSlot::began_again`), or by an ask at the very
+    /// JOIN (`Return::began_again`).
+    #[test]
+    fn a_member_that_begins_again_at_its_address_is_asked_what_it_declares() {
+        const RING: u64 = 0x7F;
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            sn_res: 0,
+            ..sn0()
+        };
+        for (first, heard, next, again) in [
+            (0, 3, 0, true),
+            (5, 2, 5, true),
+            (RING - 1, 4, RING - 1, true),
+            (40, 3, 7, true),
+            (0, 3, 3, false),
+            (RING - 1, 4, 2, false),
+            (0, 0, 0, false),
+            (0, 3, 2, false),
+            (RING - 1, 4, 1, false),
+        ] {
+            let case = alloc::format!("{first} and {heard} more, then {next}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let met = d.ingest_join(ZID_A, SRC_A, at(first), 0);
+            assert_eq!(met, JoinOutcome::Admitted);
+            for sent in 0..heard {
+                let head = frame_head(true, (first + sent) & RING);
+                let judged = d.admit_member_head(SRC_A, head, 10).verdict();
+                assert_eq!(judged, Some(RxAdmit::Accept), "{case}");
+            }
+            let mut join = |next, now| {
+                let met = d.ingest_join(ZID_A, SRC_A, at(next), now);
+                assert_eq!(met, JoinOutcome::Refreshed);
+                (d.asks_returned(), d.owes_tokens())
+            };
+            assert_eq!(join(next, 1_000), (false, again), "{case}");
+            assert_eq!(join(next, 1_001), (false, again), "met again, {case}");
+            assert_eq!(join(next, 3_000), (again, again), "{case}");
+            d.note_asked(1, 1);
+            d.note_tokens_answered(0);
+            assert_eq!(d.note_answered(0, || true), again, "{case}");
+            assert!(!d.owes_tokens(), "{case}");
+        }
     }
 
     /// Tokens are owed by a member whose loss told them gone, by one a number was lost of, and by one

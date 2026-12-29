@@ -567,10 +567,10 @@ fn a_member_that_comes_back_under_another_id_is_another_member() {
 /// word that it takes its token back was lost, or that died and came back at once under the id it
 /// had, from the port it had or another, whose tokens got the ids they had or others, or that says
 /// the key no more, leaves the key alive where another member says it, and is told nothing of. The
-/// CONTROLs are the same with no other member: the token a member says no more at the address it came
-/// back at is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
+/// CONTROLs are the same with no other member: the token its member says no more is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
 /// token its node did not say again told gone whoever else says its key
-/// (`DirectSink::let_go_unsaid`). Run under each seed of `SEEDS`.
+/// (`DirectSink::let_go_unsaid`), or by a member that began again at its address asked for nothing
+/// (`Return::began_again`). Run under each seed of `SEEDS`.
 #[test]
 fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -654,15 +654,10 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
             };
             turns.for_ms(8 * JOIN_MS);
             let now = taken();
-            // A member met again at the address it had goes on as the one that stands there, as at
-            // either upstream: what it does not say again is not asked for.
-            let stays = match how {
-                How::LostUndeclaration => false,
-                How::Restart { moves, says, .. } => says || !moves,
-            };
+            let says = matches!(how, How::Restart { says: true, .. });
             if others {
                 assert!(!now.contains(&false), "{case}: {now:?}");
-            } else if stays {
+            } else if says {
                 assert_ne!(now.last(), Some(&false), "CONTROL: {case}: {now:?}");
             } else {
                 assert_eq!(now, [false], "CONTROL: {case}");
@@ -672,7 +667,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
                 SessionDrive::close(&*other);
             }
             turns.for_ms(8 * JOIN_MS);
-            if others || stays {
+            if others || says {
                 assert_eq!(taken().last(), Some(&false), "CONTROL: at last, {case}");
             }
             SessionDrive::close(&*first);
@@ -682,7 +677,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
 
 /// What a node declared stands while the node does, at whichever address: one whose interface went
 /// and came back at another, or that died and came back at once under the id it had, from a port of
-/// its own, is told of neither way, nor its tokens, nor what its subscribers match, but for the one
+/// its own or the one it had, is told of neither way, nor its tokens, nor what its subscribers match, but for the one
 /// link that came and the one that went. What it holds no more is told gone once, as it ends its
 /// answer at the address it stands at; and one away for longer than its lease is told gone with all it
 /// declared, and come again. Turned red by an address whose declarations end with it
@@ -706,13 +701,14 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
     const VALUES: &str = "demo/values";
     each_seed(|seed| {
         for (lease_ms, aways) in [(1_000, &[100, 300, 600, 2_000][..]), (10_000, &[600])] {
-            let moves = aways.iter().map(|away_ms| (*away_ms, false));
-            let ways = moves.chain([(100, true)]);
+            // Away for that long, or died and back at once: from a port of its own, or the one it had.
+            let moves = aways.iter().map(|away_ms| (*away_ms, None));
+            let ways = moves.chain([(100, Some(true)), (100, Some(false))]);
             for (away_ms, restarts, holds) in
                 ways.flat_map(|(away_ms, restarts)| [true, false].map(|h| (away_ms, restarts, h)))
             {
                 let case = format!(
-                    "lease {lease_ms}, away {away_ms}, restarts {restarts}, holds {holds}, \
+                    "lease {lease_ms}, away {away_ms}, restarts {restarts:?}, holds {holds}, \
                      seed {seed:#x}"
                 );
                 let turns = Turns::new(seed);
@@ -757,12 +753,15 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 assert_eq!(*told.lock().unwrap(), [true], "CONTROL: {case}");
                 assert_eq!(*matches.lock().unwrap(), [true], "CONTROL: {case}");
                 assert_eq!(*faces.lock().unwrap(), [(true, true)], "CONTROL: {case}");
-                if restarts {
+                let stays = restarts == Some(false);
+                if restarts.is_some() {
                     // It says no word of its going, as one killed says none.
                     network.unheard.lock().unwrap().push((2, 1));
                     SessionDrive::close(&*node);
                     turns.for_ms(away_ms);
-                    network.moved.lock().unwrap().push(2);
+                    if !stays {
+                        network.moved.lock().unwrap().push(2);
+                    }
                     network.unheard.lock().unwrap().clear();
                     node = opens(2, holds).0;
                 } else {
@@ -777,12 +776,13 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 let within = away_ms < lease_ms;
                 if within {
                     turns.for_ms(100);
-                    // The history of the faces while the node stands at both addresses.
+                    // The history of the faces, while a node that moved stands at both addresses.
+                    let stands = [FaceEventKind::Up, FaceEventKind::LinkUp];
                     let kinds: Vec<_> = (0..)
                         .map_while(|at| first.announced_face_link_at(at))
                         .map(|(kind, _)| kind)
                         .collect();
-                    assert_eq!(kinds, [FaceEventKind::Up, FaceEventKind::LinkUp], "{case}");
+                    assert_eq!(kinds, stands[..2 - usize::from(stays)], "{case}");
                     assert_eq!(*told.lock().unwrap(), [true], "at once, {case}");
                 }
                 turns.for_ms(16 * JOIN_MS);
@@ -799,6 +799,7 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 } else {
                     [(true, true), (true, false), (true, true)]
                 };
+                let changes = &changes[..if stays { 1 } else { 3 }];
                 assert_eq!(*faces.lock().unwrap(), changes, "{case}");
                 SessionDrive::close(&*node);
                 turns.for_ms(JOIN_MS);
