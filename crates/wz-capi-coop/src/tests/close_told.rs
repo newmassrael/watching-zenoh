@@ -427,101 +427,6 @@ fn a_close_gives_the_holders_of_two_places_the_one_time() {
     });
 }
 
-/// Two walks that let the rows of a closed session go, each asleep for the holder of a place of its
-/// own row on the session's one wake, both go on as the holders let go: the wake of one may end the
-/// sleep of the other. One is the reader's a close left its rows to, as it stands up, the other an
-/// owner's or a second read's, which walks with the seat taken. The links are datagrams', whose
-/// peers no walk reads out for a time the holders would spend. Turned red, a walk asleep for its
-/// whole `wait_before_close`, by a walk that keeps the wake it went on by
-/// (`Session::place_to_close` without `Session::pass_wake_on`).
-#[cfg(all(
-    wz_leaders,
-    wz_face_places,
-    wz_close_waits_place,
-    feature = "connectivity",
-    feature = "query",
-    feature = "queryable",
-    debug_assertions
-))]
-#[test]
-fn two_walks_asleep_on_one_wake_both_go_on_as_their_holders_let_go() {
-    const HELD_MS: u64 = 15;
-    let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
-    every_schedule(move |sim| {
-        let _router = sim.stand_in(CatchAll::None);
-        let _second = sim.stand_in_as(second_at, 0xd9, CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        engine
-            .attach_face(&format!("udp/{second_at}"))
-            .expect("a free face is dialled");
-        sim.rest(&engine);
-        assert_eq!(engine.faces_up(), 2, "CONTROL: a link on each row");
-        let held = [const { Parker::new() }; 2];
-        let from_ns = now_ns();
-        scope(|threads| {
-            let engine = &engine;
-            let holders: Vec<_> = held
-                .iter()
-                .enumerate()
-                .map(|(row, held)| {
-                    let holder = threads.spawn(move || {
-                        let ran = engine.holding_the_send_place_of(row, || {
-                            held.unpark();
-                            wz_host_sync::sleep_ms(HELD_MS);
-                        });
-                        assert!(ran.is_some(), "CONTROL: the row has a link to hold");
-                    });
-                    held.park();
-                    holder
-                })
-                .collect();
-            let walk = engine.sit_as_reader(|| {
-                SessionDrive::close(&**engine);
-                assert_eq!(engine.links_held(), 2, "CONTROL: the close left its rows");
-                threads.spawn(|| engine.let_go_links_released())
-            });
-            walk.join();
-            for holder in holders {
-                holder.join();
-            }
-        });
-        let took_us = (now_ns() - from_ns) / 1_000;
-        assert_eq!(engine.links_held(), 0, "each row went with its link");
-        assert!(
-            took_us < WAIT_BEFORE_CLOSE_US / 10,
-            "a walk slept past its holder: {took_us} us"
-        );
-    });
-}
-
-/// A reader that stands up on a session that closed rings the wake it sat on again: what it took
-/// off it may have been a walk's, asleep for the holder of a place. The CONTROL is the reader still
-/// in the seat, the wake quiet. Turned red by a reader that keeps it (`Session::hand_over_close`
-/// without `Session::pass_wake_on`).
-#[cfg(all(
-    wz_leaders,
-    wz_face_places,
-    wz_close_waits_place,
-    feature = "connectivity",
-    feature = "listen",
-    feature = "push",
-    debug_assertions
-))]
-#[test]
-fn a_reader_that_stands_up_on_a_closed_session_passes_its_wake_on() {
-    every_schedule(|sim| {
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        sim.rest(&engine);
-        engine.sit_as_reader(|| {
-            SessionDrive::close(&*engine);
-            sim.quiet_wakes();
-            assert_eq!(sim.woken_wakes(), 0, "CONTROL: nothing rings it yet");
-        });
-        assert_eq!(sim.woken_wakes(), 1, "the wake it sat on is rung again");
-    });
-}
-
 /// A hold of the face's send place.
 #[cfg(all(
     wz_face_places,
@@ -537,4 +442,128 @@ fn a_close_beside_a_hold_of_the_send_place_is_told_to_the_peer() {
             let _ = engine.holding_the_send_place_of(0, || ());
         },
     );
+}
+
+/// The walks that let the rows of a closed session go, more than one at once, each asleep for the
+/// holder of a send place on the session's one wake.
+#[cfg(all(
+    wz_leaders,
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "connectivity",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+mod walks {
+    use super::*;
+
+    /// Two walks let the rows of a session of two links go beside a holder of each row's place,
+    /// which has it for as many of `held_ms` as its row says, and `beside` runs beside them. One
+    /// walk is the reader's a close left its rows to, as it stands up, the other an owner's or a
+    /// second read's, which walks with the seat taken. The links are datagrams', whose peers no
+    /// walk reads out for a time the holders would spend. How long they took, in microseconds.
+    fn walked_by_two(sim: &Sim, held_ms: [u64; 2], beside: Option<fn(&IpEngine)>) -> u64 {
+        let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+        let _router = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(second_at, 0xd9, CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        engine
+            .attach_face(&format!("udp/{second_at}"))
+            .expect("a free face is dialled");
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 2, "CONTROL: a link on each row");
+        let held = [const { Parker::new() }; 2];
+        let from_ns = now_ns();
+        scope(|threads| {
+            let engine = &engine;
+            let holders: Vec<_> = held
+                .iter()
+                .zip(held_ms)
+                .enumerate()
+                .map(|(row, (held, held_ms))| {
+                    let holder = threads.spawn(move || {
+                        let ran = engine.holding_the_send_place_of(row, || {
+                            held.unpark();
+                            wz_host_sync::sleep_ms(held_ms);
+                        });
+                        assert!(ran.is_some(), "CONTROL: the row has a link to hold");
+                    });
+                    held.park();
+                    holder
+                })
+                .collect();
+            let beside = beside.map(|beside| threads.spawn(move || beside(engine)));
+            let walk = engine.sit_as_reader(|| {
+                SessionDrive::close(&**engine);
+                assert_eq!(engine.links_held(), 2, "CONTROL: the close left its rows");
+                threads.spawn(|| engine.let_go_links_released())
+            });
+            walk.join();
+            if let Some(beside) = beside {
+                beside.join();
+            }
+            for holder in holders {
+                holder.join();
+            }
+        });
+        assert_eq!(engine.links_held(), 0, "each row went with its link");
+        (now_ns() - from_ns) / 1_000
+    }
+
+    /// Two walks that let the rows of a closed session go, each asleep for the holder of a place of
+    /// its own row, both go on as the holders let go, though the session's wake ends the sleep of
+    /// one. Turned red, a walk asleep for its whole `wait_before_close`, by the walk that slept on
+    /// that wake telling the other nothing (`Session::wait_for_a_holder`).
+    #[test]
+    fn two_asleep_on_one_wake_both_go_on_as_their_holders_let_go() {
+        every_schedule(|sim| {
+            let took_us = walked_by_two(sim, [15, 15], None);
+            assert!(
+                took_us < WAIT_BEFORE_CLOSE_US / 10,
+                "a walk slept past its holder: {took_us} us"
+            );
+        });
+    }
+
+    /// A walk goes on as its own holder lets go though another walk, woken by that holder's ring,
+    /// still waits for a holder of its own: the row held for short is closed long before the
+    /// other's holder lets go, whichever row that is. Turned red by a walk that goes back to sleep
+    /// on the wake and tells no other (`Session::wait_for_a_holder`).
+    #[test]
+    fn one_whose_wake_another_took_goes_on_while_that_one_waits_still() {
+        for held_ms in [[15, 1_000], [1_000, 15]] {
+            every_schedule(move |sim| {
+                walked_by_two(
+                    sim,
+                    held_ms,
+                    Some(|engine| {
+                        wz_host_sync::sleep_ms(500);
+                        assert_eq!(engine.links_held(), 1, "the row let go of is closed");
+                    }),
+                );
+            });
+        }
+    }
+
+    /// A reader that stands up on a session that closed rings the wake it sat on again: what it
+    /// took off it may have been a walk's, asleep for the holder of a place. The CONTROL is the
+    /// reader still in the seat, the wake quiet. Turned red by a reader that keeps it
+    /// (`Session::hand_over_close` without `Session::pass_wake_on`).
+    #[test]
+    fn a_reader_that_stands_up_passes_its_wake_on() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            sim.rest(&engine);
+            engine.sit_as_reader(|| {
+                SessionDrive::close(&*engine);
+                sim.quiet_wakes();
+                assert_eq!(sim.woken_wakes(), 0, "CONTROL: nothing rings it yet");
+            });
+            assert_eq!(sim.woken_wakes(), 1, "the wake it sat on is rung again");
+        });
+    }
 }

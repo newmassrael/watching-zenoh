@@ -72,6 +72,47 @@ fn each_answer_owed_is_kept_by_its_query() {
     );
 }
 
+/// An answer owed whose block lies in a subscriber's place stands as it did once the subscriber has the
+/// place, among those owed before and after it. Turned red by a place given up with an answer in it, or
+/// by one moved off its queue's chain.
+#[test]
+fn an_answer_owed_outlives_the_place_it_was_kept_in() {
+    use super::super::super::tests::borrowed::Session;
+    let session = Session::of(1, 1024);
+    let memory = session.memory.get();
+    let queue = memory
+        .with_table(|table| RecordQueue::declare(table, 4).expect("a free block"))
+        .expect("an arena");
+    let mut rids = 0..;
+    let owe = |rid: u32| {
+        memory.with_table(|table| {
+            assert!(queue.owe(table, row(rid), left(rid, rid, rid)));
+            table.is_borrowing()
+        })
+    };
+    while owe(rids.next().expect("a number")) == Some(false) {}
+    // The first that lies in the place goes, so the arena's own bytes have room for the next.
+    let last = rids.start - 1;
+    memory.with_table(|table| {
+        assert!(queue.owes_no_more(table, row(0)) && queue.owes_no_more(table, row(1)));
+    });
+    assert!(memory.hold_place(session.place(0)));
+    memory.with_table(|table| {
+        assert!(!table.is_borrowing());
+        assert_eq!(
+            (stands(&queue, table, 0), stands(&queue, table, 1)),
+            (None, None)
+        );
+        for rid in 2..=last {
+            assert_eq!(
+                stands(&queue, table, rid),
+                Some((rid, rid, Some(rid))),
+                "{rid}"
+            );
+        }
+    });
+}
+
 /// An answer let go of leaves the others linked wherever its block lay among them, and gives the block
 /// back; the end of the queue hands out each one left. Turned red by a link that loses what lay past the
 /// block, or a block not given back.

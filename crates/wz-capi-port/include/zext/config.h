@@ -130,7 +130,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * ending it; a link that states send_ms (zext/links.h) waits that instead.
  * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
  * one that may be dropped waits, and how much longer its fragments may have
- * it wait. A name zenoh's config does not have, a
+ * it wait; at a wait_before_drop of 0 it waits for nothing, not for another
+ * thread's put that is writing to the same peer either, and is dropped behind
+ * it though the peer has room, as zenoh-pico's is. A name zenoh's config does not have, a
  * value of a form it does not take (null for an object such as connect or
  * scouting among them), a member stated twice, mode "router", more than one
  * locator of listen/endpoints, an id or a namespace other than null and a
