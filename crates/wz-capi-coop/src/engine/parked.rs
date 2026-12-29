@@ -27,6 +27,18 @@
 //! lent to a dispatch, so the bytes a dispatch reads, with the store's lock let go of, are written
 //! by no one.
 //!
+//! Beside the Requests lies input of the links read on by a reply that waits in a callback, for which
+//! a link's own buffer had no room (`KeptRequests::keep_input`): bytes as the link's peer sent them,
+//! handed to nobody and taken back into the link, in the order they came, before its next step reads it
+//! (`KeptRequests::give_input`), or, a group's, whose row takes no input back, lent from here to the
+//! walk of its next step (`KeptDatagrams`). A stream's bytes take no more than the batch the Requests kept
+//! may, so what is past that is there for one Request whatever they brought meanwhile. A datagram is
+//! taken off its socket whole or not at all, and how long it is no one knows before: it is let in as a
+//! Request is, while no more than a batch is kept, and may lie past that. A Request that finds no room
+//! then stays where its link holds it. Past its bound only the link that finds none is left to its
+//! stack. A Request kept of a link came before any input of it kept, as the
+//! link had handed it over, and goes first.
+//!
 //! The bytes are a place the session's plan lays out where the session may open a stream
 //! (`arena::PlanShape::streams`). A session of datagram links alone has none and keeps no Request:
 //! its link's room is made by its own socket and not by its peer's read, so its read stops at the
@@ -67,6 +79,10 @@ pub(super) const MESSAGE_MOST: usize = if caps::PICO_FRAG_MAX_BYTES > BATCH {
 /// to (`KeptRequests::takes_another`).
 pub(crate) const KEPT_REQUEST_BYTES: usize = BATCH + REQUEST_MOST;
 
+/// The bytes the source of a group's datagram takes ahead of it (`source_bytes`).
+#[cfg(wz_reads_on)]
+pub(super) const SOURCE: usize = 27;
+
 /// The bytes of a kept Request's head: its place, its link's generation, its key's length and its
 /// wire's, two bytes each, and its flags and priority.
 const HEAD: usize = 10;
@@ -91,6 +107,9 @@ fn starts_in(key: &str, wire: &[u8]) -> Option<u16> {
         .then(|| u16::try_from(at).ok())
         .flatten()
 }
+/// The flag of input of a link kept as its peer sent it: its head's `key` counts the bytes the link
+/// took back already, and its `wire` those that follow them.
+const INPUT: u8 = 16;
 
 /// The priority whose wire byte is `byte`, as a kept Request's head holds it
 /// (`Priority::wire_byte`).
@@ -208,6 +227,119 @@ impl Drop for LentRequest<'_> {
         self.store.let_go(&mut kept, self.at);
         kept.lent = kept.lent.saturating_sub(1);
     }
+}
+
+/// Input of a group's row kept, lent to the walk of its step: its bytes stay where they lie until it is
+/// let go of, as this is dropped, or put back.
+#[cfg(all(wz_reads_on, feature = "group"))]
+struct LentInput<'s> {
+    store: &'s KeptRequests,
+    at: usize,
+    bytes: &'s [u8],
+}
+
+#[cfg(all(wz_reads_on, feature = "group"))]
+impl LentInput<'_> {
+    /// Keep the input still, the first of its row's again.
+    fn put_back(self) {
+        let lent = ManuallyDrop::new(self);
+        let store = lent.store;
+        let mut kept = store.kept.lock();
+        let head = store.head(lent.at);
+        store.set_head(
+            lent.at,
+            &Head {
+                flags: head.flags & !LENT,
+                ..head
+            },
+        );
+        kept.lent = kept.lent.saturating_sub(1);
+    }
+}
+
+#[cfg(all(wz_reads_on, feature = "group"))]
+impl Drop for LentInput<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.store.kept.lock();
+        self.store.let_go(&mut kept, self.at);
+        kept.lent = kept.lent.saturating_sub(1);
+    }
+}
+
+/// The datagrams the store keeps of a group's row, each behind its source, which the walk of the row's
+/// step reads before its socket.
+#[cfg(all(wz_reads_on, feature = "group"))]
+pub(super) struct KeptDatagrams<'s> {
+    store: &'s KeptRequests,
+    of: (usize, u16),
+    lent: Option<LentInput<'s>>,
+}
+
+#[cfg(all(wz_reads_on, feature = "group"))]
+impl<'s> KeptDatagrams<'s> {
+    /// Those of the row and link `of`, none where the store keeps nothing.
+    pub(super) fn of(store: &'s KeptRequests, of: (usize, u16)) -> Option<Self> {
+        store.any().then_some(Self {
+            store,
+            of,
+            lent: None,
+        })
+    }
+
+    /// The next datagram and its source, the one before it let go of.
+    pub(super) fn lend_next(&mut self) -> Option<(&[u8], core::net::SocketAddr)> {
+        self.lent = None;
+        self.lent = self.store.lend_input(self.of);
+        let bytes: &[u8] = self.lent.as_ref()?.bytes;
+        let (source, datagram) = bytes.split_first_chunk::<SOURCE>()?;
+        Some((datagram, source_of(source)))
+    }
+
+    /// Keep the datagram lent last, the next again.
+    pub(super) fn keep(&mut self) {
+        if let Some(lent) = self.lent.take() {
+            lent.put_back();
+        }
+    }
+}
+
+/// `source` as the bytes ahead of a datagram kept hold it: which address family, the address, the port,
+/// and of an IPv6 one its flow and its scope.
+#[cfg(all(wz_reads_on, feature = "group"))]
+pub(super) fn source_bytes(source: core::net::SocketAddr) -> [u8; SOURCE] {
+    use core::net::{IpAddr, SocketAddr};
+    let (kind, ip) = match source.ip() {
+        IpAddr::V4(ip) => (4, ip.to_ipv6_mapped().octets()),
+        IpAddr::V6(ip) => (6, ip.octets()),
+    };
+    let (flow, scope) = match source {
+        SocketAddr::V4(_) => (0, 0),
+        SocketAddr::V6(source) => (source.flowinfo(), source.scope_id()),
+    };
+    let mut bytes = [0; SOURCE];
+    let fields = [kind].into_iter().chain(ip);
+    let fields = fields.chain(source.port().to_le_bytes());
+    let fields = fields.chain(flow.to_le_bytes()).chain(scope.to_le_bytes());
+    for (at, byte) in bytes.iter_mut().zip(fields) {
+        *at = byte;
+    }
+    bytes
+}
+
+/// The source `source_bytes` wrote as `bytes`.
+#[cfg(all(wz_reads_on, feature = "group"))]
+fn source_of(bytes: &[u8; SOURCE]) -> core::net::SocketAddr {
+    use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+    let [kind, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, port0, port1, f0, f1, f2, f3, s0, s1, s2, s3] =
+        *bytes;
+    let port = u16::from_le_bytes([port0, port1]);
+    if kind == 4 {
+        return SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(m, n, o, p), port));
+    }
+    let ip = Ipv6Addr::from([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]);
+    let (flow, scope) = ([f0, f1, f2, f3], [s0, s1, s2, s3]);
+    let (flow, scope) = (u32::from_le_bytes(flow), u32::from_le_bytes(scope));
+    SocketAddr::V6(SocketAddrV6::new(ip, port, flow, scope))
 }
 
 /// The room of one Request in the store, taken before it is read (`KeptRequests::room_for`): what
@@ -389,8 +521,192 @@ impl KeptRequests {
         }
         let kept = self.kept.lock();
         self.heads(&kept).any(|(_, head)| {
-            head.flags & FREE == 0 && usize::from(head.place) == at && head.link == link
+            head.flags & (FREE | INPUT) == 0 && usize::from(head.place) == at && head.link == link
         })
+    }
+
+    /// Lend `read` the room for input of the link `link` of place `at` behind all that is kept,
+    /// `least` bytes or more, and keep what it answers it wrote: behind the bytes kept of the link last
+    /// where nothing was kept since, and as an entry of its own where `apart`. Whether there was so
+    /// much room, those let go of and those of a link `live` names no more taken back first where
+    /// there was not. The store is held while `read` runs, which waits for nothing.
+    #[cfg(wz_reads_on)]
+    pub(super) fn keep_input(
+        &self,
+        (at, link): (usize, u16),
+        least: usize,
+        apart: bool,
+        live: impl Fn(usize, u16) -> bool,
+        read: &mut dyn FnMut(&mut [u8]) -> usize,
+    ) -> bool {
+        let Ok(place) = u16::try_from(at) else {
+            return false;
+        };
+        let mut kept = self.kept.lock();
+        // The bytes an entry begun now has for its input.
+        let free = |kept: &Kept| {
+            let used = kept.used.saturating_add(kept.taken);
+            let most = match apart {
+                false => self.room().min(BATCH),
+                true if used <= BATCH => self.room(),
+                true => 0,
+            };
+            most.saturating_sub(used.saturating_add(HEAD))
+        };
+        if free(&kept) < least && kept.lent == 0 {
+            self.move_down(&mut kept, &live);
+        }
+        let room = free(&kept);
+        if room < least {
+            return false;
+        }
+        let last = self.heads(&kept).last().filter(|(_, head)| {
+            !apart
+                && head.flags == INPUT
+                && usize::from(head.place) == at
+                && head.link == link
+                && usize::from(head.wire).saturating_add(room) <= usize::from(u16::MAX)
+        });
+        let start = kept.used;
+        // What is read joins the last entry where it lies against it, with no head of its own.
+        let body = match last {
+            Some(_) => start,
+            None => start.saturating_add(HEAD),
+        };
+        let room = room.min(usize::from(u16::MAX));
+        // SAFETY: the bytes from `used` on hold nothing, `room` of them past a head lie inside the
+        // store (`free`), written since the session's memory was made, and the lock held keeps every
+        // other reader and writer of them off until `read` returned.
+        let lent = unsafe { core::slice::from_raw_parts_mut(self.base().add(body), room) };
+        let got = read(lent).min(room);
+        let Ok(more) = u16::try_from(got) else {
+            return true;
+        };
+        if more == 0 {
+            return true;
+        }
+        if let Some((from, head)) = last {
+            let wire = head.wire.saturating_add(more);
+            self.set_head(from, &Head { wire, ..head });
+        } else {
+            let head = Head {
+                place,
+                link,
+                key: 0,
+                wire: more,
+                flags: INPUT,
+                priority: 0,
+            };
+            self.set_head(start, &head);
+            self.count.fetch_add(1, Ordering::AcqRel);
+        }
+        kept.used = body.saturating_add(got);
+        true
+    }
+
+    /// Move the first input kept of the link `link` of place `at` into `room`, as much of its entry as
+    /// `room` takes: how many bytes, and whether more of the link's is kept.
+    #[cfg(wz_reads_on)]
+    pub(super) fn give_input(&self, (at, link): (usize, u16), room: &mut [u8]) -> (usize, bool) {
+        if !self.any() {
+            return (0, false);
+        }
+        let mut kept = self.kept.lock();
+        let (first, more) = {
+            let mut mine = self.heads(&kept).filter(|(_, head)| {
+                head.flags == INPUT && usize::from(head.place) == at && head.link == link
+            });
+            (mine.next(), mine.next().is_some())
+        };
+        let Some((start, head)) = first else {
+            return (0, false);
+        };
+        let gave = usize::from(head.wire).min(room.len());
+        let (Ok(taken), Some(room)) = (u16::try_from(gave), room.get_mut(..gave)) else {
+            return (0, true);
+        };
+        // SAFETY: the entry lies inside the store, written under the lock held, its bytes not taken
+        // back yet past its head and those that were; `room` is the caller's own.
+        unsafe {
+            let from = self.base().add(
+                start
+                    .saturating_add(HEAD)
+                    .saturating_add(usize::from(head.key)),
+            );
+            core::ptr::copy_nonoverlapping(from, room.as_mut_ptr(), gave);
+        }
+        let left = head.wire.saturating_sub(taken);
+        if left == 0 {
+            self.let_go(&mut kept, start);
+        } else {
+            let key = head.key.saturating_add(taken);
+            self.set_head(
+                start,
+                &Head {
+                    key,
+                    wire: left,
+                    ..head
+                },
+            );
+        }
+        (gave, more || left > 0)
+    }
+
+    /// Lend the first input kept of the link `link` of place `at`, a unit kept apart, as it lies; none
+    /// where none is kept, or that one is lent.
+    #[cfg(all(wz_reads_on, feature = "group"))]
+    fn lend_input(&self, (at, link): (usize, u16)) -> Option<LentInput<'_>> {
+        if !self.any() {
+            return None;
+        }
+        let mut kept = self.kept.lock();
+        let (start, head) = self.heads(&kept).find(|(_, head)| {
+            head.flags & (INPUT | FREE) == INPUT
+                && usize::from(head.place) == at
+                && head.link == link
+        })?;
+        if head.flags & LENT != 0 {
+            return None;
+        }
+        self.set_head(
+            start,
+            &Head {
+                flags: head.flags | LENT,
+                ..head
+            },
+        );
+        kept.lent = kept.lent.saturating_add(1);
+        // SAFETY: the entry lies inside the store, written under the lock held, and is lent now: no one
+        // writes its bytes, nor moves them, until the lend ends.
+        let bytes = unsafe {
+            let body = self.base().add(start.saturating_add(HEAD)).cast_const();
+            core::slice::from_raw_parts(body, usize::from(head.wire))
+        };
+        Some(LentInput {
+            store: self,
+            at: start,
+            bytes,
+        })
+    }
+
+    /// Whether input of the link `link` of place `at` is kept.
+    #[cfg(all(wz_reads_on, feature = "group"))]
+    pub(super) fn keeps_input_of(&self, (at, link): (usize, u16)) -> bool {
+        let kept = self.kept.lock();
+        let found = self.heads(&kept).any(|(_, head)| {
+            head.flags & (INPUT | FREE) == INPUT
+                && usize::from(head.place) == at
+                && head.link == link
+        });
+        found
+    }
+
+    /// Let go of the input of the link `link` of place `at`, which nothing takes any more.
+    #[cfg(all(wz_reads_on, feature = "group"))]
+    pub(super) fn let_go_input(&self, of: (usize, u16)) {
+        while let Some(gone) = self.lend_input(of) {
+            drop(gone);
+        }
     }
 
     /// Whether a read goes on to its next record while its link owes: the Requests kept,
@@ -470,7 +786,7 @@ impl KeptRequests {
         let mut first = None;
         let mut stale = 0usize;
         for (start, head) in self.heads(&kept) {
-            if head.flags & FREE != 0 || usize::from(head.place) != at {
+            if head.flags & (FREE | INPUT) != 0 || usize::from(head.place) != at {
                 continue;
             }
             if head.link != link {
@@ -590,6 +906,146 @@ impl KeptRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Have `kept` keep `bytes` as input of the link `from` names, as a read into it does.
+    #[cfg(wz_reads_on)]
+    fn keep_input(kept: &KeptRequests, from: (usize, u16), apart: bool, bytes: &[u8]) -> bool {
+        kept.keep_input(from, bytes.len(), apart, live, &mut |room| {
+            room[..bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        })
+    }
+
+    /// Input of a link lies beside the Requests: each link's comes back in the order it was read, a
+    /// part at a time, each unit kept apart by itself, and no lend of a Request finds any, nor does a
+    /// look for one. Input of one read against that of the last takes no head of its own. Turned red by
+    /// input lent as a Request, by one link's given to another, or by a part given twice.
+    #[cfg(wz_reads_on)]
+    #[test]
+    fn input_kept_of_a_link_comes_back_in_order_beside_the_requests() {
+        let kept = store();
+        let mut room = [0u8; 4];
+        assert_eq!(kept.give_input((1, 7), &mut room), (0, false), "none kept");
+        assert!(keep_input(&kept, (1, 7), false, b"abcd"));
+        assert!(keep_input(&kept, (1, 7), false, b"ef"));
+        assert_eq!(kept.kept.lock().used, HEAD + 6, "one entry");
+        assert!(kept.keep(from(1, 7, true, Priority::Data), "k", b"asked", live));
+        assert!(keep_input(&kept, (2, 7), true, b"one"));
+        assert!(keep_input(&kept, (2, 7), true, b"two"));
+        assert!(keep_input(&kept, (1, 7), false, b"gh"));
+        assert!(!kept.holds_at(2, 7), "input is no Request");
+        let asked = kept.lend_first(1, 7).expect("the Request");
+        assert_eq!((asked.key, asked.wire), ("k", &b"asked"[..]));
+        for (gave, more) in [(&b"abcd"[..], true), (b"ef", true), (b"gh", false)] {
+            assert_eq!(kept.give_input((1, 7), &mut room), (gave.len(), more));
+            assert_eq!(&room[..gave.len()], gave);
+        }
+        drop(asked);
+        assert_eq!(kept.give_input((2, 8), &mut room), (0, false), "another's");
+        for (gave, more) in [(b"one", true), (b"two", false)] {
+            assert_eq!(kept.give_input((2, 7), &mut room), (3, more));
+            assert_eq!(&room[..3], gave);
+        }
+        assert!(!kept.any(), "every one let go of");
+    }
+
+    /// A stream's input takes no more of the store than a batch, so a Request that takes all that is past
+    /// a batch with the longest key fits; a datagram is let in while no more than that is kept, and none after it. The bytes of a link
+    /// that is gone are taken back for either. A read that finds nothing keeps nothing. Turned red by a
+    /// stream's input that fills the room kept for a Request, by datagrams let in past a batch, or by a
+    /// gone link's bytes that stay.
+    #[cfg(wz_reads_on)]
+    #[test]
+    fn input_leaves_the_room_of_a_request_and_a_gone_link_s_is_taken_back() {
+        let kept = store();
+        assert!(kept.keep_input((1, 1), 1, false, live, &mut |_| 0));
+        assert!(!kept.any(), "nothing was read");
+        let mut took = 0;
+        while kept.keep_input((1, 1), 1, false, live, &mut |room| {
+            room.fill(0x5a);
+            room.len()
+        }) {
+            took += 1;
+        }
+        assert!(took >= 1, "CONTROL: some was kept");
+        assert_eq!(kept.kept.lock().used, BATCH);
+        assert!(
+            kept.room_for(REQUEST_MOST.saturating_sub(HEAD_AND_KEY), live)
+                .is_some(),
+            "a Request that takes all past a batch"
+        );
+        let other = [0x5b; SOURCE + 1];
+        assert!(keep_input(&kept, (3, 1), true, &other), "past a batch");
+        assert!(!keep_input(&kept, (2, 1), true, &other), "no other");
+        assert!(
+            kept.keep_input(
+                (2, 1),
+                other.len(),
+                true,
+                |place, _| place != 1,
+                &mut |room| {
+                    room[..other.len()].copy_from_slice(&other);
+                    other.len()
+                }
+            ),
+            "the gone link's bytes are taken back"
+        );
+        let mut room = [0u8; SOURCE + 2];
+        assert_eq!(kept.give_input((1, 1), &mut room), (0, false));
+        assert_eq!(kept.give_input((2, 1), &mut room), (other.len(), false));
+        assert_eq!(room[..other.len()], other);
+        assert_eq!(kept.give_input((3, 1), &mut room), (other.len(), false));
+        // One as long as a batch finds room behind its source in a store that keeps nothing.
+        let longest = BATCH.min(usize::from(wz_session_core::link::UDP_MAX_MTU));
+        let longest = alloc::vec![0x5c; SOURCE + longest];
+        assert!(keep_input(&kept, (2, 1), true, &longest), "the longest");
+    }
+
+    /// The datagrams kept of a group's row are lent one by one in the order they came, each with the
+    /// source it came from whole, beside those of another row: one kept again is the next again, and
+    /// what is kept meanwhile lies behind it, moving nothing. Turned red by one lent out of its order,
+    /// by a source cut short, or by one kept again let go of (`KeptDatagrams`).
+    #[cfg(all(wz_reads_on, feature = "group"))]
+    #[test]
+    fn the_datagrams_kept_of_a_group_are_lent_in_order_with_their_sources() {
+        use core::net::SocketAddr;
+        let kept = store();
+        assert!(KeptDatagrams::of(&kept, (3, 0)).is_none(), "none kept");
+        let sources: [SocketAddr; 2] = [
+            "10.0.0.9:7447".parse().expect("an address"),
+            SocketAddr::V6(core::net::SocketAddrV6::new(
+                "fe80::9".parse().expect("an address"),
+                7448,
+                0x0102_0304,
+                0x0506_0708,
+            )),
+        ];
+        let keep = |row, source, bytes: &[u8]| {
+            let whole = [&source_bytes(source)[..], bytes].concat();
+            assert!(keep_input(&kept, (row, 0), true, &whole));
+        };
+        keep(3, sources[0], b"one");
+        keep(4, sources[0], b"another's");
+        keep(3, sources[1], b"two");
+        let mut lent = KeptDatagrams::of(&kept, (3, 0)).expect("some kept");
+        assert_eq!(lent.lend_next(), Some((&b"one"[..], sources[0])));
+        lent.keep();
+        keep(3, sources[0], b"three");
+        drop(lent);
+        let mut lent = KeptDatagrams::of(&kept, (3, 0)).expect("some kept");
+        for (bytes, source) in [
+            (&b"one"[..], sources[0]),
+            (b"two", sources[1]),
+            (b"three", sources[0]),
+        ] {
+            assert!(kept.keeps_input_of((3, 0)));
+            assert_eq!(lent.lend_next(), Some((bytes, source)));
+        }
+        assert_eq!(lent.lend_next(), None);
+        assert!(!kept.keeps_input_of((3, 0)), "each let go of");
+        assert!(kept.keeps_input_of((4, 0)), "another row's stay");
+        assert_eq!(kept.kept.lock().lent, 0);
+    }
 
     /// A store made in place, as the engine makes it, of a session that may open a stream.
     fn store() -> alloc::boxed::Box<KeptRequests> {

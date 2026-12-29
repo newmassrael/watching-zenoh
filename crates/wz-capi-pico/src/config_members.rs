@@ -8,9 +8,10 @@
 //!
 //! One table, [`TOP`] and the objects below it, holds every name the reader walks: a member mapped
 //! to a key, with the form of its value; a member zenoh has and a pico session has no counterpart
-//! of, stepped over; and a member stated only by `null` (or the one text that states nothing),
-//! refused otherwise because a session would open on something else than it states. A name the
-//! table does not hold is refused, as zenoh's `Config` refuses one (`#[serde(deny_unknown_fields)]`,
+//! of, stepped over, its name kept for the log of the open ([`Unread`]); a member that asks for a
+//! protection no session here gives, which the open refuses (`crate::protections`); and a member
+//! stated only by `null` (or the one text that states nothing), refused otherwise because a session
+//! would open on something else than it states. A name the table does not hold is refused, as zenoh's `Config` refuses one (`#[serde(deny_unknown_fields)]`,
 //! zenoh-config 1.10.2 `src/lib.rs`), and so is a member stated twice.
 //!
 //! zenoh's mode-dependent form, an object of `router`, `peer` and `client`, is read where zenoh
@@ -32,6 +33,8 @@
 //! dials every one of, and `listen/endpoints` one, the one the config holds; in a build with
 //! `session-groups` the groups it names beside that one are joined beside it
 //! (`Written::listened_beside`).
+
+use core::fmt;
 
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
@@ -55,6 +58,9 @@ use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
 };
 use crate::endpoint::Side;
+#[cfg(feature = "log-sink")]
+use crate::protections::states;
+use crate::protections::Guard;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
 use crate::config::{
@@ -94,8 +100,12 @@ enum Does<M, T> {
 enum Leaf {
     /// A value written to a pico key; with `per_mode`, zenoh's mode-dependent form is read too.
     Key { key: u8, form: Form, per_mode: bool },
-    /// zenoh's, which a pico session has no counterpart of: stepped over.
+    /// zenoh's, which a pico session has no counterpart of: stepped over, and the open says so of
+    /// one that states something ([`Unread`]).
     Over,
+    /// zenoh's, which asks for a protection: stepped over, and the open judges what it asks
+    /// (`crate::protections`).
+    Guard(Guard),
     /// A word or a whole number, handed to the document's rows ([`ReadsRows::take`]).
     Value(ValueForm),
     /// A value read into the document's rows by its form ([`ReadsRows::read_rows`]).
@@ -164,7 +174,7 @@ pub(crate) fn stating_members() -> Vec<String> {
             match member.node {
                 Node::Object(Names::Members(members), _) => below(&path, members, all),
                 Node::Object(Names::Ids(_), _) => all.push(path),
-                Node::Unset(_) | Node::Leaf(Leaf::Over) => {}
+                Node::Unset(_) | Node::Leaf(Leaf::Over | Leaf::Guard(_)) => {}
                 Node::Leaf(_) => all.push(path),
             }
         }
@@ -222,6 +232,14 @@ pub(crate) trait ReadsRows<'t> {
     /// whose `id` is empty.
     fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused>;
 
+    /// The member of `guard`, whose `value` was read past once, at most `depth` deep.
+    fn guards(&mut self, guard: Guard, value: Lexer<'t>, depth: usize);
+
+    /// The member at `place` in the table, or past it one the table does not hold, states
+    /// something no reader reads.
+    #[cfg(feature = "log-sink")]
+    fn passes(&mut self, place: usize);
+
     /// The value of a member of `form`, next in `lex`.
     #[cfg(wz_document_rows)]
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused>;
@@ -275,6 +293,10 @@ const fn ids(form: ValueForm) -> Node {
 
 const OVER: Node = Node::Leaf(Leaf::Over);
 
+const fn guard(guard: Guard) -> Node {
+    Node::Leaf(Leaf::Guard(guard))
+}
+
 /// `scouting/gossip`, read where a peer gossips, and zenoh's otherwise.
 #[cfg(feature = "gossip")]
 const GOSSIP: Node = Node::Leaf(Leaf::Rows(RowsForm::Gossip));
@@ -326,8 +348,8 @@ const TOP: &[Member] = &[
     member("adminspace", OVER),
     member("namespace", Node::Unset(None)),
     member("downsampling", OVER),
-    member("access_control", OVER),
-    member("low_pass_filter", OVER),
+    member("access_control", guard(Guard::AccessControl)),
+    member("low_pass_filter", guard(Guard::LowPassFilter)),
     member("stats", OVER),
     member("plugins_loading", OVER),
     member("plugins", OVER),
@@ -391,14 +413,14 @@ const TRANSPORT: &[Member] = &[
     member("multicast", OVER),
     member("link", object(LINK)),
     member("shared_memory", OVER),
-    member("auth", OVER),
+    member("auth", guard(Guard::Auth)),
 ];
 
 const LINK: &[Member] = &[
-    member("protocols", OVER),
+    member("protocols", guard(Guard::Protocols)),
     member("tx", object(TX)),
     member("rx", OVER),
-    member("tls", OVER),
+    member("tls", guard(Guard::Tls)),
     member("tcp", OVER),
     member("unixpipe", OVER),
 ];
@@ -536,6 +558,25 @@ impl<const M: usize, const T: usize> Table<M, T> {
         let at = usize::from(of.at);
         let names = self.names.get(at..at.saturating_add(usize::from(of.len)))?;
         place_of(&self.text, names, name.as_bytes())
+    }
+
+    /// The name of the member at `place`, nothing past the last.
+    fn name(&self, place: usize) -> &str {
+        let name = self
+            .names
+            .get(place)
+            .and_then(|name| name.of_text(&self.text));
+        name.and_then(|name| core::str::from_utf8(name).ok())
+            .unwrap_or_default()
+    }
+}
+
+impl Members {
+    /// Whether the member at `place` is one of them.
+    fn hold(self, place: usize) -> bool {
+        place
+            .checked_sub(usize::from(self.at))
+            .is_some_and(|nth| nth < usize::from(self.len))
     }
 }
 
@@ -703,6 +744,103 @@ const TOP_MEMBERS: Members = Members {
     at: 0,
     len: TOP.len() as u8,
 };
+
+/// The path of the member at a place in the table: the names of the objects it lies in and its own,
+/// each parted from the next by a `/`.
+#[derive(Clone, Copy)]
+pub(crate) struct PathOf(usize);
+
+impl fmt::Display for PathOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let within = TABLE.reads.iter().position(|read| match read {
+            Read::Object(Names::Members(members), _) => members.hold(self.0),
+            _ => false,
+        });
+        if let Some(object) = within {
+            write!(f, "{}/", Self(object))?;
+        }
+        f.write_str(TABLE.name(self.0))
+    }
+}
+
+/// Hand `each` the members of the table that ask for a protection, each by its guard and its path.
+pub(crate) fn each_guard(mut each: impl FnMut(Guard, PathOf) -> fmt::Result) -> fmt::Result {
+    for (place, read) in TABLE.reads.iter().enumerate() {
+        if let Read::Leaf(Leaf::Guard(guard)) = read {
+            each(*guard, PathOf(place))?;
+        }
+    }
+    Ok(())
+}
+
+/// The members a document states and no reader reads, for the log: kept as their places in the
+/// table, so what is told is the document's own names and none of its values.
+#[cfg(feature = "log-sink")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unread([u64; 2]);
+
+/// The place in [`Unread`] of a member the table does not hold, which a runtime's document may
+/// state.
+const NO_MEMBER: usize = 127;
+#[cfg(feature = "log-sink")]
+const _: () = assert!(MEMBERS <= NO_MEMBER, "a place past what the rows count");
+
+#[cfg(feature = "log-sink")]
+impl Unread {
+    /// The member at `place` is one of them.
+    pub(crate) fn note(&mut self, place: usize) {
+        let place = place.min(NO_MEMBER);
+        if let Some(half) = self.0.get_mut(place / 64) {
+            *half |= 1u64.rotate_left((place % 64) as u32);
+        }
+    }
+
+    /// These and those of `held`.
+    pub(crate) fn with(self, held: Self) -> Self {
+        let ([low, high], [held_low, held_high]) = (self.0, held.0);
+        Self([low | held_low, high | held_high])
+    }
+
+    /// Whether the member at `place` is one of them.
+    fn holds(self, place: usize) -> bool {
+        self.0
+            .get(place / 64)
+            .is_some_and(|half| half.rotate_right((place % 64) as u32) & 1 != 0)
+    }
+
+    /// The member of `guard` is one of them.
+    pub(crate) fn note_guard(&mut self, guard: Guard) {
+        let place = TABLE
+            .reads
+            .iter()
+            .position(|read| matches!(read, Read::Leaf(Leaf::Guard(of)) if *of == guard));
+        if let Some(place) = place {
+            self.note(place);
+        }
+    }
+
+    /// Tell the log they are what `before` says: nothing where there are none.
+    #[inline(always)]
+    pub(crate) fn tell(self, before: &str) {
+        if self != Self::default() {
+            crate::told_names::tell(before, self.count(), &|nth, out| self.write_nth(nth, out));
+        }
+    }
+
+    /// How many they are.
+    fn count(self) -> usize {
+        self.0.iter().map(|half| half.count_ones() as usize).sum()
+    }
+
+    /// The name of the one `nth`, in the table's order.
+    fn write_nth(self, nth: usize, out: &mut dyn fmt::Write) -> fmt::Result {
+        match (0..=NO_MEMBER).filter(|place| self.holds(*place)).nth(nth) {
+            Some(NO_MEMBER) => out.write_str("a name zenoh's config has not"),
+            Some(place) => write!(out, "{}", PathOf(place)),
+            None => Ok(()),
+        }
+    }
+}
 
 /// A value read for a key, kept as the document's text so nothing is copied before it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1301,13 +1439,16 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 continue;
             };
             let object = open.get_mut(within).ok_or(Refused)?;
-            let (read, id) = match object.names {
-                Names::Ids(form) => (Read::Leaf(Leaf::Value(form)), Some(name)),
+            let (read, id, place) = match object.names {
+                Names::Ids(form) => (Read::Leaf(Leaf::Value(form)), Some(name), 0),
                 Names::Members(members) => {
                     let found = find(members, name);
                     let or_null = matches!(found, Some((_, Read::Object(_, true))));
+                    let place = found.map_or(NO_MEMBER, |(at, _)| {
+                        at.saturating_add(usize::from(members.at))
+                    });
                     if within == 0 && self.keys.is_none() && !or_null {
-                        (Read::Leaf(Leaf::Over), None)
+                        (Read::Leaf(Leaf::Over), None, place)
                     } else {
                         let (at, read) = found.ok_or(Refused)?;
                         // `null` for `zext` states nothing and is not counted, as the zenoh-c
@@ -1316,10 +1457,12 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                         if !or_null || lex.peek() == Some(b'{') {
                             mark(&mut object.seen, at)?;
                         }
-                        (read, None)
+                        (read, None, place)
                     }
                 }
             };
+            #[cfg(not(feature = "log-sink"))]
+            let _ = place;
             let depth = MEMBER_DEPTH.saturating_sub(within);
             match read {
                 Read::Object(names, _) if lex.peek() == Some(b'{') => {
@@ -1334,7 +1477,20 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     }
                 }
                 Read::Unset(text) => read_unset(text, lex)?,
-                Read::Leaf(Leaf::Over) => lex.skip_value(depth)?,
+                Read::Leaf(leaf @ (Leaf::Over | Leaf::Guard(_))) => {
+                    let value = lex.clone();
+                    lex.skip_value(depth)?;
+                    // The list of links is read, of those the config names.
+                    #[cfg(feature = "log-sink")]
+                    if leaf != Leaf::Guard(Guard::Protocols)
+                        && states(value.clone(), depth, &[]).unwrap_or(true)
+                    {
+                        self.rows.passes(place);
+                    }
+                    if let Leaf::Guard(guard) = leaf {
+                        self.rows.guards(guard, value, depth);
+                    }
+                }
                 Read::Leaf(Leaf::Key {
                     key,
                     form,
@@ -1691,6 +1847,82 @@ fn signed_of(text: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
+    /// Every member of the table is heard, refused or told: one no reader reads is named in the log
+    /// by its own path where it states something, and by nothing where it states none; a list of
+    /// links is the open's to judge. Turned red by a member added to the table that is stepped over
+    /// without its name kept, by one told under another's name, or by a default told of.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn no_member_no_reader_reads_is_silent() {
+        fn within(path: &str, value: &str) -> String {
+            let opened = path.split('/').map(|name| std::format!("{{ {name}: "));
+            let closed = " }".repeat(path.split('/').count());
+            opened.collect::<String>() + value + &closed
+        }
+        let told = |document: &str| {
+            let mut keys = DocumentKeys::new();
+            let mut forms = Forms::default();
+            read_document(&mut Lexer::new(document), Some(&mut keys), &mut forms).expect(document);
+            let mut told = String::new();
+            for nth in 0..forms.1.count() {
+                forms
+                    .1
+                    .write_nth(nth, &mut told)
+                    .expect("a String takes it");
+                told.push(' ');
+            }
+            told
+        };
+        let mut passed = 0;
+        for (place, read) in TABLE.reads.iter().enumerate().take(MEMBERS) {
+            let Read::Leaf(leaf @ (Leaf::Over | Leaf::Guard(_))) = read else {
+                continue;
+            };
+            passed += 1;
+            let path = PathOf(place).to_string();
+            for nothing in ["null", "false", "{}", "[]", "{ a: null, b: { c: false } }"] {
+                assert_eq!(told(&within(&path, nothing)), "", "{path}: {nothing}");
+            }
+            for something in ["1", "true", "'x'", "['x']", "{ a: null, b: { c: 0 } }"] {
+                let named = if *leaf == Leaf::Guard(Guard::Protocols) {
+                    String::new()
+                } else {
+                    std::format!("{path} ")
+                };
+                assert_eq!(
+                    told(&within(&path, something)),
+                    named,
+                    "{path}: {something}"
+                );
+            }
+        }
+        assert!(
+            passed > 20,
+            "CONTROL: the table's members were asked: {passed}"
+        );
+    }
+
+    /// A runtime's document is told the names of its own object a runtime does not read, one the
+    /// table does not hold among them, as such. Turned red by a runtime's walk that keeps no name.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn a_runtimes_document_is_told_the_names_it_does_not_read() {
+        let mut forms = Forms::default();
+        let document = "{ mode: 'peer', bogus: 1, transport: { link: null }, zext: null }";
+        read_document(&mut Lexer::new(document), None, &mut forms).expect("JSON5");
+        let told: Vec<String> = (0..forms.1.count())
+            .map(|nth| {
+                let mut name = String::new();
+                forms
+                    .1
+                    .write_nth(nth, &mut name)
+                    .expect("a String takes it");
+                name
+            })
+            .collect();
+        assert_eq!(told, ["mode", "a name zenoh's config has not"]);
+    }
+
     /// Every object the reader walks.
     fn objects() -> [(&'static str, &'static [Member]); 14] {
         [
@@ -1836,9 +2068,16 @@ mod tests {
 
     /// Each value a walk hands its reader of rows, in the document's order.
     #[derive(Default)]
-    struct Forms(Vec<Handed>);
+    struct Forms(Vec<Handed>, #[cfg(feature = "log-sink")] Unread);
 
     impl<'t> ReadsRows<'t> for Forms {
+        fn guards(&mut self, _: Guard, _: Lexer<'t>, _: usize) {}
+
+        #[cfg(feature = "log-sink")]
+        fn passes(&mut self, place: usize) {
+            self.1.note(place);
+        }
+
         fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused> {
             self.0.push(match value {
                 OneValue::Word(word) => Handed::Word(form, id.into(), word.into()),
@@ -2276,6 +2515,11 @@ mod tests {
     fn a_refusal_of_the_reader_of_rows_refuses_the_document() {
         struct Refusing;
         impl<'t> ReadsRows<'t> for Refusing {
+            fn guards(&mut self, _: Guard, _: Lexer<'t>, _: usize) {}
+
+            #[cfg(feature = "log-sink")]
+            fn passes(&mut self, _: usize) {}
+
             fn take(&mut self, _: ValueForm, _: &str, _: OneValue<'_>) -> Result<(), Refused> {
                 Err(Refused)
             }
