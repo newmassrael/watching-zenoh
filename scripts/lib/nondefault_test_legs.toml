@@ -2188,6 +2188,15 @@
 "wz-capi-coop:tests::app_step:::ff695d0c queryable" = ""
 "wz-capi-coop:tests::app_step:::ff695d0c std" = ""
 
+# What a session keeps for a datagram link whose program's stack is full
+# (`tests::app_step::datagrams::`) where its link paces its fragments, so the due of what it keeps
+# is the session's own: no leg that carries the pacing holds the program's transport.
+"wz-capi-coop:tests::app_step::datagrams:::d2b020ab" = "wz-capi-coop|hook|tests::app_step::datagrams::|"
+"wz-capi-coop:tests::app_step::datagrams:::d2b020ab app-transport" = ""
+"wz-capi-coop:tests::app_step::datagrams:::d2b020ab fragment-pacing" = ""
+"wz-capi-coop:tests::app_step::datagrams:::d2b020ab link-facts" = ""
+"wz-capi-coop:tests::app_step::datagrams:::d2b020ab udp-listen" = ""
+
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.
 "wz-capi-coop:tests::arena:5b89fa93" = "wz-capi-coop|hook|tests::arena|"

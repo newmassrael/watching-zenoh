@@ -2297,6 +2297,82 @@ fn a_keep_alive_runs_no_bookkeeping() {
     });
 }
 
+/// A KeepAlive that falls due while another send holds its link's send place waits for that send:
+/// the read sleeps as it does with nothing due, and sends the KeepAlive as the holder lets go, with
+/// no wait spent between. CONTROL: the tick ended inside the hold and nothing was sent beside it.
+/// Turned red by a KeepAlive kept out that is due again at once (`DirectSink::sends` answering that
+/// it is to be asked again), where the reads spend no time past the tick, or by one the let go does
+/// not make due (`Session::serve_debts`), which leaves a tick later.
+#[cfg(all(
+    wz_close_waits_place,
+    wz_face_places,
+    debug_assertions,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_keep_alive_kept_out_by_a_send_waits_for_the_send_and_leaves_as_it_lets_go() {
+    use wz_runtime_coop::time::ClockSource;
+
+    const LEASE_MS: u64 = 600;
+    /// The tick of that lease (`KeepAliveConf::PICO`).
+    const TICK_US: u64 = LEASE_MS / 3 * 1000;
+    /// How long the send holds the place from the last KeepAlive on: past a tick, and well inside the
+    /// lease the router hears nothing in.
+    const HELD_US: u64 = TICK_US + TICK_US / 2;
+    /// More reads than waits of a session with nothing to read take to pass the hold.
+    const READS: usize = 64;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            lease_ms: LEASE_MS,
+            ..config
+        }));
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        let clock = sim.clock();
+        let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
+        let read = || {
+            let _ = SessionDrive::read(&*engine, false);
+        };
+        let first = sent();
+        sim.reads_until(&engine, "a KeepAlive with the place free", || {
+            sent() > first
+        });
+        let (before, held_us) = (sent(), clock.now_us());
+        let passed = engine.holding_the_send_place_of(0, || {
+            for _ in 0..READS {
+                if clock.now_us() - held_us >= HELD_US {
+                    break;
+                }
+                read();
+            }
+            (clock.now_us() - held_us, sent())
+        });
+        let (passed_us, sent_beside) = passed.expect("the dial role's face holds its link");
+        assert!(
+            passed_us >= HELD_US,
+            "seed {seed:#x}: the reads slept {passed_us} us of the hold and turned without sleeping \
+             from there"
+        );
+        assert_eq!(
+            sent_beside, before,
+            "CONTROL: seed {seed:#x}: beside the send"
+        );
+        let let_go_us = clock.now_us();
+        read();
+        assert_eq!(
+            (sent(), clock.now_us()),
+            (before + 1, let_go_us),
+            "seed {seed:#x}: the KeepAlive owed, by the read the let go wakes"
+        );
+    });
+}
+
 /// A keep-alive the program asks for leaves on the session's link at once, with no tick of its
 /// lease passed and no read, and a closed session refuses it. Turned red by a write of the control
 /// plane's keep-alive (`OwnMsg::KEEP_ALIVE`) that sends nothing, or one a closed session takes.

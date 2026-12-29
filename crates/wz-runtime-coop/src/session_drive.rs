@@ -5104,6 +5104,12 @@ impl<
         self.record.firsts_wait()
     }
 
+    /// Have the session's next step find due what a send kept out of its last
+    /// ([`LinkSession::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.record.due_as_let_in();
+    }
+
     /// Whether the session is established ([`LinkSession::is_established`]).
     pub fn is_established(&self) -> bool {
         self.record.is_established()
@@ -5289,6 +5295,12 @@ impl<
     /// ([`LinkSession::firsts_wait`]).
     pub fn firsts_wait(&self) -> bool {
         self.session.firsts_wait()
+    }
+
+    /// Have the session's next step find due what a send kept out of its last
+    /// ([`LinkSession::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.session.due_as_let_in();
     }
 
     /// Whether the session is established ([`LinkSession::is_established`]).
@@ -5801,6 +5813,12 @@ impl<
     #[inline]
     pub fn firsts_wait(&self) -> bool {
         self.actions().firsts_wait()
+    }
+
+    /// Have the session's next step find due what a send kept out of its last, that send having let
+    /// the link go ([`wz_session_core::session_actions::SessionLinkActions::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.actions().due_as_let_in();
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
