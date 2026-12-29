@@ -84,7 +84,7 @@ pub struct OpenAhead<R> {
 impl<R> OpenAhead<R> {
     /// What `place` answers of the places in the block.
     #[inline(always)]
-    fn read_in<T>(&mut self, place: impl FnOnce(ReadPlaces<'_, R>) -> T) -> T {
+    fn read_in<T>(&mut self, place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
         // The two places lie apart in the block, aligned for their types, and the borrow of the
         // block hands them out once for as long as they are used; the block stands past it.
         let settings = self.settings;
@@ -183,26 +183,27 @@ impl<'a, R> ReadPlaces<'a, R> {
 }
 
 /// What `place` answers of a config it reads to the places it is handed and assembles a session of:
-/// those of `ahead`, or places of a frame apart where no block was taken.
+/// those of `ahead`, or places of a frame apart where no block was taken. It is called once, and lent
+/// rather than handed over, so the read apart keeps no second copy of it on the open's stack.
 #[inline(always)]
 pub fn read_into<R, T>(
     ahead: &mut Option<OpenAhead<R>>,
-    place: impl FnOnce(ReadPlaces<'_, R>) -> T,
+    mut place: impl FnMut(ReadPlaces<'_, R>) -> T,
 ) -> T {
     #[cfg(wz_open_ahead)]
     if let Some(taken) = ahead {
-        return taken.read_in(place);
+        return taken.read_in(&mut place);
     }
     #[cfg(not(wz_open_ahead))]
     let _ = ahead;
-    read_apart(place)
+    read_apart(&mut place)
 }
 
 /// [`read_into`] of no block, whose places are this frame's: out of line beside the read into a block,
 /// whose caller's frame would hold them otherwise.
 #[cfg_attr(wz_open_ahead, inline(never))]
 #[cfg_attr(not(wz_open_ahead), inline(always))]
-fn read_apart<R, T>(place: impl FnOnce(ReadPlaces<'_, R>) -> T) -> T {
+fn read_apart<R, T>(place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
     let mut limits = MaybeUninit::uninit();
     let mut config = MaybeUninit::uninit();
     let settings = SettingsAt {
@@ -220,7 +221,7 @@ fn read_apart<R, T>(place: impl FnOnce(ReadPlaces<'_, R>) -> T) -> T {
 fn read_beside<R, T>(
     settings: SettingsAt,
     ahead: Option<AheadRef<'_>>,
-    place: impl FnOnce(ReadPlaces<'_, R>) -> T,
+    place: &mut impl FnMut(ReadPlaces<'_, R>) -> T,
 ) -> T {
     let mut room = MaybeUninit::uninit();
     place(ReadPlaces {
