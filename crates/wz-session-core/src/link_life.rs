@@ -1177,9 +1177,9 @@ struct LinkData {
     /// Whether the session goes on without the link when no endpoint answered its open
     /// ([`UnicastLink::rest_when_unreached`]).
     rests_unreached: bool,
-    /// Whether the open waits for no link, so that no refusal ends its retry
+    /// Whether the open waits for no link, and what its retry's time ends then
     /// ([`UnicastLink::dial_behind`]).
-    behind: bool,
+    behind: Behind,
     /// Whether the endpoint dialled is dialled once more ([`UnicastLink::dial_once_more`]).
     once_more: OnceMore,
     /// How many links the endpoint dialled was asked over, each in its turn of the time its first
@@ -1260,6 +1260,17 @@ enum DialBound {
     Own,
 }
 
+/// How the open's retry goes on where the open waits for no link ([`UnicastLink::dial_behind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    /// The open waits for the link.
+    No,
+    /// Past each refusal, within the time the retry has.
+    InTime,
+    /// Past that time too, once each endpoint had its dial.
+    On,
+}
+
 /// What a face the session adds beside the one its open dialled first is given of that open's retry
 /// ([`UnicastLink::open_left`], [`UnicastLink::open_within`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1267,7 +1278,7 @@ pub struct OpenLeft {
     retry: OpenRetry,
     until_us: u64,
     over: bool,
-    behind: bool,
+    behind: Behind,
 }
 
 /// What the endpoints dialled in a round state of the wait before the next
@@ -1404,11 +1415,12 @@ impl LinkData {
 
     /// Whether the tries go on past the time the open's retry has: those of an endpoint the session
     /// goes on without, once each had its dial. The open answered without them then
-    /// ([`UnicastLink::open_settled`]), so nobody waits for the end of that time. A session told
-    /// meanwhile that it does not go on without them has it again
+    /// ([`UnicastLink::open_settled`]), or before them ([`Behind::On`]), so nobody waits for the
+    /// end of that time. A session told meanwhile that it does not go on without them has it again
     /// ([`UnicastLink::end_when_unreached`]).
     fn outlasts_open(&self) -> bool {
-        self.rests_unreached && matches!(self.bound, DialBound::Left | DialBound::Unbound)
+        (self.rests_unreached || self.behind == Behind::On)
+            && matches!(self.bound, DialBound::Left | DialBound::Unbound)
     }
 
     /// When the time the open's retry has since the open is over; never where the tries outlast it.
@@ -1630,7 +1642,7 @@ impl UnicastLink {
                 #[cfg(feature = "retry-schedule")]
                 redial_next_ms: None,
                 rests_unreached: false,
-                behind: false,
+                behind: Behind::No,
                 once_more: OnceMore::No,
                 asks: 0,
                 rests_lost: false,
@@ -1728,21 +1740,20 @@ impl UnicastLink {
     }
 
     /// Have each try of the open's retry that is refused, whatever for, be followed by the next at
-    /// the retry's pace ([`Self::end_retry`] ends nothing), and a retry bounded in time go on without
-    /// end: what an open that returns without its links asks. No caller is left for the refusal, or
-    /// for the end of that time, to answer, and an answer that reads as refused need not be the
-    /// node's own fault: over a carrier that lost its OpenAck, a node sends its next message where
-    /// that answer should come. An endpoint tried once stays so. Asked before the open.
-    pub fn dial_behind(&mut self) {
-        self.data.behind = true;
-        if let OpenRetry::For { .. } = self.data.times.retry {
-            self.data.times.retry = OpenRetry::Endless;
-        }
+    /// the retry's pace ([`Self::end_retry`] ends nothing): what an open that returns without its
+    /// links asks. No caller is left for the refusal to answer, and an answer that reads as refused
+    /// need not be the node's own fault: over a carrier that lost its OpenAck, a node sends its next
+    /// message where that answer should come. The time a bounded retry has is the one the open that
+    /// waits reads, each endpoint's first dial given the whole of it; past it the retry goes on
+    /// without end where the session `goes_on` without the link, and ends the session where it does
+    /// not. An endpoint tried once stays so. Asked before the open.
+    pub fn dial_behind(&mut self, goes_on: bool) {
+        self.data.behind = if goes_on { Behind::On } else { Behind::InTime };
     }
 
     /// Whether the open's retry goes on past a refusal ([`Self::dial_behind`]).
     pub fn dials_behind(&self) -> bool {
-        self.data.behind
+        self.data.behind != Behind::No
     }
 
     /// Have the session end with this link again where no endpoint answers its open, as a link
@@ -2105,7 +2116,10 @@ impl UnicastLink {
         self.data.times.retry = left.retry;
         self.data.pace.until_us = left.until_us;
         self.data.pace.over = left.over;
-        self.data.behind = left.behind;
+        self.data.behind = match left.behind {
+            Behind::On if !goes_on => Behind::InTime,
+            behind => behind,
+        };
         self.data.rests_unreached = goes_on && !left.over;
     }
 
@@ -2118,7 +2132,7 @@ impl UnicastLink {
     /// redials as it does after any walk, which no retry of the open paces. Whether it ended it: a
     /// link of an open that waits for none keeps its retry ([`Self::dial_behind`]).
     pub fn end_retry(&mut self) -> bool {
-        if self.data.behind {
+        if self.dials_behind() {
             return false;
         }
         self.data.pace.end();
@@ -2133,7 +2147,7 @@ impl UnicastLink {
     /// endpoint, of a link that was never up, and not of one no open waits for, which its retry dials
     /// again ([`Self::dial_behind`]).
     pub fn dial_once_more(&mut self, now_us: u64) -> bool {
-        let dials = !self.data.behind
+        let dials = !self.dials_behind()
             && now_us < self.data.deadline_us
             && !self.data.has_been_up
             && self.data.once_more == OnceMore::No
@@ -2960,8 +2974,8 @@ impl FaceLife {
     }
 
     /// [`UnicastLink::dial_behind`].
-    pub fn dial_behind(&mut self) {
-        self.0.dial_behind();
+    pub fn dial_behind(&mut self, goes_on: bool) {
+        self.0.dial_behind(goes_on);
     }
 
     /// [`UnicastLink::open_within`].
@@ -6254,20 +6268,23 @@ mod tests {
 
     /// A link of an open that waits for none keeps its retry through a refusal no retry answers: the
     /// next try comes at the retry's own first wait and not at once, a retry bounded in time goes on
-    /// past that time as one without end does, since the open that would answer for it returned, and
-    /// one of a single try has no other. The CONTROL is the link of an open that waits, which the
-    /// same refusal ends. Turned red by a retry ended whatever the open does
-    /// (`UnicastLink::end_retry`), by a dial made again with no wait, or by a time kept behind the
-    /// open (`UnicastLink::dial_behind`).
+    /// past that time as one without end does where the session goes on without the link and ends the
+    /// session at it where it does not, and one of a single try has no other. The CONTROL is the link
+    /// of an open that waits, which the same refusal ends. Turned red by a retry ended whatever the
+    /// open does (`UnicastLink::end_retry`), by a dial made again with no wait, or by a time kept, or
+    /// lost, whatever the session does without the link (`UnicastLink::dial_behind`).
     #[test]
     fn a_link_no_open_waits_for_is_dialled_again_past_a_refusal() {
         for (open_retry, behind) in [
-            (OpenRetry::Endless, false),
-            (OpenRetry::Endless, true),
-            (OpenRetry::For { ms: 250 }, true),
-            (OpenRetry::Once, true),
+            (OpenRetry::Endless, None),
+            (OpenRetry::Endless, Some(false)),
+            (OpenRetry::Endless, Some(true)),
+            (OpenRetry::For { ms: 250 }, Some(false)),
+            (OpenRetry::For { ms: 250 }, Some(true)),
+            (OpenRetry::Once, Some(false)),
+            (OpenRetry::Once, Some(true)),
         ] {
-            let told = format!("{open_retry:?}, behind {behind}");
+            let told = format!("{open_retry:?}, behind {behind:?}");
             let mut slot = MaybeUninit::uninit();
             let link = made(
                 &mut slot,
@@ -6277,16 +6294,16 @@ mod tests {
                 },
                 1,
             );
-            if behind {
-                link.dial_behind();
+            if let Some(goes_on) = behind {
+                link.dial_behind(goes_on);
             }
-            assert_eq!(link.dials_behind(), behind);
+            assert_eq!(link.dials_behind(), behind.is_some());
             link.input(LinkInput::Open, 0);
             link.input(LinkInput::DialMade, 0);
             link.input(LinkInput::HandshakeBegun, 0);
-            assert_eq!(link.end_retry(), !behind, "{told}");
+            assert_eq!(link.end_retry(), behind.is_none(), "{told}");
             let refused = link.input(LinkInput::Ended, MS);
-            if !behind || open_retry == OpenRetry::Once {
+            if behind.is_none() || open_retry == OpenRetry::Once {
                 assert!(refused.ends_session(), "{told}");
                 continue;
             }
@@ -6302,6 +6319,10 @@ mod tests {
             );
             link.input(LinkInput::DialPending, until_us);
             let mut off = link.input(LinkInput::Tick, until_us + 1000 * MS);
+            if matches!((open_retry, behind), (OpenRetry::For { .. }, Some(false))) {
+                assert!(off.ends_session(), "at the end of the retry's time: {told}");
+                continue;
+            }
             for _ in 0..3 {
                 assert!(off.backs_off(), "past the retry's time: {told}");
                 let LinkPhase::Backoff { until_us } = link.phase() else {
@@ -6311,7 +6332,7 @@ mod tests {
                 assert_eq!(again.dial(), Some(0), "{told}");
                 off = link.input(LinkInput::DialRefused, until_us + MS);
             }
-            assert_eq!(link.open_left().retry, OpenRetry::Endless);
+            assert_eq!(link.open_left().retry, open_retry, "{told}");
         }
     }
 
@@ -6441,7 +6462,7 @@ mod tests {
         }
         let mut slot = MaybeUninit::uninit();
         let behind = made(&mut slot, TIMES, 1);
-        behind.dial_behind();
+        behind.dial_behind(true);
         behind.input(LinkInput::Open, 0);
         behind.input(LinkInput::DialMade, 0);
         behind.input(LinkInput::HandshakeBegun, 0);

@@ -12058,7 +12058,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// one, the open's own (`Self::open_links`) and that of the first step of a session whose open
     /// returned before its links (`Self::open_first`), each made whole or cut by `turn` between the
     /// groups and the dial. `awaited` is whether the opening's caller waits for its links: one no
-    /// caller waits for dials on past every refusal (`UnicastLink::dial_behind`). What the reads
+    /// caller waits for dials on past every refusal, and past the time its config gives them where the
+    /// session goes on without them (`UnicastLink::dial_behind`). What the reads
     /// after it wait for, or why the session ended at it.
     fn begin_links(&self, turn: OpenTurn, awaited: bool) -> Result<OpenWaits, OpenError> {
         if turn.stands_ports() {
@@ -12153,8 +12154,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "link-times"))]
                 let waits = true;
                 if !(awaited && waits) {
+                    // A client is of the node it dials, whatever its config says of failing.
+                    let goes_on = core.engine.config.whatami != WhatAmI::Client
+                        && !core.engine.config.persistence.connect_required;
                     if let Some(place) = core.faces.get_mut(0) {
-                        place.life.dial_behind();
+                        place.life.dial_behind(goes_on);
                     }
                 }
                 (partial, waits)
