@@ -9,9 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(any(not(feature = "threads"), feature = "udp-listen"))]
-use wz_capi_port::SessionDrive;
-use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
@@ -565,6 +563,63 @@ fn what_two_peers_said_during_a_long_callback_is_handed() {
                 "handed and links up, {before} before and {behind} behind over {scheme} \
                  (seed {seed:#x})"
             );
+        }
+    });
+}
+
+/// A listener the program does not read for past the bound an accept is given takes the peer all the
+/// same, wherever in the handshake its reads stopped: what the peer said meanwhile is read before its
+/// time is judged. Turned red by a bound counted from when the connection was taken, whose first
+/// late read closes the link with the peer's word unread on it: over TCP the peer's open then ends
+/// on a reset.
+#[test]
+fn a_listener_read_late_takes_the_peer_that_spoke_meanwhile() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::session_timeouts::SessionTimeouts;
+    use wz_session_core::WhatAmI;
+
+    /// Where the reads stop: past every read the exchange takes in this world.
+    const PLACES: usize = 12;
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    let late_ms = 3 * SessionTimeouts::spec_defaults().accepting_inactivity_ms;
+    let schemes = ["tcp", "udp"];
+    let built = if cfg!(feature = "udp-listen") { 2 } else { 1 };
+    each_seed(|seed| {
+        for (scheme, place) in (0..PLACES).flat_map(|place| {
+            schemes
+                .iter()
+                .take(built)
+                .map(move |scheme| (scheme, place))
+        }) {
+            let sim = Sim::new(seed);
+            let engine = sim.open_ip(
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .listen(vec![format!("{scheme}/{listener}")]),
+            );
+            let peer = match *scheme {
+                #[cfg(feature = "udp-listen")]
+                "udp" => sim.udp_stand_in_dialling(host, listener, 0xc1, WhatAmI::Client),
+                _ => sim.tcp_stand_in_dialling(host, listener, 0xc1, WhatAmI::Client),
+            };
+            for _ in 0..place {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+            // The peer says what it can before the time passes, as one the listener's stop does
+            // not touch.
+            sim.turn();
+            sim.advance_ms(late_ms);
+            let what = format!("the {scheme} link of a peer unread after {place} reads");
+            sim.reads_until(&engine, &what, || {
+                engine.faces_up() == 1 && peer.established()
+            });
         }
     });
 }
