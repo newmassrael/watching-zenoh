@@ -384,6 +384,10 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
 /// lent, are each delivered whole and in order, once: over the link and within the session, whether
 /// none of the four numbers its samples or one does. Turned red by a history handed on as the first
 /// cache answers, which leaves the others' older samples behind.
+///
+/// Of a publisher whose cache answers as the link takes it, as an answer no link had room for is no
+/// matter of the lent bytes'.
+#[cfg(feature = "replay-cache")]
 #[test]
 fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole() {
     const KEYS: [&std::ffi::CStr; 4] = [
@@ -394,6 +398,10 @@ fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole(
     ];
     let _program = crate::programs::admit();
     for (within, numbered) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+        // A session's own cache answers it where the build answers a session itself.
+        if within && !cfg!(feature = "local-queryable") {
+            continue;
+        }
         let named = format!("within {within}, {numbered} numbered");
         unsafe {
             let world = World::new();
