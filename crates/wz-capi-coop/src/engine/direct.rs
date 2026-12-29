@@ -15160,8 +15160,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`HoldersWait`]): asleep on the session's wake, which that thread rings as it lets go and the
     /// program's word that the clock moved on rings too, whatever row's reader it is
     /// (`Self::wake_reader_of`). The session's lock is taken before each wait with no place held here.
-    /// Another walk asleep beside this one may take a wake meant for it, which then waits out its
-    /// time.
+    /// Another walk asleep on that wake beside this one may take the one meant for this, so where two
+    /// may walk, each looks again (`Self::wait_for_a_holder`).
     #[cfg(wz_close_waits_place)]
     fn place_to_close<'p>(
         &self,
@@ -15201,6 +15201,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(left_us) = left_us else {
             return false;
         };
+        // Reads that lead, and owners, each walk the rows a close left them, asleep on the one wake,
+        // which the first thread up takes for all: a walk whose wake went to another looks at its
+        // place again by then, as a close looks at a reader in the seat.
+        #[cfg(wz_leaders)]
+        let left_us = left_us.min(READER_LOOK_US);
         let whole_us = match wake {
             Some(wake) => (!self.rooms.waits().wait_wake(wake, left_us)).then_some(left_us),
             // Nothing the holder does ends a wait of a stack that makes no wake: a tick.
