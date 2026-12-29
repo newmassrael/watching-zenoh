@@ -8583,6 +8583,14 @@ mod sample_verdict;
 // Each member is stepped by its read task or by the world's turns.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
+// How long a group paced after its last send is silent, in both arms of the engine.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "keep-alive-after-send",
+    any(feature = "listen", feature = "threads")
+))]
+mod group_pace;
 // The rows of a group's member table and the node past them.
 #[cfg(all(
     feature = "group",
