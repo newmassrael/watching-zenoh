@@ -685,7 +685,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=6 {
+        for depth in 1..=7 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
