@@ -396,7 +396,7 @@ mod world_tests {
 
     /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
     #[derive(Clone, Copy)]
-    pub(super) struct Place(*const z_owned_session_t);
+    pub(super) struct Place(pub(super) *const z_owned_session_t);
 
     // SAFETY: the test's session stands until the other thread is joined.
     unsafe impl Send for Place {}
@@ -1669,7 +1669,7 @@ mod one_thread_world_tests {
 
     /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
     #[derive(Clone, Copy)]
-    pub(super) struct Place(*const z_owned_session_t);
+    pub(super) struct Place(pub(super) *const z_owned_session_t);
 
     // SAFETY: the test's session stands until the other thread is joined.
     unsafe impl Send for Place {}
@@ -1905,6 +1905,156 @@ mod shared_transport_tests {
     use crate::result::Z_OK;
     use crate::sim_world::{Hand, Node, World};
     use crate::{z_subscriber_drop, z_subscriber_move};
+
+    /// A program's stack that joins every group it is asked to and takes what is sent on it.
+    #[cfg(feature = "multicast-transport")]
+    mod groups {
+        use core::ffi::{c_char, c_void, CStr};
+
+        use crate::app_transport::{
+            zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+            zext_loaned_transport_t, zext_owned_transport_t, zext_transport_new,
+            zext_transport_storage_t, zext_transport_t, ZEXT_LINK_OK,
+        };
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
+        use crate::result::Z_OK;
+        use crate::session_step::{zext_session_step, zext_session_step_report_t};
+        use crate::{
+            z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+            z_owned_session_t, z_session_loan, zp_config_insert,
+        };
+
+        unsafe extern "C" fn join(
+            _: *mut c_void,
+            _: zext_link_t,
+            _: zext_link_kind_t,
+            _: *const c_char,
+        ) -> zext_link_result_t {
+            ZEXT_LINK_OK
+        }
+
+        unsafe extern "C" fn send(
+            _: *mut c_void,
+            _: zext_link_t,
+            _: *const u8,
+            len: usize,
+            written: *mut usize,
+        ) -> zext_link_result_t {
+            // SAFETY: the session's out-parameter for the call.
+            unsafe { *written = len };
+            ZEXT_LINK_OK
+        }
+
+        unsafe extern "C" fn close(_: *mut c_void, _: zext_link_t) {}
+
+        /// A transport over the stack.
+        pub(super) fn transport() -> zext_owned_transport_t {
+            let calls = zext_transport_t {
+                struct_size: core::mem::size_of::<zext_transport_t>(),
+                context: core::ptr::null_mut(),
+                open: Some(join),
+                send: Some(send),
+                close: Some(close),
+                drained: None,
+                drop: None,
+                datagram_facts: 0,
+                reserved: 0,
+            };
+            let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+            let mut this = zext_owned_transport_t::null_value();
+            // SAFETY: a writable slot, a storage nothing else is given and a whole table.
+            assert_eq!(
+                unsafe { zext_transport_new(&mut this, storage, &calls) },
+                Z_OK
+            );
+            this
+        }
+
+        /// A session of the group `locator` names, over `transport`, that this thread drives.
+        pub(super) fn joined(
+            transport: *const zext_loaned_transport_t,
+            locator: &CStr,
+        ) -> z_owned_session_t {
+            // SAFETY: every pointer is to a live value of this frame or the test's transport, and
+            // the open consumes the config.
+            unsafe {
+                let mut config: z_owned_config_t = core::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                let stated = z_config_loan_mut(&mut config);
+                assert_eq!(
+                    zp_config_insert(stated, Z_CONFIG_LISTEN_KEY, locator.as_ptr()),
+                    Z_OK
+                );
+                assert_eq!(zext_config_set_transport(stated, transport), Z_OK);
+                assert_eq!(zext_config_set_drive(stated, ZEXT_DRIVE_APPLICATION), Z_OK);
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                    Z_OK
+                );
+                session
+            }
+        }
+
+        /// What `session`'s step reports of the datagrams not sent.
+        pub(super) fn not_made(session: &z_owned_session_t) -> u32 {
+            let mut report = zext_session_step_report_t::default();
+            // SAFETY: the test's session, on its drive thread, and a report of this frame.
+            let stepped = unsafe { zext_session_step(z_session_loan(session), 0, &mut report) };
+            assert_eq!(stepped, Z_OK);
+            assert_eq!(report.faces_up, 1, "the group is joined");
+            report.sends_not_made
+        }
+    }
+
+    /// The datagrams a session's puts did not send, made off its drive thread to a group whose link
+    /// holds none, are in that session's report and in no other's, two sessions over one transport
+    /// stepped in either order. CONTROL: every report before the puts, and each after the one that
+    /// told them, tells none. Turned red by a count the sessions of a transport share.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn the_datagrams_a_session_did_not_send_are_in_its_own_report() {
+        use crate::app_transport::{zext_transport_drop, zext_transport_loan, zext_transport_move};
+        use crate::{z_session_drop, z_session_move};
+
+        for puts_first in [true, false] {
+            let mut transport = groups::transport();
+            // SAFETY: the test's transport, which stands past its sessions.
+            let over = unsafe { zext_transport_loan(&transport) };
+            let mut puts = groups::joined(over, c"udp/239.1.2.3:7447#iface=wire0");
+            let mut other = groups::joined(over, c"udp/239.1.2.4:7448#iface=wire0");
+            let sessions = [&puts, &other];
+            assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
+            let at = Place(&puts);
+            std::thread::scope(|scope| {
+                scope.spawn(move || (0..PUTS).for_each(|_| drop(put_at(at))));
+            });
+            let told = if puts_first {
+                sessions.map(groups::not_made)
+            } else {
+                let other = groups::not_made(&other);
+                [groups::not_made(&puts), other]
+            };
+            let made = u32::try_from(PUTS).expect("a few puts");
+            assert_eq!(
+                told,
+                [made, 0],
+                "the one that puts steps first: {puts_first}"
+            );
+            assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
+            // SAFETY: the test's sessions and its own reference, each dropped once.
+            unsafe {
+                z_session_drop(z_session_move(&mut other));
+                z_session_drop(z_session_move(&mut puts));
+                zext_transport_drop(zext_transport_move(&mut transport));
+            }
+        }
+    }
 
     /// Who drives a session.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
