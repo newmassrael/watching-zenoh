@@ -1571,8 +1571,9 @@ pub(super) mod searches {
     }
 
     /// As [`a_close_waits_for_the_drop_an_undeclaration_beside_it_runs`] for a get another thread
-    /// cancels. Turned red by a canceller that does not count the get it took
-    /// (`Session::retire_gets_by`).
+    /// cancels: whichever of the two takes it out, its end is over as the close returned. The close
+    /// waits for no beginning of that end, which is a delivery once it began. Turned red by a
+    /// canceller that does not count the get it took (`Session::retire_gets_by`).
     #[test]
     #[cfg(feature = "query")]
     fn a_close_waits_for_the_end_a_cancellation_beside_it_runs() {
@@ -1613,8 +1614,14 @@ pub(super) mod searches {
                 callback,
             );
             assert_eq!(issued, Ok(1), "asked");
-            a_close_waits_for_the_drop_of(&engine, &call, || {
-                wz_capi_port::SessionApi::cancel_gets_of(&*engine, name, true);
+            scope(|threads| {
+                let cancelling = threads.spawn(|| {
+                    wz_capi_port::SessionApi::cancel_gets_of(&*engine, name, true);
+                });
+                SessionDrive::close(&*engine);
+                let over = call.ended();
+                cancelling.join();
+                assert!(over, "the close returned before the get's end was over");
             });
         });
     }
