@@ -84,6 +84,10 @@ pub(super) struct HeldFacts {
     facts: ZeroOption<UpFacts>,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
+    /// The number of the node the link came to among those of the session's opening
+    /// (`GetRoom::number_in_opening`), kept past the link, whose facts tell whether it is up.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    opened: u32,
 }
 
 impl Default for HeldFacts {
@@ -94,17 +98,37 @@ impl Default for HeldFacts {
         Self {
             facts: ZeroOption::NONE,
             ended: false,
+            #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+            opened: 0,
         }
     }
 }
 
 // No facts, of a session that did not end.
-wz_session_core::zero_empty!(HeldFacts { facts, ended });
+wz_session_core::zero_empty!(HeldFacts {
+    facts,
+    ended,
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    opened,
+});
 
 impl HeldFacts {
     /// The facts, while the link is up, whether or not its session stands.
     pub(super) fn get(&self) -> Option<&UpFacts> {
         self.facts.as_ref()
+    }
+
+    /// Keep the number of the node the link just came to among those of the session's opening.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    pub(super) fn number(&mut self, opened: u32) {
+        self.opened = opened;
+    }
+
+    /// The number of the node the link came to among those of the session's opening: zero for one
+    /// that is not of it.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    pub(super) fn opened(&self) -> u32 {
+        self.opened
     }
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether
