@@ -96,7 +96,7 @@ look, so the read sleeps until the peer answers or the timer falls due (step 2).
 | state | entered by | stepped when | leaves to |
 | --- | --- | --- | --- |
 | (none) | - | a ClientHello datagram (`holds_client_hello`, `datagram.rs:200-204`) | (none) if it carried no good cookie (HelloVerifyRequest sent, nothing held, RFC 6347 4.2.1), Handshake |
-| Handshake | hello with the port's cookie, beside the peer's open session if it has one (RFC 6347 4.2.8) | input from that peer, or its timer due | Open, in the place of the peer's open session if it has one; gone (Mbed TLS's last delay passed, an alert, or a newer handshake with no other place left) |
+| Handshake | hello with the port's cookie, beside the peer's open session if it has one (RFC 6347 4.2.8) | input from that peer, or its timer due | Open, in the place of the peer's open session if it has one; gone (Mbed TLS's last delay passed, an alert, a hello of the same address with a newer cookie, or a newer handshake with no other place left) |
 | Open | handshake over | input from that peer (a retransmitted client Finished is answered with the last flight again by Mbed TLS) | Closing, gone (the peer's next handshake done, or another peer's with every place open and this one heard from longest ago) |
 | Closing | the link over the peer closed, or close_notify read | once | gone |
 
@@ -126,7 +126,9 @@ takes one back while fewer than `MBEDTLS_SSL_COOKIE_TIMEOUT` (60) cookies were m
 port gives `mbedtls_ssl_conf_dtls_cookies` its own write and check pair (`cookie_write`,
 `cookie_check` in `wz_tls.c`): HMAC-SHA256 of the PSA key store over the stamp and the client's
 address, cut to 28 bytes as the library's own cookie is, the stamp being the engine clock's
-seconds, so a cookie lives 60 s whatever the hello rate (step 3).
+milliseconds, so a cookie lives 60 s whatever the hello rate (step 3), and the port orders the
+hellos of one address by it: a hello whose cookie is no newer than those the sessions of its
+address began by, open or under way, is a copy, and is dropped.
 
 ### 2.4 Close
 
