@@ -1064,17 +1064,32 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// The change `left` a let go of `held` was handed: made, and the place let go of again,
-    /// until a release finds none left. Out of line and cold: a change is left only where a holder
-    /// of the session's lock found the place held.
+    /// until a release finds none left. A tell is made once the place is free: a reader woken under
+    /// the hold may find it held yet and tell this holder again before its next release, which then
+    /// fails on that tell, for as long as the reader waits. Out of line and cold: a change is left
+    /// only where a holder of the session's lock found the place held.
     #[cold]
     #[inline(never)]
     fn carry_left(&self, mut held: PlaceHold<'_, K, InPlace<P>>, mut left: u8) {
+        // The waker's record may lie in the row this place does, which the borrow of the place
+        // keeps past its release.
+        let mut reader = None;
         loop {
-            self.carry_out(&mut held, left);
+            if Self::TELLS && left & NEXT_TELL != 0 {
+                // Read ahead of the change, which may let go of the parts that give it.
+                reader = match &*held {
+                    InPlace::Parts(parts) => parts.reader().cloned(),
+                    InPlace::Gone(reader) => reader.clone(),
+                };
+            }
+            self.carry_out(&mut held, left & !NEXT_TELL);
             match PlaceHold::let_go_noted(held) {
-                Ok(()) => return,
+                Ok(()) => break,
                 Err((back, more)) => (held, left) = (back, more),
             }
+        }
+        if let Some(reader) = reader {
+            reader.wake();
         }
     }
 
@@ -1530,8 +1545,9 @@ fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
 }
 
 /// Wake the reader of the link of `parts`, which a holder of their place leaves owing, or which
-/// found the place held. Inside the hold, which ends at once after: a reader that finds it held
-/// yet finds the write owed all the same, and tries the place again on its next pass. Out of line
+/// told a place its next holder had taken by then. Inside the hold: a reader that finds it held
+/// yet finds the write owed all the same, and tells this holder, which wakes it past the hold
+/// (`FaceSite::carry_left`). Out of line
 /// and cold: only a link with no room leaves a write owed, and only a read that met a send leaves a
 /// tell.
 #[cold]
@@ -11533,6 +11549,83 @@ mod tests {
             let _send = site.hold_send().expect("a free place is held");
         }
         assert_eq!(wakes(), 2, "a tell made once is not made again");
+    }
+
+    /// A reader that tries the place of its link as it is woken, and tells its holder again where it
+    /// finds it held yet: what a walk that waits for the place does each time it wakes.
+    #[cfg(any(unix, windows))]
+    struct TellsAgain {
+        site: alloc::sync::Weak<FaceSite<crate::sync::Shared, ReadParts>>,
+        wakes: core::sync::atomic::AtomicU32,
+        /// The wakes that found the place held.
+        held: core::sync::atomic::AtomicU32,
+    }
+
+    #[cfg(any(unix, windows))]
+    impl alloc::task::Wake for TellsAgain {
+        fn wake(self: alloc::sync::Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+            /// The wakes after which a reader woken without end tells no more.
+            const MOST: u32 = 8;
+            let wakes = self.wakes.fetch_add(1, Ordering::SeqCst) + 1;
+            let site = self.site.upgrade();
+            if wakes < MOST && site.is_some_and(|site| site.tell_reader_if_held()) {
+                self.held.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The holder a tell was left with wakes the reader once the place is free, and once: a reader
+    /// that tells the holder again where it finds the place held has nobody to tell. So whether the
+    /// place holds the link's parts or lets go of them with the tell, by the holder of a send as by
+    /// that of a placing.
+    /// Turned red by a tell carried out under the hold (`FaceSite::carry_left`), which brings the
+    /// two round again for as long as the reader waits, or by a waker that outlives the let go.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_tell_wakes_the_reader_once_the_place_is_free_and_not_under_the_hold() {
+        for (parts_go, placing) in [(false, false), (true, false), (false, true), (true, true)] {
+            let site = alloc::sync::Arc::new(FaceSite::<crate::sync::Shared, ReadParts>::empty());
+            let reader = alloc::sync::Arc::new(TellsAgain {
+                site: alloc::sync::Arc::downgrade(&site),
+                wakes: core::sync::atomic::AtomicU32::new(0),
+                held: core::sync::atomic::AtomicU32::new(0),
+            });
+            let mut parts = read_parts(&alloc::sync::Arc::new(WakeTally(
+                core::sync::atomic::AtomicU32::new(0),
+            )));
+            parts.1 = core::task::Waker::from(alloc::sync::Arc::clone(&reader));
+            assert!(site.hold(parts).is_none());
+            let leave = || {
+                assert!(site.tell_reader_if_held(), "CONTROL: the place is held");
+                if parts_go {
+                    site.empty_or_next();
+                }
+                assert_eq!(reader.wakes.load(Ordering::SeqCst), 0, "CONTROL");
+            };
+            if placing {
+                let held = site.hold_for_placing();
+                leave();
+                drop(held);
+            } else {
+                let held = site.hold_send().expect("a free place is held");
+                leave();
+                drop(held);
+            }
+            let (wakes, held) = (&reader.wakes, &reader.held);
+            assert_eq!(
+                (wakes.load(Ordering::SeqCst), held.load(Ordering::SeqCst)),
+                (1, 0),
+                "wakes, and those that found the place held: parts go {parts_go}, placing {placing}"
+            );
+            // The waker rung past the release goes within the let go, so none of the holder's
+            // outlives the borrow of the place: the test's and the place's own are left.
+            assert_eq!(alloc::sync::Arc::strong_count(&reader), 2, "no waker kept");
+            assert_eq!(holds_read_parts(&site), !parts_go, "CONTROL");
+        }
     }
 
     /// A read that owes something asks whether a holder has the place: one found held keeps a tell,
