@@ -950,27 +950,6 @@ fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
         (bounded(70), 50, 1, false, [(70, false), (70, false)]),
         (bounded(70), 50, 2, false, [(70, false), (100, false)]),
         (bounded(70), 50, 2, true, [(50, true), (50, true)]),
-        (
-            bounded(1_000),
-            10_000,
-            1,
-            false,
-            [(1_000, false), (1_000, false)],
-        ),
-        (
-            bounded(1_000),
-            10_000,
-            2,
-            true,
-            [(1_000, false), (1_000, true)],
-        ),
-        (
-            bounded(1_000),
-            10_000,
-            3,
-            true,
-            [(1_000, false), (2_000, true)],
-        ),
         (OpenRetry::Once, 50, 1, false, [(50, false), (50, false)]),
         (OpenRetry::Once, 50, 2, false, [(100, false), (100, false)]),
         (OpenRetry::Endless, 50, 2, true, [(50, true), (50, true)]),
@@ -1049,13 +1028,80 @@ fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
     }
 }
 
+/// The session `config` opens on links that dial TCP, what the open answered, and after how many
+/// milliseconds of its clock.
+#[cfg(all(feature = "link-times", feature = "listen"))]
+fn opened_over_tcp(
+    sim: &Sim,
+    config: crate::tests::Stated,
+) -> (
+    Result<crate::EngineHold<super::sim::IpEngine>, OpenError>,
+    u64,
+) {
+    use super::sim::SESSION_HOST;
+    let policy = crate::engine::resolve_policy(&config);
+    let began = sim.clock().now_us();
+    let opened = sim.open_over(
+        sim.ip_links(SESSION_HOST),
+        SESSION_HOST,
+        config,
+        policy,
+        crate::OpenKeyIds::none(),
+    );
+    (opened, (sim.clock().now_us() - began) / 1_000)
+}
+
+/// An endpoint that takes the link and says nothing over it holds an open for the connect timeout
+/// alone, though the handshake's own time is ten times it: behind one of those, or two, a node that
+/// answers is linked once each had its timeout, and an open that dials no other fails then. Turned
+/// red by an open that ends at its timeout with an endpoint undialled, or by a handshake it does
+/// not bound (`LinkData::dial_end`).
+#[cfg(all(feature = "link-times", feature = "listen"))]
+#[test]
+fn a_node_behind_endpoints_that_say_nothing_is_linked_within_their_timeouts() {
+    const T_MS: u64 = 1_000;
+    for (silent, answers) in [(1, false), (2, false), (0, true), (1, true), (2, true)] {
+        let sim = Sim::new(0x5eed_d1b5);
+        sim.spend_idle_waits();
+        let at = [SECOND_AT, THIRD_AT, STAND_IN_AT];
+        let _silent: Vec<_> = at[..silent]
+            .iter()
+            .map(|at| sim.tcp_silent_node(*at))
+            .collect();
+        let _answers = answers.then(|| sim.tcp_stand_in(STAND_IN_AT, SECOND_ZID, CatchAll::None));
+        let to = at[..silent]
+            .iter()
+            .chain(answers.then_some(&STAND_IN_AT))
+            .map(|at| format!("tcp/{at}"))
+            .collect();
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                dial_set: DialSet::FirstAnswering,
+                whatami: WhatAmI::Client,
+                open_timeout_ms: 10_000,
+                persistence: OpenPersistence {
+                    connect: OpenRetry::For { ms: T_MS },
+                    ..config.persistence
+                },
+                ..config
+            })
+            .dial(to);
+        let (opened, ms) = opened_over_tcp(&sim, config);
+        let case = format!("{silent} silent, answered: {answers}");
+        assert_eq!(opened.is_ok(), answers, "{case}: {:?}", opened.err());
+        assert_eq!(ms, silent as u64 * T_MS, "{case}");
+    }
+}
+
 /// A peer whose open answered goes on dialling the endpoints it did not reach past the connect
-/// timeout it stated: a node that listens three seconds on is linked, where that is one second.
-/// A peer that listens, whose open waits for no node, one that also dials a node that answers, and
-/// one that returned with its dials begun. The CONTROLs end at the timeout: the peer that has
-/// nothing but its dials to wait for, and the one told to fail on them. Turned red by a retry that
-/// keeps its time once the open answered (`LinkData::outlasts_open`), of the dial role's face or of
-/// one beside it (`UnicastLink::open_within`).
+/// timeout it stated, each of whose dials is refused: a node that listens three seconds on is
+/// linked, where that is one second. A peer that listens, whose open waits for no node, one that
+/// also dials a node that answers, and one that returned with its dials begun. The CONTROLs fail at
+/// the timeout: the peer that has nothing but its dials to wait for, and the one told to fail on
+/// them. Turned red by a retry that keeps its time once the open answered
+/// (`LinkData::outlasts_open`), of the dial role's face or of one beside it
+/// (`UnicastLink::open_within`).
 #[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened() {
@@ -1067,7 +1113,6 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
         OnlyDials,
         Requires,
     }
-    let late = format!("udp/{SECOND_AT}");
     for peer in [
         Peer::Listens,
         Peer::Reached,
@@ -1077,14 +1122,13 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
     ] {
         let sim = Sim::new(0x5eed_d1b4);
         sim.spend_idle_waits();
-        let _reached = (peer == Peer::Reached).then(|| sim.stand_in(CatchAll::None));
-        let dials = Dials::new();
-        dials.plan_to(Locator::udp(SECOND_AT), DialPlan::HeldThenRefused(0));
-        let to = if peer == Peer::Reached {
-            vec![format!("udp/{STAND_IN_AT}"), late.clone()]
-        } else {
-            vec![late.clone()]
-        };
+        let reached = (peer == Peer::Reached)
+            .then(|| sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None));
+        let to = reached
+            .iter()
+            .map(|_| format!("tcp/{STAND_IN_AT}"))
+            .chain([format!("tcp/{SECOND_AT}")])
+            .collect();
         let config = sim
             .config()
             .with(|config| CoopConfig {
@@ -1092,11 +1136,7 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
                 whatami: WhatAmI::Peer,
                 open_timeout_ms: 10_000,
                 persistence: OpenPersistence {
-                    connect: if peer == Peer::Returned {
-                        OpenRetry::Behind
-                    } else {
-                        OpenRetry::For { ms: 1_000 }
-                    },
+                    connect: OpenRetry::For { ms: 1_000 },
                     connect_required: peer == Peer::Requires,
                     ..config.persistence
                 },
@@ -1108,33 +1148,27 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
         } else {
             config
         };
-        let policy = crate::engine::resolve_policy(&config);
         let began = sim.clock().now_us();
-        let opened = sim.open_dialling_under(
-            config,
-            wz_session_core::link_settings::LinkStatements::new(),
-            policy,
-            &dials,
-        );
-        let ms = (sim.clock().now_us() - began) / 1_000;
-        let engine = match (peer, opened) {
-            (Peer::OnlyDials | Peer::Requires, opened) => {
-                assert!(opened.is_err(), "CONTROL: {peer:?}");
-                assert_eq!(ms, 1_000, "CONTROL: {peer:?}");
-                continue;
-            }
-            (_, opened) => opened.expect("an open the endpoint fails not"),
+        let (opened, ms) = if peer == Peer::Returned {
+            (Ok(sim.open_ip_begun(config)), 0)
+        } else {
+            opened_over_tcp(&sim, config)
         };
+        if matches!(peer, Peer::OnlyDials | Peer::Requires) {
+            assert!(opened.is_err(), "CONTROL: {peer:?}");
+            assert_eq!(ms, 1_000, "CONTROL: {peer:?}");
+            continue;
+        }
+        let engine = opened.expect("an open no endpoint fails");
         assert_eq!(ms, 0, "{peer:?}: it waits for no retry");
-        let up = engine.faces_up();
         while sim.clock().now_us() - began < 3_000_000 {
             wz_capi_port::SessionDrive::step_once(&*engine, 0).expect("the session is open");
             sim.turn();
             sim.advance_ms(10);
         }
+        let up = usize::from(peer == Peer::Reached);
         assert_eq!(engine.faces_up(), up, "{peer:?}: nobody listens");
-        let _late = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
-        dials.plan(DialPlan::Made);
+        let _late = sim.tcp_stand_in(SECOND_AT, SECOND_ZID, CatchAll::None);
         sim.steps_with_time(&engine, 10, "the late node's link", || {
             engine.faces_up() == up + 1
         });
