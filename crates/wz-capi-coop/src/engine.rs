@@ -5606,7 +5606,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // The verdicts first: a listener whose filter moved with them is part of the due.
         let judges = !self.0.verdicts_stand();
         if judges {
-            self.0.write_verdicts_at(lock.published());
+            self.0.write_verdicts_at(lock.published(), false);
         }
         let owed = tells && self.0.matching.take_owed();
         let due = !Self::due_stands(&self.0);
@@ -14760,8 +14760,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     /// [`Self::publish_verdicts`] where the verdicts stand at other inputs than
     /// [`Self::verdict_inputs`] reads now: every filter's verdict judged and written at those. A
-    /// session that keeps no write filter judges none, and leaves no word of one that went.
-    fn write_verdicts_at(&self, published: Published<'_>);
+    /// session that keeps no write filter judges none, and leaves no word of one that went. Unless a
+    /// verdict was `asked` for, a filter past the first ones that has no word is left without
+    /// (`FilterVerdicts::writes`).
+    fn write_verdicts_at(&self, published: Published<'_>, asked: bool);
 
     /// Judge the write filter `filter` where no verdict of it was written yet: a filter's
     /// declaration leaves it unjudged, and the first that asks for its verdict has it judged, with
@@ -14933,7 +14935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     #[inline(always)]
     fn publish_verdicts(&self, published: Published<'_>) {
         if !self.verdicts_stand() {
-            self.write_verdicts_at(published);
+            self.write_verdicts_at(published, false);
         }
     }
 
@@ -14985,13 +14987,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         if tables(&self.app).kept_write_filter(filter).is_some()
             && published.verdicts.holds_back(filter).is_none()
         {
-            self.write_verdicts_at(published);
+            self.write_verdicts_at(published, true);
         }
     }
 
     // Out of line: every hold's let-go that moves the verdicts' inputs comes here.
     #[inline(never)]
-    fn write_verdicts_at(&self, published: Published<'_>) {
+    fn write_verdicts_at(&self, published: Published<'_>, asked: bool) {
         let inputs = self.verdict_inputs();
         #[cfg(all(test, feature = "std"))]
         self.engine
@@ -15067,7 +15069,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let judged = judged && !refuses_unlinked(self);
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        published.ways.publish(tables.kept_write_filter_rows());
+        published
+            .ways
+            .publish(tables.kept_write_filter_rows(), |filter| {
+                published.verdicts.writes(filter, asked)
+            });
         // A group is no one node's link, so one lets no write of a filter addressed to a node
         // through. A put that states its reach is judged by its halves, so
         // one made before a change of its publisher's reach goes as that reach would
@@ -15086,17 +15092,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // A listener's status is of its filter's peers whatever holds the filter's writes back, and
         // what moves it moves what this hold judges the filters by, so it is read beside each.
         let mut moved = false;
-        published
-            .verdicts
-            .publish(tables.kept_write_filter_rows(), |row, before| {
+        published.verdicts.publish(
+            tables.kept_write_filter_rows(),
+            asked,
+            |row| {
                 #[cfg(all(feature = "push", not(wz_prepared_puts)))]
                 if forget {
                     row.forget_plan();
                 }
                 moved |= tables.matching_moved(row, &peers);
+            },
+            |row, before| {
                 let stood = before.filter(|_| own_stands);
                 tables.judge_filter(row, judging, stood, &peers)
-            });
+            },
+        );
         if moved {
             self.matching.owe();
         }
