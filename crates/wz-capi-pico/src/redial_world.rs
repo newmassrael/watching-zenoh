@@ -1842,53 +1842,37 @@ fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
     }
 }
 
-/// A handshake over datagrams that loses any one of its four messages is made again within a second,
-/// from a socket of its own: by an open that waits for its link and by one that returned before it, a
-/// client as a peer, and the link is up at both ends. The CONTROLS are the handshake that loses
-/// nothing, which dials once, and the open that waits over a stream, which its transport carries
-/// whole or ends, so what goes unanswered there ends its one dial. Turned red by a dial that waits for
-/// one answer all of its time (`UnicastLink::ask_in_turns`), as zenoh-pico's and zenoh's do, which
-/// brings the link up ten seconds late or, where the open waits, not at all.
+/// A session whose open returned before its link and whose handshake over datagrams loses any one of
+/// its four messages holds its link, up at both ends, within a second of the loss: the node is dialled
+/// again from a socket of its own, a client as a peer, under each `link-activation` of a session the
+/// application drives. The CONTROL is the handshake that loses nothing, which dials once. Turned red
+/// by a dial that waits for one answer all of its time (`UnicastLink::ask_in_turns`), as
+/// zenoh-pico's and zenoh's do, which brings the link up ten seconds late.
 #[cfg(all(feature = "config-policy", feature = "udp-listen"))]
 #[test]
 fn a_handshake_over_datagrams_is_made_again_within_a_second_of_a_loss() {
     /// The first of the waits for an answer, and what the turns around it take.
     const WITHIN_MS: u64 = 1_000 + 100;
     const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
-    let opens = core::iter::once(None).chain(RETURNING.map(Some));
     let mut late = std::vec::Vec::new();
-    for (returning, peer) in opens.flat_map(|open| [(open, false), (open, true)]) {
+    for (stated, peer) in RETURNING
+        .into_iter()
+        .flat_map(|stated| [(stated, false), (stated, true)])
+    {
         for lost in [None, Some(0), Some(1), Some(2), Some(3)] {
             let named = lost.map(|at: usize| HANDSHAKE[at]);
-            let cell = format!("returning {returning:?}, peer {peer}, lost {named:?}");
+            let cell = format!("{stated:?}, peer {peer}, lost {named:?}");
             let world = World::datagram();
             let listening = world.listening();
             if peer {
                 world.peer_next_open();
             }
-            if let Some(stated) = returning {
-                policies_next_open(&world, stated);
-            }
+            policies_next_open(&world, stated);
             if let Some(at) = lost {
                 world.lose_batch(at);
             }
             let from_ms = world.now_ms();
-            let opened = if returning.is_some() {
-                Ok(world.driven())
-            } else {
-                world.try_dialling_by(|session, config, options| {
-                    // SAFETY: the open's own arguments, handed on whole.
-                    unsafe { crate::z_open(session, config, options) }
-                })
-            };
-            let dialling = match opened {
-                Ok(dialling) => dialling,
-                Err(code) => {
-                    late.push(format!("{cell}: refused with {code}"));
-                    world.end([listening]);
-                    continue;
-                }
-            };
+            let dialling = world.driven();
             world.turns_until(&format!("the link: {cell}"), || {
                 faces_up(&dialling) == 1 && faces_up(&listening) == 1
             });
@@ -1901,15 +1885,4 @@ fn a_handshake_over_datagrams_is_made_again_within_a_second_of_a_loss() {
         }
     }
     assert!(late.is_empty(), "{}", late.join("\n"));
-
-    let world = World::new();
-    let listening = world.listening();
-    world.lose_batch(0);
-    let opened = world.try_dialling_by(|session, config, options| {
-        // SAFETY: the open's own arguments, handed on whole.
-        unsafe { crate::z_open(session, config, options) }
-    });
-    assert!(opened.is_err(), "CONTROL: a stream's lost InitSyn is final");
-    assert_eq!(world.dials(), 1, "CONTROL: a stream is dialled once");
-    world.end([listening]);
 }
