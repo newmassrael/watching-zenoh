@@ -4177,6 +4177,125 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
     });
 }
 
+/// A reply a callback makes while the link keeps the rest of a long put for its sender waits for that
+/// put and not for the link's room, of which there is some: the read sleeps meanwhile, and the
+/// sender wakes it as its put ends, so the reply reaches the router with no wait's bound spent after
+/// it. CONTROL: the reply was made and heard by nobody while the put waited, and the put arrives.
+/// Turned red by a reply waited for as one refused for the link's room (`Session::debts_left`), at
+/// which every read ends at once and none sleeps, or by a put whose end wakes no read
+/// (`FaceSite::chain_over`), after which the reads spend their waits first.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "listen",
+    wz_place_waits,
+    wz_owes_answers
+))]
+#[test]
+fn a_reply_behind_a_put_its_link_keeps_is_waited_for_asleep_and_leaves_as_the_put_ends() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    /// Its keep-alive tick is where a read that waits for nothing else ends its wait, well inside
+    /// what the put and the reply wait for their link.
+    const LEASE_MS: u64 = 600;
+    /// More reads than a session with one query to take needs to come to rest.
+    const READS: usize = 64;
+    /// Of more fragments than the link takes at once.
+    const LONG: [u8; 3_500] = [0x5a; 3_500];
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router =
+            Rc::new(sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, LEASE_MS, CatchAll::Held));
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf7),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&made);
+        declare(&engine, "demo/q/**", move |engine, query, row| {
+            reply_own(engine, query, row, b"one").expect("a reply sent, or held for its link");
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        sim.withhold_room(STAND_IN_AT);
+        let slept_us = Rc::new(Cell::new(None));
+        {
+            let (slept_us, router) = (Rc::clone(&slept_us), Rc::clone(&router));
+            let (session, clock) = (EngineHold::downgrade(&engine), sim.clock());
+            sim.beside_withheld_room(move || {
+                let engine = session.upgrade().expect("the session, in its put's wait");
+                super::sim::room_again(STAND_IN_AT);
+                router.send(Command::Query(7, "demo/q/a"));
+                for _ in 0..READS {
+                    if made.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                        break;
+                    }
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                assert_eq!(
+                    made.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "CONTROL: the query's callback ran beside the put"
+                );
+                let from_us = clock.now_us();
+                for _ in 0..READS {
+                    if clock.now_us() > from_us {
+                        break;
+                    }
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                assert!(
+                    router.seen(|s| s.answers.is_empty()),
+                    "CONTROL: the reply stands behind the put"
+                );
+                slept_us.set(Some(clock.now_us() - from_us));
+            });
+        }
+        let put = engine.publish_on_wire_all(
+            "demo/long",
+            &WireKey::literal(),
+            &LONG,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        assert!(put.is_ok(), "CONTROL: {put:?} (seed {seed:#x})");
+        let slept_us = slept_us.get().expect("CONTROL: the put waited for room");
+        assert!(
+            slept_us > 0,
+            "{READS} reads turned without sleeping while the put stood ahead of the reply \
+             (seed {seed:#x})"
+        );
+        let ended_us = sim.clock().now_us();
+        sim.reads_until(&engine, "the reply and its Final", || {
+            router.seen(|s| s.answers.len()) == 2
+        });
+        assert_eq!(
+            sim.clock().now_us(),
+            ended_us,
+            "the put's end woke the read that owed the reply (seed {seed:#x})"
+        );
+        assert_eq!(router.seen(|s| s.answers.clone()), ["reply", "final"]);
+        assert!(
+            router.seen(|s| s.samples.iter().any(|(_, payload)| payload == &LONG)),
+            "CONTROL: the put arrives whole (seed {seed:#x})"
+        );
+    });
+}
+
 /// The three answers a queryable makes to its query.
 #[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
