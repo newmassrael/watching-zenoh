@@ -470,8 +470,9 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
     /// The links that hold a buffer: one past the two the open commits.
     const HELD: usize = 3;
-    // Those that then ask for one: more than a chunk of pages holds buffers.
-    let links = HELD + CHUNK.div_ceil(BATCH) + 1;
+    // Those that then ask for one: more than a chunk holds buffers and the pages at the ends of
+    // theirs, which are committed with what lies beside them.
+    let links = HELD + (CHUNK + 2 * PAGE).div_ceil(BATCH) + 1;
     let sim = Sim::new(0x5eed_c0e7);
     let limits = lowered(|l| {
         l.select_pico_unicast_batch_bytes(BATCH)?;
