@@ -156,6 +156,13 @@ where
         }
     }
 
+    #[cfg(wz_request_planned)]
+    fn on_wait(&self) {
+        if let Self::Through(send) = self {
+            send.on_wait();
+        }
+    }
+
     #[cfg(all(feature = "group", feature = "queryable"))]
     fn answer_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
         match self {

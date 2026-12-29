@@ -1613,23 +1613,23 @@ def selftest() -> int:
 
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.
+    # Each text is read as it is asked for: those of every module together are most of what this holds.
     modules = lib_modules_on_disk()
-    on_disk = {rel: read_tracked(rel) for rel in [*modules, "scripts/wz-verify.sh", "scripts/run-ci.sh"]}
     for name, changed, arm in INCIDENTS:
-        got = [(a.module, a.arm) for a in selection(list(changed), on_disk.get, modules)]
+        got = [(a.module, a.arm) for a in selection(list(changed), read_tracked, modules)]
         expect(f"{name} selects {arm[0]} {arm[1]}", arm in got, got)
-    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], on_disk.get, modules)
+    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], read_tracked, modules)
            if a.module.endswith(".sh")]
     expect("the script the landing's gates are run by is selected where it changes, and the lanes' is not",
            got == [("scripts/wz-verify.sh", SELFTEST)], got)
     # Red once the lane of the static gates is called or written otherwise, so that no importer is asked.
-    ledger = on_disk["scripts/lib/gate_ledger.py"] or ""
+    ledger = read_tracked("scripts/lib/gate_ledger.py") or ""
     changed_class = {"scripts/lib/gate_ledger.py": re.sub(r"(?m)^(class \w+[^\n]*:)$", r"\1\n    ANOTHER = 1", ledger)}
-    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], on_disk.get, modules, changed_class.get)[0]}
+    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], read_tracked, modules, changed_class.get)[0]}
     expect("a change of the ledger's classes asks what stands on them (f4c0d61a446)", "scripts/lib/dll_lanes.py" in got, got)
-    unknown = LONG - {Path(rel).stem for rel in static_legs(on_disk[RUNCI] or "")}
+    unknown = LONG - {Path(rel).stem for rel in static_legs(read_tracked(RUNCI) or "")}
     expect("each selftest left out for its length is a leg of the static gates", not unknown, unknown)
-    got = selection(["LICENSE"], on_disk.get, modules)
+    got = selection(["LICENSE"], read_tracked, modules)
     expect("CONTROL: a change no arm reads selects nothing", got == [], got)
 
     if failures:

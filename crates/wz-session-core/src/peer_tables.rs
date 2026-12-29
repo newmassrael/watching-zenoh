@@ -126,7 +126,7 @@ impl<P: Storage> Default for PeerTables<P> {
 }
 
 impl<P: Storage> PeerTables<P> {
-    /// The id of every declaration of `kind` the tables hold, in no stated order.
+    /// The least id of `ids` a declaration of `kind` the tables hold is held under.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -136,16 +136,15 @@ impl<P: Storage> PeerTables<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn declared_ids(
+    pub(crate) fn least_declared(
         &self,
         kind: crate::declare::remote::DeclKind,
-    ) -> impl Iterator<Item = u64> + '_ {
-        self.remote
-            .iter_declared(&self.keys, kind)
-            .map(|(id, _)| id)
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        self.remote.least_declared(&self.keys, kind, ids)
     }
 
-    /// The key of every keyexpr the tables hold, in no stated order.
+    /// The least of `ids` that is the key of a keyexpr the tables hold.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -155,8 +154,8 @@ impl<P: Storage> PeerTables<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn alias_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        self.subscribers.alias_ids(&self.keys)
+    pub(crate) fn least_alias(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
+        self.subscribers.least_alias(&self.keys, ids)
     }
 
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,

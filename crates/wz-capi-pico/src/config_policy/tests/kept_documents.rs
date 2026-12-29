@@ -202,7 +202,7 @@ fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
 }
 
 /// A document written after a byte order mark is known with the mark and without it, and one of two
-/// marks, which no reader takes, is neither. Turned red by a mark compared as text, or by more than
+/// marks, which no editor writes, is read each time. Turned red by a mark compared as text, or by more than
 /// one passed over.
 #[test]
 fn a_document_is_known_past_its_byte_order_mark() {

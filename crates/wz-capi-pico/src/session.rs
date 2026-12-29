@@ -770,6 +770,49 @@ fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueC
     )
 }
 
+/// The waits of a congested queue a config's document states, in microseconds, each none where it
+/// states none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StatedWaits {
+    /// `transport/link/tx/queue/congestion_control/drop/wait_before_drop`.
+    pub(crate) before_drop_us: Option<u64>,
+    /// `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments`.
+    pub(crate) drop_fragments_us: Option<u64>,
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`.
+    pub(crate) before_close_us: Option<u64>,
+}
+
+/// The window of `tx-no-progress-deadline` a session has that states neither the policy nor the
+/// window.
+const BUILD_WINDOW_US: Option<u64> =
+    TxQueueConf::pico_of_snapshot(&opening_policy(), &opening_limits()).no_progress_us;
+
+/// How long a message that may be dropped waits in all for the room of its peers' links, in
+/// microseconds, where the config states none: long beside a round trip of a network whose peer
+/// reads, and short beside what a caller may be held for one that does not. A judgement of this
+/// library's: zenoh-pico's put stands in the socket for as long as the peer takes nothing.
+const WAIT_BEFORE_DROP_US: u64 = 100_000;
+
+impl StatedWaits {
+    /// `queue` with each wait the document states in the place of its own, the wait before a drop
+    /// [`WAIT_BEFORE_DROP_US`] where it states none, and of the window the build has (`build_window_us`): what a session states is before what its build does, and a link
+    /// that states its own (`send_ms`) before either. A window the session states bounds the wait
+    /// beside `wait_before_close`, the shorter ending it.
+    fn over(self, queue: TxQueueConf, build_window_us: Option<u64>) -> TxQueueConf {
+        TxQueueConf {
+            wait_before_drop_us: self.before_drop_us.unwrap_or(WAIT_BEFORE_DROP_US),
+            max_wait_before_drop_fragments_us: self
+                .drop_fragments_us
+                .unwrap_or(queue.max_wait_before_drop_fragments_us),
+            wait_before_close_us: self.before_close_us.unwrap_or(queue.wait_before_close_us),
+            no_progress_us: queue.no_progress_us.filter(|_| {
+                self.before_close_us.is_none() || queue.no_progress_us != build_window_us
+            }),
+            ..queue
+        }
+    }
+}
+
 // --- ABI structs (session owned = pico rc `{ void* _val; void* _cnt }`) ----
 
 /// Owned session (pico `z_owned_session_t`, 16 B rc). `_val` carries the place of our
@@ -6940,6 +6983,10 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         .kept(reading.endpoints.listen_rows.iter().copied())
         .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?;
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
+    let tx_queue = cfg
+        .policies
+        .document_waits()
+        .over(tx_queue, BUILD_WINDOW_US);
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -7873,8 +7920,8 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
     // material that cannot make it fails the open, as a `tls/` link's does.
     #[cfg(feature = "transport-link-quic")]
-    let quic =
-        wz_capi_coop::quic::quic_tls(&reading.tls.session).map_err(|_| crate::result::Z_EINVAL)?;
+    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls)
+        .map_err(|_| crate::result::Z_EINVAL)?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -8776,9 +8823,9 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
-        OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
-            crate::result::Z_ERR_CONFIG_INVALID_VALUE
-        }
+        OpenError::Arena(ArenaRefused::Limit { .. })
+        | OpenError::SnResolution(_)
+        | OpenError::LeaseSpentSilent { .. } => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         // The session's clock could not be built over the bound stated for it: the tokio
         // engine's open fails the same way.
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -8799,9 +8846,14 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // could not judge before the open knew its ports and groups.
         #[cfg(feature = "peer-slots")]
         OpenError::PeerSlots(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
-        OpenError::Arena(
-            ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
-        )
+        OpenError::Arena(ArenaRefused::NoMemory { bytes }) => {
+            wz_session_core::diag_warn!(
+                "z_open: the system gave no {bytes} bytes for the session's block, which its \
+                 limits size"
+            );
+            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
+        OpenError::Arena(ArenaRefused::TooLarge | ArenaRefused::Lend(_))
         | OpenError::NoTask(_)
         | OpenError::NoEngineRow
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -9366,6 +9418,16 @@ mod coop_open_refusal_tests {
             coop_open_refusal(&OpenError::SnResolution(OutsideDomain {
                 value: SnResolution::Bits64,
             })),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+    }
+
+    /// Too few keepalives in a lease for the session's pace are a value the open refuses, as a width
+    /// outside the domain is.
+    #[test]
+    fn keepalives_too_few_for_the_lease_are_an_invalid_value() {
+        assert_eq!(
+            coop_open_refusal(&OpenError::LeaseSpentSilent { per_lease: 2 }),
             Z_ERR_CONFIG_INVALID_VALUE
         );
     }
@@ -11366,6 +11428,85 @@ mod build_numbers {
             pico_link_policy(&resolved.policy, &resolved.limits.session).1,
             build.sn_resolution()
         );
+    }
+
+    /// A wait the document states takes the place of the queue's own, zero among them, and one it
+    /// does not state leaves it, or, before a drop, is this library's. Turned red by an open that keeps pico's waits whatever is stated.
+    #[test]
+    fn the_queue_waits_as_the_document_states() {
+        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
+        let over = |before_drop_us, before_close_us| {
+            StatedWaits {
+                before_drop_us,
+                before_close_us,
+                ..StatedWaits::default()
+            }
+            .over(queue, None)
+        };
+        let unstated = TxQueueConf {
+            wait_before_drop_us: WAIT_BEFORE_DROP_US,
+            ..queue
+        };
+        assert_eq!(over(None, None), unstated);
+        assert_eq!(
+            over(Some(500_000), None),
+            TxQueueConf {
+                wait_before_drop_us: 500_000,
+                ..queue
+            }
+        );
+        assert_eq!(
+            over(Some(0), Some(700_000)),
+            TxQueueConf {
+                wait_before_drop_us: 0,
+                wait_before_close_us: 700_000,
+                ..queue
+            }
+        );
+        let fragments = StatedWaits {
+            drop_fragments_us: Some(70_000),
+            ..StatedWaits::default()
+        };
+        assert_eq!(
+            fragments.over(queue, None),
+            TxQueueConf {
+                max_wait_before_drop_fragments_us: 70_000,
+                ..unstated
+            }
+        );
+    }
+
+    /// A `wait_before_close` the document states is before the window the build has, longer or
+    /// shorter, and beside one the session states; one it does not state leaves either window. Turned
+    /// red by a window of the build that ends a longer wait the document states, or by a window the
+    /// session states that is let go.
+    #[test]
+    fn a_documents_wait_is_before_the_builds_window() {
+        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
+        const BUILD_US: u64 = 400_000;
+        const SESSION_US: u64 = 300_000;
+        let bounds = |window_us, before_close_us| {
+            let stated = StatedWaits {
+                before_close_us,
+                ..StatedWaits::default()
+            };
+            let queue = TxQueueConf {
+                no_progress_us: Some(window_us),
+                ..queue
+            };
+            let queue = stated.over(queue, Some(BUILD_US));
+            (queue.wait_before_close_us, queue.no_progress_us)
+        };
+        let unstated_us = queue.wait_before_close_us;
+        assert_eq!(bounds(BUILD_US, None), (unstated_us, Some(BUILD_US)));
+        assert_eq!(bounds(SESSION_US, None), (unstated_us, Some(SESSION_US)));
+        for wait_us in [200_000, 500_000] {
+            assert_eq!(bounds(BUILD_US, Some(wait_us)), (wait_us, None));
+            assert_eq!(
+                bounds(SESSION_US, Some(wait_us)),
+                (wait_us, Some(SESSION_US))
+            );
+        }
     }
 
     /// Pico's group Join states the width the `sn-resolution` policy states, each value its own
