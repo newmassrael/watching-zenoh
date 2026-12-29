@@ -673,33 +673,19 @@ unsafe fn set_option_bytes(
 /// The bytes the kernel says the buffer `name` (`SO_SNDBUF`, `SO_RCVBUF`) of `fd` holds; `None` where it
 /// refuses to say.
 pub(crate) fn buffer_held(fd: c_int, name: c_int) -> Option<c_int> {
-    number_held(fd, libc::SOL_SOCKET, name)
-}
-
-/// The number the kernel says the socket option `name` of `level` holds for `fd`; `None` where it
-/// refuses to say.
-fn number_held(fd: c_int, level: c_int, name: c_int) -> Option<c_int> {
     let mut held: c_int = 0;
     let mut len = size_of::<c_int>() as libc::socklen_t;
     // SAFETY: `held` and `len` are live and writable, and `len` is `held`'s size.
-    let rc =
-        unsafe { libc::getsockopt(fd, level, name, (&mut held as *mut c_int).cast(), &mut len) };
-    (rc == 0).then_some(held)
-}
-
-/// Whether the interface an IPv6 socket sends to its groups by, named to the kernel by its index,
-/// is no longer there: an interface made again under its name, at its address, has another index,
-/// which the kernel's refusal of the send does not tell from a route gone for a while. `false` of a
-/// socket that named none, an IPv4 one among them, whose refusal does tell it (`ENODEV`).
-#[cfg(feature = "host-multicast")]
-fn egress_left_v6(fd: c_int) -> bool {
-    let index = number_held(fd, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_IF);
-    let Some(index) = index.and_then(|index| libc::c_uint::try_from(index).ok()) else {
-        return false;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            (&mut held as *mut c_int).cast(),
+            &mut len,
+        )
     };
-    let mut name = [0; libc::IF_NAMESIZE];
-    // SAFETY: `name` is writable for the `IF_NAMESIZE` bytes the call writes at most.
-    index != 0 && unsafe { libc::if_indextoname(index, name.as_mut_ptr()) }.is_null()
+    (rc == 0).then_some(held)
 }
 
 /// Switch the boolean socket option `name` of `level` on for `fd`. Out of line: every socket a
@@ -1541,7 +1527,7 @@ impl DatagramSocket for PosixUdpSocket {
         }
         #[cfg(feature = "host-multicast")]
         let code = if to.ip().is_multicast() {
-            crate::datagram_loss::of_group_send(code, self.local().ip(), || egress_left_v6(self.fd))
+            crate::datagram_loss::of_group_send(code)
         } else {
             code
         };

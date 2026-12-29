@@ -95,8 +95,22 @@ struct Member {
     heard: Box<Heard>,
 }
 
+/// Whether the threads of the process read a session's links beside each other, as the scenes are
+/// run: one at a time as zenoh-pico's session is, and beside each other where the build can.
+const READS_BESIDE: &[bool] = if cfg!(all(feature = "config-policy", feature = "concurrent-reads"))
+{
+    &[false, true]
+} else {
+    &[false]
+};
+
 impl Member {
     fn of(endpoint: &CStr) -> Self {
+        Self::reading(endpoint, false)
+    }
+
+    /// [`Self::of`], its links read `beside` each other or not ([`READS_BESIDE`]).
+    fn reading(endpoint: &CStr, beside: bool) -> Self {
         // SAFETY: every value is made here and handed on by move, and what the closure is lent
         // outlives the subscriber (`Drop`).
         unsafe {
@@ -109,6 +123,17 @@ impl Member {
                 let stated = zp_config_insert(z_config_loan_mut(&mut cfg), at, value.as_ptr());
                 assert_eq!(stated, Z_OK, "{value:?}");
             }
+            #[cfg(all(feature = "config-policy", feature = "concurrent-reads"))]
+            if beside {
+                let stated = wz_capi_pico::config_policy::zext_config_set_policy(
+                    z_config_loan_mut(&mut cfg),
+                    c"concurrent-reads".as_ptr(),
+                    c"on".as_ptr(),
+                );
+                assert_eq!(stated, Z_OK, "the build's domain holds it");
+            }
+            #[cfg(not(all(feature = "config-policy", feature = "concurrent-reads")))]
+            assert!(!beside, "a build that reads one link at a time");
             let mut session: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -210,8 +235,18 @@ fn meet_the_absence(pair: &[Member; 2]) {
 /// again each time the device was gone and came back holding one of `then`; and first where it is
 /// back at `first` before either put anything, so that no send met an address the host lacks.
 fn follow(endpoint: &CStr, first: &str, then: &[(&str, &CStr)]) {
+    for &beside in READS_BESIDE {
+        follow_reading(endpoint, first, then, beside);
+    }
+}
+
+/// [`follow`], the members' links read `beside` each other or not.
+fn follow_reading(endpoint: &CStr, first: &str, then: &[(&str, &CStr)], beside: bool) {
     device("wzmove0", &[first]);
-    let pair = [Member::of(endpoint), Member::of(endpoint)];
+    let pair = [
+        Member::reading(endpoint, beside),
+        Member::reading(endpoint, beside),
+    ];
     hear_each_other(&pair, c"before", "on the device as it was");
     ip("link del wzmove0");
     device("wzmove0", &[first]);
@@ -227,11 +262,10 @@ fn follow(endpoint: &CStr, first: &str, then: &[(&str, &CStr)]) {
 }
 
 /// A group on the device an endpoint names is heard again on that name's device once it comes back
-/// with another address, IPv4 or IPv6, and with the address it had. Turned red by a socket that
-/// tells the refusal of a send from an address no interface holds as the loss of that datagram
-/// alone (`wz_runtime_posix::datagram_loss::of_group_send`), which waits for the address to come
-/// back, and by one that tells an IPv6 send by an interface that is gone so
-/// (`wz_runtime_posix::net::egress_left_v6`), whose address came back on another.
+/// with another address, IPv4 or IPv6, and with the address it had. Turned red by a refused send
+/// that asks nothing of the interface it was to leave by (`GroupPump::look_at_interface`), which
+/// waits for the address to come back, and by an answer that tells the device made again from the
+/// one before by its name and address alone (`wz_runtime_posix::interfaces::standing`).
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_member_follows_its_device_to_another_address() {
@@ -398,6 +432,145 @@ fn a_member_follows_its_devices_name_past_a_device_that_stays() {
         drop((pair, late));
         ip("link del wzmove0");
         ip("link del wzold0");
+    }
+}
+
+/// The liveliness of the group's members as one of them is told it.
+#[cfg(feature = "liveliness")]
+struct Alive {
+    token: wz_capi_pico::liveliness::z_owned_liveliness_token_t,
+    watch: z_owned_subscriber_t,
+    /// How many tokens the member was told of, and how many it was told are gone.
+    told: Box<Mutex<(usize, usize)>>,
+}
+
+#[cfg(feature = "liveliness")]
+unsafe extern "C" fn on_token(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    let told = &*context.cast_const().cast::<Mutex<(usize, usize)>>();
+    let is_put = wz_capi_pico::z_sample_kind(sample) == wz_capi_pico::Z_SAMPLE_KIND_PUT;
+    let mut told = told.lock().unwrap();
+    if is_put {
+        told.0 += 1;
+    } else {
+        told.1 += 1;
+    }
+}
+
+#[cfg(feature = "liveliness")]
+impl Alive {
+    /// `member` says it lives on `own`, and is told whether what lives on `other` does.
+    fn of(member: &Member, own: &CStr, other: &CStr) -> Self {
+        use wz_capi_pico::liveliness::{
+            z_liveliness_declare_subscriber, z_liveliness_declare_token,
+            z_liveliness_subscriber_options_t,
+        };
+        // SAFETY: as `Member::of`'s: what the closure is lent outlives the subscriber (`Drop`).
+        unsafe {
+            let view = |text: &CStr| {
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+                view
+            };
+            let session = z_session_loan(&member.session);
+            let mut token = std::mem::zeroed();
+            let named = view(own);
+            let declared = z_liveliness_declare_token(
+                session,
+                &mut token,
+                z_view_keyexpr_loan(&named),
+                std::ptr::null(),
+            );
+            assert_eq!(declared, Z_OK);
+            let told = Box::<Mutex<(usize, usize)>>::default();
+            let mut closure = std::mem::zeroed();
+            let context = std::ptr::from_ref(&*told).cast_mut().cast();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(on_token), None, context),
+                Z_OK
+            );
+            let mut watch: z_owned_subscriber_t = std::mem::zeroed();
+            let named = view(other);
+            let mut options = z_liveliness_subscriber_options_t { history: true };
+            let declared = z_liveliness_declare_subscriber(
+                session,
+                &mut watch,
+                z_view_keyexpr_loan(&named),
+                z_closure_sample_move(&mut closure),
+                &mut options,
+            );
+            assert_eq!(declared, Z_OK);
+            Self { token, watch, told }
+        }
+    }
+
+    fn told(&self) -> (usize, usize) {
+        *self.told.lock().unwrap()
+    }
+}
+
+#[cfg(feature = "liveliness")]
+impl Drop for Alive {
+    fn drop(&mut self) {
+        use wz_capi_pico::liveliness::{z_liveliness_token_move, z_liveliness_undeclare_token};
+        // SAFETY: the token and the subscriber this owns, each let go of once.
+        unsafe {
+            z_undeclare_subscriber(z_subscriber_move(&mut self.watch));
+            z_liveliness_undeclare_token(z_liveliness_token_move(&mut self.token));
+        }
+    }
+}
+
+/// A device that goes down and comes up again as it was takes no member from its group: each put
+/// is refused while it is down, and once it is up both hear each other on the links they had, with
+/// neither ever told that the other is gone. An IPv6 device loses its address as it goes down, so
+/// no interface of the host holds it meanwhile. Turned red by a refused send that ends the group's
+/// link (`wz_runtime_posix::datagram_loss::of_group_send`), and by an interface with no address
+/// read as another (`wz_runtime_posix::interfaces::standing`).
+#[cfg(feature = "liveliness")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_device_down_for_a_while_takes_no_member_from_its_group() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_device_down_for_a_while_takes_no_member_from_its_group),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    for (endpoint, address) in [
+        (c"udp/239.255.77.86:7447#iface=wzmove0", "10.251.39.1/24"),
+        (c"udp/[ff05::4d56]:7447#iface=wzmove0", "fd00:77:89::1/64"),
+    ] {
+        for &beside in READS_BESIDE {
+            device("wzmove0", &[address]);
+            let pair = [
+                Member::reading(endpoint, beside),
+                Member::reading(endpoint, beside),
+            ];
+            let names = [c"demo/alive/first", c"demo/alive/second"];
+            let alive = [
+                Alive::of(&pair[0], names[0], names[1]),
+                Alive::of(&pair[1], names[1], names[0]),
+            ];
+            hear_each_other(&pair, c"before", "on the device as it was");
+            stall::until("each member to be told of the other", || {
+                alive.iter().all(|alive| alive.told().0 > 0)
+            });
+            ip("link set wzmove0 down");
+            meet_the_absence(&pair);
+            ip("link set wzmove0 up");
+            if address.contains(':') {
+                hold("wzmove0", address);
+            }
+            hear_each_other(&pair, c"after", "on the device up again");
+            for alive in &alive {
+                assert_eq!(alive.told().1, 0, "{endpoint:?}: a member told gone");
+            }
+            drop((alive, pair));
+            ip("link del wzmove0");
+        }
     }
 }
 

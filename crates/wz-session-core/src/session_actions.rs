@@ -14238,6 +14238,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether the host refused the link a datagram since [`Self::take_refused_send`] was last
+    /// asked: what the interface it was to leave by came to is then to be asked.
+    #[cfg(feature = "session-multicast")]
+    pub fn has_refused_send(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(
+            &self.link.tx.refused,
+            core::sync::atomic::Ordering::Acquire,
+        )
+    }
+
+    /// [`Self::has_refused_send`], and none from here on until the host refuses the next.
+    #[cfg(feature = "session-multicast")]
+    pub fn take_refused_send(&self) -> bool {
+        self.has_refused_send() && crate::runtime_cell::FlagCell::reset(&self.link.tx.refused)
+    }
+
     /// When the first frame the link keeps for its pacing is due, in the session's milliseconds
     /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
     /// link does not pace.

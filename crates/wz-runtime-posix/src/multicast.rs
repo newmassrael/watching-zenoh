@@ -61,6 +61,8 @@ use crate::group::Arrival;
 use crate::group::GROUP_RX_SLOTS;
 use crate::group::{CallFailure, CallText, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, MulticastInterface};
+#[cfg(feature = "host-multicast")]
+use crate::interfaces::{LaidOn, Standing};
 
 /// Whether a same-host member of a group observes what a socket sends, as the
 /// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does,
@@ -751,59 +753,126 @@ pub struct LinkSockets<S> {
     /// The datagrams the joined socket's reader keeps, by where they were sent.
     #[cfg(feature = "host-multicast")]
     pub destinations: Destinations,
-    /// What the link stands on where its locator names an interface by its name.
+    /// What the link stands on; none for one that stands on no interface.
     #[cfg(feature = "host-multicast")]
     pub stands: Option<Stands>,
 }
 
-/// What a link whose locator names an interface by its name was laid on: what the name is asked
-/// for again while the link runs ([`HostGroupReceive::stand_on`]).
+/// What a link was laid on: what the host is asked of again while the link runs
+/// ([`HostGroupReceive::stand_on`]).
 #[cfg(feature = "host-multicast")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stands {
-    /// The interface's index.
+    /// The index of the interface the link was laid on, 0 where the host gave none.
     index: u32,
-    /// Whether the link sends from the interface's own address, and not from one its locator
-    /// states.
-    from_it: bool,
+    laid: Laid,
+}
+
+/// By what a link's interface was chosen ([`Stands`]).
+#[cfg(feature = "host-multicast")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Laid {
+    /// By the name its locator gives, the link sending from the interface's own address.
+    Name,
+    /// By the name its locator gives, the link sending from an address the locator states, which
+    /// the interface of the index held here holds.
+    NameAndAddress(u32),
+    /// By an address its locator states, which the link sends from.
+    Address,
+    /// By the host, for a locator that names no interface.
+    Choice,
 }
 
 #[cfg(feature = "host-multicast")]
 impl Stands {
-    /// What a link of `plan` stands on; `None` where `cfg` names no interface by its name (none, an
-    /// address, a word of the interface rule), or the system gave it no index.
+    /// What a link of `plan` stands on; `None` for one the system's routing sends, which stands on
+    /// no interface, and one whose interface the system named none of.
     fn of(plan: &Plan<'_>, cfg: &SocketConfig<'_>) -> Option<Self> {
-        let name = cfg.iface?;
-        #[cfg(feature = "interface-by-address")]
-        if read_ip_addr(name.as_bytes()).is_some() {
+        let own = plan.local.ip();
+        if own.is_unspecified() {
             return None;
         }
-        #[cfg(feature = "interface-rule")]
-        if cfg.iface_rule.steps_named(name).is_some() {
-            return None;
-        }
-        let _ = name;
-        let on = plan.iface.filter(|on| on.index != 0)?;
-        Some(Self {
-            index: on.index,
-            from_it: plan.local.ip() == on.address,
-        })
+        let holder = || {
+            let mut first = [0];
+            let kept = interfaces::interface_indices_of_address(own, &mut first).ok()?;
+            first_kept(&first, kept)
+        };
+        let named = cfg.iface.filter(|iface| !Self::is_no_name(iface, cfg));
+        let (index, laid) = match (named, plan.iface) {
+            // A Windows adapter an IPv4 link names has no index, and is told by its address.
+            (Some(_), Some(on)) if on.index != 0 || cfg!(windows) => {
+                let laid = if own == on.address {
+                    Laid::Name
+                } else {
+                    Laid::NameAndAddress(holder()?)
+                };
+                (on.index, laid)
+            }
+            _ => {
+                #[cfg(feature = "multicast-locator-keys")]
+                let bound = cfg.sends.bind.is_some_and(|bind| bind.ip() == own);
+                #[cfg(not(feature = "multicast-locator-keys"))]
+                let bound = false;
+                let laid = if bound || cfg.iface.is_some_and(Self::is_address) {
+                    Laid::Address
+                } else {
+                    Laid::Choice
+                };
+                let index = match (plan.iface, plan.egress) {
+                    (Some(on), _) if on.index != 0 && on.address == own => on.index,
+                    (_, Some(GroupInterface::Index(index))) if index != 0 => index,
+                    _ => holder()?,
+                };
+                (index, laid)
+            }
+        };
+        Some(Self { index, laid })
     }
 
-    /// Whether `iface`, the name the link was laid by, is another interface by now, or no longer
-    /// holds `own`, the address the link sends from. Asked on Linux alone: no other host is asked
-    /// without memory.
-    fn moved(self, iface: &str, own: IpAddr) -> bool {
-        let from = self.from_it.then_some(own);
-        #[cfg(target_os = "linux")]
-        {
-            interfaces::name_moved(iface, self.index, from, own.is_ipv6())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (iface, self.index, from);
+    /// Whether `iface` names an interface by an address of it.
+    fn is_address(iface: &str) -> bool {
+        #[cfg(feature = "interface-by-address")]
+        let is_address = read_ip_addr(iface.as_bytes()).is_some();
+        #[cfg(not(feature = "interface-by-address"))]
+        let is_address = {
+            let _ = iface;
             false
+        };
+        is_address
+    }
+
+    /// Whether `iface` is no interface's name: an address, or a word of the interface rule of `cfg`.
+    fn is_no_name(iface: &str, cfg: &SocketConfig<'_>) -> bool {
+        #[cfg(feature = "interface-rule")]
+        if cfg.iface_rule.steps_named(iface).is_some() {
+            return true;
         }
+        let _ = cfg;
+        Self::is_address(iface)
+    }
+
+    /// What became of the interface the link stands on, which `iface` names in its locator where
+    /// it names one, the link sending from `own`.
+    fn now(self, iface: Option<&str>, own: IpAddr) -> Standing {
+        let at = |index, laid| interfaces::standing(index, laid, own.is_ipv6());
+        match (self.laid, iface) {
+            (Laid::Name, Some(name)) => at(self.index, LaidOn::Name(name, Some(own))),
+            (Laid::NameAndAddress(from), Some(name)) => {
+                match at(self.index, LaidOn::Name(name, None)) {
+                    Standing::Here => at(from, LaidOn::Address(own)),
+                    elsewhere => elsewhere,
+                }
+            }
+            (Laid::Name | Laid::NameAndAddress(_), None) => Standing::Here,
+            (Laid::Address, _) => at(self.index, LaidOn::Address(own)),
+            (Laid::Choice, _) => at(self.index, LaidOn::Choice(own)),
+        }
+    }
+
+    /// Whether the host is asked of the link's interface with nothing refused: of one its locator
+    /// names, on Linux, which is asked without memory.
+    const fn asked_at_a_beacon(self) -> bool {
+        cfg!(target_os = "linux") && matches!(self.laid, Laid::Name | Laid::NameAndAddress(_))
     }
 }
 
@@ -1388,8 +1457,10 @@ pub struct HostGroupTransport<S: MulticastSocket, L: RxBytes = ByteBuf> {
 /// Whether a group's link still carries: the one state its send half and its receive half answer
 /// by, shared by the two wherever the receive half is held (`HostGroupTransport::halves`), so a
 /// send the socket refused for good ends the group for the reader that steps it. An interface that
-/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send, which the
-/// socket tells as its end (`crate::datagram_loss::of_group_send`); upstream's link ends at a failed write as at a failed read
+/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send, which
+/// loses the datagram alone (`crate::datagram_loss::of_group_send`): the reader then asks what
+/// became of the interface, and the group ends where it is another by now
+/// (`GroupReceive::look_at_interface`). Upstream's link ends at a failed write as at a failed read
 /// (`io/zenoh-transport/src/multicast/link.rs` @ `tracing::debug!("TX task failed: {}", e);`).
 #[cfg(feature = "host-multicast")]
 #[derive(Clone)]
@@ -1451,7 +1522,7 @@ pub struct HostGroupReceive<S: MulticastSocket, L: RxBytes = ByteBuf> {
     waits: bool,
     /// The receive timeout last set on the joined socket, in milliseconds.
     armed_ms: Option<c_int>,
-    /// What the link was laid on where its locator names an interface by its name.
+    /// What the link was laid on, which the host is asked of again.
     stands: Option<Stands>,
 }
 
@@ -1570,9 +1641,9 @@ fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
 #[cfg(feature = "host-multicast")]
 impl<S: MulticastSocket, L: RxBytes> HostGroupTransport<S, L> {
     /// A refused send of its socket, read by the one table of refused datagram sends: one that
-    /// loses the datagram alone (no room, too long, a route that is not there now) leaves the group
-    /// as it was, and one of a socket that has ended, its interface gone from the host among them,
-    /// ends its link; `true` when it did.
+    /// loses the datagram alone (no room, too long, a route or an interface that is not there now)
+    /// leaves the group as it was, and one of a socket that has ended ends its link; `true` when it
+    /// did.
     fn refused(&self, error: &S::Error) -> bool {
         let ends = !S::found_no_room(error) && S::lost_datagram(error).is_none();
         if ends {
@@ -2113,8 +2184,8 @@ wz_runtime_coop::with_heap_link_seams! {
             }
         }
 
-        /// The half as that of a link laid on `stands` ([`LinkSockets::stands`]), whose name it is
-        /// asked for again while the link runs.
+        /// The half as that of a link laid on `stands` ([`LinkSockets::stands`]), which the host is
+        /// asked of again while the link runs.
         pub fn stand_on(&mut self, stands: Option<Stands>) {
             self.stands = stands;
         }
@@ -2218,12 +2289,17 @@ wz_runtime_coop::with_heap_link_seams! {
             !self.carrier.is_up()
         }
 
-        fn look_at_interface(&mut self, iface: &str) {
-            if self
-                .stands
-                .is_some_and(|stands| stands.moved(iface, self.own.ip()))
-            {
-                self.carrier.fail();
+        fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
+            let Some(stands) = (self.stands).filter(|on| refused || on.asked_at_a_beacon()) else {
+                return false;
+            };
+            match stands.now(iface, self.own.ip()) {
+                Standing::Here => false,
+                Standing::Away => true,
+                Standing::Moved => {
+                    self.carrier.fail();
+                    false
+                }
             }
         }
 
