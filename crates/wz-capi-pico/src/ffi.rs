@@ -23,7 +23,7 @@ use wz_platform::os::Mutex;
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
 #[cfg(not(feature = "call-cause"))]
-pub(crate) use boundary::guarded;
+pub(crate) use boundary::{aside, guarded, step};
 pub(crate) use boundary::{catch, guard_val, SendPtr};
 
 /// Run an export body that returns a status code, its failure told to the calling thread's record
@@ -32,6 +32,21 @@ pub(crate) use boundary::{catch, guard_val, SendPtr};
 #[inline(always)]
 pub(crate) fn guarded(body: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
     crate::call_cause::answered(boundary::guarded(body))
+}
+
+/// Call an export as a step of another call, whose refusal is the thread's failure where the step's
+/// ends it.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) fn step(call: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
+    crate::call_cause::step(|| boundary::step(call))
+}
+
+/// Call an export whose answer is not the program's: its failure is not the thread's.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) fn aside(call: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
+    crate::call_cause::aside(|| boundary::aside(call))
 }
 
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic

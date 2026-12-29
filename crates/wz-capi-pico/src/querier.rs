@@ -372,15 +372,17 @@ pub unsafe extern "C" fn z_declare_querier(
     }
     #[cfg(not(feature = "switch-doors"))]
     {
-        crate::door::declare(
-            &QUERIER,
-            QUERIER_MOVES,
-            zs,
-            querier.cast(),
-            keyexpr,
-            core::ptr::null_mut(),
-            options.cast_const().cast(),
-        )
+        crate::ffi::guarded(|| {
+            crate::door::declare(
+                &QUERIER,
+                QUERIER_MOVES,
+                zs,
+                querier.cast(),
+                keyexpr,
+                core::ptr::null_mut(),
+                options.cast_const().cast(),
+            )
+        })
     }
 }
 
@@ -485,7 +487,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    crate::get::get_on_querier(querier, options, parameters, parameters_len, callback)
+    guarded(|| crate::get::get_on_querier(querier, options, parameters, parameters_len, callback))
 }
 
 /// The handle of the querier `querier` names, for a get through it: a null pointer and a block
