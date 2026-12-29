@@ -66,7 +66,8 @@ extern "C" {
  *
  * A peer of another key, or of another identity, is refused at once by a tls/
  * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
- * peer that is not there, until the open's own timeout.
+ * peer that is not there, until the open's own timeout. No answer of either
+ * link tells whether it was the key or the identity.
  *
  * zp_config_get hands back an endpoint as the program wrote it, its psk
  * included. No log line, report or locator told to a peer holds the key.
@@ -849,11 +850,9 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
  * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
  * build's), a group joined twice and a batch past the session's multicast
- * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port, or
- * one group on two interfaces, whose links cannot tell their datagrams apart
- * (in a library without the group-shared-port capability, or over a
- * program's transport whose table does not state the datagram fact,
- * transport.h SEVERAL GROUPS); with ZEXT_ERR_UNSUPPORTED a loopback stated
+ * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
+ * datagrams the links cannot tell apart (errors.h states which are told
+ * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the
  * program's.
  * Requires: session-groups. Stable. */

@@ -5277,6 +5277,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rcgen",
+ "ring",
  "rustls",
  "socket2",
  "wz-test-panics",
@@ -6040,6 +6041,7 @@ dependencies = [
  "wz-command-seal",
  "wz-heap",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-quic",
  "wz-runtime-coop",
  "wz-runtime-posix",

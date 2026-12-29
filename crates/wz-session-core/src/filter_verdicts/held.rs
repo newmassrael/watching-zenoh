@@ -616,11 +616,11 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
     pub fn forget_all(&self) {
         self.marks.clear();
         if names_past(&self.past) {
-            for on in 0..FAR_SET {
-                let of_set = [self.slots.kept(on), self.slots.apart(on)];
-                for word in of_set.into_iter().flatten() {
-                    set_mark_word(word, 0);
-                }
+            // A build of few filters has no such word, so the walk ends where the words do.
+            let sets = (0..).map_while(|on| self.slots.kept(on).zip(self.slots.apart(on)));
+            for (kept, apart) in sets {
+                set_mark_word(kept, 0);
+                set_mark_word(apart, 0);
             }
             say_past(&self.past, false);
         }

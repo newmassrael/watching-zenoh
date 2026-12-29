@@ -1463,6 +1463,36 @@ fn a_port_already_listened_on_is_a_bind_error_not_a_second_listener() {
     }
 }
 
+/// Ten connections begun at once are all made while the node that listens takes none, as many as
+/// zenoh-pico's listener queues, and each is then the listener's to take. On Linux the kernel's own
+/// count is read first: the connect past a full queue is dropped there, and made only by its
+/// retransmission a second later or not at all. Turned red by a shorter queue.
+#[test]
+fn ten_connections_begun_at_once_are_made_before_any_is_taken() {
+    const AT_ONCE: usize = 10;
+    let (listener, port) = listening();
+    #[cfg(target_os = "linux")]
+    {
+        // Of a listening socket the kernel answers its queue's length here (tcp_get_info).
+        let queue = tcp_info(raw(listener.input_wait())).expect("a TCP socket");
+        assert!(queue.tcpi_sacked as usize >= AT_ONCE, "the queue's length");
+    }
+    let mut dialled: Vec<host::TcpSocket> = (0..AT_ONCE)
+        .map(|_| {
+            host::TcpDial::DEFAULT
+                .dial_started(at(port))
+                .expect("a connection begun")
+        })
+        .collect();
+    until("every connection made", || {
+        dialled
+            .iter_mut()
+            .all(|stream| stream.connected().expect("a sound connection"))
+    });
+    let taken: Vec<host::TcpSocket> = dialled.iter().map(|_| accepted(&listener)).collect();
+    assert_eq!(taken.len(), AT_ONCE);
+}
+
 /// A port's socket takes its address though connections of a port closed before it still name it
 /// (`SO_REUSEADDR`), so a node that ends and starts again listens where it did. Read back from
 /// the kernel: a port let go of to be bound again is any other process's in between.
