@@ -576,7 +576,15 @@ fn a_final_owed_is_read_with_whether_its_query_fell_short() {
     let fine = holds.owed_at(3).expect("the Final owed at 3");
     let short = holds.owed_at(4).expect("the Final owed at 4");
     holds.fall_short(&short);
-    let read = |of, short, untold| Some(RowFinal { of, short, untold });
+    let read = |of, short, untold| {
+        Some(RowFinal {
+            of,
+            short,
+            untold,
+            #[cfg(feature = "link-loss-count")]
+            unsaid: false,
+        })
+    };
     assert_eq!(
         holds.row_final_at(3),
         read(fine, false, false),
@@ -651,6 +659,86 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
     let mut none = holds(1);
     none.refuse_reply(1, 7, true);
     assert!(none.is_empty(), "a query of no row");
+}
+
+/// Each reply refused is said to be lost once, whatever became of the query after it: by the next one
+/// refused, or by the query's Final for the last. One its maker makes again is not, nor one its link
+/// counted. The CONTROL is what the query is read as, which none of it moves. Turned red by a mark
+/// that a give-up or a loss lets go of (`Marks::set_went`), or by one its maker's ask leaves.
+#[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]
+#[test]
+fn a_refused_reply_is_said_to_be_lost_once() {
+    #[derive(Clone, Copy)]
+    enum Step {
+        /// A reply refused for room, counted by its link or not.
+        Refused {
+            unsaid: bool,
+        },
+        /// One refused for its size, which is no loss of the link's.
+        TooLong,
+        #[cfg(feature = "replay-cache")]
+        MadeAgain,
+        #[cfg(feature = "replay-cache")]
+        GivenUp,
+        FellShort,
+    }
+    use Step::*;
+    const ROOM: Step = Refused { unsaid: true };
+    let lost = |steps: &[Step]| {
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        let mut lost = 0;
+        for step in steps {
+            let (for_room, unsaid) = match *step {
+                Refused { unsaid } => (true, unsaid),
+                TooLong => (false, false),
+                #[cfg(feature = "replay-cache")]
+                MadeAgain => {
+                    holds.makes_again(1, 7);
+                    continue;
+                }
+                #[cfg(feature = "replay-cache")]
+                GivenUp => {
+                    holds.give_up(1, 7);
+                    continue;
+                }
+                FellShort => {
+                    holds.fall_short(&UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
+                    continue;
+                }
+            };
+            holds.refuse_reply(1, 7, for_room);
+            lost += usize::from(holds.say_refused(1, 7, unsaid));
+        }
+        holds.owe(1, 7, QosLevel::DEFAULT);
+        let _ = holds.end_turn(1, 7, Some(false), true);
+        let owed = holds.row_final_at(3).expect("the Final waits in its row");
+        lost += usize::from(owed.unsaid);
+        holds.refused_said(&owed.of);
+        let after = holds.row_final_at(3).expect("the same");
+        assert_eq!((after.short, after.unsaid), (owed.short, false), "CONTROL");
+        holds.cut_told(&owed.of);
+        let told = holds.row_final_at(3).expect("the Final alone");
+        assert!(!told.unsaid && !told.untold, "CONTROL");
+        lost
+    };
+    assert_eq!(lost(&[]), 0);
+    assert_eq!(lost(&[ROOM]), 1);
+    assert_eq!(lost(&[ROOM, ROOM, ROOM]), 3);
+    assert_eq!(lost(&[ROOM, TooLong]), 1);
+    assert_eq!(lost(&[TooLong, ROOM]), 1);
+    assert_eq!(lost(&[Refused { unsaid: false }]), 0);
+    assert_eq!(lost(&[ROOM, Refused { unsaid: false }, ROOM]), 2);
+    assert_eq!(lost(&[ROOM, FellShort]), 1);
+    assert_eq!(lost(&[FellShort, ROOM, ROOM]), 2);
+    #[cfg(feature = "replay-cache")]
+    {
+        assert_eq!(lost(&[ROOM, MadeAgain]), 0);
+        assert_eq!(lost(&[ROOM, ROOM, MadeAgain]), 1);
+        assert_eq!(lost(&[ROOM, MadeAgain, ROOM]), 1);
+        assert_eq!(lost(&[ROOM, GivenUp]), 1);
+    }
+    assert!(holds(1).say_refused(1, 7, true), "a query of no row");
 }
 
 /// A query one reply of which was refused for its size takes others, and its Final leaves behind an
