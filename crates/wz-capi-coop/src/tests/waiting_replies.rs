@@ -1188,13 +1188,13 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         declare(&engine, "demo/held/**", move |engine, _, row| {
             *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
-        let told: Arc<Mutex<Option<(Result<(), ReplyError>, u64)>>> = Arc::default();
+        let told = Told::default();
         let (into, clock) = (told.clone(), sim.clock());
         declare(&engine, "demo/behind/**", move |engine, query, row| {
             room_again(STAND_IN_AT);
             let began = clock.now_us();
             let came = reply_own(engine, query, row, &[2; LONG]);
-            *into.lock().unwrap() = Some((came, clock.now_us() - began));
+            into.lock().unwrap().push((came, clock.now_us() - began));
         });
         sim.steps_until(&engine, 0, "the router to see each queryable", || {
             router.seen(|s| s.declares) >= 3
@@ -1214,12 +1214,12 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         for made in 0..MOST {
             let came = reply_kept(&engine, row, "demo/held/a", &[1; 512]);
             // The callback spent the wait of the one it ran inside as well as its own.
-            if told.lock().unwrap().is_some() {
+            if !told.lock().unwrap().is_empty() {
                 break;
             }
             assert_eq!(came, Ok(()), "reply {made}, seed {seed:#x}");
         }
-        let (behind, waited) = told.lock().unwrap().take().expect("the callback answered");
+        let (behind, waited) = told.lock().unwrap().pop().expect("the callback answered");
         assert_eq!(behind, Ok(()), "seed {seed:#x}");
         assert!(waited >= WAIT_US / 2, "{waited} us, seed {seed:#x}");
         engine.release_query(row);
