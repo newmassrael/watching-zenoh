@@ -11,6 +11,8 @@
 //! `auto_start_read_task`, true by default), or without it, stepping the session with this door
 //! once a cycle. In the step the session reads what its links hold, keeps each lease, dials a lost
 //! link again, runs what is due and hands what it read to the callbacks, on the caller's thread.
+//! A reply those callbacks make waits for no room, whatever the `callback-reply-waits` policy says: a
+//! peer that stops reading holds up no cycle of the program's.
 //! A step is refused while the read task runs, whether the open started it or
 //! `zp_start_read_task` did since. The single-threaded arm has no read task: there the step is
 //! `zp_spin_once` with a bound on its wait and a report of what it left.

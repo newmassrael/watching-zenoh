@@ -9223,10 +9223,9 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::Link(LinkOpenError::NoMemory) if wz_capi_coop::LINK_MEMORY_REFUSES => {
             crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
         }
-        // Two groups the config states on one port, or one group on two interfaces, over links
-        // that cannot tell their datagrams apart (host sockets that read no destination, a
-        // program's transport whose table states no datagram fact), refused at the later one's
-        // join, by a code of its own: the program can state the fact, or give each a port.
+        // Two groups the config states on one port over links that cannot tell their datagrams
+        // apart, refused before either is joined, by a code of its own: the program can state the
+        // datagram fact, or give each a port.
         // Only a build that holds more than one group states them.
         #[cfg(feature = "multicast-beside-unicast")]
         Refusal::Link(LinkOpenError::GroupPortShared) => {
