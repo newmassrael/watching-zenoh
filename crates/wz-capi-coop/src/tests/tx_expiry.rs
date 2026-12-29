@@ -975,7 +975,7 @@ fn publisher_of(
 
 /// Blocking puts by `publisher`, whose links take nothing more, until one is refused, at most
 /// [`PUT_AT_MOST`]: the refusal, how long that put took on the world's clock, and its payload.
-#[cfg(feature = "link-settings")]
+#[cfg(feature = "link-times")]
 fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64, Vec<u8>) {
     refused_put_of(sim, publisher, &blocking())
 }
