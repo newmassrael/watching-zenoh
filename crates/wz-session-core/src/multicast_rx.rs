@@ -636,7 +636,7 @@ where
                     }
                     let table = dispatcher.get(on_event.hold());
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
-                        && (table.asks_returned(src) || table.ends_ask())
+                        && (table.asks_returned() || table.ends_ask())
                     {
                         on_event.event(IterationEvent::MulticastPeerReturned);
                     }

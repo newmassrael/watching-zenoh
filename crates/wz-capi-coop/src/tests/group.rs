@@ -6037,13 +6037,19 @@ mod alive {
         ids
     }
 
+    /// Longer than a session waits after an ask before it counts a member's JOIN towards the next
+    /// (`MulticastDispatcher::asks_returned`): an eighth of the lease of [`member_config`].
+    const BEAT_MS: u64 = 1_300;
+
     /// The beacon of `member`, whose JOIN says that the next number of either of its channels is
-    /// `next`.
+    /// `next`: its last two bytes, or the two ahead of the patch level a build that reassembles
+    /// ends it with.
     fn beacon_at(member: u8, next: u8) -> Vec<u8> {
         let mut join = beacon(member);
-        let at = join.len() - 2;
-        assert_eq!(join[at..], [0, 0], "CONTROL: the numbers end the JOIN");
-        join[at..].fill(next);
+        let patch = 2 * usize::from(cfg!(feature = "reassembly"));
+        let at = join.len() - patch - 2;
+        assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
+        join[at..at + 2].fill(next);
         join
     }
 
@@ -6085,7 +6091,7 @@ mod alive {
                 turns.until("the ask as the session joins", || asked().len() == 1);
                 hand_in(&network, 1, MEMBER, &beacon(MEMBER));
                 answer(&network, MEMBER, asked()[0], 0, &[(4, SHARED)]);
-                turns.for_ms(50);
+                turns.for_ms(BEAT_MS);
                 // Its frames 2 and 3, which take back the token 4 and declare the token 5, are lost.
                 let next = if later_frame {
                     let other = fx::stamped(fx::declare(fx::decl_subscriber(6, 0, Some("demo/b"))));
@@ -6106,8 +6112,8 @@ mod alive {
                 answer(&network, MEMBER, ask, next.into(), &[(5, OF_TWO)]);
                 turns.until("what was lost", || heard.lock().unwrap().len() == 2);
                 for _ in 0..8 {
+                    turns.for_ms(BEAT_MS);
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next + 2));
-                    turns.for_ms(20);
                 }
                 assert_eq!(
                     taken(&heard),
@@ -6154,7 +6160,7 @@ mod alive {
             for join in 2..=80 {
                 let before = asked();
                 hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-                turns.for_ms(20);
+                turns.for_ms(BEAT_MS);
                 asked_at.extend((asked() > before).then_some(join));
                 let expected = usize::from(join == 23);
                 assert_eq!(given_up(), expected, "JOIN {join}, seed {seed:#x}");
@@ -6355,27 +6361,26 @@ mod alive {
             answer(asked()[0], &[0, 2]);
             turns.until("the token that came", || !heard.lock().unwrap().is_empty());
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
-            for _ in 0..2 {
-                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-            }
+            let beats = |joins: usize| {
+                for _ in 0..joins {
+                    turns.for_ms(BEAT_MS);
+                    hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                }
+            };
+            beats(2);
             turns.until("the ask for the answer with a hole", || asked().len() == 2);
             // The end of the first ask's answer ends none of the second's.
             let of_the_first =
                 fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[0]));
             let datagram = encode_frame_with_declare(0, of_the_first, true);
             hand_in(&network, 1, MEMBER, &datagram);
-            for _ in 0..4 {
-                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-            }
+            beats(4);
             turns.until("the ask past another's end", || asked().len() == 3);
             answer(asked()[2], &[0, 1, 2]);
             turns.until("the token that was lost", || {
                 !heard.lock().unwrap().is_empty()
             });
-            for _ in 0..8 {
-                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-                turns.for_ms(20);
-            }
+            beats(8);
             assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
             assert_eq!(asked().len(), 3, "heard whole, asked no more");
             SessionDrive::close(&*session);
@@ -6596,8 +6601,8 @@ mod alive {
 
     /// A token a node says over the group and over a link to it is told alive once and gone once,
     /// whichever of the two takes it back first. The node is two sessions of one zid, one in the
-    /// group and one at the end of the link, whose first entity is the token. The CONTROLs are the
-    /// link up, the one id and the second token of the link's session, which it alone says. Turned
+    /// group and one at the end of the link, which took as many ids before the token. The CONTROLs
+    /// are the link up, the one id and the second token of the link's session, which it alone says. Turned
     /// red by a member of a group read as another node than the peer of the link
     /// (`FaceGroups::node_at`, `FaceGroups::tag_at`). Run under each seed of `SEEDS`, the clock
     /// standing still.
@@ -6654,6 +6659,13 @@ mod alive {
                 let has = |key: &str| heard.lock().unwrap().iter().any(|(_, held)| held == key);
                 let of_member = say(&member, SHARED);
                 sim.turns_until("CONTROL: the member's token", || has(SHARED));
+                // The member asked its group as it joined, by an id of its own.
+                let before = member
+                    .entity_id_of(of_member)
+                    .map_or(0, |id| u64::from(id).saturating_sub(1));
+                for _ in 0..before {
+                    link.undeclare_entity(say(&link, "demo/other"));
+                }
                 let of_link = say(&link, SHARED);
                 assert_eq!(
                     link.entity_id_of(of_link),

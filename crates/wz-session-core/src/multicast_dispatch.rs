@@ -679,6 +679,10 @@ impl Return {
     const LAST_ASK: u8 = 3 + 4 * Self::LEASE_JOINS;
     /// The JOIN at which the answer to the last ask is waited for no more.
     const GIVEN_UP: u8 = Self::LAST_ASK + Self::LEASE_JOINS;
+    /// The part of the group's lease after an ask in which no JOIN is counted: half the interval of
+    /// [`Self::LEASE_JOINS`]. A member says a JOIN ahead of its answer to any member's ask, so with
+    /// each JOIN counted the asks of the members would call for one another.
+    const PAUSE_OF_LEASE: u64 = 2 * Self::LEASE_JOINS as u64;
 
     const fn new(why: Owes) -> Self {
         let (state, joins) = match why {
@@ -799,6 +803,11 @@ fn tell_given_up(src: SocketAddr) {
         "group member {src}: it did not say again what it declares: it is asked no more while it \
          stands, and what it said where this node did not hear stays unknown"
     );
+}
+
+/// The first instant after an ask made at `now_ms` a JOIN counts towards the next.
+fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
+    crate::dues::deadline_after(now_ms, config.lease_ms / Return::PAUSE_OF_LEASE)
 }
 
 /// The group was asked, and not told the end of it.
@@ -1212,6 +1221,10 @@ pub struct MulticastDispatcher<
     /// The last instant a member met is held to have stood before this session joined
     /// (`Self::stood_before`), 0 before the session met one.
     stood_until_ms: u64,
+    /// The first instant a JOIN counts towards the next ask ([`Return::PAUSE_OF_LEASE`]).
+    asks_from_ms: u64,
+    /// Whether the JOIN heard last is one the group is asked at ([`Self::asks_returned`]).
+    asks: bool,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
     /// ([`Self::takes_back`]).
@@ -1843,6 +1856,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 owes_join: _,
                 asked: _,
                 stood_until_ms: _,
+                asks_from_ms: _,
+                asks: _,
                 forgotten: _,
                 join_refusals: _,
                 incompatible_joins: _,
@@ -1886,6 +1901,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).owes_join).write(AtomicU8::new(0));
             addr_of_mut!((*at).asked).write(AtomicU8::new(0));
             addr_of_mut!((*at).stood_until_ms).write(0);
+            addr_of_mut!((*at).asks_from_ms).write(0);
+            addr_of_mut!((*at).asks).write(false);
             addr_of_mut!((*at).forgotten).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
@@ -2420,6 +2437,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             "zenoh's rule stated in a build without it"
         );
         let judges_rejoin = ZENOH_JOIN_RULE_BUILT && judges_rejoin;
+        self.asks = false;
         let mut found = self.find_by_src(src);
         let (agreed, admits) = match terms {
             JoinTerms::Agreed {
@@ -2518,8 +2536,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if peer.matches_zid(&zid) && peer.rx.gates().lost_before(sent) {
                     peer.back.lost();
                 }
-                if peer.back.join() {
-                    tell_given_up(src);
+                if now_ms >= self.asks_from_ms {
+                    if peer.back.join() {
+                        tell_given_up(src);
+                    }
+                    if peer.back.asks() {
+                        self.asks = true;
+                        self.asks_from_ms = pause_after(now_ms, &self.config);
+                    }
                 }
                 // Under zenoh's rule a member's JOIN of its admission's terms is a message heard
                 // from it, and seeds nothing.
@@ -2613,6 +2637,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     self.forgotten = self.forgotten.saturating_add(1);
                 }
                 peer.admit(src, zid, baseline, qos_next_sns, now_ms, owes);
+                if peer.back.asks() {
+                    self.asks = true;
+                    self.asks_from_ms = pause_after(now_ms, &self.config);
+                }
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
@@ -2693,6 +2721,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             owes_join: _,
             asked,
             stood_until_ms,
+            asks_from_ms,
+            asks,
             forgotten: _,
             join_refusals,
             incompatible_joins,
@@ -2727,6 +2757,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *owed_release = false;
         *asked.get_mut() = 0;
         *stood_until_ms = 0;
+        *asks_from_ms = 0;
+        *asks = false;
         *join_refusals = 0;
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
@@ -2787,6 +2819,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn stood_before(&mut self, now_ms: u64) -> bool {
         if self.stood_until_ms == 0 {
             self.stood_until_ms = crate::dues::deadline_after(now_ms, self.config.lease_ms);
+            // Its JOIN is an answer to the ask made as this session joined, or as near to it.
+            self.asks_from_ms = pause_after(now_ms, &self.config);
         }
         now_ms <= self.stood_until_ms
     }
@@ -2806,13 +2840,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .is_some_and(|peer| peer.back.returned())
     }
 
-    /// Whether the JOIN just heard from `src` is one at which the host asks the group for what its
-    /// members declared: what its member declared is owed ([`Return`]), and was not heard to its end
-    /// since.
-    pub fn asks_returned(&self, src: SocketAddr) -> bool {
-        self.find_by_src(src)
-            .and_then(|row| self.standing_at(row))
-            .is_some_and(|peer| peer.back.asks())
+    /// Whether the JOIN heard last is one at which the host asks the group for what its members
+    /// declared: what its member declared is owed ([`Return`]), and was not heard to its end since.
+    /// Of a member that stands, at most once in a part of the group's lease, however many JOINs come.
+    pub fn asks_returned(&self) -> bool {
+        self.asks
     }
 
     /// Whether the group was asked and told no end of it yet ([`Self::note_ask_ended`]).
@@ -6183,26 +6215,37 @@ mod tests {
     /// a lease of them, until its answer was heard to its end with nothing lost on its reliable
     /// channel since the ask; a hole in the other channel holds no declaration. The CONTROL is the
     /// ask at the return. Turned red by an answer with a hole taken as whole (`admit_head_of`), by
-    /// a hole of before the ask held against it (`note_asked`), or by an ask at each JOIN.
+    /// a hole of before the ask held against it (`note_asked`), by an ask at each JOIN, or by one
+    /// at the JOINs a member says ahead of its answers (`Return::PAUSE_OF_LEASE`).
     #[test]
     fn a_returned_member_is_asked_at_its_joins_until_its_whole_answer_was_heard() {
         let mut d = running_dispatcher::<2>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        assert!(!d.asks_returned(SRC_A), "one met for the first time");
+        assert!(!d.asks_returned(), "one met for the first time");
         assert_eq!(d.sweep(100_000), 1, "its lease ran out");
-        assert!(!d.asks_returned(SRC_A), "no member stands there");
+        assert!(!d.asks_returned(), "no member stands there");
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, sn0(), 100_000),
             JoinOutcome::Admitted
         );
-        assert!(d.asks_returned(SRC_A), "CONTROL: asked at its return");
+        assert!(d.asks_returned(), "CONTROL: asked at its return");
         d.note_asked();
-        let join = |d: &mut MulticastDispatcher<2>| {
+        let now = core::cell::Cell::new(100_000);
+        let join_at = |d: &mut MulticastDispatcher<2>| {
             assert_eq!(
-                d.ingest_join(ZID_A, SRC_A, sn0(), 100_000),
+                d.ingest_join(ZID_A, SRC_A, sn0(), now.get()),
                 JoinOutcome::Refreshed
             );
-            d.asks_returned(SRC_A)
+            d.asks_returned()
+        };
+        // A JOIN of its beat, and one it says ahead of an answer at the same instant.
+        let join = |d: &mut MulticastDispatcher<2>| {
+            now.set(now.get() + 1_000);
+            let asks = join_at(d);
+            if asks {
+                assert!((0..8).all(|_| !join_at(d)), "an answer's JOIN asks nothing");
+            }
+            asks
         };
         let asked: alloc::vec::Vec<usize> = (2..=600).filter(|_| join(&mut d)).collect();
         assert_eq!(
@@ -6212,9 +6255,10 @@ mod tests {
         );
         assert!(d.ends_ask(), "no answer is waited for any more");
 
-        assert_eq!(d.sweep(200_000), 1, "it is lost again");
+        now.set(now.get() + 100_000);
+        assert_eq!(d.sweep(now.get()), 1, "it is lost again");
         assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, sn0(), 100_000),
+            d.ingest_join(ZID_A, SRC_A, sn0(), now.get()),
             JoinOutcome::Admitted
         );
         let heard = |d: &MulticastDispatcher<2>, reliable, sn| {
@@ -6257,12 +6301,14 @@ mod tests {
             d.admit_member_head(SRC_A, frame_head(reliable, sn), 0)
                 .verdict()
         };
+        let now = core::cell::Cell::new(0);
         let join = |d: &mut MulticastDispatcher<2>, next| {
+            now.set(now.get() + 1_000);
             assert_eq!(
-                d.ingest_join(ZID_A, SRC_A, at(next), 0),
+                d.ingest_join(ZID_A, SRC_A, at(next), now.get()),
                 JoinOutcome::Refreshed
             );
-            d.asks_returned(SRC_A)
+            d.asks_returned()
         };
         let gap = Some(RxAdmit::Gap { missing: 1 });
         assert_eq!(heard(&d, true, 0), Some(RxAdmit::Accept));
@@ -6270,7 +6316,7 @@ mod tests {
         assert!(!join(&mut d, 1), "CONTROL: nothing of it is missing");
         assert!(!d.news_at(0));
         assert_eq!(heard(&d, true, 2), gap);
-        assert!(!d.asks_returned(SRC_A), "at its next JOIN");
+        assert!(!d.asks_returned(), "at its next JOIN");
         assert!(join(&mut d, 3), "a frame says so");
         assert!(d.news_at(0) && !d.returned_at(0));
         d.note_asked();
@@ -6304,13 +6350,17 @@ mod tests {
                 JoinOutcome::Admitted
             );
             let row = d.row_of(SRC_A).expect("the member stands");
-            assert!(!d.asks_returned(SRC_A), "none as it is met");
+            assert!(!d.asks_returned(), "none as it is met");
             assert!(!d.news_at(row) && !d.returned_at(row));
-            assert_eq!(
-                d.ingest_join(ZID_A, SRC_A, sn0(), at),
-                JoinOutcome::Refreshed
-            );
-            d.asks_returned(SRC_A)
+            let mut join = |at| {
+                assert_eq!(
+                    d.ingest_join(ZID_A, SRC_A, sn0(), at),
+                    JoinOutcome::Refreshed
+                );
+                d.asks_returned()
+            };
+            assert!(!join(at), "its answer may be on its way");
+            join(at + 1_000)
         };
         assert!(met(true, 2));
         assert!(!met(false, 2), "CONTROL: nothing was asked");
