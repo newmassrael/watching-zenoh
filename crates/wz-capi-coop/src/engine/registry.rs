@@ -1918,11 +1918,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             ..READ_TAKES
         };
         self.with_face(face, false, |app, delivery, set, asks, others| {
+            if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+                hear_answer(set, declare);
+            }
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
             if let Some(token) = token {
-                let refused = lend_token(
+                let read = lend_token(
                     app,
                     set,
                     #[cfg(feature = "liveliness-get")]
@@ -1932,19 +1935,19 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     #[cfg(all(feature = "group", feature = "liveliness-get"))]
                     zid,
                 );
+                miss_number(set, declare, read);
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
                 if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
                 came = app.dispatch_taken_token(&mut set.peer, asks, declare);
-                if refused {
-                    came = came | DeclareCame::REFUSED;
-                }
+                came = came | read;
                 return;
             }
             came =
                 app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            miss_number(set, declare, came);
             // The end of a face's answer to a write filter's Interest: from here on the filter holds
             // back what the face's peer did not declare. What the peers declared the filters stands,
             // but where the record itself moved it.
@@ -2112,7 +2115,67 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others);
             // The next link's drops are told from its first.
             set.dropped = Default::default();
+            // The next link's peer says all it declares unasked, and the tokens this one left are
+            // let go of whole.
+            set.reask = Default::default();
         });
+    }
+
+    /// The peer of face `face` answered an ask for all it declares whole: each subscriber and
+    /// queryable it did not say again is taken as undeclared, and the matching listeners are told
+    /// what that makes of them (`SlotObserverOf::let_go_unheard_among`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn let_go_unheard(&mut self, face: HeldFace) {
+        self.with_face(face, true, |app, _, set, _, others| {
+            app.let_go_unheard_among(&mut set.peer, &others);
+        });
+    }
+}
+
+/// Tell the ask of the face `set` is of, where one is under way, that its peer declared `record`: one
+/// that names the ask is of its answer. An answer under no id of its own clears no mark of what the
+/// peer declared, so the marks go and what it declared stays read as it was.
+#[cfg(feature = "declare")]
+#[inline(always)]
+fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>) {
+    let declare = record.view();
+    let named = declare.interest_id.as_option().copied();
+    let Some(reask) = set.reask.first_mut().filter(|reask| reask.names(named)) else {
+        return;
+    };
+    core::hint::cold_path();
+    let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
+    let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
+    if reask.hears(named, ends, unnumbered) {
+        set.peer.remote_mut().mark_unheard(false);
+    }
+}
+
+/// Tell the ask of the face `set` is of that its peer's declaration `record`, which came to `came`,
+/// names its key by a number the peer is not known to have said the key of, if it does: on a link
+/// that lost a frame the key was in it (`Reask::unknown_number`).
+#[cfg(feature = "declare")]
+#[inline(always)]
+fn miss_number(
+    set: &mut FaceRow,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    came: wz_session_core::declare::remote::DeclareCame,
+) {
+    if !wz_session_core::sn::GAPS_ARE_REACTED_TO
+        || !came.names_unknown_number()
+        || record.sender() != 0
+    {
+        return;
+    }
+    core::hint::cold_path();
+    let named = record.view().interest_id.as_option().copied();
+    if set
+        .reask
+        .first_mut()
+        .is_some_and(|reask| reask.unknown_number(named))
+    {
+        set.peer.remote_mut().mark_unheard(false);
     }
 }
 
@@ -2123,8 +2186,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// moved. An alive token answering a pending liveliness get is that get's, its key written into the
 /// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
 /// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
-/// whose interest a pending get names. What it read is written in `room`; whether the face's rows
-/// refused the token is its answer. Called with a token's record alone.
+/// whose interest a pending get names. What it read is written in `room`; its answer is what the
+/// token's Declare came to beside that, none of it moved. Called with a token's record alone.
 // Out of line: written into the entry, its places would stand on the stack of every declaration.
 #[cfg(feature = "liveliness")]
 #[inline(never)]
@@ -2135,7 +2198,7 @@ fn lend_token<Abi: EngineCallbacks>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
     #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
-) -> bool {
+) -> wz_session_core::declare::remote::DeclareCame {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
     let named = declare.interest_id.as_option().copied();
@@ -2184,17 +2247,19 @@ fn lend_token<Abi: EngineCallbacks>(
         );
         if claimed.is_some() {
             room.lent = TokenLent::Token { interest_id, get };
-            return false;
+            return wz_session_core::declare::remote::DeclareCame::NOTHING;
         }
         // An alive token whose key cannot be read is an answer lost.
         if token.is_some() {
             super::tables_mut(app).lose_reply(get, GetKind::Snapshot, at, None);
         }
         asks.claimed = named;
-        return false;
+        return wz_session_core::declare::remote::DeclareCame::NOTHING;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(named);
+    // What the link may have lost is news as it is said again, whatever asked for it.
+    let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]
     let historical = historical && !room.returned;
     #[cfg(feature = "advanced")]
@@ -2223,7 +2288,7 @@ fn lend_token<Abi: EngineCallbacks>(
             missed,
         };
     }
-    came.refused()
+    came.unmoved()
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a
@@ -2785,6 +2850,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             self.control()
                 .with_face(face, true, |app, _, set, _, others| {
                     app.miss_declarations_among(&mut set.peer, &others);
+                    // The answer of an ask under way may be what was lost: it lets go of nothing.
+                    if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
+                        set.peer.remote_mut().mark_unheard(false);
+                    }
                 });
         }
         self.control().tell_watches_after(
