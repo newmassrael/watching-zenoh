@@ -2576,6 +2576,115 @@ fn a_key_two_nodes_say_goes_for_each_subscriber_with_the_last_link_it_hears() {
     });
 }
 
+/// A liveliness subscriber limited to a peer's own slot is told that peer's key gone however the
+/// peer goes: by its word, and with its link, dialled by the session or taken off its port; and one
+/// limited to the slots of two peers that say one key is told it gone once, as both links end in
+/// one step. The CONTROLs are the token of each peer as it is said, told to the subscribers of
+/// its slot alone. Turned red by a peer's name taken off its link before the tokens the link lost
+/// are told gone (`lose_face_link`). Run under each seed of `SEEDS`, the clock standing still.
+#[cfg(all(feature = "link-sets", feature = "liveliness", feature = "listen"))]
+#[test]
+fn a_subscriber_on_a_peers_slot_is_told_the_peers_key_gone_with_its_link() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::declare::liveliness_sample::{
+        LivelinessSample,
+        LivelinessSampleKind::{self, Delete, Put},
+    };
+    use wz_session_core::link_restriction::{PeerSlotRow, LINK_SLOTS};
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/peers/node";
+    const DIALLED_PEER: u8 = 0x21;
+    const TAKEN_PEER: u8 = 0x22;
+    const SLOT_OF_DIALLED: u8 = LINK_SLOTS - 1;
+    const SLOT_OF_TAKEN: u8 = LINK_SLOTS - 2;
+    type Told = std::sync::Arc<wz_host_sync::Mutex<Vec<LivelinessSampleKind>>>;
+    let named = |byte: u8, slot: u8| {
+        let mut row = PeerSlotRow {
+            zid_len: 4,
+            slot,
+            ..PeerSlotRow::default()
+        };
+        row.zid[..4].copy_from_slice(&[byte; 4]);
+        row
+    };
+    let rows: &'static [PeerSlotRow] = Box::leak(Box::new([
+        named(DIALLED_PEER, SLOT_OF_DIALLED),
+        named(TAKEN_PEER, SLOT_OF_TAKEN),
+    ]));
+    let port = SocketAddr::new(SESSION_HOST, 7450);
+    let taken = |told: &Told| core::mem::take(&mut *told.lock());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dialled = sim.stand_in_as(STAND_IN_AT, DIALLED_PEER, CatchAll::None);
+        let engine = sim.open_ip_under(
+            sim.config()
+                .with(|config| crate::CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    peer_slots: Some(crate::SessionPeerSlots(rows)),
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..config
+                })
+                .dial(vec![format!("udp/{STAND_IN_AT}")])
+                .listen(vec![format!("tcp/{port}")]),
+            sets_policy(),
+        );
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+        let accepted = sim.tcp_stand_in_dialling(host, port, TAKEN_PEER, WhatAmI::Peer);
+        sim.steps_until(&engine, 0, "both peers' faces", || engine.faces_up() == 2);
+        sim.rest(&engine);
+        let hearing = |links: LinkRestriction| -> Told {
+            let told = Told::default();
+            let into = told.clone();
+            engine
+                .declare_entity_on_link_set(
+                    KEY,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        wz_capi_port::LivelinessSink::shared(
+                            move |sample: LivelinessSample<'_>| {
+                                into.lock().push(sample.kind);
+                            },
+                        ),
+                    ),
+                )
+                .expect("the session declares the subscriber on its set");
+            told
+        };
+        let of_dialled = hearing(slots([SLOT_OF_DIALLED]));
+        let of_taken = hearing(slots([SLOT_OF_TAKEN]));
+        let of_both = hearing(slots([SLOT_OF_DIALLED, SLOT_OF_TAKEN]));
+        sim.rest(&engine);
+        let heard = |what: &str, dialled: &[_], taken_off: &[_], both: &[_]| {
+            assert_eq!(taken(&of_dialled), dialled, "seed {seed:#x}: {what}");
+            assert_eq!(taken(&of_taken), taken_off, "seed {seed:#x}: {what}");
+            assert_eq!(taken(&of_both), both, "seed {seed:#x}: {what}");
+        };
+        dialled.send(super::Command::DeclareToken(4, KEY));
+        sim.rest(&engine);
+        heard("CONTROL: the dialled peer's token", &[Put], &[], &[Put]);
+        dialled.send(super::Command::UndeclareToken(4));
+        sim.rest(&engine);
+        heard("the dialled peer's word", &[Delete], &[], &[Delete]);
+        dialled.send(super::Command::DeclareToken(5, KEY));
+        sim.rest(&engine);
+        heard("CONTROL: the token again", &[Put], &[], &[Put]);
+        accepted.send(super::Command::DeclareToken(4, KEY));
+        sim.rest(&engine);
+        heard("CONTROL: the taken peer's token", &[], &[Put], &[Put]);
+        dialled.send(super::Command::Close);
+        accepted.send(super::Command::Close);
+        sim.steps_until(&engine, 0, "both links' end", || engine.faces_up() == 0);
+        sim.rest(&engine);
+        heard("both links ended", &[Delete], &[Delete], &[Delete]);
+    });
+}
+
 /// A liveliness get on a set asks the dial role's face only when the set names slot 0. The CONTROL
 /// is the get on slot 0 and the one on every link, each asked of the router. Turned red by a walk
 /// of the faces that reads no set (`FaceWires::up_wires_on`), or an order whose set is dropped.
