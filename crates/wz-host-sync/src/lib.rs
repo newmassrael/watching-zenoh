@@ -291,8 +291,8 @@ const LOCKED: u32 = 1;
 /// it, and the first of them to wake holds it from then on.
 #[cfg(any(unix, windows))]
 const HANDED: u32 = 2;
-/// [`RawLock`]'s word, its third bit, set only beside [`HANDED`]: a thread that came while the
-/// lock was handed sleeps on the lock's `taken` count, so the sleeper's take wakes it there.
+/// [`RawLock`]'s word, its third bit, set only beside [`HANDED`]: a thread counted in the word while
+/// the lock was handed sleeps on the lock's `taken` count, so the sleeper's take wakes it there.
 #[cfg(any(unix, windows))]
 const AWAITED: u32 = 4;
 /// Where [`RawLock`]'s word keeps the notes left to its holder ([`NotedRawMutex`]): the bits above
@@ -322,12 +322,14 @@ const SPINS: u32 = 100;
 /// keep turns. A take or a release that finds nobody else is one exchange, as in Drepper's
 /// "Futexes Are Tricky".
 ///
-/// A thread that finds the lock handed neither takes it nor counts itself in: it marks the word
-/// awaited and sleeps on `taken`, which the sleeper's take of a marked word moves and wakes. A
-/// thread counted in a handed word would sleep on a value that comes back once the hand-over is
-/// taken and the lock handed again, after a release whose one wake found it not yet asleep, and
-/// then no release is left to wake it; one asleep on `state` uncounted could take the wake a
-/// release meant for a counted sleeper.
+/// A thread that finds the lock handed does not take it: it counts itself in as any other, marks the
+/// word awaited and sleeps on `taken`, which the sleeper's take of a marked word moves and wakes, and
+/// is a sleeper as the others from then on. So the holder's release hands the lock on, and a thread
+/// that lets go and takes again, however often, does not pass one that came while the lock was handed.
+/// Asleep on `state` instead, it would sleep on a handed value, which comes back once the hand-over is
+/// taken and the lock handed again, after a release whose one wake found it not yet asleep, and then no
+/// release is left to wake it. Which of the threads counted is given the lock is the system's to say:
+/// the one it wakes, or one not asleep yet.
 ///
 /// A thread that finds the lock held or handed may leave its holder a note in the same word
 /// ([`NotedRawMutex::leave`]): the release's exchange from held to free fails on it, and the
@@ -336,8 +338,8 @@ const SPINS: u32 = 100;
 #[cfg(any(unix, windows))]
 pub struct RawLock {
     state: AtomicU32,
-    /// How many handed words a sleeper took while a thread awaited the take, wrapping: the value
-    /// a thread that finds the lock handed sleeps on, so the take it waits for always changes it.
+    /// How many handed words a sleeper took while a thread awaited the take, wrapping: the value a
+    /// thread that finds the lock handed sleeps on, so the take it waits for always changes it.
     taken: AtomicU32,
 }
 
@@ -368,7 +370,8 @@ impl RawLock {
     /// [`Self::lock`] for no longer than `wait_ns`: whether the lock was taken. A thread that waits
     /// is in the lock's line as one that takes it does, so a release that comes within the wait
     /// hands it the lock however soon the holder takes it again; one whose time runs out counts
-    /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
+    /// itself out and is handed nothing, once a thread given the lock as this one came took it. As
+    /// POSIX's `pthread_mutex_timedlock`.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
         let notes = self.try_lock_noted_for(wait_ns);
@@ -407,34 +410,42 @@ impl RawLock {
 
     /// The lock was held when it was tried: spin a little while its holder has it and nobody
     /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
-    /// a release hands it the lock; while it is handed to a sleeper, wait for that sleeper's take
-    /// first. Out of line, so a take inlines its exchange alone. The notes left to a handed word
-    /// are answered, taken out with it. A take with a deadline (on [`monotonic_ns`]) that comes
-    /// before the lock does counts itself out of the word and answers `None`; one with none
-    /// always takes the lock.
+    /// a release hands it the lock; one counted in a word handed already is not whom that release
+    /// gave the lock, and sleeps on `taken` first, until that one took it. Out of line, so a take
+    /// inlines its exchange alone. The notes left to a handed word are answered, taken out with it. A
+    /// take with a deadline (on [`monotonic_ns`]) that comes before the lock does counts itself out of
+    /// the word and answers `None`; one with none always takes the lock.
     #[cold]
     #[inline(never)]
     fn lock_contended(&self, deadline_ns: Option<u64>) -> Option<u8> {
         let passed = || deadline_ns.is_some_and(|at| monotonic_ns() >= at);
         let mut state = self.spin();
-        // Take a free word, or count this thread in one that is held. A thread is counted only in
-        // a held word, so a count above zero always finds the lock taken by someone, whom its
-        // release makes hand it over, and every value a counted thread sleeps on is a held one.
+        // Take a free word, or count this thread in a taken one: a count above zero always finds the
+        // lock had by someone, whose release hands it over.
         loop {
-            if state & HANDED != 0 {
-                if passed() {
-                    return None;
-                }
-                state = self.await_take(state, deadline_ns);
-                continue;
+            let handed = state & HANDED != 0;
+            if handed && passed() {
+                return None;
             }
-            let next = if state == UNLOCKED {
-                LOCKED
-            } else {
-                state + SLEEPER
+            let next = match state {
+                UNLOCKED => LOCKED,
+                _ if handed => (state | AWAITED) + SLEEPER,
+                _ => state + SLEEPER,
             };
-            match self.mark(state, next, Ordering::Acquire) {
+            let taken = self.taken.load(Ordering::Relaxed);
+            // Release: read by the take's acquire, it puts the read of `taken` above before the take
+            // moves it, so the wait below either sees the move or is woken by it.
+            match self.mark(state, next, Ordering::AcqRel) {
                 Ok(_) if state == UNLOCKED => return Some(0),
+                Ok(_) if handed => {
+                    // Past the deadline too: the thread given the lock was woken for it, and until
+                    // it took it the word does not tell whom a count taken out of it leaves.
+                    while self.taken.load(Ordering::Relaxed) == taken {
+                        sys::wait(&self.taken, taken, None);
+                    }
+                    state = self.state.load(Ordering::Relaxed);
+                    break;
+                }
                 Ok(_) => {
                     state = next;
                     break;
@@ -442,13 +453,12 @@ impl RawLock {
                 Err(now) => state = now,
             }
         }
-        // Asleep until a release hands the lock over. Only a thread that comes back from its
-        // sleep takes a handed word, and it counts itself out as it takes it. One whose deadline
-        // came counts itself out of a word that is not handed: a release that handed it the lock
-        // first fails that exchange, and the lock is taken after all.
+        // Asleep on a held word until a release hands the lock over. Only a thread counted before that
+        // release takes a handed word, and it counts itself out as it takes it. One whose deadline came
+        // counts itself out of a word that is not handed: a release that handed it the lock first fails
+        // that exchange, and the lock is taken after all.
         loop {
-            sys::wait(&self.state, state, deadline_ns);
-            match self.take_handed(self.state.load(Ordering::Relaxed)) {
+            match self.take_handed(state) {
                 Ok(notes) => return Some(notes),
                 Err(now) => state = now,
             }
@@ -460,30 +470,15 @@ impl RawLock {
                     Ordering::Relaxed,
                 ) {
                     Ok(_) => return None,
-                    Err(now) => state = now,
+                    Err(now) => {
+                        state = now;
+                        continue;
+                    }
                 }
             }
+            sys::wait(&self.state, state, deadline_ns);
+            state = self.state.load(Ordering::Relaxed);
         }
-    }
-
-    /// The word, as `state` read it, is handed to a sleeper: mark it awaited and sleep on
-    /// `taken` until that sleeper's take moves it, or until `deadline_ns`, then answer the word
-    /// as read again. A word no longer handed is answered as it is.
-    fn await_take(&self, mut state: u32, deadline_ns: Option<u64>) -> u32 {
-        let taken = self.taken.load(Ordering::Relaxed);
-        while state & HANDED != 0 {
-            // Written even on a word another thread has marked: this exchange, read by the take's
-            // acquire, is what puts the read of `taken` above before the take moves it, so the
-            // wait below either sees the move or is woken by it.
-            match self.mark(state, state | AWAITED, Ordering::Release) {
-                Ok(_) => {
-                    sys::wait(&self.taken, taken, deadline_ns);
-                    return self.state.load(Ordering::Relaxed);
-                }
-                Err(now) => state = now,
-            }
-        }
-        state
     }
 
     /// The exchange by which a thread that waits for the lock marks the word so, or takes it where
@@ -2611,7 +2606,7 @@ mod models {
     /// read task that takes the session's lock in a loop. Where it finds the lock handed and not yet
     /// taken, it marks the word awaited and is woken by the sleeper's take. Turned red by a release
     /// that frees a word with a sleeper counted (the holder takes it again first), or a thread that
-    /// counts itself into a handed word (no take is ever awaited).
+    /// takes a word handed to another.
     #[test]
     fn a_holder_that_takes_again_at_once_waits_behind_its_sleeper() {
         static AWAITED_A_TAKE: AtomicBool = AtomicBool::new(false);
@@ -2642,6 +2637,89 @@ mod models {
             AWAITED_A_TAKE.load(Ordering::SeqCst),
             "a schedule found the lock handed and awaited its take"
         );
+    }
+
+    /// A thread that came while the lock was handed takes it before the one it was handed to takes it
+    /// again, though that one lets go and takes it at once, and a timed take that came so does or
+    /// counts itself out: in every schedule. Turned red by a thread that awaits the take uncounted,
+    /// whom the taker, finding nobody counted, takes the lock again before, or by one that gives up
+    /// counted in the word, which is then handed to nobody.
+    #[test]
+    fn a_thread_that_came_while_the_lock_was_handed_is_not_passed_by_its_taker() {
+        static CAME_SO: AtomicBool = AtomicBool::new(false);
+        for wait_ns in [None, Some(5_000_000_000), Some(0), Some(1)] {
+            check(move || {
+                let lock = RawLock::new();
+                let order = Mutex::new(Vec::new());
+                let let_go_as = |who: &'static str| {
+                    order.lock().push(who);
+                    // SAFETY: the calling thread took it before the call.
+                    unsafe { lock.unlock() };
+                };
+                lock.lock();
+                let (came, took) = scope(|threads| {
+                    let taker = threads.spawn(|| {
+                        lock.lock();
+                        let came = lock.taken.load(Ordering::SeqCst) != 0;
+                        let_go_as("given");
+                        lock.lock();
+                        let_go_as("again");
+                        came
+                    });
+                    until_the_others_sleep();
+                    // SAFETY: this thread holds it.
+                    unsafe { lock.unlock() };
+                    let took = match wait_ns {
+                        None => {
+                            lock.lock();
+                            true
+                        }
+                        Some(wait_ns) => lock.try_lock_for(wait_ns),
+                    };
+                    if took {
+                        let_go_as("came");
+                    }
+                    (taker.join(), took)
+                });
+                assert!(took || wait_ns.is_some_and(|wait_ns| wait_ns < 2));
+                if came && took {
+                    CAME_SO.store(true, Ordering::SeqCst);
+                    assert_eq!(*order.lock(), ["given", "came", "again"]);
+                }
+                assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+            });
+            if wait_ns != Some(0) {
+                assert!(
+                    CAME_SO.swap(false, Ordering::SeqCst),
+                    "CONTROL: a schedule has it come so"
+                );
+            }
+        }
+    }
+
+    /// Threads that take the lock beside one another, some for a while alone, all get through, one at a
+    /// time, and leave it free. Turned red by a release that hands the lock to threads that all sleep on
+    /// a take made before it, or to none (a deadlock).
+    #[test]
+    fn takers_beside_one_another_all_get_through() {
+        check(|| {
+            let lock = Mutex::new(0_u32);
+            let made = scope(|threads| {
+                let twice = || {
+                    *lock.lock() += 1;
+                    *lock.lock() += 1;
+                    2
+                };
+                let timed = || {
+                    let add = |mut held: MutexGuard<'_, u32>| *held += 1;
+                    let taken = [0, 1].map(|wait_ns| lock.try_lock_for(wait_ns).map(add));
+                    taken.iter().flatten().count() as u32
+                };
+                let others = [threads.spawn(twice), threads.spawn(timed)];
+                twice() + others.map(|thread| thread.join()).iter().sum::<u32>()
+            });
+            assert_eq!(lock.try_lock().map(|held| *held), Some(made));
+        });
     }
 
     /// A notification with no thread waiting leaves the word as it was, and so calls nothing; a
