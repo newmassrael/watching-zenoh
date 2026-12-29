@@ -572,6 +572,7 @@ impl World {
                 feature = "replay-cache",
                 feature = "link-facts"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -692,12 +693,20 @@ impl World {
 
     /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
     /// its has no room for waits for none.
-    #[cfg(all(
-        feature = "multi-thread",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer"
+    #[cfg(any(
+        all(
+            feature = "replay-cache",
+            feature = "advanced",
+            feature = "config-policy",
+            feature = "config-limits"
+        ),
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        )
     ))]
     pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_LISTEN_KEY, true)
@@ -914,6 +923,7 @@ impl World {
                 feature = "replay-cache",
                 feature = "link-facts"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -946,6 +956,7 @@ impl World {
                 feature = "replay-cache",
                 feature = "link-facts"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",

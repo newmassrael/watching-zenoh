@@ -128,6 +128,7 @@ impl CacheMemory {
         spare: Option<SparePlaces>,
     ) -> NonNull<Self> {
         let head = place.cast::<u8>();
+        let lent = spare.as_ref().map_or(0, SparePlaces::bytes);
         let table = place
             .len()
             .checked_sub(Self::HEAD.size())
@@ -136,7 +137,7 @@ impl CacheMemory {
                 // the memory's alone.
                 unsafe {
                     let span = head.add(Self::HEAD.size());
-                    CacheTable::over_late(span, table_bytes(bytes), Self::HEAD.size(), late)
+                    CacheTable::over_late(span, table_bytes(bytes), Self::HEAD.size(), late, lent)
                 }
             });
         let memory = head.cast::<Self>();
@@ -156,20 +157,21 @@ impl CacheMemory {
         memory
     }
 
-    /// The session lent the place at `at`, one of those the caches may borrow, to a subscriber: its
-    /// bytes are the subscriber's from here on, committed as far as one that holds no sample back writes.
-    /// What the caches kept there lies elsewhere after, those that keep the most past their shares
-    /// letting their oldest go for it. `false`, the place no subscriber's, when the system has no page
-    /// to give or the puts under way were admitted to more than the rest holds.
+    /// The session lent the place at `at`, one of those the caches may borrow, to a subscriber: it is
+    /// the subscriber's from here on, whatever lies in it, committed as far as one that holds no sample
+    /// back writes. What the caches kept there lies elsewhere after, those that keep the most past their
+    /// shares letting their oldest go for it; a put under way there that the rest has no room for goes out
+    /// unkept. `false`, the place no subscriber's, when the system has no page to give or the rest has not
+    /// the few bytes that say so.
     pub fn hold_place(&self, at: NonNull<u8>) -> bool {
         let mut table = self.table.lock_called();
         if let Some(table) = table.as_mut() {
-            if let Some(blocks) = table.borrowed(at) {
-                if !records::clear(table, blocks) {
+            if table.is_borrowed(at) {
+                let Some(blocks) = records::clear(table, at) else {
                     return false;
-                }
+                };
                 // SAFETY: every block there is held for nobody.
-                unsafe { table.give_up(at) };
+                unsafe { table.give_up(at, blocks) };
                 return true;
             }
         }
@@ -179,8 +181,8 @@ impl CacheMemory {
             .is_none_or(|spare| spare.hold(at))
     }
 
-    /// The subscriber [`Self::hold_place`] gave the place at `at` reaches its bytes no more: the caches
-    /// may borrow them. Told before the session has the place back.
+    /// The subscriber [`Self::hold_place`] gave the place at `at` reaches nothing of it from here, its
+    /// object among it: the caches may write over it all. Told before the session has the place back.
     pub fn give_place(&self, at: NonNull<u8>) {
         let _held = self.table.lock_called();
         // SAFETY: the lock is held.
