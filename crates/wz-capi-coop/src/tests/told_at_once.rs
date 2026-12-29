@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use wz_capi_port::{
-    EntityRow, FanoutError, PeerLists, Refusal, Retraction, SubscriberSink, WireKey,
+    EntityRow, FanoutError, PeerLists, Refusal, Retraction, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
