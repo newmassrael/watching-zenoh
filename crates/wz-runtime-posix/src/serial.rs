@@ -272,6 +272,19 @@ fn open_refused(error: PosixSerialError) -> LinkOpenError {
         PosixSerialError::Open(libc::EMFILE | libc::ENFILE) => LinkOpenError::Exhausted,
         _ => LinkOpenError::Refused,
     }
+    .told_by(|| match error {
+        PosixSerialError::Open(errno)
+        | PosixSerialError::Attributes(errno)
+        | PosixSerialError::Flush(errno)
+        | PosixSerialError::Exclusive(errno)
+        | PosixSerialError::Write(errno)
+        | PosixSerialError::Read(errno) => wz_session_core::link::LinkCause::of_os_error(errno),
+        // Each is refused as the endpoint's own fault above, which no number tells.
+        PosixSerialError::Pins
+        | PosixSerialError::Path
+        | PosixSerialError::Rate(_)
+        | PosixSerialError::NotATerminal => wz_session_core::link::LinkCause::UNSTATED,
+    })
 }
 
 impl SerialOpen for PosixSerialOpen {
@@ -464,8 +477,8 @@ mod tests {
             .and_then(|locator| locator.as_serial())
             .expect("a serial locator");
         assert_eq!(
-            PosixSerialOpen.open(&at).err(),
-            Some(LinkOpenError::Refused)
+            PosixSerialOpen.open(&at).err().map(LinkOpenError::as_str),
+            Some(LinkOpenError::Refused.as_str())
         );
         drop(held);
         let shared = PosixSerialLine::open(&pty.path, 9_600, false).expect("free again");
@@ -517,7 +530,8 @@ mod tests {
         );
         assert_eq!(
             open("serial//nonexistent/tty#baudrate=9600"),
-            Err(LinkOpenError::Refused)
+            Err(LinkOpenError::Refused
+                .told_by(|| { wz_session_core::link::LinkCause::of_os_error(libc::ENOENT) }))
         );
         let named = std::format!("serial/{}#baudrate=115200", pty.path);
         assert_eq!(
