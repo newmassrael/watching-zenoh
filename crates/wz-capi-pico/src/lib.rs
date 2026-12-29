@@ -766,6 +766,19 @@ pub(crate) use wz_capi_port::lent;
     feature = "call-cause"
 ))]
 pub mod link_cause;
+// Why the last call that failed on a thread failed: a record each thread has of its own, which a
+// kernel gives an image no place for.
+#[cfg(feature = "call-cause")]
+pub(crate) mod call_cause;
+#[cfg(all(
+    feature = "call-cause",
+    feature = "multi-thread",
+    not(any(unix, windows))
+))]
+compile_error!(
+    "`call-cause` keeps a record for each thread, which this target gives a library no place for: \
+     build it without `multi-thread`, or leave `call-cause` out"
+);
 // Which end opened each link of a session and whether its declarations are synced: wz doors
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
