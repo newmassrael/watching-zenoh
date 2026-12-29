@@ -245,12 +245,6 @@ impl<'cfg> ReadEndpoints<'cfg> {
         // An address not read here, a group's or a client build's, is none known to be `tcp/`.
         #[cfg(feature = "app-transport")]
         let mut all_tcp = group.is_none() && (open.listen.is_none() || cfg!(feature = "peer"));
-        // A build without the multicast transport refuses every group for its scheme.
-        if let (true, Some(joined)) = (cfg!(feature = "multicast-transport"), group) {
-            if let Err(code) = crate::endpoint::group_judged(joined) {
-                self.refuse(joined, code);
-            }
-        }
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -311,8 +305,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// endpoint in the log.
     #[cold]
     fn refuse(&mut self, endpoint: &str, code: ZResult) {
-        let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
-        wz_session_core::diag_warn!("open: the endpoint {shown} is refused: {code}");
+        tell_refused(endpoint, code);
         self.refused = self.refused.or(Some(code));
     }
 
@@ -327,6 +320,13 @@ impl<'cfg> ReadEndpoints<'cfg> {
         self.dials = DialViews::new_static();
         self.dialled = Default::default();
     }
+}
+
+/// Name in the log the endpoint `code` refuses the open for.
+#[cold]
+fn tell_refused(endpoint: &str, code: ZResult) {
+    let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
+    wz_session_core::diag_warn!("open: the endpoint {shown} is refused: {code}");
 }
 
 #[cfg(test)]
@@ -1649,6 +1649,29 @@ fn rides_transport(cfg: &ConfigState, locator: &str) -> bool {
     }
 }
 
+/// Whether the link of `locator` is the program's: `cfg` is handed a transport, and the link rides
+/// it.
+#[cfg(any(feature = "multicast-transport", all(unix, feature = "link-udp")))]
+fn is_programs(cfg: &ConfigState, locator: &str) -> bool {
+    #[cfg(feature = "app-transport")]
+    return cfg.transport.is_some() && rides_transport(cfg, locator);
+    #[cfg(not(feature = "app-transport"))]
+    {
+        let _ = (cfg, locator);
+        false
+    }
+}
+
+/// Whether the address of `group`, the one the config's keys name to join, is one the stack that
+/// carries it joins ([`crate::endpoint::group_judged`]), or the code the open is refused with. The
+/// address of a group a row names is read by the row's door, which takes numbers alone
+/// (`crate::session_groups::GroupRow::judged`).
+#[cfg(feature = "multicast-transport")]
+fn judged_group(cfg: &ConfigState, group: &str) -> Result<(), ZResult> {
+    crate::endpoint::group_judged(group, is_programs(cfg, group))
+        .inspect_err(|code| tell_refused(group, *code))
+}
+
 /// Why the open refuses a config whose zid is derived from an address it does not give, in the
 /// words of the open's log and of the door that describes the open, each of which writes it after
 /// its own opening.
@@ -2362,6 +2385,10 @@ fn judge_open<'cfg>(
         open_persistence(cfg, reading.open.dial_whatami, reading.policy.get()),
         OpenRefused::Persistence
     );
+    #[cfg(feature = "multicast-transport")]
+    if let Some(group) = reading.group {
+        or_refuse!(judged_group(cfg, group), OpenRefused::Endpoint);
+    }
     or_refuse!(
         judged_endpoints(reading.group, reading.open.dial_whatami, reading.endpoints),
         |refused| refused
@@ -2388,13 +2415,9 @@ fn judged_interfaces(cfg: &ConfigState, reading: &OpenReading<'_, '_>) -> Result
     use wz_session_core::group_locator::IFACE_KEY;
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::locator_grammar::{config_value, endpoint_config, last_config_value};
-    let _ = cfg;
     let on_sockets = |endpoint: &str| {
-        #[cfg(feature = "app-transport")]
-        let programs = cfg.transport.is_some() && rides_transport(cfg, endpoint);
-        #[cfg(not(feature = "app-transport"))]
-        let programs = false;
-        !programs && matches!(read_endpoint(endpoint).scheme, Scheme::Udp | Scheme::Reth)
+        !is_programs(cfg, endpoint)
+            && matches!(read_endpoint(endpoint).scheme, Scheme::Udp | Scheme::Reth)
     };
     let of_none = |endpoint: &str, group: bool| {
         let config = endpoint_config(endpoint);
