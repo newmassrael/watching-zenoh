@@ -3199,7 +3199,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     /// The establishment is read by the holder that tells the close, so a link another thread
     /// holds now is closed once it lets go, as far as it is established then.
     fn close(&self) {
-        self.close_or_leave();
+        self.close_or_leave(NEXT_CLOSE);
     }
 
     // Nothing is written while another holder has the place, and nothing is answered failed.
