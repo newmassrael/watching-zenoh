@@ -3180,6 +3180,7 @@ mod tests {
 
         /// [`Self::with`] as a session's link, for a test that reads nothing
         /// of what the link writes.
+        #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
         fn link_with(inbound: impl IntoIterator<Item = (Vec<u8>, SocketAddr)>) -> FakeLink {
             Self::with(inbound).into_link().0
         }
