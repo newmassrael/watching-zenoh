@@ -5255,6 +5255,94 @@
         "With lease-beside-read off and in a build of one thread, one callback longer than the lease still loses the group, as it does a link.",
         "After a callback that returns before the KeepAlive is due the next one may run past it, for a group as for a link: under a lease of 1,000 ms and callbacks of 400 ms a silence of 1,200 to 1,298 ms was measured on a link. The next item."
       ]
+    },
+    "Round 8529": {
+      "decision_summary": "A udp link that ends while another thread reads its port gives its peer's row back.",
+      "changes_bullets": [
+        "a link of a `udp/` listener that went, and a port that closed, took the lock of the book the stack's ports share only if no other thread held it, and went on without a word if one did: the peer's row stayed for good, so an `InitSyn` from the peer's old address was queued for a link that is gone, and each such end was one new peer fewer the node's ports ever took, `port_peers` rows being all there are",
+        "both wait for the lock now: a hold of the book walks its rows, takes no other lock, calls neither the program nor a waker and lets go of no link, so nothing waits on the waiter",
+        "the take that could be skipped (`UdpPort::try_with_book`) is gone, as no reader of the book may pass it by"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop, two threads under the model checker, red before each: a link let go of beside another link's read and its peer come back from the same address; a peer come back from a new port once more than the book has rows; a port closed beside a read of another port",
+        "wz-runtime-coop udp_link with `model` and `udp-listen`, 158 tests; clippy of the crate in its default form and in that one; the shipped forms of both thread models compile"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two ports read at once may both see the last free slot and drop the datagram that lost it: a read that claims its slot before it takes the datagram is the next item"
+      ]
+    },
+    "Round 8530": {
+      "decision_summary": "A host presents a certificate chain of any length the protocol carries in one message, up to 16,383 bytes, as a listener and as a dial under mutual TLS; it was 1,500, so an RSA end certificate under an intermediate made no session. A longer chain refuses the open.",
+      "changes_bullets": [
+        "The send buffer of a host's build (the one that takes RSA keys) is 16,383 bytes. It is one under the protocol's 2^14 because the library pads a record to a multiple of 16, and a full 2^14 would go out past what a peer takes. A device keeps 1,500. A chain that does not fit is refused where the certificate is read, with -75 from the open and a line in the log; every refusal of TLS material now writes that line. PSA no longer copies the buffers it is given (MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS): every call into the library is under one lock, each buffer is the session's own, a local, or a slice lent for the call, and the one overlap is AES-GCM in place, which it takes."
+      ],
+      "verification_bullets": [
+        "A chain that fills the longest message, from a server and from a client under mutual TLS, failed before the fix and passes after it; the other new tests were not run on the old code. They are: a chain one byte longer is refused as it is read; two RSA-2048 certificates from a listener and from a mutual dial; three RSA-4096 certificates of a peer are taken; through the C ABI a chain of six opens both ends and one of 64 answers -75, and the log says why. The whole tls_coop_roundtrip file passed (18). A chain client's peak of the arena is 39,657 bytes on a host, 56,085 with the copy, and 23,398 with a device's buffer, 26,656 with the copy; 48 sessions take 1,750,007 bytes of the 4 MiB. Both shipped forms check, and clippy passed on the three crates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Each TLS link holds 14,883 bytes more on a host, its longer send buffer, and all of it is resident because the arena fills a block with zeros as it hands it out; a branch of its own is to leave bytes no block has reached untouched. A node that uses no TLS takes no arena. Sizes of the images and mutants are not measured. A chain signed with SHA-384 or SHA-512, or of P-384 keys, is refused still: the build has SHA-256 and P-256 alone."
+      ]
+    },
+    "Round 8531": {
+      "decision_summary": "Two builds of the cooperative engine compile again where warnings are errors. The judge of a lease turn kept when the own sends of the session's groups are due in every build with a group and the tasks of links, while the turns that read it stand only with the lease task beside the read or the paced window; it is kept where one of those stands. The mark a send makes of the face it writes was imported under a condition of its own, and a build of one thread that listens had the import and no use left of it; each send names it where it makes the mark. The library that ships compiled throughout, and nothing it does has changed. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/keep_alive_judge.rs: OnLease::groups_due and OnLease::now_ms stand under the features of the two turns that call them, paced-window and lease-beside-read",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/push/put.rs: the import of mark_of_place and its condition are gone, and its users name it by its path"
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-pico with link-tasks, multicast-beside-unicast and session-groups, without lease-beside-read and paced-window: exit 101 before, exit 0 after",
+        "cargo clippy -p wz-capi-coop --all-targets -D warnings without default features, with face-send-places, key-matching-listener, listen, push, query, queryable and std (form wz-capi-coop.378ebddd, the build of the legs direct_receive and one_thread::listen): exit 0",
+        "The same clippy in the default form and with every feature: exit 0",
+        "cargo check -p wz-capi-pico in the shipped profiles host-peer-ext-admin and host-peer-ext-admin-st: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "No test was run: no code of a build that compiled before does anything else now"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The builds of land-compiles hold neither form: those before a landing are the shipped library, the engine's defaults and its tests by default, and the wide ones after it turn lease-beside-read on. Each form is held by a leg of Layer C1bnl and by the forms after a landing that touches its lines"
+      ]
+    },
+    "Round 8532": {
+      "decision_summary": "A program that loads and unloads the Windows library kept what each load had made. Of a load's leftovers the largest was the region of the pools: 78.5 MB of addresses on x86, so the 23rd load of a 32-bit process was refused at its first config, and about 430 KB with 18 to 22 handles and one TLS slot on x64. A library unloaded with a session open took the code away from under its threads. The library now gives back what it kept as the loader tells it that a program unloads it (FreeLibrary, and not the end of the process), and each thread it starts holds the library loaded until that thread ends. Nothing of it waits, as the loader's lock is held.",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/windows/image.rs: the reference of the image a thread starts with and gives back in the call that ends it (FreeLibraryAndExitThread); the pages kept for the process are linked by a note at their end and given back whole; the timers of the timed waits closed and their TLS slot freed",
+        "crates/wz-host-sync/src/pages.rs: `reserve_kept`, a block kept until the image goes; on every other host it is `reserve`, with no byte more",
+        "crates/wz-capi-pico/src/os/windows.rs: a thread of `z_task_init` holds the library too",
+        "crates/wz-msvc-runtime/src/symbols.rs: the entry hands each notice of the loader to `DllMain`, which crates/wz-cdylib-runtime/src/lib.rs `c_library_runtime!` defines: it does nothing but at an unload with the process going on",
+        "crates/wz-capi-pico/src/unload.rs: what goes and in which order: the pools' region, the owners' places and sets, the TLS library's block and roots, the owners' ports, the timers, then the pages, which stay where the system owes one a write",
+        "crates/wz-runtime-posix/src/windows/posted.rs, crates/wz-capi-coop/src/engine/reach.rs: the slots' runs and the engine table's rows lie on kept pages",
+        "scripts/lib/pico_windows_package.py: `DllMain` is a name of the C runtime the library may not export"
+      ],
+      "verification_bullets": [
+        "cargo test, by name: wz-capi-coop engine::owners, engine::reach and tls::mbedtls 79 passed; wz-host-sync pages 9 passed; wz-cdylib-runtime loader_tests 1 passed; wz-capi-pico unload 3 passed. Seven of them are new. No mutation was run",
+        "at the process's end (something reserved) nothing is done: `a_library_gives_back_as_it_is_unloaded_and_not_as_its_process_ends` holds the decision",
+        "a library loaded again while a thread of it still runs was never unloaded: the loader gives the same module with its state, its count the program's references and the threads'. Read from the source and the system's documentation, not run",
+        "a program that made one config and unloads: no session is open, so the region goes with the rest; the order is held by `a_library_with_no_session_gives_back_everything_and_the_pages_last`, the call on Windows is read and not run",
+        "cargo check of the library with the capabilities of the release profile, at the default limits: Windows x64, Windows x86, Linux, and the single-threaded profile on Linux: exit 0",
+        "cargo clippy -D warnings: wz-capi-coop, wz-capi-pico, wz-host-sync, wz-runtime-posix and wz-cdylib-runtime by default; for x86_64-pc-windows-msvc wz-runtime-posix, wz-host-sync and wz-msvc-runtime with their tests: exit 0",
+        "cargo clippy of wz-capi-pico for x86_64-pc-windows-msvc in the release profile's capabilities: exit 0 with clippy::extra_unused_type_parameters allowed; without it one error, main's own, at `rows_wait` of crates/wz-capi-coop/src/engine/open/region.rs",
+        "the static gates, pico_windows_package.py --selftest and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: a load and an unload of the DLL on Windows, the tests of the entry and of the Windows files, a link for x86"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WSAStartup is still not paired with WSACleanup: Winsock's own count stays taken by each load. The pairs are written and are the next step.",
+        "A single-threaded library unloaded with a session open gives back the timers and the TLS slot alone: the system may still write to the session's memory.",
+        "A thread the program ends by TerminateThread never gives its reference back, so the library stays loaded.",
+        "Memory a program provides functions for is not given back at an unload: they are the program's code, which is not called under the loader's lock.",
+        "On Linux a dlclose leaves the same pages behind. Read, not measured."
+      ]
     }
   },
   "inventory_entries": {
