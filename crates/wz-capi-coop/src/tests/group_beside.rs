@@ -297,6 +297,48 @@ fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
     });
 }
 
+/// A session no thread ran for longer than its lease is one its group let go of, and what it puts
+/// next is heard all the same, the first put of all: a JOIN leaves ahead of it, or at the step it
+/// makes before the put, whose KeepAlive alone would leave it unknown until its next beacon. The
+/// CONTROL is the other member, which let go of it. Turned red by a put that reads no clock
+/// (`GroupTx::join_if_let_go`), and by a step that ends its tick with a KeepAlive however late
+/// (`GroupStep::own_sends`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn the_first_put_after_a_silence_past_the_lease_is_heard() {
+    const LEASE_MS: u64 = 1_000;
+    each_seed(|seed| {
+        for steps_first in [false, true] {
+            let sim = Sim::new(seed);
+            let own = member(&sim, 2, OWN, (LEASE_MS, 600_000), read_alone);
+            let other = member(&sim, 4, OTHER, (LEASE_MS, 600_000), |_| {});
+            let _handed = sim.beside(&other);
+            sim.reads_until(&own, "the members to know each other", || {
+                holds_it(&other) && own.group_member_zids() == [vec![OTHER; 4]]
+            });
+            let heard = Arc::<AtomicUsize>::default();
+            let into = heard.clone();
+            subscribe(&other, OUT, move |_| {
+                into.fetch_add(1, Ordering::SeqCst);
+            });
+            sim.advance_ms(2 * LEASE_MS);
+            turn_beside();
+            assert!(!holds_it(&other), "CONTROL: the lease ran out");
+            if steps_first {
+                sim.rest(&own);
+                turn_beside();
+                assert!(holds_it(&other), "met again by the step's JOIN");
+            }
+            put(&own, OUT);
+            put(&own, OUT);
+            sim.reads_until(&own, "both puts after the silence", || {
+                heard.load(Ordering::SeqCst) == 2
+            });
+            SessionDrive::close(&*own);
+        }
+    });
+}
+
 /// The session's own lease task beside the read.
 #[cfg(all(feature = "lease-beside-read", feature = "model"))]
 mod by_the_lease_task {
