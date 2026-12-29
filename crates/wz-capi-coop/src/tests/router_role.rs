@@ -2266,6 +2266,50 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
     });
 }
 
+/// A face whose peer takes a little at a time is kept however old what the router holds for it
+/// grows: C takes one write each four seconds, under the five its hub waits for a peer that takes
+/// nothing, while what waits for it waits three times as long; then C reads, and hears every put in
+/// order. The CONTROL is that C hears more after each write, and not all. Turned red by a router
+/// that closes a destination by the age of what it holds (`FaceRouter::sweep_egress`), or by an
+/// engine that tells it nothing of what its peers took (`FaceIo::peer_rested`).
+#[cfg(wz_peer_progress)]
+#[test]
+fn a_face_that_takes_a_little_at_a_time_is_not_closed_for_the_age_of_what_waits() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut gated = Gated::new(&sim);
+        gated.put_held(&sim);
+        for write in 0..3 {
+            let heard = gated.at_c.lock().unwrap().len();
+            super::sim::room_for_one_write(gated.to_c);
+            for _ in 0..HELD_TURNS {
+                sim.turn();
+                sim.advance_ms(HELD_STEP_MS);
+            }
+            assert_eq!(
+                gated.hub.router_destinations_closed(),
+                Some(0),
+                "write {write}, seed {seed:#x}"
+            );
+            let hears = gated.at_c.lock().unwrap().len();
+            assert!(
+                heard < hears && hears < gated.sent,
+                "CONTROL: C heard {heard} then {hears} of {}",
+                gated.sent
+            );
+        }
+        sim.give_room(gated.to_c);
+        sim.turns_until("C to hear every put", || {
+            gated.at_c.lock().unwrap().len() == gated.sent
+        });
+        assert_eq!(
+            *gated.at_c.lock().unwrap(),
+            gated.puts(),
+            "C hears each put once, in order"
+        );
+    });
+}
+
 /// Queries a face's peer asks the routing session's own queryables, which the router hosts.
 #[cfg(all(feature = "queryable", feature = "query"))]
 mod routed_queries {

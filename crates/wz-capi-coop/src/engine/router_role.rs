@@ -672,6 +672,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .unwrap_or(Duration::ZERO)
     }
 
+    #[cfg(wz_peer_progress)]
+    fn peer_rested(&self, now_us: u64) -> Option<Duration> {
+        direct::peer_rested_us(self.face(), now_us).map(Duration::from_micros)
+    }
+
     // A face whose link is gone has no session left to close.
     fn settle_blocking_expiry(&self) -> TxExpiry {
         self.read(|actions| actions.settle_blocking_expiry())

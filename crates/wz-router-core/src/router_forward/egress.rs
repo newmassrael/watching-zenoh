@@ -31,9 +31,11 @@
 //!   waits for a parked receive task, with the same deadline;
 //! - the router as a whole holds at most [`EgressBudget::pool_bytes`]: past it, every face whose
 //!   message is held is gated, whatever its destination holds, until the pool is down to half;
-//! - a destination whose oldest held message is older than its `wait_before_close` is closed as
-//!   unresponsive, which is what a send that waited that long would have done, and its held
-//!   messages go with it. The gates it held are released.
+//! - a destination that holds messages and whose peer took nothing for its `wait_before_close` is
+//!   closed as unresponsive, which is what a send that waited that long would have done, and its held
+//!   messages go with it. The gates it held are released. A peer that takes a little at a time is
+//!   waited for, however old what is held for it grows. Where the session counts nothing of what its
+//!   peer took, the age of the oldest message held stands for it.
 //!
 //! A droppable message (best effort, or congestion control `Drop`) is not held: it keeps the send
 //! it had, which waits `wait_before_drop` (1 ms) once and is then dropped at once while the
@@ -53,8 +55,8 @@
 //! The control lane differs from the data lane in two things. It is its own queue, so a control
 //! message does not wait behind a data message that the link has no room for. And it gates no
 //! face: topology must keep flowing, and two routers that each stopped reading the other for the
-//! other's full control lane would wait on each other for ever. What bounds it is the age of its
-//! oldest message, past which the destination is closed as unresponsive, as for the data lane.
+//! other's full control lane would wait on each other for ever. What bounds it is how long the peer
+//! may take nothing before the destination is closed as unresponsive, as for the data lane.
 //!
 //! ## What is bounded, and by what
 //!
@@ -241,8 +243,8 @@ pub(super) struct Held {
     reliable: bool,
     express: bool,
     priority: Priority,
-    /// When it was held, a reading of the router's clock: a destination is closed when its oldest
-    /// message has waited its `wait_before_close`.
+    /// When it was held, a reading of the router's clock: what stands for how long the destination's
+    /// peer took nothing where its session does not count it ([`FaceRouter::sweep_egress`]).
     since: u64,
     /// What it costs the budgets, fixed when it is held so that what is taken back is what was
     /// put in whatever happens to the message between.
@@ -1484,8 +1486,10 @@ impl<
         }
     }
 
-    /// Close every destination whose oldest held message has waited its `wait_before_close`, as
-    /// a send that waited that long would have, and drop what it held.
+    /// Close every destination that holds something and whose peer took nothing for its
+    /// `wait_before_close` ([`FaceIo::peer_rested`]), as a send that waited that long would have, and
+    /// drop what it held. A peer that takes a little at a time is waited for, however old what is held
+    /// for it grows.
     pub(super) fn sweep_egress(&self) {
         if self.credit.held.get() == 0 {
             return;
@@ -1506,7 +1510,11 @@ impl<
                 (Some(a), None) | (None, Some(a)) => a,
                 (None, None) => continue,
             };
-            if super::between(oldest, now) < state.runtime.actions.wait_before_close() {
+            let actions = &state.runtime.actions;
+            let rested = actions
+                .peer_rested(now)
+                .unwrap_or_else(|| super::between(oldest, now));
+            if rested < actions.wait_before_close() {
                 continue;
             }
             let ((data_dropped, data_bytes), (control_dropped, control_bytes)) =
@@ -1519,7 +1527,7 @@ impl<
                 self.own_zid,
                 id.0,
                 peer_label(state.runtime.peer_zid),
-                super::between(oldest, now),
+                rested,
                 state.runtime.actions.wait_before_close()
             );
             self.credit.held.sub(dropped);

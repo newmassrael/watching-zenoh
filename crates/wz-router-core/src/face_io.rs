@@ -125,8 +125,17 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     /// Asks the face's link to call `waker` when it has room again (`None` stops asking).
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>);
 
-    /// How long a message that found the link full may wait before the session is closed.
+    /// How long a peer that takes nothing of what it is sent is waited for before its session is
+    /// closed.
     fn wait_before_close(&self) -> Duration;
+
+    /// For how long the face's peer took nothing of what it was sent, by `now_us` of the router's
+    /// clock, asked while the router holds something the link has no room for. `None` where the
+    /// session counts nothing of it: the age of what is held stands for it.
+    fn peer_rested(&self, now_us: u64) -> Option<Duration> {
+        let _ = now_us;
+        None
+    }
 
     /// Counts one message the full link refused, and closes the session when the run of them
     /// says it is kept no longer.
