@@ -715,14 +715,20 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * outside the block: the queues of the links over a program's transport,
  * where the library gives each link its own as the link opens, and the process's machines.
  *
- * COMMITTED. total_bytes is what the session has reserved. A library with the
- * commit-rows capability commits the rows of each table past the ones the open
- * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
- * counts what is committed now; it rises as the session uses more rows and
- * never falls while the session is open. A build without this capability
- * commits the whole at the open, and committed_bytes is total_bytes, but on
- * Windows, where committed_bytes leaves out the bytes of the session's keys
- * (KEY_ARENA_BYTES) that no key has reached yet.
+ * COMMITTED. total_bytes is what the session has reserved and committed_bytes
+ * what of it is committed now, which rises as the session uses more and never
+ * falls while the session is open. A library for Windows, and one with the
+ * commit-rows capability, commits these as they are first used and the rest at
+ * the open: the keys past the first (KEY_ARENA_BYTES), the rows the session's
+ * peers share, the receive buffers of its links past two, the replies its links
+ * have not sent, the places of its advanced publishers and subscribers
+ * (MAX_ADVANCED_PUBLISHERS, MAX_ADVANCED_SUBSCRIBERS) and the memory of their
+ * caches (ADVANCED_CACHE_BYTES). With that capability the rows of each table
+ * past the ones the open guarantees (OPEN_COMMITTED_ROWS) wait as well. Every
+ * other library commits the whole at the open, and committed_bytes is
+ * total_bytes. Where the system has no memory for the place of an advanced
+ * publisher or subscriber, its declaration answers
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY and changes nothing.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
@@ -925,15 +931,17 @@ typedef struct zext_advanced_subscriber_options_t {
   uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
 
-/* What an advanced subscriber lost that no miss listener could be told of,
- * as zext_advanced_subscriber_get_losses writes it. */
+/* What an advanced subscriber lost that no miss listener was told of yet, as
+ * zext_advanced_subscriber_get_losses writes it. */
 typedef struct zext_advanced_subscriber_losses_t {
   size_t struct_size;    /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   uint64_t unattributed; /* samples of no source lost since the subscriber
-                            was declared; saturates */
+                            was declared, and of holes no miss listener was
+                            told of yet; saturates. The holes since revision
+                            @abi-revision(history-kept-beside-live). */
 } zext_advanced_subscriber_losses_t;
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
@@ -1032,11 +1040,15 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the oldest
  * wait: the hole that the source holding the most waits on is told to the miss
  * listeners and what follows it is delivered, in order, until there is room.
- * Under ZEXT_HISTORY_REFUSE_NEW it is
+ * A source whose history is still on its way gives up its newest samples
+ * instead, but for the last, so none of the history is left behind: they are
+ * holes, recovered or told as any other. Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
- * listeners of once given up; a timestamped source's is lost, and counted
- * (zext_advanced_subscriber_get_losses).
+ * listeners of once given up. Under either, a timestamped source lets its own
+ * newest go so, asks for its history again as the wait ends until what went
+ * is in, and delivers nothing of a later time before it; what no answer
+ * brings back is lost, and counted (zext_advanced_subscriber_get_losses).
  *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live
@@ -1066,12 +1078,15 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
     const zext_advanced_subscriber_options_t *ext);
 #endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 
-/* The samples sub lost that no miss listener could be told of: a sample of
- * no source (a timestamped publisher's, or one with neither a sequence
- * number nor a time) that it had no room to hold back or that could no
- * longer be handed on. A miss listener is told a hole by its source, which
- * these have none of; a sequenced source's loss is such a hole and is not
- * counted here.
+/* The samples sub lost that no miss listener was told of yet: a sample of no
+ * source (a timestamped publisher's, or one with neither a sequence number
+ * nor a time) that it had no room to hold back and no cache gave again, or
+ * that could no longer be handed on, and each sample of a sequenced source's hole
+ * met while no miss listener stood, as one met before the declaration of sub
+ * returned. A miss listener is told a hole by its source, which the former
+ * have none of, so they stay counted. The latter are told to the first
+ * listener declared after, one miss a source, before its declaration
+ * returns, and are then counted here no more.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing.
@@ -1086,7 +1101,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * A session reserves all its memory at z_open: one
  * arena laid out by the bounds the session opens under. On a host the arena is
  * the system's fresh pages: z_open takes its whole address space and every
- * bound (on Windows its commit charge too), and nothing is allocated after it.
+ * bound, and no address is taken after it. On Windows it takes the commit
+ * charge too, but for the parts committed as they are first used (COMMITTED,
+ * above).
  * A page becomes resident only when the session first writes it, so the
  * resident set grows with the rows in use, up to the reservation, and a bound
  * the session never reaches costs no resident memory. On Linux a first write

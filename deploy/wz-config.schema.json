@@ -911,7 +911,7 @@
               "x-zext-wire": "timing"
             },
             "loss-close": {
-              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close.",
+              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close over a stream.",
               "enum": [
                 "client-sessions",
                 "never",

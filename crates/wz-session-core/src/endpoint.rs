@@ -14,8 +14,8 @@ use core::net::SocketAddr;
 
 use crate::address_text::{cut_host_port, may_be_a_host, read_port};
 use crate::locator_grammar::{
-    shows_the_value_of, split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule,
-    KEY_SEPARATOR, PAIR_SEPARATOR, TLS_MATERIAL,
+    shows_the_value_of, split_byte, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords,
+    PairRule, KEY_SEPARATOR, PAIR_SEPARATOR, TLS_MATERIAL,
 };
 use crate::text_out::{show, socket_addr_text, PieceOut, Pieces, SOCKET_ADDR_TEXT_LEN};
 
@@ -318,24 +318,25 @@ impl EndpointView<'_> {
     /// asks for something no link here gives. On a sealed link ([`Scheme::is_sealed`]) that may be a
     /// check of the peer, so the endpoint is refused, `false`; on any other it is passed over, as
     /// upstream's links pass it over. Each is named in the log, by its key alone: a value may be a
-    /// secret.
+    /// secret. `known` are the keys such a link reads, by which a word is told to be none of them
+    /// ([`named_key`]).
     // Out of line, as few endpoints state a config, and one body for every reader of keys.
     #[cold]
     #[inline(never)]
-    pub fn admits_keys(&self, read: &dyn Fn(&str) -> bool) -> bool {
+    pub fn admits_keys(&self, known: LinkKeys, read: &dyn Fn(&str) -> bool) -> bool {
         let locator = self.locator;
         for pair in split_byte(self.config, PAIR_SEPARATOR) {
             if pair.is_empty() || read(pair) {
                 continue;
             }
             if self.scheme.is_sealed() {
-                let key = key_of(pair);
+                let key = key_of(pair, known.longest());
                 crate::diag_warn!(
                     "the endpoint {locator} is refused: its link reads no key `{key}`"
                 );
                 return false;
             }
-            self.tell_passed_over(key_of(pair));
+            self.tell_passed_over(key_of(pair, known.longest()));
         }
         true
     }
@@ -350,7 +351,7 @@ impl EndpointView<'_> {
         }
         for pair in split_byte(self.metadata, PAIR_SEPARATOR) {
             if !pair.is_empty() {
-                self.tell_passed_over(key_of(pair));
+                self.tell_passed_over(key_of(pair, LinkKey::LONGEST));
             }
         }
     }
@@ -363,15 +364,21 @@ impl EndpointView<'_> {
     }
 }
 
-/// The key of a span's `pair`, as the log names it: its value may be a secret, and so may a pair
-/// that states no key, or what stands in a key's place, as a secret ending in base64's `=` does. A
-/// key is named only where it is written as those of the links are, in small letters and `_`, but for
-/// the `_base64` some end in, as a secret of a link's length is not.
-fn key_of(pair: &str) -> &str {
+/// The key of a span's `pair` ([`named_key`]), where the longest of its link's is of `longest` bytes.
+fn key_of(pair: &str, longest: usize) -> &str {
     let key = split_once_byte(pair, KEY_SEPARATOR).map_or("", |(key, _)| key);
+    named_key(key, longest)
+}
+
+/// `key`, a text that stands where a key goes, as the log names it: the one judgement of every record
+/// that names such a text. Its pair's value may be a secret, and so may what stands in a key's place, as
+/// a secret ending in base64's `=` does. It is named only where it is written as the keys of the links
+/// are, in small letters and `_` but for the `_base64` some end in, and where it is no longer than
+/// `longest`, the bytes of the longest key it may be a misspelling of.
+pub fn named_key(key: &str, longest: usize) -> &str {
     let name = key.strip_suffix("_base64").unwrap_or(key);
     let named = |byte: u8| byte.is_ascii_lowercase() || byte == b'_';
-    if !name.is_empty() && name.bytes().all(named) {
+    if !name.is_empty() && key.len() <= longest && name.bytes().all(named) {
         key
     } else {
         "(a word)"
@@ -489,13 +496,18 @@ impl EndpointText<'_> {
 
 /// An endpoint's text as a log line, an error or a `Debug` form shows it: as it is written, but for
 /// the value of each `name=value` whose name the build does not know to hold no secret
-/// (`shows_the_value_of`), which is replaced by its length in bytes, its name shown, and for each
-/// piece of no name that is not itself a name the build knows, which may be a key written bare. A
+/// (`shows_the_value_of`), which is replaced by its length in bytes, its name shown where a key could
+/// be so written ([`named_key`]), and for each piece of no name that is not itself a name the build knows, which may be a key written bare. A
 /// piece is looked for after any of the text's separators and not after its `#` alone, since the
 /// texts most often shown are the ones no reader could cut, and a pair at the start of a text that
 /// names no address too.
 #[derive(Clone, Copy)]
 pub struct ShownEndpoint<'a>(pub &'a str);
+
+/// Whether `name`, which the build does not know, is written as no key is ([`named_key`]).
+fn is_no_key(name: &str) -> bool {
+    !name.is_empty() && named_key(name, LinkKey::LONGEST) != name
+}
 
 impl core::fmt::Display for ShownEndpoint<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -512,6 +524,7 @@ impl core::fmt::Display for ShownEndpoint<'_> {
                     Some(true) => None,
                     // The `=` of a base64 text's padding names nothing.
                     None if value.bytes().all(|byte| byte == b'=') => Some(0),
+                    None if is_no_key(name.trim()) => Some(0),
                     Some(false) | None => Some(name.len().saturating_add(1)),
                 },
                 None if first || piece.is_empty() || shows_the_value_of(piece).is_some() => None,
@@ -1033,8 +1046,10 @@ mod tests {
     /// scheme left out of the answer, or a judgement that ends at the first key read.
     #[test]
     fn a_sealed_endpoint_is_refused_for_a_key_its_link_does_not_read() {
-        let takes =
-            |text: &str| read_endpoint(text).admits_keys(&|pair: &str| pair.starts_with("read="));
+        let takes = |text: &str| {
+            read_endpoint(text)
+                .admits_keys(LinkKeys::BUILT, &|pair: &str| pair.starts_with("read="))
+        };
         for scheme in ["tls", "quic", "tcp", "udp", "ws", "serial", "unixpipe"] {
             let sealed = matches!(scheme, "tls" | "quic");
             for config in ["other=1", "read=1;other=1", "other=1;read=1", "read=1;word"] {
@@ -1048,13 +1063,40 @@ mod tests {
         }
     }
 
+    /// The length a word is told to be no key by is the table's: the longest name of the set asked, no
+    /// less than any of it, and no set's is past every key's. Turned red by a set's length read of
+    /// another, or by a longest key left out of the count.
+    #[test]
+    fn the_longest_key_of_a_set_is_its_tables() {
+        let tout = LinkKeys::NONE.with(LinkKey::Tout);
+        assert_eq!(LinkKeys::NONE.longest(), 0);
+        assert_eq!(tout.longest(), "tout".len());
+        let both = tout.with(LinkKey::Join).with(LinkKey::Iface);
+        assert_eq!(both.longest(), "iface".len());
+        assert!(both.longest() <= LinkKeys::BUILT.longest());
+        assert!(LinkKeys::BUILT.longest() <= LinkKey::LONGEST);
+        for key in [
+            LinkKey::ConnectCertificateBase64,
+            LinkKey::RetryPeriodIncreaseFactor,
+        ] {
+            assert!(key.name().len() <= LinkKey::LONGEST, "{}", key.name());
+        }
+    }
+
     /// The log names a key written as the links' are, misspelled or not, and nothing that may be a
     /// secret written where a key goes: hex or base64, with its padding read for a pair's `=`, and a
-    /// word that is no pair. Turned red by the text before a pair's `=` named whatever it is.
+    /// word that is no pair. Nor is a word of small letters, longer than the longest key it could be a
+    /// misspelling of. Turned red by the text before a pair's `=` named whatever it is, or however long.
     #[test]
     fn a_text_in_a_keys_place_is_named_only_where_it_reads_as_a_key() {
         for named in ["none", "enable_mlts", "root_ca_certificat_base64"] {
-            assert_eq!(key_of(&alloc::format!("{named}=1")), named);
+            let pair = alloc::format!("{named}=1");
+            assert_eq!(key_of(&pair, named.len()), named, "as long as the longest");
+            assert_eq!(
+                key_of(&pair, named.len() - 1),
+                "(a word)",
+                "longer: {named}"
+            );
         }
         for hidden in [
             "a1b2c3d4e5f60718293a4b5c6d7e8f90==",
@@ -1065,7 +1107,7 @@ mod tests {
             "=1",
             "_base64=1",
         ] {
-            assert_eq!(key_of(hidden), "(a word)", "{hidden}");
+            assert_eq!(key_of(hidden, LinkKey::LONGEST), "(a word)", "{hidden}");
         }
     }
 
@@ -1192,7 +1234,6 @@ mod tests {
             "connect_private_key_base64",
             "psk",
             " psk ",
-            "PSK",
             "pks",
             "psk_key",
             "ifaces",
@@ -1227,7 +1268,8 @@ mod tests {
 
     /// A piece of no name is shown by its length alone, one whose only `=` are the padding of its
     /// base64 among them; a name the build knows, written with no value, is shown. Turned red by a
-    /// piece shown for having no `=`, or by a padded one taken for a name.
+    /// piece shown for having no `=`, by a padded one taken for a name, or by a text no key could be
+    /// shown for the `=` after it.
     #[test]
     fn a_shown_endpoint_holds_no_piece_of_no_name() {
         for (text, shown) in [
@@ -1246,6 +1288,11 @@ mod tests {
             ("tls/h:1#iface;tout", "tls/h:1#iface;tout"),
             ("tls/h:1#IFACE", "tls/h:1#<no name, 5 bytes>"),
             ("tls/h:1#iface=", "tls/h:1#iface="),
+            ("tls/h:1#SECRET=n", "tls/h:1#<no name, 8 bytes>"),
+            (
+                "tcp/h#a_secret_of_small_letters_and_no_digit=1;tout=5",
+                "tcp/h#<no name, 40 bytes>;tout=5",
+            ),
         ] {
             assert_eq!(alloc::format!("{}", ShownEndpoint(text)), shown);
         }

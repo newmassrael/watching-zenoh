@@ -740,7 +740,7 @@ fn kept_left_by(own: &KeptOwn<'_>) -> Option<wz_capi_port::LeftPut> {
 /// sends, as `LinkLeg::report`.
 #[cfg(all(wz_prepared_puts, wz_write_reports))]
 type KeptReport<'l> = Option<&'l link_report::ReportedLegs<'l>>;
-#[cfg(all(wz_prepared_puts, not(wz_write_reports)))]
+#[cfg(all(wz_prepared_puts, not(wz_write_reports), not(wz_keeps_puts)))]
 type KeptReport<'l> = core::marker::PhantomData<&'l ()>;
 
 /// [`KeptReport`], and the whole text of the put's key, which a leg kept for the end of a link's
@@ -3231,6 +3231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // anew.
         #[cfg(wz_kept_asks)]
         let reached = self.ask_of_kept(asked, reached, &mut narrowed)?;
+        #[cfg(not(wz_keeps_puts))]
         let beside = Self::kept_report(
             #[cfg(wz_kept_asks)]
             asked,
@@ -3238,7 +3239,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_keeps_puts)]
         let beside = KeptBeside {
             #[cfg(wz_write_reports)]
-            report: beside,
+            report: Self::kept_report(
+                #[cfg(wz_kept_asks)]
+                asked,
+            ),
             // SAFETY: as for the key above: the filter stands across its entity's put.
             text: unsafe { kept.text() },
         };
@@ -3281,7 +3285,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the legs of a write sent from its plan read beside it: the report it asks, if any.
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(wz_prepared_puts, any(wz_write_reports, not(wz_keeps_puts))))]
     #[inline(always)]
     fn kept_report<'l>(
         #[cfg(wz_kept_asks)] asked: Option<&'l direct::KeptAsks<'l>>,
@@ -5175,7 +5179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(any(wz_links_end_apart, feature = "link-facts"))]
+        #[cfg(any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first = begun.is_none();
@@ -5237,7 +5241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(reached.as_of());
         let made = pass(false, None, &mut no_room);
-        self.until_room(
+        let ended = self.until_room(
             reached.as_of(),
             wait,
             (made, no_room),
@@ -5246,7 +5250,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 pass.refused(why)
             },
-        )
+        );
+        #[cfg(feature = "call-cause")]
+        if wait.lost() {
+            self.note_lost_of(wait, reached);
+        }
+        ended
     }
 
     /// Whether a droppable put addressed to a set of nodes is dropped on every face before any is
@@ -5684,7 +5693,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(any(wz_links_end_apart, feature = "link-facts"))]
+        #[cfg(any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let ended = 'pass: {
@@ -5780,7 +5789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(
+        let ended = self.until_room(
             0,
             wait,
             (made, no_room),
@@ -5789,7 +5798,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 pass.refused(why)
             },
-        )
+        );
+        #[cfg(feature = "call-cause")]
+        if wait.lost() {
+            self.note_lost_of(wait, verdicts.asked());
+        }
+        ended
     }
 
     /// The faces' legs of a put that states the admission retry `retry` where every face is sent

@@ -92,6 +92,10 @@ enum Does<M, T> {
     Object(Names<M>, bool),
     /// A value that states nothing: `null`, or the one text named. Any other is refused.
     Unset(Option<T>),
+    /// An object of zenoh's that is stepped over as [`Leaf::Over`] is, or as the guard named is,
+    /// whatever it holds: the open tells each of these names by its own path, and any other name or
+    /// value by the object's.
+    Over(M, Option<Guard>),
     Leaf(Leaf),
 }
 
@@ -174,7 +178,7 @@ pub(crate) fn stating_members() -> Vec<String> {
             match member.node {
                 Node::Object(Names::Members(members), _) => below(&path, members, all),
                 Node::Object(Names::Ids(_), _) => all.push(path),
-                Node::Unset(_) | Node::Leaf(Leaf::Over | Leaf::Guard(_)) => {}
+                Node::Unset(_) | Node::Over(..) | Node::Leaf(Leaf::Over | Leaf::Guard(_)) => {}
                 Node::Leaf(_) => all.push(path),
             }
         }
@@ -293,15 +297,40 @@ const fn ids(form: ValueForm) -> Node {
 
 const OVER: Node = Node::Leaf(Leaf::Over);
 
+/// An object of zenoh's of `members`, which a build that tells no log steps over by its name alone.
+const fn over(members: &'static [Member]) -> Node {
+    if cfg!(feature = "log-sink") {
+        Node::Over(members, None)
+    } else {
+        OVER
+    }
+}
+
 const fn guard(guard: Guard) -> Node {
     Node::Leaf(Leaf::Guard(guard))
+}
+
+/// The object of `guard`, of which `members` are the names that ask for no protection: any other
+/// refuses the open, which names it itself.
+const fn guard_of(guarded: Guard, members: &'static [Member]) -> Node {
+    if cfg!(feature = "log-sink") {
+        Node::Over(members, Some(guarded))
+    } else {
+        guard(guarded)
+    }
 }
 
 /// `scouting/gossip`, read where a peer gossips, and zenoh's otherwise.
 #[cfg(feature = "gossip")]
 const GOSSIP: Node = Node::Leaf(Leaf::Rows(RowsForm::Gossip));
 #[cfg(not(feature = "gossip"))]
-const GOSSIP: Node = OVER;
+const GOSSIP: Node = over(&[
+    member("enabled", OVER),
+    member("multihop", OVER),
+    member("target", OVER),
+    member("autoconnect", OVER),
+    member("autoconnect_strategy", OVER),
+]);
 
 /// The names of the `zext` member, wz's own. A member of a capability the build leaves out is
 /// not among them, so it is refused by its name as any name the table does not hold.
@@ -334,26 +363,81 @@ const TOP: &[Member] = &[
     member("metadata", OVER),
     member("mode", key(Z_CONFIG_MODE_KEY, Form::Mode, false)),
     member("region_name", OVER),
-    member("gateway", OVER),
+    member("gateway", over(&[member("south", OVER)])),
     member("connect", object(CONNECT)),
     member("listen", object(LISTEN)),
-    member("open", OVER),
+    member("open", over(OPEN_CONDITIONS)),
     member("scouting", object(SCOUTING)),
     member("timestamping", object(TIMESTAMPING)),
     member("queries_default_timeout", OVER),
-    member("routing", OVER),
-    member("aggregation", OVER),
-    member("qos", OVER),
+    member("routing", over(ROUTING)),
+    member(
+        "aggregation",
+        over(&[member("subscribers", OVER), member("publishers", OVER)]),
+    ),
+    member(
+        "qos",
+        over(&[member("publication", OVER), member("network", OVER)]),
+    ),
     member("transport", object(TRANSPORT)),
-    member("adminspace", OVER),
+    member("adminspace", over(ADMIN_SPACE)),
     member("namespace", Node::Unset(None)),
     member("downsampling", OVER),
-    member("access_control", guard(Guard::AccessControl)),
+    member(
+        "access_control",
+        guard_of(Guard::AccessControl, ACCESS_CONTROL),
+    ),
     member("low_pass_filter", guard(Guard::LowPassFilter)),
-    member("stats", OVER),
-    member("plugins_loading", OVER),
+    member("stats", over(&[member("filters", OVER)])),
+    member(
+        "plugins_loading",
+        over(&[member("enabled", OVER), member("search_dirs", OVER)]),
+    ),
     member("plugins", OVER),
 ];
+
+/// `open`.
+const OPEN_CONDITIONS: &[Member] = &[member(
+    "return_conditions",
+    over(&[member("connect_scouted", OVER), member("declares", OVER)]),
+)];
+
+const ROUTING: &[Member] = &[
+    member(
+        "router",
+        over(&[
+            member("peers_failover_brokering", OVER),
+            member("linkstate", over(&[member("transport_weights", OVER)])),
+        ]),
+    ),
+    member("peer", OVER),
+    member("interests", over(&[member("timeout", OVER)])),
+];
+
+const ADMIN_SPACE: &[Member] = &[
+    ENABLED,
+    member(
+        "permissions",
+        over(&[member("read", OVER), member("write", OVER)]),
+    ),
+];
+
+/// Those of `access_control` that a config whose `enabled` is off may state.
+const ACCESS_CONTROL: &[Member] = &[
+    member("default_permission", OVER),
+    member("rules", OVER),
+    member("subjects", OVER),
+    member("policies", OVER),
+];
+
+const ENABLED: Member = member("enabled", OVER);
+
+/// `connect/retry` and `listen/retry`.
+const RETRY: Node = over(&[
+    member("period_init_ms", OVER),
+    member("period_max_ms", OVER),
+    member("period_increase_factor", OVER),
+]);
 
 const CONNECT: &[Member] = &[
     member("timeout_ms", key(CONNECT_TIMEOUT_KEY, Form::Int32, true)),
@@ -365,7 +449,7 @@ const CONNECT: &[Member] = &[
         "exit_on_failure",
         key(CONNECT_EXIT_ON_FAILURE_KEY, Form::Bool, true),
     ),
-    member("retry", OVER),
+    member("retry", RETRY),
 ];
 
 const LISTEN: &[Member] = &[
@@ -378,7 +462,7 @@ const LISTEN: &[Member] = &[
         "exit_on_failure",
         key(LISTEN_EXIT_ON_FAILURE_KEY, Form::Bool, true),
     ),
-    member("retry", OVER),
+    member("retry", RETRY),
 ];
 
 const SCOUTING: &[Member] = &[
@@ -409,20 +493,71 @@ const TIMESTAMPING: &[Member] = &[
 ];
 
 const TRANSPORT: &[Member] = &[
-    member("unicast", OVER),
-    member("multicast", OVER),
+    member("unicast", over(UNICAST)),
+    member("multicast", over(MULTICAST_TRANSPORT)),
     member("link", object(LINK)),
-    member("shared_memory", OVER),
+    member("shared_memory", over(SHARED_MEMORY)),
     member("auth", guard(Guard::Auth)),
+];
+
+const UNICAST: &[Member] = &[
+    member("open_timeout", OVER),
+    member("accept_timeout", OVER),
+    member("accept_pending", OVER),
+    member("max_sessions", OVER),
+    member("max_links", OVER),
+    member("lowlatency", OVER),
+    member("qos", over(&[ENABLED])),
+    member("compression", over(&[ENABLED])),
+];
+
+const MULTICAST_TRANSPORT: &[Member] = &[
+    member("join_interval", OVER),
+    member("max_sessions", OVER),
+    member("qos", over(&[ENABLED])),
+    member("compression", over(&[ENABLED])),
+];
+
+const SHARED_MEMORY: &[Member] = &[
+    ENABLED,
+    member("mode", OVER),
+    member(
+        "transport_optimization",
+        over(&[
+            ENABLED,
+            member("pool_size", OVER),
+            member("message_size_threshold", OVER),
+            member("messages", OVER),
+        ]),
+    ),
 ];
 
 const LINK: &[Member] = &[
     member("protocols", guard(Guard::Protocols)),
     member("tx", object(TX)),
-    member("rx", OVER),
-    member("tls", guard(Guard::Tls)),
-    member("tcp", OVER),
-    member("unixpipe", OVER),
+    member(
+        "rx",
+        over(&[
+            member("buffer_size", OVER),
+            member("max_message_size", OVER),
+        ]),
+    ),
+    member(
+        "tls",
+        guard_of(
+            Guard::Tls,
+            &[
+                member("verify_name_on_connect", OVER),
+                member("so_sndbuf", OVER),
+                member("so_rcvbuf", OVER),
+            ],
+        ),
+    ),
+    member(
+        "tcp",
+        over(&[member("so_sndbuf", OVER), member("so_rcvbuf", OVER)]),
+    ),
+    member("unixpipe", over(&[member("file_access_mask", OVER)])),
 ];
 
 const TX: &[Member] = &[
@@ -435,10 +570,22 @@ const TX: &[Member] = &[
 ];
 
 const QUEUE: &[Member] = &[
-    member("size", OVER),
+    member("size", over(QUEUE_SIZE)),
     member("congestion_control", object(CONGESTION_CONTROL)),
-    member("batching", OVER),
-    member("allocation", OVER),
+    member("batching", over(&[ENABLED, member("time_limit", OVER)])),
+    member("allocation", over(&[member("mode", OVER)])),
+];
+
+/// The queue of each priority.
+const QUEUE_SIZE: &[Member] = &[
+    member("control", OVER),
+    member("real_time", OVER),
+    member("interactive_high", OVER),
+    member("interactive_low", OVER),
+    member("data_high", OVER),
+    member("data", OVER),
+    member("data_low", OVER),
+    member("background", OVER),
 ];
 
 const CONGESTION_CONTROL: &[Member] =
@@ -470,6 +617,9 @@ struct Room {
     text: usize,
     /// The objects one within another, where they go deepest.
     within: usize,
+    /// Those stepped over one within another ([`Node::Over`]), where they go deepest.
+    #[cfg(feature = "log-sink")]
+    over: usize,
 }
 
 impl Room {
@@ -480,6 +630,8 @@ impl Room {
                 members: 0,
                 text: 0,
                 within: 0,
+                #[cfg(feature = "log-sink")]
+                over: 0,
             };
         };
         let mut all = Self::of(rest);
@@ -496,6 +648,20 @@ impl Room {
                 all.text = all.text.saturating_add(below.text);
                 if all.within <= below.within {
                     all.within = below.within.saturating_add(1);
+                }
+                #[cfg(feature = "log-sink")]
+                if all.over < below.over {
+                    all.over = below.over;
+                }
+            }
+            // The walk opens none of them.
+            Node::Over(members, _) => {
+                let below = Self::of(members);
+                all.members = all.members.saturating_add(below.members);
+                all.text = all.text.saturating_add(below.text);
+                #[cfg(feature = "log-sink")]
+                if all.over <= below.over {
+                    all.over = below.over.saturating_add(1);
                 }
             }
             Node::Leaf(Leaf::Key { .. }) => all.keys = all.keys.saturating_add(1),
@@ -642,6 +808,12 @@ impl<const M: usize, const T: usize> Placing<M, T> {
             Node::Object(Names::Ids(form), or_null) => {
                 (self, Read::Object(Names::Ids(form), or_null))
             }
+            Node::Over(members, guard) => {
+                let Some((placing, members)) = self.object(members) else {
+                    return None;
+                };
+                (placing, Read::Over(members, guard))
+            }
             Node::Unset(Some(text)) => {
                 let Some((placing, text)) = self.name(text, 0) else {
                     return None;
@@ -752,7 +924,7 @@ const TOP_MEMBERS: Members = Members {
 #[cfg(feature = "log-sink")]
 fn write_path(place: usize, told: &mut Told<'_>) {
     let within = TABLE.reads.iter().position(|read| match read {
-        Read::Object(Names::Members(members), _) => members.hold(place),
+        Read::Object(Names::Members(members), _) | Read::Over(members, _) => members.hold(place),
         _ => false,
     });
     if let Some(object) = within {
@@ -762,40 +934,83 @@ fn write_path(place: usize, told: &mut Told<'_>) {
     told.push(TABLE.name(place));
 }
 
-/// The members a document states and no reader reads, for the log: kept as their places in the
-/// table, so what is told is the document's own names and none of its values.
+/// The members a document states and no reader reads, for the log: a bit for each that may be one
+/// ([`may_be_unread`]), in the table's order, so what is told is the document's own names and none
+/// of its values.
 #[cfg(feature = "log-sink")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Unread([u64; 2]);
+pub(crate) struct Unread([u64; UNREAD_BITS.div_ceil(64)]);
 
-/// The place in [`Unread`] of a member the table does not hold, which a runtime's document may
-/// state.
-const NO_MEMBER: usize = 127;
+/// The place of a member the table does not hold, which a runtime's document may state.
+const NO_MEMBER: usize = usize::MAX;
+
+/// The bit in [`Unread`] of such a member, past those of the table.
 #[cfg(feature = "log-sink")]
-const _: () = assert!(MEMBERS <= NO_MEMBER, "a place past what the rows count");
+const NO_NAME: usize = {
+    let mut bits = 0usize;
+    if let Some((table, _)) = &PLACED {
+        let mut place = 0usize;
+        let mut reads: &[Read] = &table.reads;
+        while let Some((read, after)) = reads.split_first() {
+            if may_be_unread(place, read) {
+                bits = bits.saturating_add(1);
+            }
+            place = place.saturating_add(1);
+            reads = after;
+        }
+    }
+    bits
+};
+
+#[cfg(feature = "log-sink")]
+const UNREAD_BITS: usize = NO_NAME + 1;
+
+/// Whether the member at `place`, read as `read`, may be one no reader reads: one stepped over, and
+/// any of the document's own object, which a runtime's document may state for a session.
+#[cfg(feature = "log-sink")]
+const fn may_be_unread(place: usize, read: &Read) -> bool {
+    place < TOP.len()
+        || matches!(
+            read,
+            Read::Over(..) | Read::Leaf(Leaf::Over | Leaf::Guard(_))
+        )
+}
+
+/// The places in the table of the members [`Unread`] tells, in the order of their bits.
+#[cfg(feature = "log-sink")]
+fn unread_places() -> impl Iterator<Item = usize> {
+    let members = TABLE.reads.iter().enumerate();
+    members
+        .filter(|(place, read)| may_be_unread(*place, read))
+        .map(|(place, _)| place)
+}
 
 #[cfg(feature = "log-sink")]
 impl Unread {
-    /// The member at `place` is one of them.
+    /// The member at `place` is one of them, or one the table does not hold.
     pub(crate) fn note(&mut self, place: usize) {
-        let place = place.min(NO_MEMBER);
-        if let Some(half) = self.0.get_mut(place / 64) {
-            *half |= 1u64.rotate_left((place % 64) as u32);
+        let bit = unread_places()
+            .position(|told| told == place)
+            .unwrap_or(NO_NAME);
+        if let Some(half) = self.0.get_mut(bit / 64) {
+            *half |= 1u64.rotate_left((bit % 64) as u32);
         }
     }
 
     /// These and those of `held`.
-    pub(crate) fn with(self, held: Self) -> Self {
-        let ([low, high], [held_low, held_high]) = (self.0, held.0);
-        Self([low | held_low, high | held_high])
+    pub(crate) fn with(mut self, held: Self) -> Self {
+        for (word, held) in self.0.iter_mut().zip(held.0) {
+            *word |= held;
+        }
+        self
     }
 
     /// The member of `guard` is one of them.
     pub(crate) fn note_guard(&mut self, guard: Guard) {
-        let place = TABLE
-            .reads
-            .iter()
-            .position(|read| matches!(read, Read::Leaf(Leaf::Guard(of)) if *of == guard));
+        let place = TABLE.reads.iter().position(|read| match read {
+            Read::Leaf(Leaf::Guard(of)) | Read::Over(_, Some(of)) => *of == guard,
+            _ => false,
+        });
         if let Some(place) = place {
             self.note(place);
         }
@@ -803,29 +1018,43 @@ impl Unread {
 
     /// Tell the log they are what `before` says: nothing where there are none.
     pub(crate) fn tell(self, before: &str) {
-        crate::told_names::tell(before, self.places(), Self::write_name);
+        if self != Self::default() {
+            self.tell_in(Told::new(before));
+        }
     }
 
-    /// Their places, a bit each.
-    fn places(self) -> u128 {
-        let [low, high] = self.0;
-        u128::from(low) | u128::from(high).rotate_left(64)
+    // Only an open that has something to tell comes here.
+    #[cold]
+    #[inline(never)]
+    fn tell_in(self, mut told: Told<'_>) {
+        for bit in self.bits() {
+            Self::write_name(bit, &mut told);
+            told.end_name();
+        }
+        told.finish();
     }
 
-    /// Write the name of the one at `place`.
-    fn write_name(place: usize, told: &mut Told<'_>) {
-        if place == NO_MEMBER {
-            told.push("a name zenoh's config has not");
-        } else {
-            write_path(place, told);
+    /// The bits of them, in the table's order.
+    fn bits(self) -> impl Iterator<Item = usize> {
+        (0..UNREAD_BITS).filter(move |bit| {
+            let word = self.0.get(bit / 64).copied().unwrap_or(0);
+            word.rotate_right((bit % 64) as u32) & 1 != 0
+        })
+    }
+
+    /// Write the name of the one of `bit`.
+    fn write_name(bit: usize, told: &mut Told<'_>) {
+        match unread_places().nth(bit) {
+            Some(place) => write_path(place, told),
+            None => told.push("a name zenoh's config has not"),
         }
     }
 
     /// Their names, in the table's order.
     #[cfg(test)]
     fn names(self) -> Vec<String> {
-        let held = (0..=NO_MEMBER).filter(|place| self.places() >> place & 1 != 0);
-        held.map(|place| crate::told_names::name_of(place, Self::write_name))
+        self.bits()
+            .map(|bit| crate::told_names::name_of(bit, Self::write_name))
             .collect()
     }
 }
@@ -1465,17 +1694,22 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     }
                 }
                 Read::Unset(text) => read_unset(text, lex)?,
-                Read::Leaf(leaf @ (Leaf::Over | Leaf::Guard(_))) => {
+                Read::Over(..) | Read::Leaf(Leaf::Over | Leaf::Guard(_)) => {
+                    let guard = match read {
+                        Read::Over(_, guard) => guard,
+                        Read::Leaf(Leaf::Guard(guard)) => Some(guard),
+                        _ => None,
+                    };
                     let value = lex.clone();
                     lex.skip_value(depth)?;
                     // The list of links is read, of those the config names.
                     #[cfg(feature = "log-sink")]
-                    if leaf != Leaf::Guard(Guard::Protocols)
-                        && states(value.clone(), depth).unwrap_or(true)
+                    if guard != Some(Guard::Protocols)
+                        && self.steps_over(read, place, value.clone(), depth).is_err()
                     {
                         self.rows.passes(place);
                     }
-                    if let Leaf::Guard(guard) = leaf {
+                    if let Some(guard) = guard {
                         self.rows.guards(guard, value, depth);
                     }
                 }
@@ -1497,6 +1731,54 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 }
             }
             after_member(lex)?;
+        }
+    }
+
+    /// Hand the rows the place of each member that `value`, the value of the one at `place`, states
+    /// and no reader reads: a name the table holds by its own, anything else by that of the object it
+    /// is in. The value was read, at most `depth` deep, so it is refused nothing here.
+    // Out of line, as `find` is.
+    #[cfg(feature = "log-sink")]
+    #[inline(never)]
+    fn steps_over(
+        &mut self,
+        mut read: Read,
+        mut place: usize,
+        mut value: Lexer<'t>,
+        depth: usize,
+    ) -> Result<(), Refused> {
+        let mut open = [(Members { at: 0, len: 0 }, place); ROOM.over];
+        let mut within = 0usize;
+        loop {
+            match read {
+                Read::Over(members, _) if value.peek() == Some(b'{') => {
+                    value.bump();
+                    *open.get_mut(within).ok_or(Refused)? = (members, place);
+                    within = within.saturating_add(1);
+                }
+                _ => {
+                    let depth = depth.saturating_sub(within);
+                    if states(value.clone(), depth)? {
+                        self.rows.passes(place);
+                    }
+                    value.skip_value(depth)?;
+                    after_member(&mut value)?;
+                }
+            }
+            (read, place) = loop {
+                let Some(outer) = within.checked_sub(1) else {
+                    return Ok(());
+                };
+                let (members, object) = *open.get(outer).ok_or(Refused)?;
+                if let Some(name) = value.next_member()? {
+                    break match find(members, name) {
+                        Some((at, read)) => (read, at.saturating_add(usize::from(members.at))),
+                        None => (Read::Leaf(Leaf::Over), object),
+                    };
+                }
+                within = outer;
+                after_member(&mut value)?;
+            };
         }
     }
 
@@ -1859,16 +2141,19 @@ mod tests {
         };
         let mut passed = 0;
         for (place, read) in TABLE.reads.iter().enumerate().take(MEMBERS) {
-            let Read::Leaf(leaf @ (Leaf::Over | Leaf::Guard(_))) = read else {
+            if !matches!(
+                read,
+                Read::Over(..) | Read::Leaf(Leaf::Over | Leaf::Guard(_))
+            ) {
                 continue;
-            };
+            }
             passed += 1;
             let path = crate::told_names::name_of(place, write_path);
             for nothing in ["null", "false", "{}", "[]", "{ a: null, b: { c: false } }"] {
                 assert_eq!(told(&within(&path, nothing)), "", "{path}: {nothing}");
             }
             for something in ["1", "true", "'x'", "['x']", "{ a: null, b: { c: 0 } }"] {
-                let named = if *leaf == Leaf::Guard(Guard::Protocols) {
+                let named = if matches!(read, Read::Leaf(Leaf::Guard(Guard::Protocols))) {
                     String::new()
                 } else {
                     std::format!("{path} ")
@@ -1881,9 +2166,59 @@ mod tests {
             }
         }
         assert!(
-            passed > 20,
+            passed > 80,
             "CONTROL: the table's members were asked: {passed}"
         );
+    }
+
+    /// A name of zenoh's within an object no reader reads is told by its own path, however its text is
+    /// written; one zenoh has not, and a value that is no object, by the object's. None is refused,
+    /// nor one stated twice, as nothing of them is read. Turned red by a table of an object left out,
+    /// by a path that ends at the object, or by an object of these read as one whose names are.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn a_name_no_reader_reads_is_told_to_its_end() {
+        for (document, told) in [
+            (
+                "{ transport: { unicast: { accept_pending: 1, max_links: 2, qos: { enabled: true } } } }",
+                "transport/unicast/accept_pending transport/unicast/max_links \
+                 transport/unicast/qos/enabled",
+            ),
+            (
+                "{ transport: { unicast: { 'max\\u005flinks': 2, bogus: 1, max_links: 3 } } }",
+                "transport/unicast transport/unicast/max_links",
+            ),
+            ("{ transport: { unicast: 7, }, }", "transport/unicast"),
+            (
+                "{ transport: { unicast: { qos: 7, open_timeout: null, max_links: 1, }, }, }",
+                "transport/unicast/max_links transport/unicast/qos",
+            ),
+            (
+                "{ routing: { router: { linkstate: { transport_weights: [1] }, x: 1 }, \
+                   interests: { timeout: 5 } }, qos: { network: [1] } }",
+                "qos/network routing/interests/timeout routing/router \
+                 routing/router/linkstate/transport_weights",
+            ),
+            (
+                "{ transport: { link: { tls: { verify_name_on_connect: true }, rx: { buffer_size: 1 }, \
+                   tx: { queue: { size: { data: 4 } } } } } }",
+                "transport/link/rx/buffer_size transport/link/tls/verify_name_on_connect \
+                 transport/link/tx/queue/size/data",
+            ),
+            (
+                "{ metadata: { name: 'x' }, plugins: { rest: { port: 1 } } }",
+                "metadata plugins",
+            ),
+        ] {
+            let mut keys = DocumentKeys::new();
+            let mut forms = Forms::default();
+            read_document(&mut Lexer::new(document), Some(&mut keys), &mut forms).expect(document);
+            let mut names = forms.1.names();
+            names.sort();
+            assert_eq!(names.join(" "), told, "{document}");
+        }
+        // A config holds them for as long as it stands.
+        assert_eq!(size_of::<Unread>(), 24);
     }
 
     /// A runtime's document is told the names of its own object a runtime does not read, one the
@@ -1897,24 +2232,23 @@ mod tests {
         assert_eq!(forms.1.names(), ["mode", "a name zenoh's config has not"]);
     }
 
-    /// Every object the reader walks.
-    fn objects() -> [(&'static str, &'static [Member]); 14] {
-        [
-            ("", TOP),
-            ("zext", ZEXT),
-            ("connect", CONNECT),
-            ("listen", LISTEN),
-            ("scouting", SCOUTING),
-            ("scouting/multicast", MULTICAST),
-            ("timestamping", TIMESTAMPING),
-            ("transport", TRANSPORT),
-            ("transport/link", LINK),
-            ("transport/link/tx", TX),
-            ("transport/link/tx/queue", QUEUE),
-            ("congestion_control", CONGESTION_CONTROL),
-            ("congestion_control/drop", DROP),
-            ("congestion_control/block", BLOCK),
-        ]
+    /// Every object of the table, by its path.
+    fn objects() -> Vec<(String, &'static [Member])> {
+        fn below(
+            path: &str,
+            members: &'static [Member],
+            all: &mut Vec<(String, &'static [Member])>,
+        ) {
+            all.push((path.into(), members));
+            for member in members {
+                if let Node::Object(Names::Members(inner), _) | Node::Over(inner, _) = member.node {
+                    below(&std::format!("{path}/{}", member.name), inner, all);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        below("", TOP, &mut all);
+        all
     }
 
     /// Each object holds each name once and fewer names than the mask that marks them read has
@@ -1967,6 +2301,10 @@ mod tests {
                             }
                             _ => panic!("{path} holds other names than the source says"),
                         }
+                    }
+                    (Node::Over(inner, guard), Read::Over(at, placed_guard)) => {
+                        assert_eq!(guard, placed_guard, "{path}");
+                        same(&path, inner, at);
                     }
                     (Node::Unset(Some(text)), Read::Unset(Some(name))) => {
                         let found = place_of(&TABLE.text, &[name], text.as_bytes());

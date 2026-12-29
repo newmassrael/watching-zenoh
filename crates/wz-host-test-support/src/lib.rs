@@ -263,10 +263,12 @@ static CLAIMS: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
 /// `flock` and not a marker file: the kernel drops the lock when the descriptor
 /// closes, including on `SIGKILL`, so a killed test cannot strand a number for
 /// every later run. The files themselves are left behind and are harmless: an
-/// unlocked file claims nothing. A host where the directory cannot be made or
-/// the file cannot be opened has no registry, and the pick proceeds without one
-/// -- the same as before this existed. Non-unix hosts have none either, and no
-/// leg in this tree can run a Windows implementation to test one.
+/// unlocked file claims nothing. A host where the directory cannot be made, or
+/// whose file system locks no file, has no registry, and the pick proceeds without
+/// one. Where the directory stands, a file that cannot be opened is no such host: a
+/// number handed out unclaimed would hide why, so the pick stops and says it
+/// ([`stop`]). Non-unix hosts have no registry either, and no leg in this tree can
+/// run a Windows implementation to test one.
 ///
 /// This form claims and KEEPS the answer, which is what the tests of the claim
 /// need. The picker itself goes through [`draw_in`], which claims BEFORE it binds.
@@ -296,11 +298,39 @@ fn claim_in(dir: &std::path::Path, port: u16) -> bool {
 enum Claim {
     /// The number is ours: the `flock` on its file, held for as long as the file is.
     Held(std::fs::File),
-    /// There is no registry to ask (the directory cannot be made, the file cannot
-    /// be opened, the host has none), and the pick goes on without one.
+    /// There is no registry to ask (the directory cannot be made, its file system
+    /// locks no file, the host has none), and the pick goes on without one.
     Unrecorded,
     /// A live holder has it.
     Taken,
+}
+
+/// End a pick that cannot tell whether a number is free, with what it could not do and the
+/// system's own reason. The usual one is a process that has no descriptor left, which the numbers
+/// it was given take one each of.
+fn stop(what: &str, why: &std::io::Error) -> ! {
+    #[cfg(unix)]
+    let held = CLAIMS.lock().map_or(0, |held| held.len());
+    #[cfg(not(unix))]
+    let held = 0;
+    panic!(
+        "picking a port: {what}: {why}. This process holds {held} claimed number(s), each an open \
+         file until it exits: a run that opens many times asks for one number and uses it again, \
+         or is given more files (`ulimit -n`)"
+    )
+}
+
+/// Whether `why` is that the process, or the host, has no descriptor left: it then says nothing of
+/// the number that was asked about.
+fn no_descriptor(why: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let out = matches!(why.raw_os_error(), Some(libc::EMFILE | libc::ENFILE));
+    #[cfg(not(unix))]
+    let out = {
+        let _ = why;
+        false
+    };
+    out
 }
 
 /// Ask the registry in `dir` for `port` WITHOUT keeping the answer anywhere but in
@@ -313,12 +343,17 @@ fn claim_file_in(dir: &std::path::Path, port: u16) -> Claim {
     if std::fs::create_dir_all(dir).is_err() {
         return Claim::Unrecorded;
     }
-    let Ok(file) = std::fs::OpenOptions::new()
+    let path = dir.join(port.to_string());
+    let opened = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join(port.to_string()))
-    else {
-        return Claim::Unrecorded;
+        .open(&path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(why) => stop(
+            &format!("the claim of {port} does not open at {}", path.display()),
+            &why,
+        ),
     };
     // SAFETY: `file` owns a valid open descriptor for the whole call, and
     // `LOCK_EX | LOCK_NB` has no memory effects.
@@ -378,6 +413,7 @@ fn draw_in(dir: &std::path::Path, port: u16) -> Draw {
         }
         // `claim` is dropped here, and with it the `flock`: a number that cannot
         // be bound is not ours.
+        Err(why) if no_descriptor(&why) => stop("no socket to bind a number with", &why),
         Err(_) => Draw::Unbindable,
     }
 }
@@ -407,8 +443,12 @@ fn port_in_use(port: u16) -> bool {
             "/proc/net/udp",
             "/proc/net/udp6",
         ] {
-            let Ok(text) = std::fs::read_to_string(table) else {
-                continue;
+            let text = match std::fs::read_to_string(table) {
+                Ok(text) => text,
+                Err(why) if no_descriptor(&why) => {
+                    stop(&format!("the sockets of {table} are not read"), &why)
+                }
+                Err(_) => continue,
             };
             read_any = true;
             let used = text.lines().skip(1).any(|line| {
@@ -424,8 +464,14 @@ fn port_in_use(port: u16) -> bool {
             return false;
         }
     }
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
-        || std::net::UdpSocket::bind(("127.0.0.1", port)).is_err()
+    let refused = |why: std::io::Error| {
+        if no_descriptor(&why) {
+            stop("no socket to try a number with", &why);
+        }
+        true
+    };
+    std::net::TcpListener::bind(("127.0.0.1", port)).map_or_else(refused, |_| false)
+        || std::net::UdpSocket::bind(("127.0.0.1", port)).map_or_else(refused, |_| false)
 }
 
 /// Look at `port` for a pick that must leave NO SOCKET behind: claim it, then ask the
@@ -1271,6 +1317,92 @@ mod port_tests {
             claimed,
             "{used} was refused as in use, so the look at it must not leave it claimed"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A process with no descriptor left is told so, with the system's number, by the look at the
+    /// sockets where the claim took the last one, and by the claim where none was left for it.
+    /// Turned red by a look that reads such a refusal as a number in use, or by a claim that hands
+    /// its number out unrecorded.
+    ///
+    /// It runs in a process of its own, whose bound on files it lowers, over a registry of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_with_no_descriptor_left_is_told_why_it_gets_no_number() {
+        const REGISTRY: &str = "WZ_PORT_FILES_SPENT";
+        if std::env::var_os(REGISTRY).is_some() {
+            let mut files = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: both calls take a struct of this frame.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut files), 0);
+                files.rlim_cur = files.rlim_max.min(48);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &files), 0);
+            }
+            let handed = std::panic::catch_unwind(|| {
+                for _ in 0..64 {
+                    super::free_port();
+                }
+            });
+            let last = std::fs::File::open("/dev/null").expect("the refused claim let its file go");
+            let unclaimed = std::panic::catch_unwind(super::free_port);
+            drop(last);
+            std::println!("SPENT {} {}", handed.is_err(), unclaimed.is_err());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wz-files-spent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory of this test's own");
+        let gate = SPAWN_GATE.lock().unwrap_or_else(|held| held.into_inner());
+        let child = super::child_test(
+            "port_tests::a_process_with_no_descriptor_left_is_told_why_it_gets_no_number",
+        )
+        .env(REGISTRY, "1")
+        .env("TMPDIR", &dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the process of few files");
+        drop(gate);
+        let ran = child.wait_with_output().expect("run it to its end");
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = String::from_utf8_lossy(&ran.stdout);
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(out.contains("SPENT true true"), "{out}{said}");
+        for (what, told) in [
+            ("the sockets", "are not read"),
+            ("the claim", "does not open"),
+        ] {
+            let line = said.lines().find(|line| line.contains(told));
+            let line = line.unwrap_or_else(|| panic!("{what}: {said}"));
+            assert!(line.contains("os error 24"), "{line}");
+        }
+    }
+
+    /// A registry whose directory cannot be made is none, and the pick goes on; one that stands and
+    /// whose file does not open ends the pick with the system's reason. Turned red by either taken
+    /// for the other.
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_that_does_not_open_is_told_apart_from_no_registry() {
+        use super::{claim_file_in, Claim};
+        const ASKED: u16 = 40_002;
+        let dir = std::env::temp_dir().join(format!("wz-claim-shut-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(ASKED.to_string())).expect("a directory in its place");
+        let shut = std::panic::catch_unwind(|| {
+            claim_file_in(&dir, ASKED);
+        });
+        let told = shut.expect_err("the claim is not taken for no registry");
+        let told = told.downcast_ref::<String>().expect("a formatted reason");
+        assert!(told.contains("the claim of 40002"), "{told}");
+        assert!(told.contains("os error 21"), "{told}");
+        let file = dir.join("file");
+        std::fs::write(&file, b"").expect("a file");
+        assert!(matches!(
+            claim_file_in(&file.join("registry"), ASKED),
+            Claim::Unrecorded
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

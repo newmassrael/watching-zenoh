@@ -22,6 +22,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 
 use wz_session_core::locator::config_span_keys;
+use wz_session_core::locator_grammar::LinkKeys;
 
 /// What upstream does with a key of an IP endpoint's `#` config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,11 +269,14 @@ pub fn admits_keys(endpoint: &str) -> bool {
     let Some((scheme, _, _)) = ip_config(endpoint) else {
         return true;
     };
-    wz_session_core::endpoint::read_endpoint(endpoint).admits_keys(&|pair: &str| {
-        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
-        KEYS.iter()
-            .any(|(name, _, schemes)| *name == key && schemes.contains(&scheme))
-    })
+    wz_session_core::endpoint::read_endpoint(endpoint).admits_keys(
+        LinkKeys::BUILT,
+        &|pair: &str| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            KEYS.iter()
+                .any(|(name, _, schemes)| *name == key && schemes.contains(&scheme))
+        },
+    )
 }
 
 #[cfg(test)]

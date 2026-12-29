@@ -1,0 +1,13 @@
+summary = '''
+`zext_advanced_subscriber_get_losses` counts the samples of a sequenced source's hole met while no
+miss listener stood, which it left out, until the first miss listener declared after is told them, one
+miss a source, before its declaration returns; before, neither said them. A full hold-back of a source
+whose history is still on its way lets go of its newest samples but the last, where it handed the oldest
+live one on and dropped the history that came after. The samples of a timestamped source that went so
+are asked for again until they are in, and counted by the door where no answer brings them back; before,
+those of one publisher of a node were delivered as the first cache answered, and the older samples of
+its others were dropped and said by neither.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a hole nobody was told of is counted and told to the next listener, and that the newest samples go for the room, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

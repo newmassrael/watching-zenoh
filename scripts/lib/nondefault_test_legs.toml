@@ -4941,7 +4941,7 @@
 "wz-capi-coop:tests::queryable:::f29c92aa wz-session-core/limits-zenoh" = ""
 
 # The wait of an answer reads what its link took under the send place a put of another thread numbers
-# its frames under, in every order of the two (`model`).
+# its frames under, the put a run of the model of its own (`model`).
 "wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0" = "wz-capi-coop|hook|tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place|"
 "wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 listen" = ""
 "wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 model" = ""
@@ -5770,6 +5770,33 @@
 "wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
+
+# A peer that announces no dictionary of key ids beside a session that vouches for it
+# (`tests::vouched_peer::`): each kind of message that names a key, both ways, so the build carries
+# each kind the module's `cfg` names. Retractions may name what they are handed here, so the ones of
+# the three entities are held to the link's form as their declarations are.
+"wz-capi-coop:tests::vouched_peer:::e74e45aa" = "wz-capi-coop|hook|tests::vouched_peer::|"
+"wz-capi-coop:tests::vouched_peer:::e74e45aa @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa listen" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa liveliness-get" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa queryable" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa shared-key-ids" = ""
+
+# The replies that wait where they are made for their link's room (`tests::waiting_replies`), in the build
+# whose sends share one lock and whose read waits for none: its other links hear their KeepAlives
+# meanwhile, sent under that lock. The one-lock form runs them in the crate's whole leg.
+"wz-capi-coop:tests::waiting_replies:::44be52f9" = "wz-capi-coop|hook|tests::waiting_replies::|"
+"wz-capi-coop:tests::waiting_replies:::44be52f9 -default" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 key-matching-listener" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 link-facts" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 listen" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 push" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 query" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 queryable" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 reader-never-waits" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 replay-cache" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 std" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 threads" = ""
 
 # The replies that wait where they are made for their link's room (`tests::waiting_replies`), in a build
 # whose sessions count what their links lost: one held for a link that ends, and one refused behind the
@@ -7941,13 +7968,15 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
 
-# The `tls/` link of a key through the C symbols, its peer of TLS 1.2 alone among them
-# (`tests/system/files/tls_psk_roundtrip.rs`).
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e" = "wz-capi-pico|hook|files::tls_psk_roundtrip::|"
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-dtls" = ""
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-tls-psk-legacy-suite" = ""
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e object-pool" = ""
-"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e time-base" = ""
+# The `tls/` link of a key through the C symbols, its peer of TLS 1.2 alone among them, and what an
+# open whose key or name is another's tells (`call-cause`;
+# `tests/system/files/tls_psk_roundtrip.rs`).
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30" = "wz-capi-pico|hook|files::tls_psk_roundtrip::|"
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 call-cause" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 link-dtls" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 link-tls-psk-legacy-suite" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 object-pool" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::faedca30 time-base" = ""
 
 # That every exported function that answers a code tells the thread's record of its failure, read
 # off the crate's sources.
@@ -10186,6 +10215,14 @@
 "wz-runtime-coop:static_tests:::03fce7ab session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::1ed0b3c0" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::1ed0b3c0 quic" = ""
+
+# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
+# inside a unit is told apart from one that ends between two, and a link that failed a write says why
+# before its receive ends it.
+"wz-runtime-coop:stream_link::tests:::37991a77" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::37991a77 alloc" = ""
+"wz-runtime-coop:stream_link::tests:::37991a77 call-cause" = ""
+"wz-runtime-coop:stream_link::tests:::37991a77 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::43f3d306" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::43f3d306 quic-datagram" = ""
 
@@ -11388,6 +11425,13 @@
 # and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
 "wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
 "wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
+
+# Why the endpoint a face's life tried came to no link, kept with the answer of the try before it where
+# it was answered nothing (`call-cause`).
+"wz-session-core:face_table:::22e0a49b" = "wz-session-core|hook|face_table::|"
+"wz-session-core:face_table:::22e0a49b call-cause" = ""
+"wz-session-core:face_table:::22e0a49b session-unicast" = ""
+"wz-session-core:face_table:::22e0a49b storage-profile" = ""
 
 # The unicast handshake driven through the session's own receive over the tests' runtime, clock and
 # link (`tests/it/files/handshake`), whose module asks for this whole form: both roles, the codecs of

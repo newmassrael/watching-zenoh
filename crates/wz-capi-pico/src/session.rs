@@ -2000,7 +2000,7 @@ impl<'r, 'cfg> OpenReading<'r, 'cfg> {
     /// [`read_asked`] has a question about ([`asks_at_open`]). It is made where it is to lie, and
     /// what is asked after it is answered there, so no answer lies in a frame of the reading.
     #[inline(always)]
-    fn unasked(
+    pub(crate) fn unasked(
         open: &'r OpenConfig<'cfg>,
         endpoints: &'r mut ReadEndpoints<'cfg>,
         zid: Option<SessionZid>,
@@ -7655,12 +7655,14 @@ fn ahead_of(
         },
         rows,
         |limits| {
+            #[cfg(feature = "config-limits")]
+            let mut held = crate::process_pool::Held::LEAST;
             resolve_limits(
                 cfg,
                 crate::config_limits::StatedAt {
                     limits,
                     #[cfg(feature = "config-limits")]
-                    held: &mut crate::process_pool::Held::LEAST,
+                    held: &mut held,
                 },
             )
             .ok()?;
