@@ -177,11 +177,20 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_cap_sends(
 ///
 /// # Safety
 /// `world` is a live world of this surface; `session` is a session it handed out, not let go of.
-#[cfg(all(
-    feature = "segment-sender",
-    feature = "transfer-sender",
-    feature = "replay-cache",
-    feature = "link-facts"
+#[cfg(any(
+    all(
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts"
+    ),
+    all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    )
 ))]
 #[no_mangle]
 pub unsafe extern "C-unwind" fn zext_internal_sim_world_stop_reading(
@@ -199,11 +208,20 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_stop_reading(
 ///
 /// # Safety
 /// `world` is a live world of this surface.
-#[cfg(all(
-    feature = "segment-sender",
-    feature = "transfer-sender",
-    feature = "replay-cache",
-    feature = "link-facts"
+#[cfg(any(
+    all(
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts"
+    ),
+    all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    )
 ))]
 #[no_mangle]
 pub unsafe extern "C-unwind" fn zext_internal_sim_world_read_again(

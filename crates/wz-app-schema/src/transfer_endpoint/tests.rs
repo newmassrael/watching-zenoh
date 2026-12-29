@@ -1593,6 +1593,33 @@ fn pieces_in_arrival_order_are_joined_as_they_come() {
     assert_eq!(receiver.whole(place), Some(whole(20)));
 }
 
+/// Pieces in arrival order whose message states no length, a middle one missing: what the receiver
+/// is told.
+#[test]
+fn arriving_pieces_with_one_missing_are_not_a_message() {
+    let text = ARRIVING
+        .replace(
+            r#"{"name":"bytes","bytes":2}"#,
+            r#"{"name":"end","bytes":1}"#,
+        )
+        .replace(r#""total":"bytes""#, r#""last":"end""#);
+    let plan = plan(&text);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let sent = whole(30);
+    // The piece of bytes 10 to 20 never comes.
+    for (at, last) in [(0, 0), (20, 1)] {
+        let given = [(Role::Id, 1), (Role::Sender, 1), (Role::Last, last)];
+        let piece = said(&plan, Class::Piece, &given, &sent[at..at + 10]);
+        assert_eq!(receiver.receive(0, &piece, None, 0), Ok(()));
+    }
+    let told = receiver.next_event();
+    let handed = receiver.whole(0).map(<[u8]>::to_vec);
+    assert!(
+        !matches!(told, Some(Event::Received { .. })),
+        "{told:?}: handed {handed:?}"
+    );
+}
+
 /// With no id, one transfer is under way at a time, and a message kept makes the next one wait.
 #[test]
 fn a_protocol_with_no_id_moves_one_message_at_a_time() {

@@ -85,6 +85,20 @@ const STREAMED: Kind = Kind {
     place_bytes: 1 << 20,
 };
 
+/// [`STREAMED`], its pieces in the order they arrive and the last of them saying so, with no length
+/// of the message stated.
+const ARRIVED: Kind = Kind {
+    protocol: concat!(
+        r#"{"name":"arrived","transfer":{"layouts":{"part":{"record":[{"name":"id","bytes":1},"#,
+        r#"{"name":"end","bytes":1}]}},"channels":{"parts":{"layout":"part","classes":{"#,
+        r#""piece":{"roles":{"id":"id","last":"end"}}}}},"pieces":{"order":"arrival"}}}"#,
+        "\0"
+    ),
+    keys: &[STREAM],
+    piece_bytes: 1_024,
+    place_bytes: 1 << 20,
+};
+
 // The simulated world's C surface, declared as a C program that links the test build declares
 // it: a world is a pointer only.
 extern "C-unwind" {
@@ -101,6 +115,12 @@ extern "C-unwind" {
     fn zext_internal_sim_world_driven(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_cap_sends(world: *const c_void, most: usize);
     fn zext_internal_sim_world_advance_ms(world: *const c_void, ms: u64);
+    fn zext_internal_sim_world_stop_reading(
+        world: *const c_void,
+        session: *mut z_owned_session_t,
+        takes: usize,
+    );
+    fn zext_internal_sim_world_read_again(world: *const c_void);
     fn zext_internal_sim_world_turns_until(
         world: *const c_void,
         what: *const c_char,
@@ -144,6 +164,18 @@ impl Sim {
     fn cap_sends(&self, most: usize) {
         // SAFETY: a live world.
         unsafe { zext_internal_sim_world_cap_sends(self.0, most) }
+    }
+
+    /// Have the program of `session` read nothing of its link from here on.
+    fn stop_reading(&self, session: *mut z_owned_session_t) {
+        // SAFETY: a live world and a dialling session it handed out.
+        unsafe { zext_internal_sim_world_stop_reading(self.0, session, 0) }
+    }
+
+    /// Have every program read its links again.
+    fn read_again(&self) {
+        // SAFETY: a live world.
+        unsafe { zext_internal_sim_world_read_again(self.0) }
     }
 
     fn advance_ms(&self, ms: u64) {
@@ -585,6 +617,82 @@ fn a_bound_message_past_its_links_room_is_put_over_the_drives_that_follow() {
         sender.end(&world);
         receiver.end(&world);
     }
+}
+
+/// A message of `kind`'s pieces, put to the key, moves to two receivers over a link each, the
+/// second's program reading none of its link for the first turns: what each was handed whole.
+fn handed_past_a_full_link(kind: &Kind) -> [Vec<Vec<u8>>; 2] {
+    /// The turns the second program reads nothing in.
+    const UNREAD_TURNS: u32 = 8;
+    let world = Sim::new();
+    // SAFETY: every endpoint and session is let go of before the world ends.
+    unsafe {
+        let sender = End::of(kind, &world, open(&world, true, c"on", 4), 1);
+        let ends = [2, 3].map(|me| End::of(kind, &world, open(&world, false, c"on", 4), me));
+        for end in &ends {
+            ready(&world, &sender, end);
+        }
+        world.stop_reading(ends[1].session);
+        sender.send_to(&message(kind.place_bytes), z_id_t { id: [0; 16] });
+        let mut turns = 0;
+        let mut handed = [Vec::new(), Vec::new()];
+        let mut over = [false; 2];
+        world.turns_until(c"each receiver's message over", || {
+            turns += 1;
+            if turns == UNREAD_TURNS {
+                world.read_again();
+            }
+            sender.drive();
+            for (at, end) in ends.iter().enumerate() {
+                end.drive();
+                for (event, bytes) in end.events() {
+                    over[at] |= event.kind == ZEXT_TRANSFER_EVENT_FAILED;
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                        over[at] = true;
+                        handed[at].push(bytes);
+                    }
+                }
+            }
+            over == [true; 2]
+        });
+        sender.end(&world);
+        for end in ends {
+            end.end(&world);
+        }
+        handed
+    }
+}
+
+/// A piece put to the key that one of two links had no room for is put again to the node that
+/// missed it: both receivers have the message whole. Turned red by a put some links took read as
+/// one all of them did.
+#[test]
+fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
+    let whole = message(STREAMED.place_bytes);
+    let handed = handed_past_a_full_link(&STREAMED);
+    let lengths = handed
+        .each_ref()
+        .map(|all| all.iter().map(Vec::len).collect::<Vec<_>>());
+    assert!(
+        handed.iter().all(|all| *all == [whole.clone()]),
+        "the message, once and whole, to each: {lengths:?}"
+    );
+}
+
+/// The same of pieces that say neither their place nor the message's length: no receiver is handed
+/// a message with a piece missing inside. Turned red as the test above is.
+#[test]
+fn no_receiver_is_handed_arriving_pieces_with_one_missing() {
+    let whole = message(ARRIVED.place_bytes);
+    let handed = handed_past_a_full_link(&ARRIVED);
+    let lengths = handed
+        .each_ref()
+        .map(|all| all.iter().map(Vec::len).collect::<Vec<_>>());
+    assert!(
+        handed.iter().flatten().all(|all| *all == whole),
+        "nothing but the whole message is handed on: {lengths:?} of {}",
+        whole.len()
+    );
 }
 
 /// A receiver on a link that never has room is given up as stalled once `stall_ms` passed with
