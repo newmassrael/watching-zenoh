@@ -42,6 +42,8 @@ where
     /// The link of a session begun with the peer at `at` under the keys of the endpoint `peer`
     /// names, written in `place` as the stack these wrap places one of its datagram links. It is
     /// made before its handshake is done, which the session opening over it waits for.
+    // Out of line: the session is made on this frame, which no dial of the stack beside stands on.
+    #[inline(never)]
     fn dial_dtls_in(
         &self,
         at: SocketAddr,
