@@ -338,7 +338,7 @@ fn a_found_nodes_quic_dial_is_refused_alone() {
         ..CapiTlsConfig::default()
     };
     let listening = host(&config(None, Some(&ours)))
-        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "")
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "", None)
         .expect("a listener");
     let dialled = |session: &CapiTlsConfig, dial| {
         let tls = SessionTls {
