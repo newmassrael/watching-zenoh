@@ -4,6 +4,8 @@
 //! The test files of the host itself, one module each, in order. Those that open sessions on its
 //! links need what `links` shares.
 
+#[cfg(feature = "call-cause")]
+mod call_cause;
 #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
 mod connect_group_roundtrip;
 #[cfg(all(

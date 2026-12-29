@@ -74,6 +74,7 @@ fn keyed(key: &[u8]) -> CapiTlsConfig {
         psk: PskMaterial::of(TlsPsk {
             key: key.to_vec().into(),
             identity: b"wz-node".to_vec(),
+            takes_tls12: false,
         }),
         ..CapiTlsConfig::default()
     }

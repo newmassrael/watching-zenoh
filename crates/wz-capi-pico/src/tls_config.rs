@@ -220,20 +220,39 @@ impl<'a> LocatorTls<'a> {
         }
     }
 
-    /// Whether the locator states either key of a pre-shared key, so that its link is made of one
-    /// or its open is refused.
+    /// Whether the locator states a key that only a link of a pre-shared key has, either of
+    /// [`TLS_PSK`] or the least version of TLS it takes, so that its link is made of one or its
+    /// open is refused.
     #[cfg(feature = "link-tls-psk")]
     fn states_psk(&self) -> bool {
         TLS_PSK
             .iter()
+            .chain(&[LinkKey::MinTlsVersion])
             .any(|key| self.read.words.get(*key).is_some())
     }
 
-    /// The pre-shared key the locator states, `None` when it states neither of [`TLS_PSK`].
+    /// Whether the link takes TLS 1.2 with a peer that speaks no TLS 1.3, by the least version the
+    /// locator states (`wz_session_core::locator_grammar::MIN_TLS_VERSION_KEY`): `1.3`, as with
+    /// none stated, or `1.2`. Any other value, `1.2` in a build with no exchange of a key on it,
+    /// and either of a `dtls/` link, whose version is not TLS's, is one pico's config refuses.
+    #[cfg(feature = "link-tls-psk")]
+    fn takes_tls12(&self) -> Result<bool, crate::result::ZResult> {
+        match self.read.words.get(LinkKey::MinTlsVersion) {
+            None => Ok(false),
+            Some("1.3") if !self.is_dtls() => Ok(false),
+            #[cfg(feature = "link-tls-psk-legacy-suite")]
+            Some("1.2") if !self.is_dtls() => Ok(true),
+            Some(_) => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+        }
+    }
+
+    /// The pre-shared key the locator states, `None` when it states no key of one
+    /// ([`Self::states_psk`]).
     ///
     /// The two are read from the locator alone, never from the session's keys, and they make the
     /// whole of the link's material: no certificate is presented or verified. So a locator that
-    /// states one without the other, a key that is not hex of [`TlsPsk::KEY_MIN`] to
+    /// states one without the other, a least version of TLS and neither or one no link takes
+    /// ([`Self::takes_tls12`]), a key that is not hex of [`TlsPsk::KEY_MIN`] to
     /// [`TlsPsk::KEY_MAX`] bytes (an even count of digits), an identity of no bytes or more than
     /// [`TlsPsk::IDENTITY_MAX`], or either beside mutual TLS or any certificate or private key the
     /// locator states itself, is a value pico's config refuses
@@ -273,6 +292,7 @@ impl<'a> LocatorTls<'a> {
         Ok(Some(TlsPsk {
             key: key.into(),
             identity: identity.as_bytes().to_vec(),
+            takes_tls12: self.takes_tls12()?,
         }))
     }
 
@@ -1985,6 +2005,78 @@ mod tests {
             }
         }
 
+        /// The least version of TLS an endpoint states is its link's alone: `1.3` and none take TLS
+        /// 1.3 alone, and `1.2` takes TLS 1.2 too where the build has its exchange of a key and is
+        /// refused where it has none. Turned red by a statement of one endpoint read for another,
+        /// or by [`LocatorTls::takes_tls12`] passing `1.2` over in a build without it.
+        #[test]
+        fn the_least_version_of_tls_is_each_endpoints_own() {
+            let of = |version: &str| dial(&format!("psk={KEY_16};psk_identity=n{version}"), &[]);
+            let takes = |tls: &SessionTls, at: usize| {
+                let own = tls.endpoints[at].tls.psk.get();
+                own.expect("a pre-shared key").takes_tls12
+            };
+            for version in ["", ";min_tls_version=1.3"] {
+                let tls = of(version).unwrap_or_else(|code| panic!("{version}: {code}"));
+                assert!(!takes(&tls, 0), "{version}");
+            }
+            if cfg!(not(feature = "link-tls-psk-legacy-suite")) {
+                assert_eq!(
+                    of(";min_tls_version=1.2").map(|_| ()),
+                    Err(Z_ERR_CONFIG_INVALID_VALUE)
+                );
+                return;
+            }
+            let wider =
+                format!("tls/127.0.0.1:7447#psk={KEY_16};psk_identity=n;min_tls_version=1.2");
+            let default = format!("tls/127.0.0.1:7448#psk={KEY_16};psk_identity=n");
+            let listen =
+                format!("tls/0.0.0.0:7449#min_tls_version=1.2;psk_identity=n;psk={KEY_16}");
+            let tls = session_tls(&config(&[
+                (Z_CONFIG_CONNECT_KEY, wider.as_str()),
+                (Z_CONFIG_CONNECT_KEY, default.as_str()),
+                (Z_CONFIG_LISTEN_KEY, listen.as_str()),
+            ]))
+            .expect("each endpoint's key");
+            let mut found: Vec<(&str, bool)> = (0..tls.endpoints.len())
+                .map(|at| (tls.endpoints[at].endpoint.as_str(), takes(&tls, at)))
+                .collect();
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [
+                    ("tls/0.0.0.0:7449", true),
+                    ("tls/127.0.0.1:7447", true),
+                    ("tls/127.0.0.1:7448", false),
+                ]
+            );
+        }
+
+        /// A least version that is neither `1.2` nor `1.3`, and one stated of a link of no
+        /// pre-shared key, whose certificates' TLS is 1.3 alone, refuse the open. Turned red by a
+        /// value [`LocatorTls::takes_tls12`] reads as another, or by [`LocatorTls::states_psk`]
+        /// leaving the key out, which opens the link with it unread.
+        #[test]
+        fn a_least_version_no_link_takes_refuses_the_open() {
+            let mut refused: Vec<String> = ["", "1", "1.1", "1.4", "1.20", "tls1.2", " 1.3"]
+                .iter()
+                .map(|version| format!("psk={KEY_16};psk_identity=n;min_tls_version={version}"))
+                .collect();
+            for version in ["1.2", "1.3"] {
+                refused.push(format!("min_tls_version={version}"));
+                refused.push(format!(
+                    "min_tls_version={version};root_ca_certificate_base64=T1dO"
+                ));
+            }
+            for own in &refused {
+                assert_eq!(
+                    dial(own, &[]).map(|_| ()),
+                    Err(Z_ERR_CONFIG_INVALID_VALUE),
+                    "{own}"
+                );
+            }
+        }
+
         /// Hex of either case reads two digits a byte, the first the high one; an odd count or a
         /// character no hex digit is is none. Turned red by a reading that takes the low digit
         /// first, or one that drops a trailing digit.
@@ -2048,7 +2140,7 @@ mod tests {
         }
 
         /// A `dtls/` endpoint that states no key, a certificate in place of one, half of one, or
-        /// one beside mutual TLS or any of the ten certificate and key keys refuses the open with
+        /// one beside mutual TLS, a least version of TLS or any of the ten certificate and key keys refuses the open with
         /// pico's invalid-value code. Turned red by [`endpoint_material`] letting a `dtls/`
         /// endpoint of no key through, or by `each_own_endpoint` passing over one that states none.
         #[test]
@@ -2060,6 +2152,8 @@ mod tests {
                 format!("psk={KEY_16}"),
                 String::from("psk_identity=n"),
                 format!("psk={KEY_16};psk_identity=n;enable_mtls=1"),
+                format!("psk={KEY_16};psk_identity=n;min_tls_version=1.2"),
+                format!("psk={KEY_16};psk_identity=n;min_tls_version=1.3"),
             ];
             for name in KEY_IDS
                 .iter()
@@ -2069,7 +2163,7 @@ mod tests {
             {
                 refused.push(format!("psk={KEY_16};psk_identity=n;{name}=T1dO"));
             }
-            assert_eq!(refused.len(), 6 + 10, "each of the ten is stated");
+            assert_eq!(refused.len(), 8 + 10, "each of the ten is stated");
             for own in &refused {
                 assert_eq!(
                     dial(own, &[]).map(|_| ()),
@@ -2123,8 +2217,8 @@ mod tests {
             assert!(tls.endpoints.iter().all(|own| own.tls.psk.get().is_some()));
         }
 
-        /// A `tls/` endpoint whose transport is `dtls` and that states no key, half of one, or a
-        /// certificate in place of one refuses the open as a `dtls/` one does. Turned red by
+        /// A `tls/` endpoint whose transport is `dtls` and that states no key, half of one, a
+        /// certificate in place of one, or a least version of TLS refuses the open as a `dtls/` one does. Turned red by
         /// [`LocatorTls::is_dtls`] reading the scheme alone.
         #[test]
         fn a_tls_endpoint_of_the_dtls_transport_and_no_key_refuses_the_open() {
@@ -2133,6 +2227,7 @@ mod tests {
                 format!("psk={KEY_16};transport=dtls"),
                 String::from("psk_identity=n;transport=dtls"),
                 String::from("transport=dtls;root_ca_certificate_base64=T1dO"),
+                format!("psk={KEY_16};psk_identity=n;transport=dtls;min_tls_version=1.3"),
             ] {
                 let endpoint = format!("tls/127.0.0.1:7447#{own}");
                 assert_eq!(
