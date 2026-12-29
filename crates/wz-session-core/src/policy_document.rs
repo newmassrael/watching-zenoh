@@ -1544,7 +1544,7 @@ impl fmt::Display for KeyIdsReason<'_> {
             ),
             Self::UnknownMember { member } => write!(
                 f,
-                "states `{KEY_IDS}/{member}`, which wz does not read (it reads `dictionary` and \
+                "states `{KEY_IDS}/{member}`, which this build does not read (it reads `dictionary` and \
                  `links`)"
             ),
             Self::NotAnArray { member } => {
@@ -1694,7 +1694,7 @@ impl fmt::Display for Refusal<'_> {
             }
             Reason::UnknownMember { member } => write!(
                 f,
-                "{layer} states `{EXT_MEMBER}/{member}`, which wz does not read (it reads \
+                "{layer} states `{EXT_MEMBER}/{member}`, which this build does not read (it reads \
                  `{EXT_MEMBER}/version`, `{EXT_MEMBER}/profile`, `{EXT_MEMBER}/policies`, \
                  `{EXT_MEMBER}/limits`, `{EXT_MEMBER}/key-ids`, `{EXT_MEMBER}/owned-address` \
                  and `{EXT_MEMBER}/transport`)"
@@ -5152,7 +5152,7 @@ mod tests {
             assert_eq!(refusal.reason, Reason::UnknownMember { member: "colour" });
             assert_eq!(
                 format!("{refusal}"),
-                "the document states `zext/colour`, which wz does not read (it reads \
+                "the document states `zext/colour`, which this build does not read (it reads \
                  `zext/version`, `zext/profile`, `zext/policies`, `zext/limits`, `zext/key-ids`, \
                  `zext/owned-address` and `zext/transport`)"
             );
