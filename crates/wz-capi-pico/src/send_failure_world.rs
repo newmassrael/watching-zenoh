@@ -1444,6 +1444,51 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
     }
 }
 
+/// A session whose document has a datagram link's fragments paced (`datagram-fragment-pacing`) opens
+/// where it states both numbers they are paced by, and is refused as an invalid value where it leaves
+/// either at 0, which states none; a build whose links pace nothing refuses the policy whatever is
+/// stated. Turned red by an open that takes the policy and paces nothing under it.
+#[cfg(feature = "config-document")]
+#[test]
+fn a_document_that_paces_fragments_by_no_number_is_refused_at_the_open() {
+    use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_INVALID_VALUE};
+    let answered = |pacing: &str, burst: u32, gap_us: u32| {
+        let world = World::new();
+        let listening = world.listening();
+        let text = std::ffi::CString::new(std::format!(
+            "{{ zext: {{ version: 1, policies: {{ \"datagram-fragment-pacing\": \"{pacing}\" }}, \
+             limits: {{ DATAGRAM_FRAGMENT_BURST: {burst}, DATAGRAM_FRAGMENT_GAP_US: {gap_us} }} }} }}"
+        ))
+        .expect("no NUL in the document");
+        world.configure_next_open(move |config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let taken =
+                unsafe { crate::config_policy::zext_config_apply_document(config, text.as_ptr()) };
+            assert_eq!(taken, Z_OK, "{text:?} is read");
+        });
+        let opened = world.try_dialling_by(|session, config, options| {
+            // SAFETY: the open's own arguments, handed on whole.
+            unsafe { crate::z_open(session, config, options) }
+        });
+        match opened {
+            Ok(dialling) => {
+                world.end([dialling, listening]);
+                Z_OK
+            }
+            Err(code) => {
+                world.end([listening]);
+                code
+            }
+        }
+    };
+    let paces = cfg!(feature = "multicast-send-hold");
+    let under = |code| if paces { code } else { ZEXT_ERR_UNSUPPORTED };
+    assert_eq!(answered("on", 4, 1_000), under(Z_OK));
+    assert_eq!(answered("on", 0, 1_000), under(Z_ERR_CONFIG_INVALID_VALUE));
+    assert_eq!(answered("on", 4, 0), under(Z_ERR_CONFIG_INVALID_VALUE));
+    assert_eq!(answered("off", 0, 0), Z_OK, "CONTROL");
+}
+
 /// The waits of a write to a peer that reads nothing, against the build's and the document's: a
 /// module of its own, which one leg runs in a build that states both limits.
 #[cfg(not(wz_additional_apart))]
