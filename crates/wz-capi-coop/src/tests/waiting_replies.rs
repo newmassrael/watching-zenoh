@@ -756,6 +756,8 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
     const PAST: u8 = 48;
     /// Of the two answers, a part shorter than one reply lies between the sessions at once.
     const WINDOW: usize = 1_024;
+    /// More steps than both answers take.
+    const STEPS: usize = 4_096;
     /// A session and whether its callback is under way.
     type End = (EngineHold<IpEngine>, Arc<AtomicBool>);
     /// What the threads of both sessions do beside a wait of one of them: one inside its callback waits
@@ -819,9 +821,11 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
                     own.store(false, Ordering::SeqCst);
                 });
             }
-            let _far_turned = sim.beside(&far);
-            sim.steps_until(&near, 0, "the sessions' link", || near.faces_up() == 1);
-            sim.rest(&near);
+            {
+                let _far_turned = sim.beside(&far);
+                sim.steps_until(&near, 0, "the sessions' link", || near.faces_up() == 1);
+                sim.rest(&near);
+            }
             sim.bound_streams(WINDOW);
             let waits = Rc::<Cell<usize>>::default();
             let (ends, counts) = (
@@ -837,9 +841,15 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
                 asked.expect("the get is sent");
                 leg
             });
-            sim.steps_until(&near, 0, "both gets to end", || {
-                legs.iter().all(|leg| leg.lock().unwrap().ended)
-            });
+            // Each in its turn, and neither from inside a step of its own.
+            let ended = || legs.iter().all(|leg| leg.lock().unwrap().ended);
+            for engine in [&near, &far].into_iter().cycle().take(STEPS) {
+                if ended() {
+                    break;
+                }
+                super::sim::step_beside(engine);
+            }
+            assert!(ended(), "both gets end, seed {seed:#x}");
             beside_the_next_withheld_room(|| ());
             assert!(waits.get() > 0, "CONTROL: a wait was made");
             assert!(both.load(Ordering::SeqCst), "CONTROL, seed {seed:#x}");
