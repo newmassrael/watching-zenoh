@@ -237,6 +237,8 @@ pub(in crate::engine) fn reserve_session<
         #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
         config,
         limits,
+        #[cfg(wz_rows_late)]
+        kinds,
         texts,
         judged,
         #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
@@ -279,7 +281,7 @@ pub(in crate::engine) fn reserve_session<
     #[cfg(wz_rows_late)]
     let waits = plan.waits(
         rows_wait::<L, C, Abi>(limits),
-        const { crate::arena::PlaceStrides::of(<Abi::Places as wz_capi_port::AbiPlaces>::ROWS) },
+        crate::arena::PlacesWait::of(<Abi::Places as wz_capi_port::AbiPlaces>::ROWS, kinds),
     );
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
@@ -586,7 +588,7 @@ pub(in crate::engine) unsafe fn lend_session<
     // The stores of the unsent replies, one for each set of the faces' tables the plan counts.
     #[cfg(wz_replies_by_link)]
     let reply_stores =
-        owed::LinkStores::laid(&laid, plan.places().reply_stores_at(), plan.face_sets());
+        owed::LinkStores::laid(&laid, plan.session().reply_stores_at(), plan.face_sets());
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,

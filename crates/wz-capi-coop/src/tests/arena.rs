@@ -1598,8 +1598,8 @@ fn a_region_is_a_sessions_only_where_both_are_laid_out_from_the_same() {
 
 /// A region of a set costs an image no more than its offsets, its counts and its shape in 32 bits
 /// each: a build carries one for each shape of session over each stack it opens. Turned red by a
-/// region that keeps a wider word, a refusal it never has, what its set holds once, or a constant of
-/// the ABI's rows.
+/// region that keeps a wider word, a refusal it never has, what its set holds once, a constant of the
+/// engine's or of the ABI's rows, or where a row lies that the row before it says.
 #[cfg(all(
     feature = "runtime-plan",
     not(wz_rows_held),
@@ -5490,11 +5490,10 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     let limits = SessionLimits::defaults();
     let waits = |bytes: usize| {
         let mut plan = client_config().plan(&limits).expect("a plan");
-        plan.holding_places(&rows, &KindRows::NONE.holding_cache(bytes))
-            .expect("the place fits");
+        let kinds = KindRows::NONE.holding_cache(bytes);
+        plan.holding_places(&rows, &kinds).expect("the place fits");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
-        let strides = crate::arena::PlaceStrides::of(&rows);
-        let waits = plan.waits(false, strides);
+        let waits = plan.waits(false, crate::arena::PlacesWait::of(&rows, &kinds));
         (at, waits.and_then(|waits| waits.cache))
     };
     let (at, cache) = waits(64 * PAGE);
@@ -5528,8 +5527,8 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
             .with(EntityKind::AdvancedSubscriber, subscribers);
         plan.holding_places(&rows, &kinds).expect("the places fit");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
-        let strides = crate::arena::PlaceStrides::of(&rows);
-        let waits = plan.waits(false, strides).expect("places wait");
+        let places = crate::arena::PlacesWait::of(&rows, &kinds);
+        let waits = plan.waits(false, places).expect("places wait");
         (at, [waits.publishers, waits.subscribers])
     };
     let slots = |at: usize, stride: usize, room: usize| {

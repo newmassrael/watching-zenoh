@@ -44,6 +44,9 @@ pub struct AheadRows {
     /// Whether the open commits some of them later.
     #[cfg(all(wz_open_ahead, wz_rows_late))]
     pub(crate) late: bool,
+    /// What of the ABI's places the open leaves waiting.
+    #[cfg(all(wz_open_ahead, wz_rows_late))]
+    pub(crate) places: crate::arena::PlacesWait,
     /// A build that takes no block ahead has no value of this.
     #[cfg(not(wz_open_ahead))]
     _none: core::convert::Infallible,
