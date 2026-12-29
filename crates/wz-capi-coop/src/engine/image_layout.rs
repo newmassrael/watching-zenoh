@@ -182,7 +182,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("plans", offset_of!(Engine, plans)));
     #[cfg(wz_leaders)]
     engine.push(("returned", offset_of!(Engine, returned)));
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(any(
+        feature = "udp-listen",
+        all(wz_leaders, any(feature = "listen", feature = "group"))
+    ))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));

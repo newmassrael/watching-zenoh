@@ -3429,9 +3429,12 @@ pub struct Session<
     returned: leader_seat::ReturnedRows,
     /// Whether a turn of the session made beside the seat (`Session::session_turn`) found what
     /// the entries of the reader's wait name moved, or a step of a face took a new source off a
-    /// port's socket, since the read that leads last asked: its next wait puts them anew
+    /// port's socket, since a pass last asked (`Session::take_waits_moved`): its wait puts them anew
     /// (`direct::SessionWaits::KEPT`).
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(any(
+        feature = "udp-listen",
+        all(wz_leaders, any(feature = "listen", feature = "group"))
+    ))]
     waits_moved: AtomicBool,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
     /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
@@ -4608,7 +4611,7 @@ pub(crate) struct Takes {
     pub(crate) walk_held: core::sync::atomic::AtomicBool,
     /// Set by a test so that what a wait finds of the ports is not marked, and no pass asks them
     /// for it (`direct`).
-    #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
+    #[cfg(all(feature = "std", feature = "udp-listen"))]
     pub(crate) ports_kept_out: core::sync::atomic::AtomicBool,
     /// Whether a pass was held so (`Takes::holds_input_passes`).
     #[cfg(all(
@@ -18825,7 +18828,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
-            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+            #[cfg(any(
+                feature = "udp-listen",
+                all(wz_leaders, any(feature = "listen", feature = "group"))
+            ))]
             addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).quiet).write(direct::SessionQuiet::new());
@@ -19054,7 +19060,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     readers_waiting: _,
                 #[cfg(wz_leaders)]
                     returned: _,
-                #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+                #[cfg(any(
+                    feature = "udp-listen",
+                    all(wz_leaders, any(feature = "listen", feature = "group"))
+                ))]
                     waits_moved: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     quiet: _,
