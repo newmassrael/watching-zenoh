@@ -1811,9 +1811,10 @@ config WZ_LIMIT_RECONNECT_ATTEMPT_TIMEOUT_MS
 	help
 	  How long, in milliseconds, each dial a session makes after a lost link, and
 	  the handshake that follows it, may take before it is given up and the next
-	  endpoint dialled. 0, the default, gives each the link's own open timeout, as
-	  zenoh-pico's reopen runs its whole open again. An endpoint that states its own
-	  timeout keeps it.
+	  endpoint dialled. 0, the default, gives each what its first dial had, as
+	  zenoh-pico's reopen runs its whole open again: the link's own open timeout, and
+	  in zenoh-pico's API no more than the connect timeout the config states, the dial
+	  and its handshake together. An endpoint that states its own timeout keeps it.
 
 config WZ_LIMIT_MULTICAST_REOPEN_INTERVAL_MS
 	int "MULTICAST_REOPEN_INTERVAL_MS"

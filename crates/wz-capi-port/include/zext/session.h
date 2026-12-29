@@ -837,7 +837,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * each endpoint's at its first dial, as under at-open: past it a client, or a
  * peer that states Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY true, that reached none
  * closes, and another peer dials on, each endpoint given that time again at
- * each dial until it reached one; one of 0 dials each endpoint once.
+ * each dial, as one dialled after a loss is; one of 0 dials each endpoint once.
  * @arm(multi-threaded)
  * The library's read task makes them on its thread, zext_session_task_run on
  * the program's, or, for a session no task reads, zext_session_step.
