@@ -2791,10 +2791,12 @@
 
 # What an endpoint of a session came to where it holds no link, and what an open that came to none
 # tells of them (`call-cause`), over links whose platform answers host names.
-"wz-capi-coop:tests::endpoint_facts:::f38d309e" = "wz-capi-coop|hook|tests::endpoint_facts::|"
-"wz-capi-coop:tests::endpoint_facts:::f38d309e call-cause" = ""
-"wz-capi-coop:tests::endpoint_facts:::f38d309e listen-host-names" = ""
-"wz-capi-coop:tests::endpoint_facts:::f38d309e threads" = ""
+"wz-capi-coop:tests::endpoint_facts:::048598e0" = "wz-capi-coop|hook|tests::endpoint_facts::|"
+"wz-capi-coop:tests::endpoint_facts:::048598e0 call-cause" = ""
+"wz-capi-coop:tests::endpoint_facts:::048598e0 listen-host-names" = ""
+"wz-capi-coop:tests::endpoint_facts:::048598e0 query" = ""
+"wz-capi-coop:tests::endpoint_facts:::048598e0 queryable" = ""
+"wz-capi-coop:tests::endpoint_facts:::048598e0 threads" = ""
 
 # The sends of a build without `reader-never-waits`, each of which ends in the call that makes it
 # (docs/design/reader-stops-for-room.md, section 7): beside a read task, the faces under the
