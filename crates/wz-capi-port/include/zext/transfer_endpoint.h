@@ -170,9 +170,8 @@ typedef uint8_t zext_transfer_has_t;
  * sample: the channels it puts on (each a key of the program's), the
  * messages it says on them (an offer, the answer, the pieces, the end and the
  * word on it, an abort) and where each number of a message lies. The program
- * hands it over as JSON text; the library holds no protocol of its own. Part
- * of the unstable surface, and present only in a build with the
- * transfer-endpoint capability. Since revision
+ * hands it over as JSON text; the library holds no protocol of its own.
+ * Requires: transfer-endpoint. Stable. Since revision
  * @abi-revision(transfer-endpoint).
  *
  * THE ENDPOINT is one node of such a protocol: it offers each message it

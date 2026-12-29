@@ -51,9 +51,9 @@ typedef uint8_t zext_message_has_t;
  * deployment whose catalog it is given. The shape is the catalog's JSON
  * Schema, which a package of a build with the message-catalog capability
  * carries as config/message-catalog.schema.json.
- * Part of the unstable surface, and present only in a build with the
- * message-catalog capability; the functions that make a sender, a receiver or
+ * Requires: message-catalog; the functions that make a sender, a receiver or
  * supervision rows also need e2e-sender, e2e-receiver or e2e-supervision.
+ * Stable.
  *
  * A message and a node are named by their index: the place of the message in
  * the catalog's messages and of the node in its nodes. A catalog does not
