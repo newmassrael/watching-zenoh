@@ -277,7 +277,10 @@ pub(in crate::engine) fn reserve_session<
     #[cfg(feature = "commit-rows")]
     let rows_kept = registry::placed::rows_kept(limits);
     #[cfg(wz_rows_late)]
-    let waits = plan.waits(rows_wait::<L, C, Abi>(limits));
+    let waits = plan.waits(
+        rows_wait::<L, C, Abi>(limits),
+        const { crate::arena::PlaceStrides::of(<Abi::Places as wz_capi_port::AbiPlaces>::ROWS) },
+    );
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the arena of what the open sizes at run time after it and last the rows its application's half's

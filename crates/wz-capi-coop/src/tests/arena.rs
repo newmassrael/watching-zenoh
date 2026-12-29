@@ -1598,7 +1598,8 @@ fn a_region_is_a_sessions_only_where_both_are_laid_out_from_the_same() {
 
 /// A region of a set costs an image no more than its offsets, its counts and its shape in 32 bits
 /// each: a build carries one for each shape of session over each stack it opens. Turned red by a
-/// region that keeps a wider word, a refusal it never has, or what its set holds once.
+/// region that keeps a wider word, a refusal it never has, what its set holds once, or a constant of
+/// the ABI's rows.
 #[cfg(all(
     feature = "runtime-plan",
     not(wz_rows_held),
@@ -5492,7 +5493,9 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
         plan.holding_places(&rows, &KindRows::NONE.holding_cache(bytes))
             .expect("the place fits");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
-        (at, plan.waits(false).and_then(|waits| waits.cache))
+        let strides = crate::arena::PlaceStrides::of(&rows);
+        let waits = plan.waits(false, strides);
+        (at, waits.and_then(|waits| waits.cache))
     };
     let (at, cache) = waits(64 * PAGE);
     let bytes = 24 + 64 * PAGE;
@@ -5502,8 +5505,9 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
 }
 
 /// A plan leaves every place of each of the ABI's tables waiting, named by where the table's first
-/// place lies past its links, and none of a table of no place. Turned
-/// red by a table committed whole at the open, or by one said to start on its links.
+/// place lies past its links and of the bytes the ABI's row says, and none of a table of no place.
+/// Turned red by a table committed whole at the open, by one said to start on its links, or by the
+/// bytes of a place read of another row.
 #[cfg(all(feature = "advanced", wz_rows_late))]
 #[test]
 fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
@@ -5524,7 +5528,8 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
             .with(EntityKind::AdvancedSubscriber, subscribers);
         plan.holding_places(&rows, &kinds).expect("the places fit");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
-        let waits = plan.waits(false).expect("places wait");
+        let strides = crate::arena::PlaceStrides::of(&rows);
+        let waits = plan.waits(false, strides).expect("places wait");
         (at, [waits.publishers, waits.subscribers])
     };
     let slots = |at: usize, stride: usize, room: usize| {

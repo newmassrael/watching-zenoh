@@ -69,7 +69,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rows.past,
                 reserved,
                 #[cfg(wz_rows_late)]
-                plan.waits(rows.late),
+                plan.waits(
+                    rows.late,
+                    const {
+                        crate::arena::PlaceStrides::of(
+                            <Abi::Places as wz_capi_port::AbiPlaces>::ROWS,
+                        )
+                    },
+                ),
                 storage.memory,
             )?;
             let engine = block.engine_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>();

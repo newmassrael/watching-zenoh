@@ -2425,6 +2425,40 @@ impl SessionRows {
     }
 }
 
+/// The bytes of a place of each of the ABI's tables a plan leaves waiting ([`LaidPlan::waits`]),
+/// constants of the ABI's rows, which no region keeps: none for a table the ABI has no row of.
+#[cfg(wz_rows_late)]
+#[derive(Clone, Copy)]
+pub(crate) struct PlaceStrides {
+    publishers: usize,
+    subscribers: usize,
+}
+
+#[cfg(wz_rows_late)]
+impl PlaceStrides {
+    /// Those of the ABI's `rows` ([`wz_capi_port::AbiPlaces::ROWS`]).
+    pub(crate) const fn of(rows: &[PlaceRow]) -> Self {
+        let mut strides = Self {
+            publishers: 0,
+            subscribers: 0,
+        };
+        let mut rest = rows;
+        while let Some((row, after)) = rest.split_first() {
+            rest = after;
+            match row.per {
+                PlacesPer::RowOf(EntityKind::AdvancedPublisher) => {
+                    strides.publishers = row.layout.size();
+                }
+                PlacesPer::RowOf(EntityKind::AdvancedSubscriber) => {
+                    strides.subscribers = row.layout.size();
+                }
+                _ => {}
+            }
+        }
+        strides
+    }
+}
+
 /// The rows of the places the engine lays out beside the session's tables
 /// ([`LaidPlan::places`], `ArenaPlan::holding`): the lookup's sockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2446,13 +2480,13 @@ pub struct PlaceRows {
     /// start the first cache writes: none for a session that keeps none ([`ArenaPlan::waits`]).
     #[cfg(wz_rows_late)]
     cache: (At, Count, Count),
-    /// Where it laid out the places of the ABI's advanced publishers, the bytes of one and how many:
-    /// none for a table of no place ([`ArenaPlan::waits`]).
+    /// Where it laid out the places of the ABI's advanced publishers and how many: none for a table of
+    /// no place ([`ArenaPlan::waits`]). The bytes of one are the ABI's constant ([`PlaceStrides`]).
     #[cfg(wz_rows_late)]
-    publishers: (At, Count, Count),
+    publishers: (At, Count),
     /// Those of its advanced subscribers.
     #[cfg(wz_rows_late)]
-    subscribers: (At, Count, Count),
+    subscribers: (At, Count),
     /// Where it laid the link admission's place out.
     #[cfg(feature = "link-admission")]
     admission_at: At,
@@ -2592,9 +2626,9 @@ impl PlaceRows {
         #[cfg(wz_rows_late)]
         cache: (At::BODY, Count::NONE, Count::NONE),
         #[cfg(wz_rows_late)]
-        publishers: (At::BODY, Count::NONE, Count::NONE),
+        publishers: (At::BODY, Count::NONE),
         #[cfg(wz_rows_late)]
-        subscribers: (At::BODY, Count::NONE, Count::NONE),
+        subscribers: (At::BODY, Count::NONE),
         #[cfg(feature = "link-admission")]
         admission_at: At::START,
         #[cfg(feature = "link-admission")]
@@ -2845,11 +2879,15 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, the slots the peers share past those kept for each, the places of the ABI's tables, and
-    /// the memory of the session's advanced caches past what the first of them writes. `None` where
-    /// nothing does.
+    /// wait, the slots the peers share past those kept for each, the places of the ABI's tables, of
+    /// the bytes `places` says, and the memory of the session's advanced caches past what the first
+    /// of them writes. `None` where nothing does.
     #[cfg(wz_rows_late)]
-    pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
+    pub(crate) fn waits(
+        &self,
+        rows: bool,
+        places: PlaceStrides,
+    ) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
         let (apart, pools) = {
             let rows = pools_of(&self.session.peer_pools);
@@ -2890,16 +2928,16 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             }
         });
         // Every place of a table waits for the entity it is lent to.
-        let table = |(at, stride, room): (At, Count, Count)| {
+        let table = |(at, room): (At, Count), stride| {
             (!room.is_none()).then(|| crate::image::WaitingSlots {
                 at: (self.head as usize).saturating_add(at.offset()),
-                stride: stride.get(),
+                stride,
                 room: room.get(),
                 kept: 0,
             })
         };
-        let publishers = table(self.places.publishers);
-        let subscribers = table(self.places.subscribers);
+        let publishers = table(self.places.publishers, places.publishers);
+        let subscribers = table(self.places.subscribers, places.subscribers);
         debug_assert!(
             publishers
                 .zip(subscribers)
@@ -3814,7 +3852,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                     {
                         let links = self.put_table(part, count, bytes);
                         let at = links.past(LentByteCells::links_bytes(count));
-                        let laid = (at, self.held(bytes), self.held(count));
+                        let laid = (at, self.held(count));
                         match row.per {
                             PlacesPer::RowOf(EntityKind::AdvancedPublisher) => {
                                 self.laid.places.publishers = laid;
