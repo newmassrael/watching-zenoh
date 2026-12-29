@@ -251,6 +251,73 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
     });
 }
 
+/// What the listener hears of a peer that declares `declared` under `id`, where there is one, then
+/// puts by `id`, takes back what it declared under it and puts by it again in one frame, puts by it
+/// alone and with a rest after it, and declares `lab/peer/again` under it and puts by it once more:
+/// the keys in the order they came.
+#[cfg(feature = "push")]
+fn heard_past_an_undeclared_id(
+    sim: &Sim,
+    id: ExprId,
+    declared: Option<&'static str>,
+) -> Vec<String> {
+    let (listener, endpoint) = listener(sim, Some(dictionary()), KeyWireForm::Shared);
+    let heard = hear(&listener, "lab/**", WireKey::literal());
+    let at = endpoint
+        .strip_prefix("tcp/")
+        .and_then(|at| at.parse().ok())
+        .expect("a TCP endpoint the world bound");
+    let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+    sim.turns_until("the listener to hold the peer's face", || {
+        listener.faces_up() == 1
+    });
+    sim.turns_to_rest();
+    if let Some(key) = declared {
+        peer.send(Command::DeclareKeyexpr(id, key));
+    }
+    peer.send(Command::PushAliasThenUndeclare(id, b"framed"));
+    sim.turns_to_rest();
+    peer.send(Command::PushById(id, None, b"alone"));
+    peer.send(Command::PushById(id, Some("/rest"), b"rest"));
+    peer.send(Command::DeclareKeyexpr(id, "lab/peer/again"));
+    peer.send(Command::PushById(id, None, b"again"));
+    peer.push("lab/mark", b"mark");
+    sim.turns_until("the listener to hear the literal put", || {
+        heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+    });
+    let keys = heard.lock().unwrap().clone();
+    keys
+}
+
+/// An id of the dictionary a peer takes back names the dictionary's key from there on, whatever
+/// the peer had declared under it, its own key until then: the peer takes back its declaration and
+/// not the dictionary, which every node keeps for its session. The CONTROL is an id the dictionary
+/// does not name, whose puts are dropped once the peer takes it back. Turned red by a retraction
+/// that hides the dictionary's entry, or by a key kept for the id past the declaration it was read
+/// from.
+#[test]
+#[cfg(feature = "push")]
+fn an_id_a_peer_takes_back_names_the_dictionarys_key_again() {
+    each_seed(|seed| {
+        const NAMED: &str = "lab/rig/alpha";
+        const OWN: &str = "lab/peer/own";
+        const AGAIN: [&str; 2] = ["lab/peer/again", "lab/mark"];
+        for (declared, first) in [(None, NAMED), (Some(NAMED), NAMED), (Some(OWN), OWN)] {
+            let expected = [&[first, NAMED, NAMED, "lab/rig/alpha/rest"][..], &AGAIN[..]].concat();
+            assert_eq!(
+                heard_past_an_undeclared_id(&Sim::new(seed), 41, declared),
+                expected,
+                "{declared:?} declared under the dictionary's id (seed {seed:#x})"
+            );
+        }
+        assert_eq!(
+            heard_past_an_undeclared_id(&Sim::new(seed), 7, Some(OWN)),
+            [&[OWN][..], &AGAIN[..]].concat(),
+            "CONTROL: an id the dictionary does not name (seed {seed:#x})"
+        );
+    });
+}
+
 #[test]
 #[cfg(feature = "push")]
 fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
