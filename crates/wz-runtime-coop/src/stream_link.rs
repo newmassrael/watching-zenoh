@@ -82,12 +82,13 @@ use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
-    CloseWait, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait,
-    TxLent, TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
+    Carried, CloseWait, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer,
+    RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::TcpConnection;
+use wz_session_core::tx_ring::Marked;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{
@@ -3547,6 +3548,14 @@ mod tx_half {
             self.note_found(if full { MET_FULL } else { HAD_ROOM });
         }
 
+        /// Drop what the ring holds published, unwritten, and take what was dropped so since this
+        /// was last asked: of a link that writes nothing more, asked with no hold of the half.
+        #[cfg(all(feature = "link-loss-count", not(feature = "keeps-rest")))]
+        pub(super) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
+            self.region.discard();
+            self.region.take_unwritten()
+        }
+
         /// Whether there is storage to lend: a fact of the store, which no hold changes.
         pub(super) fn lends(&self) -> bool {
             self.region.lends()
@@ -5431,13 +5440,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         len: usize,
         reliability: Reliability,
         priority: Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
         // A datagram socket takes each datagram whole at its send, so only a stream has a frame to
         // finish before it begins another.
         if let Some(peer) = self.datagram() {
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
-        Some(self.hand_over(slot, start, len, reliability, priority))
+        Some(self.hand_over(slot, start, len, reliability, priority, carried))
     }
 
     /// Whether the link ended as a send waited in it ([`BoxedLinkDriver::ended_a_wait`]).
@@ -5469,10 +5479,45 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
+        self.tx_slot_send_carrying(slot, start, len, reliability, priority, Carried::NONE)
+    }
+
+    // As `Self::tx_slot_send`.
+    #[inline(always)]
+    pub(crate) fn tx_slot_send_carrying(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+        carried: Carried,
+    ) -> LinkSendOutcome {
         if let Some(peer) = self.datagram() {
             return self.send_datagram_frame(peer, slot, start, len);
         }
-        self.hand_over(slot, start, len, reliability, priority)
+        self.hand_over(slot, start, len, reliability, priority, carried)
+    }
+
+    /// The frames answered sent that the link dropped unwritten since this was last asked
+    /// ([`BoxedLinkDriver::take_unwritten`]). A link that writes still may write what it holds, so
+    /// it is asked for nothing and its send half is not reached for: one that writes nothing more
+    /// drops what it holds first, as its next step would.
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
+        if !self.unwritable() {
+            return wz_session_core::link::LostFrames::NONE;
+        }
+        #[cfg(feature = "keeps-rest")]
+        {
+            let tx = self.tx.hold();
+            self.discard(&tx);
+            tx.region().take_unwritten()
+        }
+        // Where a send is made in its caller's own time the hold is that caller's word alone, and
+        // this may be another thread's ask: the ring keeps the two apart itself.
+        #[cfg(not(feature = "keeps-rest"))]
+        self.tx.take_unwritten()
     }
 
     // A batch a window filled is left in the ring unwritten while the ring has room behind it for
@@ -5499,29 +5544,33 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         len: usize,
         reliability: Reliability,
         priority: Priority,
+        carried: Carried,
     ) -> LinkSendOutcome {
         if let Some(peer) = self.datagram() {
             return self.send_datagram_frame(peer, slot, start, len);
         }
         if cfg!(any(feature = "quic", feature = "posted-writes")) {
-            return self.hand_over(slot, start, len, reliability, priority);
+            return self.hand_over(slot, start, len, reliability, priority, carried);
         }
         let tx = self.tx.hold();
         if self.unwritable() || self.holds_frames_back() {
             drop(tx);
-            return self.hand_over(slot, start, len, reliability, priority);
+            return self.hand_over(slot, start, len, reliability, priority, carried);
         }
         let ring = tx.ring_moves();
         let parked = ring.park(
             slot,
             start,
             len,
-            lane_mark(priority),
+            Marked::of(lane_mark(priority), carried),
             |bytes, at, end, _| self.seal(bytes, at, end),
         );
         if parked == Some(true) {
             return LinkSendOutcome::Sent;
         }
+        // The frame is its sender's to count until it is answered sent.
+        #[cfg(feature = "link-loss-count")]
+        ring.carries(slot, Carried::ANSWERED);
         let wrote = self.write_owed(&tx);
         if parked.is_none() {
             LinkSendOutcome::Dropped(LinkDropCause::Oversize)
@@ -5530,6 +5579,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else if WRITES_IN_CALL && wrote.done && !wrote.took {
             self.took_nothing()
         } else {
+            #[cfg(feature = "link-loss-count")]
+            ring.carries(slot, carried);
             LinkSendOutcome::Sent
         }
     }
@@ -5575,6 +5626,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             CLOSE_BYTES,
             Reliability::Reliable,
             Priority::Control,
+            Carried::NONE,
         )
     }
 
@@ -5584,7 +5636,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// that frame speaks the line once written, as upstream's tracker is reset by every batch its
     /// tx task writes (`keep_alive_tracker.reset();`) and zenoh-pico sends none in a period it
     /// transmitted in (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `if (!ztu->_common._transmitted) {`).
+    /// `if (!ztu->_common._transmitted) {`). What the frame carries (`carried`) is the link's to
+    /// count where it is answered sent and dropped unwritten (`Self::take_unwritten`), and its
+    /// sender's where it is answered dropped.
     fn hand_over(
         &self,
         slot: TxSlot,
@@ -5592,6 +5646,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         len: usize,
         reliability: Reliability,
         priority: Priority,
+        carried: Carried,
     ) -> LinkSendOutcome {
         #[cfg(feature = "quic")]
         if self.carries_apart(reliability) {
@@ -5612,7 +5667,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             slot,
             start,
             len,
-            lane_mark(priority),
+            Marked::of(lane_mark(priority), carried),
             |bytes, at, end, leads| {
                 spoken = !leads
                     && len == 1
@@ -5635,13 +5690,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // A frame the stream took whole was sent, whatever fails behind it or beside it: its
                 // sender is told of its own frame alone, and the link's failure is met by the next.
                 let whole = through.taken == Some(through.published);
+                #[cfg(feature = "link-loss-count")]
+                if !whole {
+                    ring.carries(slot, Carried::ANSWERED);
+                }
                 self.settle(&tx, through);
-                return if !whole && self.refuses(priority, len) {
-                    LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
-                } else {
-                    LinkSendOutcome::Sent
-                };
+                if !whole {
+                    if self.refuses(priority, len) {
+                        return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+                    }
+                    #[cfg(feature = "link-loss-count")]
+                    ring.carries(slot, carried);
+                }
+                return LinkSendOutcome::Sent;
             }
+        }
+        #[cfg(feature = "link-loss-count")]
+        if through.is_some() {
+            ring.carries(slot, Carried::ANSWERED);
         }
         self.not_handed(&tx, failed, through.is_some(), spoken)
     }
@@ -11821,6 +11887,7 @@ mod tests {
                 5,
                 Reliability::Reliable,
                 Priority::DEFAULT,
+                Carried::NONE,
             ),
             Some(LinkSendOutcome::Sent),
             "published behind the owed frame"
@@ -11890,6 +11957,7 @@ mod tests {
                 4,
                 Reliability::Reliable,
                 Priority::DEFAULT,
+                Carried::NONE,
             ),
             Some(LinkSendOutcome::Sent),
             "published behind the rest"
@@ -12009,6 +12077,7 @@ mod tests {
             bytes.len(),
             Reliability::Reliable,
             Priority::DEFAULT,
+            Carried::NONE,
         )
     }
 
@@ -13018,7 +13087,8 @@ mod tests {
                 data.headroom,
                 10,
                 Reliability::Reliable,
-                Priority::Data
+                Priority::Data,
+                Carried::NONE,
             ),
             Some(LinkSendOutcome::Sent),
             "begun, its rest the link's"
@@ -13031,6 +13101,7 @@ mod tests {
                 6,
                 Reliability::Reliable,
                 Priority::RealTime,
+                Carried::NONE,
             ),
             Some(LinkSendOutcome::Sent),
             "published behind the rest"
@@ -13378,6 +13449,56 @@ mod tests {
         let (answer, lent) = ask();
         assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
         link.tx_slot_abort(lent.expect("lent once the batch is back").grant.slot);
+    }
+
+    /// What a link answered sent and drops unwritten as its stream fails is the link's to count,
+    /// each frame once with what it carried, and only once the link writes nothing more; a frame it
+    /// answers dropped is its sender's. Turned red by a discard that counts nothing, by a frame
+    /// counted by both, or by an ask that counts what a live link still writes.
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn a_link_that_failed_counts_what_it_answered_sent_and_never_wrote() {
+        use wz_session_core::link::LostFrames;
+
+        let link = trying();
+        let first = lend(&link, b"first");
+        let behind = lend(&link, b"behind");
+        let send = |lent: wz_session_core::link::TxSlotGrant, len, messages| {
+            link.tx_slot_send_carrying(
+                lent.slot,
+                lent.headroom,
+                len,
+                Reliability::Reliable,
+                Priority::DEFAULT,
+                Carried::messages(messages),
+            )
+        };
+        assert_eq!(send(behind, 6, 3), LinkSendOutcome::Sent, "waits its turn");
+        assert_eq!(
+            link.take_unwritten(),
+            LostFrames::NONE,
+            "it may leave still"
+        );
+        link.pipe().fails_behind.set(true);
+        assert_eq!(send(first, 5, 5), LinkSendOutcome::Sent, "taken whole");
+        assert!(link.error().is_some(), "CONTROL: the link failed");
+        let lost = link.take_unwritten();
+        assert_eq!((lost.frames, lost.messages), (1, 3), "the one behind it");
+        assert_eq!(link.take_unwritten(), LostFrames::NONE, "counted once");
+
+        let link = trying();
+        let refused = lend(&link, b"lost");
+        link.pipe().write_fails.set(true);
+        let told = link.tx_slot_send_carrying(
+            refused.slot,
+            refused.headroom,
+            4,
+            Reliability::Reliable,
+            Priority::DEFAULT,
+            Carried::messages(7),
+        );
+        assert_eq!(told, LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
+        assert_eq!(link.take_unwritten(), LostFrames::NONE, "its sender's");
     }
 
     /// A frame the stream took whole is answered sent though the frame published behind it fails
