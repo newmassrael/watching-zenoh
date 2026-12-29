@@ -4801,7 +4801,7 @@ mod apart_request_tests {
             }
         }
 
-        fn leaves_request(&mut self) -> bool {
+        fn leaves_request(&mut self, _wire: usize) -> bool {
             self.leaves
         }
 

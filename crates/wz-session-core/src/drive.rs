@@ -1999,18 +1999,13 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
-    if leaves_last_fragment(step.may_stop, more, on_event) {
-        return (DatagramPath::FragmentInPlace, 0, true);
-    }
-    if crate::caps::REJOINS_PAST_A_STORE
-        && leaves_long_request(
-            step.may_stop,
-            more,
-            rejoin.staged(reliable, priority),
-            unit.len().saturating_sub(payload_at),
-            on_event,
-        )
-    {
+    if leaves_request(
+        step.may_stop,
+        more,
+        rejoin.staged(reliable, priority),
+        unit.len().saturating_sub(payload_at),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     if leaves_answer(
@@ -2731,25 +2726,15 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     on_event.walk_lent(&mut walk)
 }
 
-/// Whether a fragment is left unread for the host, which takes no Request now: the last of its
-/// message (`more` unset) in a datagram its link keeps (`may_stop`), a chain completing to a
-/// Request or to any other message. Asked before the fragment passes a gate, so one left has moved
-/// nothing: its chain keeps its place, and the fragment is read again whole.
-#[cfg(feature = "reassembly")]
-fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
-    may_stop: bool,
-    more: bool,
-    on_event: &mut F,
-) -> bool {
-    may_stop && !more && on_event.leaves_request()
-}
-
-/// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
+/// Whether a fragment is left unread for the host, which takes no Request now
+/// ([`EventSink::leaves_request`](crate::driver_loop::EventSink::leaves_request)): the last of its
+/// message (`more` unset) in a datagram its link keeps (`may_stop`). `staged` is what its chain
 /// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
 /// other message is asked of, so the read of a peer's answers goes on past one, and a build that
-/// reads no Request leaves none.
+/// reads no Request leaves none. Asked before the fragment passes a gate, so one left has moved
+/// nothing: its chain keeps its place, and the fragment is read again whole.
 #[cfg(feature = "reassembly")]
-fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
+fn leaves_request<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
     more: bool,
     staged: &[u8],
@@ -2765,7 +2750,7 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
             && staged
                 .first()
                 .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
-            && on_event.leaves_long_request(staged.len().saturating_add(last))
+            && on_event.leaves_request(staged.len().saturating_add(last))
     }
     #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
     {
@@ -2774,7 +2759,7 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     }
 }
 
-/// [`leaves_last_fragment`] of an answer to a get the host has no place for
+/// [`leaves_request`] of an answer to a get the host has no place for
 /// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
 /// says what it answers, so it is asked of no other message.
 #[cfg(feature = "reassembly")]
@@ -2837,9 +2822,6 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
-    if leaves_last_fragment(may_stop, more, on_event) {
-        return (DatagramPath::FragmentInPlace, 0, true);
-    }
     // Copied out of the facts first: the Router delivers a completed chain from inside the
     // ingest, and what the delivery dispatches must not run under the facts' lock.
     let (peer_key, peer_len) = chain_peer::<R, T, P>(read_for.actions);
@@ -2889,15 +2871,13 @@ where
         );
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
-    if crate::caps::REJOINS_PAST_A_STORE
-        && leaves_long_request(
-            may_stop,
-            more,
-            reasm.staged(&plan),
-            fragment.payload.len(),
-            on_event,
-        )
-    {
+    if leaves_request(
+        may_stop,
+        more,
+        reasm.staged(&plan),
+        fragment.payload.len(),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     if leaves_answer(
@@ -4815,7 +4795,7 @@ mod walk_frame_tests {
     feature = "rx-request"
 ))]
 mod long_request_tests {
-    use super::leaves_long_request;
+    use super::leaves_request;
     use crate::driver_loop::{EventSink, IterationEvent};
     use wz_codecs::wire_const::{N_MID_PUSH, N_MID_REQUEST};
 
@@ -4828,7 +4808,7 @@ mod long_request_tests {
     impl EventSink for Keeps {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-        fn leaves_long_request(&mut self, wire: usize) -> bool {
+        fn leaves_request(&mut self, wire: usize) -> bool {
             self.asked.push(wire);
             wire > self.most
         }
@@ -4848,8 +4828,8 @@ mod long_request_tests {
             asked: std::vec::Vec::new(),
         };
         let request = [N_MID_REQUEST | 0xe0, 1, 2];
-        assert!(leaves_long_request(true, false, &request, 2, &mut host));
-        assert!(!leaves_long_request(true, false, &request, 1, &mut host));
+        assert!(leaves_request(true, false, &request, 2, &mut host));
+        assert!(!leaves_request(true, false, &request, 1, &mut host));
         assert_eq!(host.asked, [5, 4]);
         for (kept, more, staged) in [
             (true, false, &[N_MID_PUSH, 1, 2][..]),
@@ -4857,7 +4837,7 @@ mod long_request_tests {
             (true, false, &[]),
             (false, false, &request),
         ] {
-            assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
+            assert!(!leaves_request(kept, more, staged, 9, &mut host));
         }
         assert_eq!(host.asked, [5, 4], "none of them asked of");
     }

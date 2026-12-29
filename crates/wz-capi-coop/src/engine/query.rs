@@ -252,21 +252,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
-    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
+    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
-        #[cfg(wz_owes_answers)]
-        let kept = self.requests_refused();
-        #[cfg(not(wz_owes_answers))]
-        let kept = 0;
-        self.plane.refused().saturating_add(kept)
-    }
-
-    /// How many Requests were refused for want of room among those the reader keeps.
-    #[cfg(all(test, feature = "std", wz_owes_answers))]
-    fn requests_refused(&self) -> u64 {
-        self.requests_kept.refused()
+        self.plane.refused()
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their

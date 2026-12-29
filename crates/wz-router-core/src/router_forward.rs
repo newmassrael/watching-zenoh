@@ -18302,12 +18302,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     }
 
     // Nor does the router read a Request the engine leaves where it lies.
-    fn leaves_request(&mut self) -> bool {
-        self.host.leaves_request()
-    }
-
-    fn leaves_long_request(&mut self, wire: usize) -> bool {
-        self.host.leaves_long_request(wire)
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.host.leaves_request(wire)
     }
 
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {

@@ -41,7 +41,8 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
         let (follows, request) = (at != 0, is_request(mid));
-        if (follows || request) && !each.takes(follows, request) {
+        // What is left of the frame is the most the Request's bytes can be.
+        if (follows || request) && !each.takes(follows, request.then_some(cursor.remaining())) {
             core::hint::cold_path();
             return Ok((at, true));
         }
