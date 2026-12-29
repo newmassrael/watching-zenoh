@@ -1095,9 +1095,9 @@ fn a_get_is_told_of_the_links_ahead_only_while_one_is() {
     });
 }
 
-/// Past the opening, a get of a session with no link is told that its links are still to be opened
-/// for as long as it tries a dial that never came up again: the node dialled may start any moment,
-/// and nobody was asked. It is let go alone once the dial is given up, and where the link was up and
+/// Past the opening, a get of a session with no link, which listens and so goes on without its dial,
+/// is told that its links are still to be opened for as long as it tries a dial that never came up
+/// again: the node dialled may start any moment, and nobody was asked. It is let go alone once the dial is given up, and where the link was up and
 /// is dialled again, as then the session's links were opened. The CONTROLs are the get asked of the
 /// node once it started, and the session whose open waited for its first dials, told nothing. Turned
 /// red by a get told only until the first dial is refused, which the program cannot tell from one
@@ -1120,10 +1120,10 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
             });
             assert!(!SessionDrive::is_closed(&**engine), "seed {seed:#x}");
         };
-        for listens in [false, true] {
-            let case = format!("seed {seed:#x}: listens {listens}");
+        for started in [false, true] {
+            let case = format!("seed {seed:#x}: started {started}");
             let sim = Sim::new(seed);
-            let engine = ports_standing(&sim, unanswered(&sim, 1_000), listens, false);
+            let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, started);
             past_the_opening(&sim, &engine);
             for tokens in TOKENS {
                 for _ in 0..2 {
@@ -1146,7 +1146,7 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
                 redial_ms: core::num::NonZeroU64::new(50),
                 ..config
             });
-            let engine = ports_standing(&sim, late, listens, false);
+            let engine = ports_standing(&sim, late, true, started);
             past_the_opening(&sim, &engine);
             assert_eq!(asked(&engine, false), told, "{case}: not started");
             let router = sim.stand_in(CatchAll::None);

@@ -293,16 +293,20 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                of a group, or passed on by the session as a router. A
  *                reply a link brings is not lost for want of that room (A
  *                SLOW CLOSURE).
- *   "Not linked yet" the get was made while the session's links were still to
- *                be opened, as an open that returned before them leaves them
- *                (zext/session.h, link-activation): a node one of them
- *                reaches was not asked. A get made after that node is linked
- *                asks it.
+ *   "Not linked yet" of a session whose open returned before its links
+ *                (zext/session.h, link-activation). Until its first dials
+ *                were each answered or refused: a node one of them reaches
+ *                was not asked, whether or not others were. From then on:
+ *                the get had no link and no group to ask, and the session
+ *                still dials an endpoint that never answered. A get made
+ *                after that node is linked asks it.
  * One is told: "Timeout" where the deadline ended the get, else the first of
  * the other four that came. A z_close made after the get ended changes nothing
- * of it. Not told: a get with no node to ask as it was made on a session whose
- * links were opened, or that has none to dial and no group to join, whose
- * closure is dropped alone; a get the call answers an error for, which that
+ * of it. Not told, the closure dropped alone: a get asked of a linked node
+ * once those first dials are over, though another endpoint never answers; a
+ * get with no node to ask on a session whose open waited for its links, or
+ * whose every endpoint was linked once or is given up, or that has none to dial
+ * and no group to join; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
  * undeclaration or z_cancellation_token_cancel. A call still asking its nodes
  * as another thread calls z_close answers ZEXT_ERR_SESSION_CLOSED, whether or
