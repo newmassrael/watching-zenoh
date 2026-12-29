@@ -641,7 +641,8 @@ pub enum SendGate {
     Opening,
     /// The link is closing or closed.
     Closed,
-    /// Another call of the program's on this link has not been answered yet.
+    /// Another call of the program's on this link has not been answered yet; the waker given is
+    /// woken when it is.
     Busy,
 }
 
@@ -1253,6 +1254,9 @@ const CALL_OF_ITS_SESSION: u8 = 1;
 const CALL_OF_ANOTHER: u8 = 2;
 /// Of a call that was out as the link's session let the link go: counted nowhere since.
 const CALL_LET_GO: u8 = 3;
+/// Beside whose word counts the call out: a send was refused for it, or a task waits for its end
+/// ([`Link::await_call`]).
+const CALL_AWAITED: u8 = 1 << 7;
 
 /// Whether a call out keeps the word of the thread it is made on: where one thread makes every call
 /// of the library's, a call out is that thread's.
@@ -1309,7 +1313,8 @@ struct Link {
     /// from [`AppLinkTable::next_due`] to [`HeldTable::close_done`] or
     /// [`HeldTable::drained_done`]. The table lets one through at a time, and frees no row
     /// with one out (docs/formal/app-transport, `OneCallPerLink` and `FreeWhenNoCallOut`).
-    /// 0 for none out, else whose word counts it ([`CALL_OF_ITS_SESSION`]).
+    /// 0 for none out, else whose word counts it ([`CALL_OF_ITS_SESSION`], read by
+    /// [`Link::call_out`]), and whether its end is waited for ([`CALL_AWAITED`]).
     calls_out: u8,
     /// The word of the session that opened the link, or took it from its listener, where the calls
     /// made for it are counted; nobody's once the session let the link go.
@@ -1578,21 +1583,35 @@ impl Link {
         !read
     }
 
-    /// Whether the program would take bytes sent on the link now, or the link has ended, which the
-    /// send that follows meets.
+    /// Whether the program would take bytes sent on the link now, with no call of its out on the
+    /// link, or the link has ended, which the send that follows meets.
     fn is_writable(&self) -> bool {
         let state = self.state();
-        state == AppLinkState::Open || is_gone(state)
+        (state == AppLinkState::Open && self.calls_out == 0) || is_gone(state)
     }
 
-    /// Keep `waker` for the link's next room: its opener's while it opens, else its writer's.
+    /// Whose word counts the call out on the link, 0 for none out.
+    fn call_out(&self) -> u8 {
+        self.calls_out & !CALL_AWAITED
+    }
+
+    /// Keep `waker` for the link's next room: its opener's while it opens, else its writer's, which
+    /// the end of a call out on the link wakes too.
     fn keep_for_room(&mut self, waker: Option<&Waker>) {
+        self.await_call();
         let side = if self.state() == AppLinkState::Opening {
             Side::Opener
         } else {
             Side::Writer
         };
         self.keep(side, waker);
+    }
+
+    /// Have the end of the call out on the link, where one is, wake the link's waiters.
+    fn await_call(&mut self) {
+        if self.calls_out != 0 {
+            self.calls_out |= CALL_AWAITED;
+        }
     }
 
     /// Where the waker of the task that waits on `side` is kept.
@@ -1716,7 +1735,11 @@ impl Link {
             }
             // Another call of the program's is out on the link: a send, or the open the program
             // reported up from inside it.
-            AppLinkState::Open => SendGate::Busy,
+            AppLinkState::Open => {
+                self.await_call();
+                self.keep(Side::Writer, waker);
+                SendGate::Busy
+            }
             AppLinkState::Closing
             | AppLinkState::Closed
             | AppLinkState::Withdrawing
@@ -1725,12 +1748,21 @@ impl Link {
     }
 
     /// A call the table let through on the link ended: a close or a drained left due for it is
-    /// the host's to take now.
-    fn call_ended(&mut self) -> Effects {
+    /// the host's to take now. Where a send was refused meanwhile, or a task waits for the end, the
+    /// link's waiters are woken: the writer for its turn, and the reader, whose session's step
+    /// makes the sends it owes.
+    fn call_ended(&mut self, dues: &mut Dues<'_>) -> Effects {
+        let awaited = self.calls_out & CALL_AWAITED != 0;
         self.calls_out = 0;
-        Effects {
+        let mut effects = Effects {
             due: self.close_due || self.drained_due,
+        };
+        if awaited {
+            cold_path();
+            effects.absorb(self.wake(dues, Side::Writer));
+            effects.absorb(self.wake(dues, Side::Reader));
         }
+        effects
     }
 
     /// `side` of the link came: its row is marked for its session's step, and the task that waits
@@ -2850,7 +2882,7 @@ impl HeldTable<'_> {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return Effects::default();
         };
-        let mut effects = link.call_ended();
+        let mut effects = link.call_ended(&mut dues);
         link.calls_at.end();
         // A report the program made from its own thread before its open returned stands.
         if link.state() == AppLinkState::Opening {
@@ -3513,10 +3545,10 @@ impl HeldTable<'_> {
     ) -> (SendStep, Effects) {
         // A link that stands and took some of it goes on as it was, and is not done.
         if let ProgramSend::Wrote(written @ 1..) = answer {
-            if let Some(link) = self.link_mut(ticket.handle) {
+            if let Some((link, mut dues)) = self.link_owed(ticket.handle) {
                 if written <= offered && !link.is_gone() {
                     link.calls_at.end();
-                    return (SendStep::Wrote(written), link.call_ended());
+                    return (SendStep::Wrote(written), link.call_ended(&mut dues));
                 }
             }
         }
@@ -3532,7 +3564,7 @@ impl HeldTable<'_> {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return (SendStep::Closed, Effects::default());
         };
-        let mut effects = link.call_ended();
+        let mut effects = link.call_ended(&mut dues);
         link.calls_at.end();
         let step = if link.is_gone() {
             // The program closed the link from its own thread while the send was out.
@@ -3582,9 +3614,9 @@ impl HeldTable<'_> {
         // The session's word goes with the session: what is still made for the link is counted by
         // whoever performs it, and a call another thread has out on it is the session's no more.
         let calls_at = core::mem::replace(&mut link.calls_at, CallsAt::NOBODY);
-        if link.calls_out == CALL_OF_ITS_SESSION {
+        if link.call_out() == CALL_OF_ITS_SESSION {
             calls_at.end();
-            link.calls_out = CALL_LET_GO;
+            link.calls_out = CALL_LET_GO | (link.calls_out & CALL_AWAITED);
         }
         // A link the session lets go is no longer the listener's to hand out, and owes the
         // program no drained: the program's next call on it is refused, and a drained told after
@@ -3607,6 +3639,15 @@ impl HeldTable<'_> {
         effects.absorb(self.close_accepted_of(handle));
         effects.absorb(self.free_if_done(handle));
         effects
+    }
+
+    /// Whether the call out on `handle` is made on the thread whose word is `caller`, which would
+    /// wait for itself behind it. Where a call names no thread ([`NAMES_CALLER`]) it is.
+    pub(crate) fn is_calling(&self, handle: LinkHandle, caller: usize) -> bool {
+        !NAMES_CALLER
+            || self
+                .link(handle)
+                .is_some_and(|link| link.calls_out != 0 && link.caller.word() == caller)
     }
 
     /// Where the calls made for `handle` are counted: nobody's for a link the table does not hold.
@@ -3632,7 +3673,7 @@ impl HeldTable<'_> {
     /// ([`Self::due_begun`]) returned: counted out no more, where the word that counts it was not
     /// told so as its link was let go. The row stands, as one with a call out does.
     pub(crate) fn due_ended(&mut self, handle: LinkHandle, calls_at: CallsAt) {
-        match self.link(handle).map(|link| link.calls_out) {
+        match self.link(handle).map(Link::call_out) {
             Some(CALL_LET_GO) => {}
             _ => calls_at.end(),
         }
@@ -3641,17 +3682,17 @@ impl HeldTable<'_> {
     /// The program's open or send of `handle` ended with no answer, an unwind: none is out on it,
     /// and what its end would have made due stays as it stands.
     pub(crate) fn call_lost(&mut self, handle: LinkHandle) {
-        if let Some(link) = self.link_mut(handle) {
+        if let Some((link, mut dues)) = self.link_owed(handle) {
             link.calls_at.end();
-            let _ = link.call_ended();
+            let _ = link.call_ended(&mut dues);
         }
     }
 
     /// [`Self::call_lost`] of a close or a drained begun for the session of `calls_at`.
     pub(crate) fn due_lost(&mut self, handle: LinkHandle, calls_at: CallsAt) {
         self.due_ended(handle, calls_at);
-        if let Some(link) = self.link_mut(handle) {
-            let _ = link.call_ended();
+        if let Some((link, mut dues)) = self.link_owed(handle) {
+            let _ = link.call_ended(&mut dues);
         }
     }
 
@@ -3668,7 +3709,7 @@ impl HeldTable<'_> {
         self.rows.iter().any(|row| {
             let link = &row.link;
             link.caller.word() == caller
-                && match link.calls_out {
+                && match link.call_out() {
                     CALL_OF_ITS_SESSION => link.calls_at == calls_at,
                     CALL_OF_ANOTHER => true,
                     _ => false,
@@ -3685,7 +3726,7 @@ impl HeldTable<'_> {
         if core::mem::take(&mut link.close_due) {
             dues.owed.closes = dues.owed.closes.saturating_sub(1);
         }
-        let mut effects = link.call_ended();
+        let mut effects = link.call_ended(&mut dues);
         effects.absorb(link.drive(&mut dues, AppLinkEvent::CloseDone));
         effects.absorb(self.free_if_done(handle));
         effects
@@ -3693,10 +3734,10 @@ impl HeldTable<'_> {
 
     /// The program's drained of `handle`, which [`AppLinkTable::next_due`] handed out, returned.
     pub fn drained_done(&mut self, handle: LinkHandle) -> Effects {
-        let Some(link) = self.link_mut(handle) else {
+        let Some((link, mut dues)) = self.link_owed(handle) else {
             return Effects::default();
         };
-        let mut effects = link.call_ended();
+        let mut effects = link.call_ended(&mut dues);
         effects.absorb(self.free_if_done(handle));
         effects
     }

@@ -4024,17 +4024,20 @@ fn last_speech<R: SessionRuntime, T: TimeSource>(
 /// under: when the group's keep-alive is due next. Under `tick` a KeepAlive leaves where the group
 /// was silent in the tick, and the next ends at `next_ms`, which the group's step counted; under
 /// `after-last-send` one leaves where the group was silent for `interval_ms`, and the next is due
-/// that long after its last send. One the socket has no room for is not owed: the next tick finds
-/// the group as quiet.
+/// that long after its last send. One the socket has no room for is told
+/// ([`GroupTick::refused`]) and not owed here: the next tick finds the group as quiet.
 #[cfg(all(feature = "transport-keepalive", feature = "session-multicast"))]
+#[inline]
 pub fn end_group_tick<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     now_ms: u64,
     interval_ms: u64,
     next_ms: u64,
-) -> u64 {
+) -> GroupTick {
     let keep_alive = || {
-        let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
+        actions
+            .send_keep_alive(&mut crate::driver_loop::Unread)
+            .is_err()
     };
     #[cfg(feature = "carries-keep-alive-after-send")]
     if paces_after_last_send(actions) {
@@ -4052,14 +4055,24 @@ pub fn end_group_tick<R: SessionRuntime, T: TimeSource>(
             (read, due_ms)
         };
         let (deadlines, due_ms) = read();
-        if take_keepalive_due(actions, &deadlines, due_ms, now_ms) {
-            keep_alive();
-        }
-        return read().1;
+        let refused = take_keepalive_due(actions, &deadlines, due_ms, now_ms) && keep_alive();
+        let next_ms = read().1;
+        return GroupTick { next_ms, refused };
     }
     let _ = (now_ms, interval_ms);
-    let _ = actions.link.tx.transmitted.end_tick(keep_alive);
-    next_ms
+    let mut refused = false;
+    let _ = (actions.link.tx.transmitted).end_tick(|| refused = keep_alive());
+    GroupTick { next_ms, refused }
+}
+
+/// How a group's keep-alive tick ended ([`end_group_tick`]).
+#[cfg(all(feature = "transport-keepalive", feature = "session-multicast"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupTick {
+    /// When the group's keep-alive is due next.
+    pub next_ms: u64,
+    /// Whether the tick owed a KeepAlive the group's link did not take.
+    pub refused: bool,
 }
 
 /// Take the keep-alive of `actions`' link due at `due_ms`, by the deadlines `read` it was

@@ -13302,7 +13302,11 @@ mod keep_alive_pace {
         for pace in [AfterLastSend, Tick] {
             let (actions, link, interval) = keeping_alive_by(pace);
             let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
-            let end = |now_ms| crate::drive::end_group_tick(&*actions, now_ms, interval, NEXT_MS);
+            let end = |now_ms| {
+                let tick = crate::drive::end_group_tick(&*actions, now_ms, interval, NEXT_MS);
+                assert!(!tick.refused, "{pace:?}: the link takes what it is sent");
+                tick.next_ms
+            };
             let spoke = interval + interval / 2;
             send_at(&actions, spoke);
             let before = written();
