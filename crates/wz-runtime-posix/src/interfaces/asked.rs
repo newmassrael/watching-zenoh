@@ -6,8 +6,10 @@
 //! wait, so a session asks it while it runs; the whole list is `super::each_interface`'s.
 
 use core::mem::size_of;
-#[cfg(feature = "host-multicast")]
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+wz_runtime_coop::with_heap_link_seams! {
+    #[cfg(feature = "host-multicast")]
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+}
 
 /// `struct ifreq` as the requests here read it: a name, then what the request is of at the front
 /// of the rest: the index, the flags or an address.
@@ -71,6 +73,7 @@ impl Drop for Socket {
     }
 }
 
+wz_runtime_coop::with_heap_link_seams! {
 /// Whether the interface of index `index` is up and holds `own`, where one is asked of it; yes where
 /// the system could not be asked, as nothing says it lost either. The interface is asked by `name`,
 /// one of that index, or by the name it has now.
@@ -181,6 +184,7 @@ fn holds_v6(index: u32, address: Ipv6Addr) -> bool {
     let refused = usize::try_from(read).ok() == Some(answer.len())
         && answer[4..6] == (libc::NLMSG_ERROR as u16).to_ne_bytes();
     !(refused && i32::from_ne_bytes([a, b, c, d]) == -libc::EADDRNOTAVAIL)
+}
 }
 
 #[cfg(test)]
