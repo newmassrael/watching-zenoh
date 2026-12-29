@@ -4631,9 +4631,10 @@ why = "one compound name in 3 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:z_subscriber_options_t"
 count = 3
-bytes = 883
+bytes = 1134
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
+allow = "each C library states the type of the header it exports; the ABI names it once per library"
 sites = [
   "crates/wz-capi-c/src/sub.rs:203",
   "crates/wz-capi-pico-ext/src/core_view.rs:126",
