@@ -1253,6 +1253,128 @@ pub(super) mod searches {
         });
     }
 
+    /// Counts its own drop once it ended: another thread may run between its begin and its end.
+    struct SlowDrop(Arc<AtomicUsize>);
+
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            switch_point();
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Two closes of one session, each on a thread of its own, both return once the callback's
+    /// drop ended, whichever of the two runs it. Turned red by a second close that waits for the
+    /// session to be released alone (`Session::close_again`), which returns ahead of the drop the
+    /// first still runs.
+    #[test]
+    fn two_closes_both_return_after_the_callbacks_drop_ended() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let dropped = Arc::<AtomicUsize>::default();
+            let guard = SlowDrop(dropped.clone());
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                let _held = &guard;
+            });
+            declare(&engine, "demo/twice/**", sink).expect("declared");
+            let closes = || {
+                SessionDrive::close(&*engine);
+                dropped.load(Ordering::SeqCst)
+            };
+            let seen = scope(|threads| {
+                let beside = threads.spawn(closes);
+                let here = closes();
+                (here, beside.join())
+            });
+            assert_eq!(seen, (1, 1), "the drops that ended as each close returned");
+        });
+    }
+
+    /// A close beside one made inside a callback returns once that callback returned and its drop
+    /// ended, though the first close, which its own callback cannot wait for, returned long before.
+    /// Turned red by a second close that waits for the first alone (`Session::close_again`).
+    #[test]
+    #[cfg(feature = "push")]
+    fn a_close_beside_one_made_in_a_callback_waits_for_the_callback() {
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            let dropped = Arc::<AtomicUsize>::default();
+            let call = Arc::<Call>::default();
+            let sink = {
+                let guard = SlowDrop(dropped.clone());
+                let session = EngineHold::downgrade(&engine);
+                let call = call.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &guard;
+                    SessionDrive::close(&*session.upgrade().expect("the session is open"));
+                    call.run();
+                })
+            };
+            declare(&engine, "demo/inside/**", sink).expect("declared");
+            router.send(Command::Push("demo/inside/a", b"p"));
+            scope(|threads| {
+                let closing = threads.spawn(|| {
+                    call.begins();
+                    SessionDrive::close(&*engine);
+                    (call.ended(), dropped.load(Ordering::SeqCst))
+                });
+                sim.reads_until(&engine, "the call that closes", || call.ended());
+                assert_eq!(
+                    closing.join(),
+                    (true, 1),
+                    "the call and the drop, as the close beside returned"
+                );
+            });
+        });
+    }
+
+    /// What a callback's drop, run by the session's close, asks of the session is answered at
+    /// once, as inside a callback: a close again, and the undeclaration of a row whose own
+    /// callback the close did not reach yet, which it lets go of after, once. Turned red, as a
+    /// deadlock of the close with itself, by a drop the close does not run as a delivery
+    /// (`Session::let_go_closed`).
+    #[test]
+    fn a_callbacks_drop_in_the_close_closes_and_undeclares_without_a_wait() {
+        /// Closes the session and undeclares its row as it drops.
+        struct Asks {
+            session: EngineHold<IpEngine>,
+            other: Arc<Mutex<Option<wz_capi_port::EntityRow>>>,
+            answered: Arc<Mutex<Option<wz_capi_port::Retraction>>>,
+        }
+
+        impl Drop for Asks {
+            fn drop(&mut self) {
+                SessionDrive::close(&*self.session);
+                let other = self.other.lock().unwrap().take().expect("declared");
+                *self.answered.lock().unwrap() = Some(self.session.undeclare_entity(other));
+            }
+        }
+
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            let (other, answered) = (Arc::default(), Arc::default());
+            let asks = Asks {
+                session: engine.clone(),
+                other: Arc::clone(&other),
+                answered: Arc::clone(&answered),
+            };
+            let sink = SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                let _held = &asks;
+            });
+            declare(&engine, "demo/asks/a", sink).expect("declared");
+            let counts = Counts::default();
+            let row = declare(&engine, "demo/asks/b", counts.subscriber_sink()).expect("declared");
+            *other.lock().unwrap() = Some(row);
+            SessionDrive::close(&*engine);
+            assert_eq!(
+                *answered.lock().unwrap(),
+                Some(wz_capi_port::Retraction::Closed),
+                "the undeclaration the drop made"
+            );
+            assert_eq!(counts.callbacks_dropped(), 1, "the other row's callback");
+        });
+    }
+
     /// An undeclaration that does not wait returns while a call of its row runs on another thread,
     /// the callback still held, and that call, which goes on once the undeclaration has returned
     /// and not before, lets the callback go as it returns, once. Turned red by a detached
