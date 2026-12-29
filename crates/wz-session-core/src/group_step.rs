@@ -123,11 +123,15 @@ impl OwnDues {
 /// the step asks at its fixed points.
 pub trait GroupHost<L: GroupLink + ?Sized> {
     /// Whether what the holder sends of its own while a JOIN waits for its time
-    /// ([`crate::multicast_dispatch::JOIN_APART_MS`]) takes one ahead of it: a member met since the
+    /// ([`MulticastDispatcher::join_due_ms`]) takes one ahead of it: a member met since the
     /// last drops all else. Under a holder that does not, the JOIN leaves at the next step.
     const JOINS_AHEAD: bool = false;
-    /// A member met in the step's reads drops all the holder sends until a JOIN leaves.
-    fn join_awaited(&mut self) {}
+    /// A member met in the step's reads drops all the holder sends until a JOIN leaves: one the
+    /// holder's next send takes ahead where `soon`, or keeps apart from the last
+    /// ([`MulticastDispatcher::tells_owed_join`]).
+    fn join_awaited(&mut self, soon: bool) {
+        let _ = soon;
+    }
     /// Whether a JOIN left between two steps, ahead of a send of the holder's: whether to every
     /// member met by now, or one was met since. Asked once for each, before the step's own sends.
     fn joined_beside(&mut self) -> Option<bool> {
@@ -1224,8 +1228,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`): once the
         // last is old enough, under a holder whose own sends do not lose what they say by it.
         let members = table.get(events.hold());
-        if members.tells_owed_join() {
-            parts.host.join_awaited();
+        if let Some(soon) = members.tells_owed_join() {
+            parts.host.join_awaited(soon);
         }
         self.answer_due_ms = match members.join_due_ms() {
             u64::MAX => u64::MAX,
@@ -1562,7 +1566,7 @@ where
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::multicast_dispatch::{MulticastConfig, JOIN_APART_MS};
+    use crate::multicast_dispatch::{MulticastConfig, JOIN_SOON_MS};
     use crate::multicast_join::encode_join;
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use alloc::collections::VecDeque;
@@ -2817,7 +2821,7 @@ mod tests {
     }
 
     /// The members met in the reads of one step are answered with one JOIN: at the next step where
-    /// the session's last is [`JOIN_APART_MS`] old, and once it is where it is not, the step due
+    /// the session's last is [`JOIN_SOON_MS`] old, and once it is where it is not, the step due
     /// then. The CONTROL is the first beacon and both members admitted. Turned red by a step that
     /// leaves a member met to the next beacon, one that sends a JOIN for each
     /// (`MulticastDispatcher::take_owed_join`), or one that sends it sooner
@@ -2839,11 +2843,11 @@ mod tests {
             );
             (wire.sent.len(), step.held_due_ms())
         };
-        let due = Some(JOIN_APART_MS);
+        let due = Some(JOIN_SOON_MS);
         assert_eq!(takes(0, &[0x11, 0x22]), (1, due), "CONTROL: the beacon");
         assert_eq!(takes(1, &[]), (1, due), "too soon for another");
-        assert_eq!(takes(JOIN_APART_MS, &[]).0, 2, "one for the two");
-        assert_eq!(takes(JOIN_APART_MS + 1, &[]).0, 2);
+        assert_eq!(takes(JOIN_SOON_MS, &[]).0, 2, "one for the two");
+        assert_eq!(takes(JOIN_SOON_MS + 1, &[]).0, 2);
         assert_eq!(takes(300, &[0x33, 0x44]), (2, None), "the last is old");
         assert_eq!(takes(301, &[]).0, 3, "one for the two, at once");
         assert_eq!(takes(302, &[]).0, 3);
@@ -2911,8 +2915,8 @@ mod tests {
             })
         }
         assert_eq!(sent::<false>(None, 2), [1, 2, 2], "at the next step");
-        assert_eq!(sent::<true>(None, JOIN_APART_MS), [1, 1, 2], "at its time");
-        let past = JOIN_APART_MS + 1;
+        assert_eq!(sent::<true>(None, JOIN_SOON_MS), [1, 1, 2], "at its time");
+        let past = JOIN_SOON_MS + 1;
         assert_eq!(sent::<true>(Some(true), past), [1, 1, 1], "sent beside");
         assert_eq!(sent::<true>(Some(false), past - 1), [1, 1, 1], "too soon");
         assert_eq!(sent::<true>(Some(false), past), [1, 1, 2], "one met since");
