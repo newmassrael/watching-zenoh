@@ -6479,14 +6479,18 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
         ("of no number", false, 4),
         ("of no number, longer than the hold-back", false, 60),
     ] {
+        // As long as makes the note of a time short beside it.
+        let payload = |v: u8| RxBytes::from(vec![v; 400]);
         let given = AtomicU64::new(0);
         let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
         let mut words = Vec::new();
         let script = Script::new(1);
+        let mut one = sample(0, 0);
+        one.payload = payload(0);
         let lent = lent_core_over(
             &mut core,
             &mut words,
-            bytes_of_records(32, &sample(0, 0).record()),
+            bytes_of_records(16, &one.record()),
             crate::advanced_cache::Overflow::EvictOldest,
             &given,
         );
@@ -6494,11 +6498,13 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
         for v in 1..=long {
             let mut reply = reply(u32::from(v), v);
             if let InboundReplyBody::Put {
+                payload: bytes,
                 source_info,
                 timestamp,
                 ..
             } = &mut reply.body
             {
+                *bytes = payload(v);
                 *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
                 if !numbered {
                     *source_info = None;
