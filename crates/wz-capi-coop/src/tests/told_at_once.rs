@@ -432,7 +432,13 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
         while sim.clock().now_us() - since < left_us + 3 * tick_us {
             super::sim::speak_beside(STAND_IN_AT);
-            assert!(SessionDrive::step_once(&*client, 100).is_ok());
+            let stepped = SessionDrive::step_once(&*client, 100);
+            let at_us = sim.clock().now_us() - since;
+            assert!(
+                stepped.is_ok(),
+                "{stepped:?} {at_us} us after the put began, {} faces (seed {seed:#x})",
+                client.faces_up()
+            );
             sim.advance_ms(100);
         }
         sim.rest(&client);
