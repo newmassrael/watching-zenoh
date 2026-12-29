@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::{FanoutError, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
@@ -18,7 +19,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST};
 use super::{client_config, config_zid, CatchAll};
-use crate::{CoopConfig, DropRest, EngineHold};
+use crate::{CoopConfig, DropRest, EngineHold, OpenKeyIds};
 
 /// How long a peer may rest, in microseconds.
 const REST_US: u64 = 100_000;
@@ -58,7 +59,14 @@ impl World {
                 ..config
             })
             .listen(vec![format!("tcp/{to}")]);
-        let engine = sim.open_ip(config);
+        // A put behind a wait on one peer is judged on that peer's link alone.
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+            .expect("the test build's domain holds every value");
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+            .expect("the session opens");
         let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
         let [slow, taking] = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
             let peer =
