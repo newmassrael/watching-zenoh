@@ -279,10 +279,7 @@ mod tests {
                 0x43 | 0x44 => "",
                 _ => "1",
             };
-            let read = match key {
-                0x40..=0x44 | 0x49 | 0x4A | 0x57 | 0x58 => true,
-                _ => false,
-            };
+            let read = matches!(key, 0x40..=0x44 | 0x49 | 0x4A | 0x57 | 0x58);
             let expected: &[u8] = if read { &[] } else { &[key] };
             assert_eq!(told(&config(&[DIAL, (key, value)])).0, expected, "{key:#x}");
         }
