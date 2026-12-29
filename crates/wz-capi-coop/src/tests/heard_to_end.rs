@@ -968,35 +968,67 @@ mod after_a_loss {
         scheme: &str,
         whatami: WhatAmI,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        dialled_by_keyed(
+            policy_of(gap),
+            crate::OpenKeyIds::none(),
+            seed,
+            scheme,
+            whatami,
+        )
+    }
+
+    /// The defaults under `gap`.
+    fn policy_of(gap: ReliableGapReconnect) -> SessionPolicy {
         let mut policy = SessionPolicy::defaults();
         policy
             .select_reliable_gap_reconnect(gap)
             .expect("a test build carries every value");
+        policy
+    }
+
+    /// Where the stand-in that dials the session is.
+    const DIALLER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+    /// Where the session listens.
+    const LISTENER: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+    /// [`dialled_by`], the session under `policy` and holding `ids`.
+    fn dialled_by_keyed(
+        policy: SessionPolicy,
+        ids: crate::OpenKeyIds,
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
         let mut limits = SessionLimits::defaults();
         limits
             .select_declaration_sync_final_timeout_ms(u32::MAX as usize)
             .expect("a test build's domain holds every wait");
         let sim = Sim::new(seed);
-        let listener = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
             .with(|config| crate::CoopConfig {
                 whatami: WhatAmI::Peer,
                 ..config
             })
-            .listen(vec![format!("{scheme}/{listener}")])
+            .listen(vec![format!("{scheme}/{LISTENER}")])
             .under(limits);
         let engine = sim
-            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .open_ip_keyed(SESSION_HOST, config, policy, ids)
             .expect("the session opens");
-        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = dials(&sim, &engine, scheme, whatami);
+        (sim, engine, peer)
+    }
+
+    /// The stand-in of `whatami` dials `engine` over `scheme`: its link is up.
+    fn dials(sim: &Sim, engine: &IpEngine, scheme: &str, whatami: WhatAmI) -> StandIn {
         let peer = match scheme {
-            "udp" => sim.udp_stand_in_dialling(host, listener, 0xc1, whatami),
-            _ => sim.tcp_stand_in_dialling(host, listener, 0xc1, whatami),
+            "udp" => sim.udp_stand_in_dialling(DIALLER, LISTENER, 0xc1, whatami),
+            _ => sim.tcp_stand_in_dialling(DIALLER, LISTENER, 0xc1, whatami),
         };
-        sim.reads_until(&engine, "the stand-in's link", || {
+        sim.reads_until(engine, "the stand-in's link", || {
             peer.established() && engine.faces_up() == 1
         });
-        (sim, engine, peer)
+        peer
     }
 
     /// A client under `gap` of a router it dialled over `scheme`, and that router.
@@ -1005,10 +1037,7 @@ mod after_a_loss {
         seed: u64,
         scheme: &str,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_reliable_gap_reconnect(gap)
-            .expect("a test build carries every value");
+        let policy = policy_of(gap);
         let sim = Sim::new(seed);
         let router = match scheme {
             "udp" => sim.stand_in(CatchAll::None),

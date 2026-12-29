@@ -99,17 +99,80 @@ fn loses_a_frame(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
     sim.rest(engine);
 }
 
-/// `peer` numbers [`KEY`] and declares the subscriber 2 on it by that number, both lost, then shows
-/// the loss, and from now on answers each Interest with the subscriber by the number alone.
-fn loses_a_numbered_key(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
-    peer.send(Command::SkipReliable);
+/// `peer` numbers [`KEY`] 1 and a token's key 3 and declares the subscriber 2 and the token 5 on them
+/// by those numbers, all lost, then shows the loss, and from now on answers each Interest with
+/// the two by the numbers alone.
+fn loses_numbered_keys(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
     peer.send(Command::SkipReliable);
     peer.send(Command::AnswersByNumber(ByNumber {
         subscribers: &[(2, 1)],
-        tokens: &[],
+        tokens: &[(5, 3)],
     }));
     peer.send(Command::DeclareSubscriber(3, "demo/another"));
     sim.rest(engine);
+}
+
+/// The link to `peer` stands, the listener of `told` told of a match, until the session closes it,
+/// telling `peer` so: after how long.
+fn is_let_go_of(sim: &Sim, engine: &IpEngine, peer: &StandIn, told: &Matches, what: &str) -> u64 {
+    let mut waited = 0;
+    while engine.faces_up() != 0 {
+        assert!(waited < LONG_MS, "the link stands, {what}");
+        assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
+        passes(sim, engine, STEP_MS);
+        waited += STEP_MS;
+    }
+    assert!(peer.seen(|seen| seen.read_a_close), "a Close, {what}");
+    assert!(!SessionDrive::is_closed(engine), "{what}");
+    waited
+}
+
+/// What a liveliness subscriber on `demo/t/*` is told.
+type Tokens = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+
+/// A liveliness subscriber of `engine` on `demo/t/*`, and what it is told.
+fn watched(engine: &IpEngine) -> Tokens {
+    let told = Tokens::default();
+    let into = Arc::clone(&told);
+    engine
+        .declare_entity_on_wire(
+            "demo/t/*",
+            WireKey::literal(),
+            None,
+            ListenerAsk::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.kind, sample.keyexpr.to_owned()));
+                }),
+            ),
+        )
+        .expect("a row is free");
+    told
+}
+
+/// The policy a session that reacts to a loss over a datagram link is opened under.
+fn synced() -> SessionPolicy {
+    policy_of(ReliableGapReconnect::UntilDeclarationsSynced)
+}
+
+/// A dictionary whose id 1, the first number a peer that holds none gives a key of its own, is
+/// `key`'s.
+#[cfg(feature = "shared-key-ids")]
+fn first_is(key: &str) -> crate::OpenKeyIds {
+    crate::OpenKeyIds::shared(
+        wz_session_core::shared_key_ids::KeyIds::new([(1, key)]).expect("a valid dictionary"),
+    )
+}
+
+/// The dictionaries a session may hold beside a peer that holds none.
+fn dictionaries() -> Vec<crate::OpenKeyIds> {
+    vec![
+        crate::OpenKeyIds::none(),
+        #[cfg(feature = "shared-key-ids")]
+        first_is("vehicle/other"),
+    ]
 }
 
 /// Whether a put through `filter` was sent to `peer`.
@@ -176,24 +239,188 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
     });
 }
 
-/// A subscriber whose key's number the link lost with it stands: its peer names the number alone in
-/// each answer, so an answer that names it is not whole and lets go of nothing. Turned red by an
-/// answer read as whole for its end alone.
+/// A subscriber and a token whose keys' numbers the link lost with them are named by the numbers
+/// alone in each answer: what the number names is not known, so the answer lets go of nothing, and
+/// the link is closed for a new one, over which the peer says both keys. Turned red by an answer read
+/// as whole for its end alone (`Reask::unknown_number`), and by a number read in the session's
+/// dictionary, which the peer does not hold (`SubscriberPeer::reads_dictionary`).
 #[test]
-fn an_answer_that_names_a_number_the_link_lost_lets_go_of_nothing() {
+fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     each_seed(|seed| {
-        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        for (at, ids) in dictionaries().into_iter().enumerate() {
+            let what = format!("dictionary {at} (seed {seed:#x})");
+            let (sim, engine, peer) = dialled_by_keyed(synced(), ids, seed, "udp", WhatAmI::Peer);
+            let (_, told) = filtered(&engine);
+            let tokens = watched(&engine);
+            declares(&sim, &engine, &peer, &[(1, "demo/other")]);
+            assert_eq!(*told.lock().unwrap(), [], "CONTROL: {what}");
+            loses_numbered_keys(&sim, &engine, &peer);
+            assert_eq!(*told.lock().unwrap(), [true], "{what}");
+            let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            assert_eq!(*told.lock().unwrap(), [true, false], "gone with it, {what}");
+            assert_eq!(*tokens.lock().unwrap(), [], "{what}");
+            drop(peer);
+            let peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            peer.send(Command::DeclareToken(5, "demo/t/lost"));
+            declares(&sim, &engine, &peer, &[(2, KEY)]);
+            assert_eq!(*told.lock().unwrap(), [true, false, true], "{what}");
+            assert_eq!(
+                *tokens.lock().unwrap(),
+                [(LivelinessSampleKind::Put, "demo/t/lost".to_owned())],
+                "{what}"
+            );
+            let before = asks(&peer);
+            passes(&sim, &engine, LONG_MS);
+            assert_eq!(asks(&peer), before, "nothing lost, nothing asked, {what}");
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A declaration that names a number the link lost long before it, a whole answer since, is read as
+/// one of any key, and the peer is asked again: the answer that names the number has the link
+/// closed for a new one. Turned red by a number judged in an answer alone (`Reask::unknown_number`).
+#[test]
+fn a_number_lost_before_it_was_used_is_learnt_as_well() {
+    each_seed(|seed| {
+        for (at, ids) in dictionaries().into_iter().enumerate() {
+            let what = format!("dictionary {at} (seed {seed:#x})");
+            let (sim, engine, peer) = dialled_by_keyed(synced(), ids, seed, "udp", WhatAmI::Peer);
+            let (_, told) = filtered(&engine);
+            declares(&sim, &engine, &peer, &[]);
+            peer.send(Command::SkipReliable);
+            peer.send(Command::AnswersByNumber(ByNumber {
+                subscribers: &[],
+                tokens: &[],
+            }));
+            peer.send(Command::DeclareSubscriber(3, "demo/another"));
+            passes(&sim, &engine, LONG_MS);
+            assert_eq!(*told.lock().unwrap(), [true, false], "CONTROL: {what}");
+            assert_eq!(engine.faces_up(), 1, "CONTROL: {what}");
+            peer.send(Command::AnswersByNumber(ByNumber {
+                subscribers: &[(2, 1)],
+                tokens: &[],
+            }));
+            peer.send(Command::DeclareSubscriberById(1, 2));
+            sim.rest(&engine);
+            assert_eq!(*told.lock().unwrap(), [true, false, true], "{what}");
+            let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A link that loses a number each time it is opened again is closed after longer and longer waits,
+/// up to the lease, and after six of them stands, its peer read as one that may have declared any
+/// key. Turned red by a count that goes with its link (`Reopened`), and by one with no last
+/// (`Pace::spent`).
+#[test]
+fn a_link_that_loses_a_number_each_time_is_opened_again_less_and_less_often() {
+    each_seed(|seed| {
+        let what = format!("(seed {seed:#x})");
+        let (sim, engine, mut peer) = dialled_by(seed, "udp", WhatAmI::Peer);
         let (_, told) = filtered(&engine);
-        declares(&sim, &engine, &peer, &[(1, "demo/other")]);
-        assert_eq!(*told.lock().unwrap(), [], "CONTROL: (seed {seed:#x})");
-        loses_a_numbered_key(&sim, &engine, &peer);
-        assert_eq!(*told.lock().unwrap(), [true], "(seed {seed:#x})");
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            declares(&sim, &engine, &peer, &[]);
+            loses_numbered_keys(&sim, &engine, &peer);
+            waits.push(is_let_go_of(&sim, &engine, &peer, &told, &what));
+            drop(peer);
+            peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+        }
+        let interval = ROUTER_LEASE_MS / 4;
+        for (at, more) in [0, 1, 2, 4, 4, 4].into_iter().enumerate() {
+            let past = waits[at].abs_diff(waits[0] + more * interval);
+            assert!(past <= STEP_MS, "{at} of {waits:?} {what}");
+        }
+        declares(&sim, &engine, &peer, &[]);
+        loses_numbered_keys(&sim, &engine, &peer);
         passes(&sim, &engine, LONG_MS);
-        assert_eq!(*told.lock().unwrap(), [true], "(seed {seed:#x})");
-        let (_, late) = filtered(&engine);
-        sim.rest(&engine);
-        assert_eq!(*late.lock().unwrap(), [true], "a late one (seed {seed:#x})");
+        assert_eq!(engine.faces_up(), 1, "{what}");
+        assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
         SessionDrive::close(&*engine);
+    });
+}
+
+/// A peer that dialled the link it closes for a new one dials it again, though its session dials no
+/// lost link again, and goes on where no one answers. Turned red by a life that lets go of
+/// the link as of any other (`UnicastLink::reopen`).
+#[test]
+fn a_peer_dials_again_the_link_it_closed_for_a_lost_number() {
+    each_seed(|seed| {
+        for answered in [true, false] {
+            let what = format!("answered {answered} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let peer_at =
+                || sim.stand_in_announcing(STAND_IN_AT, 0xc1, WhatAmI::Peer, CatchAll::None);
+            let peer = peer_at();
+            let config = client_config()
+                .with(|config| crate::CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .dial(vec![format!("udp/{STAND_IN_AT}")]);
+            let engine = sim.open_ip_under(config, synced());
+            sim.rest(&engine);
+            let (_, told) = filtered(&engine);
+            declares(&sim, &engine, &peer, &[]);
+            loses_numbered_keys(&sim, &engine, &peer);
+            let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            drop(peer);
+            if answered {
+                let peer = peer_at();
+                passes(&sim, &engine, 2 * STEP_MS);
+                assert_eq!(engine.faces_up(), 1, "{what}");
+                declares(&sim, &engine, &peer, &[(2, KEY)]);
+                assert_eq!(*told.lock().unwrap(), [true, false, true], "{what}");
+            } else {
+                passes(&sim, &engine, 2 * LONG_MS);
+                assert!(!SessionDrive::is_closed(&*engine), "{what}");
+                let _peer = peer_at();
+                passes(&sim, &engine, LONG_MS);
+                assert_eq!(engine.faces_up(), 0, "its dials have an end, {what}");
+            }
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// On a link whose ends are both said to hold the dictionary, a number the peer never declared is
+/// the dictionary's still after a loss: its answer is whole and its link stands. CONTROL: on a link
+/// that names keys as declared the same peer's link is closed. Turned red by a doubt of every
+/// link's (`SubscriberPeer::doubt_dictionary`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_link_of_the_shared_form_reads_the_dictionary_after_a_loss() {
+    use wz_session_core::policy::KeyWireForm;
+    each_seed(|seed| {
+        for (form, stands) in [(KeyWireForm::Shared, true), (KeyWireForm::Declared, false)] {
+            let what = format!("{form:?} (seed {seed:#x})");
+            let mut policy = synced();
+            policy
+                .select_key_wire_form(form)
+                .expect("a test build carries every value");
+            let (sim, engine, peer) =
+                dialled_by_keyed(policy, first_is(KEY), seed, "udp", WhatAmI::Peer);
+            let (_, told) = filtered(&engine);
+            declares(&sim, &engine, &peer, &[]);
+            peer.send(Command::SkipReliable);
+            peer.send(Command::AnswersByNumber(ByNumber {
+                subscribers: &[(2, 1)],
+                tokens: &[],
+            }));
+            peer.send(Command::DeclareSubscriberById(1, 2));
+            sim.rest(&engine);
+            if stands {
+                passes(&sim, &engine, LONG_MS);
+                assert_eq!(engine.faces_up(), 1, "{what}");
+                assert_eq!(*told.lock().unwrap(), [true], "{what}");
+            } else {
+                let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            }
+            SessionDrive::close(&*engine);
+        }
     });
 }
 
@@ -206,23 +433,7 @@ fn a_token_the_link_lost_is_told_once_the_peer_says_it_again() {
     use LivelinessSampleKind::{Delete, Put};
     each_seed(|seed| {
         let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
-        let told: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
-        let into = Arc::clone(&told);
-        engine
-            .declare_entity_on_wire(
-                "demo/t/*",
-                WireKey::literal(),
-                None,
-                ListenerAsk::liveliness_subscriber(
-                    false,
-                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push((sample.kind, sample.keyexpr.to_owned()));
-                    }),
-                ),
-            )
-            .expect("a row is free");
+        let told = watched(&engine);
         peer.send(Command::DeclareToken(1, "demo/t/gone"));
         peer.send(Command::DeclareToken(2, "demo/t/kept"));
         declares(&sim, &engine, &peer, &[]);
