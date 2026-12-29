@@ -6340,11 +6340,7 @@ impl Sim {
     /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
     /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
     /// written on it meanwhile.
-    #[cfg(all(
-        feature = "listen",
-        feature = "push",
-        any(not(feature = "threads"), wz_peer_progress)
-    ))]
+    #[cfg(all(feature = "listen", feature = "push", wz_peer_progress))]
     pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
         use wz_session_core::policy::KeepAlivePace;
         use wz_session_core::session_init_params::KeepAliveConf;
