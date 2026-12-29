@@ -6,6 +6,7 @@
 //! sessions of the simulated world, one end of a datagram link each.
 
 use wz_capi_port::ListenerAsk;
+use wz_session_core::policy::InterestAnswer;
 
 use super::super::super::config_zid;
 use super::super::super::sim::HandedSession;
@@ -29,9 +30,13 @@ fn passes(sim: &Sim, ms: u64) {
     }
 }
 
-/// The node that listens and the one that dials it, both peers under `gap`, each read on the turns
-/// of the world.
+/// The node that listens and the one that dials it, both peers under `gap` that answer each other's
+/// Interests, each read on the turns of the world.
 fn nodes(sim: &Sim, gap: ReliableGapReconnect) -> [HandedSession; 2] {
+    let mut policy = policy_of(gap);
+    policy
+        .select_interest_answer(InterestAnswer::On)
+        .expect("a build with the answers carries both values");
     let open = |host, zid, config: crate::tests::Stated| {
         let config = config.with(|config| crate::CoopConfig {
             whatami: WhatAmI::Peer,
@@ -39,7 +44,7 @@ fn nodes(sim: &Sim, gap: ReliableGapReconnect) -> [HandedSession; 2] {
             ..config
         });
         let engine = sim
-            .open_ip_keyed(host, config, policy_of(gap), crate::OpenKeyIds::none())
+            .open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens");
         sim.hand(engine)
     };
