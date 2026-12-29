@@ -47,7 +47,7 @@ use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
 #[cfg(feature = "unixsock-stream")]
 use crate::session_drive::{UnixsockLocator, UnixsockPath};
-use wz_session_core::address_text::{socket_addr_at, socket_addr_v4_at};
+use wz_session_core::address_text::{may_be_a_host, socket_addr_at, socket_addr_v4_at};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
@@ -172,7 +172,8 @@ impl<'a> NamedHost<'a> {
 /// buffer does not hold with its terminator; with a 0 byte, at which a C resolver would read a
 /// shorter name; and with a last label (before one final `.`) that does not open with a letter
 /// (RFC 3696 section 2), which a C resolver reads as a number (`127.1`, `0x7f.1`), so a text the
-/// address reader refused would reach an address after all. A label's length, its `-` and the
+/// address reader refused would reach an address after all: each is [`DialRefused::NoHost`]. A
+/// label's length, its `-` and the
 /// bytes it is made of are the resolver's to judge, as zenoh-pico leaves them.
 ///
 /// A name read is refused before any resolver is asked on a platform without a resolver, where no
@@ -196,6 +197,7 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
     match socket_addr::<true>(&parts, false) {
         Ok(at) => Ok(DialTarget::At(link.locator(at))),
         Err(DialRefused::BadAddress) => match named_host(link, &parts) {
+            None if resolves && states_a_host(&parts) => Err(no_host(link)),
             None => Err(DialRefused::BadAddress),
             Some(_) if !resolves => Err(DialRefused::NoResolver),
             Some(name) => Ok(DialTarget::Named(name)),
@@ -214,9 +216,10 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 ///
 /// Refused before the resolver: a scheme no link here carries and a `#config` part no link here
 /// reads ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
-/// 0 or past 65535, no host, a host that is neither an address nor a name
-/// (`wz_session_core::address_text::may_be_a_host`), and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
-/// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]). A host the
+/// 0 or past 65535 and no host ([`DialRefused::BadAddress`]); and a host that is neither an address
+/// nor a name (`wz_session_core::address_text::may_be_a_host`), or one past [`HOST_NAME_MAX`] bytes
+/// or with a 0 byte, which the resolver's buffer would not hold or would read shorter
+/// ([`DialRefused::NoHost`]). A host the
 /// resolver answers no address for is the dial's refusal of a link the other end did not take, as a
 /// name's is.
 pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
@@ -233,9 +236,15 @@ fn read_host(endpoint: &str, any_port: bool) -> Result<DialTarget<'_>, DialRefus
     if parts.tail {
         return Err(DialRefused::Unsupported);
     }
-    let (host, port) = parts.host_port().ok_or(DialRefused::BadAddress)?;
-    if (port == 0 && !any_port) || host.len() > HOST_NAME_MAX || host.bytes().any(|b| b == 0) {
+    let Some((host, _, port)) = parts
+        .address_parts()
+        .filter(|(_, _, port)| *port != 0 || any_port)
+    else {
         return Err(DialRefused::BadAddress);
+    };
+    if !may_be_a_host(host.as_bytes()) || host.len() > HOST_NAME_MAX || host.bytes().any(|b| b == 0)
+    {
+        return Err(no_host(link));
     }
     Ok(DialTarget::Named(NamedHost { host, port, link }))
 }
@@ -291,6 +300,18 @@ pub fn dial_reader<'a>(resolves: bool, reads_addresses: bool) -> DialReader<'a> 
     #[cfg(not(feature = "dial-address-reader"))]
     let _ = reads_addresses;
     read_dial_host
+}
+
+/// Whether the text of a dial states a host and a port, whatever the host reads as.
+fn states_a_host(parts: &EndpointView<'_>) -> bool {
+    parts.address_parts().is_some_and(|(_, _, port)| port != 0)
+}
+
+/// The refusal of a host stated with its port that no resolver is handed, on `link`.
+fn no_host(link: NamedLink) -> DialRefused {
+    DialRefused::NoHost {
+        as_it_opens: matches!(link, NamedLink::Ip(LinkProto::Tls)),
+    }
 }
 
 /// The host name and port of an IP scheme's address, cut by the view's one cut of a host from its
@@ -1628,13 +1649,13 @@ mod tests {
             ("tcp/localhost:-80", DialRefused::BadAddress),
             ("tcp/localhost:65536", DialRefused::BadAddress),
             ("tcp/:7447", DialRefused::BadAddress),
-            ("tcp/.:7447", DialRefused::BadAddress),
-            ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
-            ("tcp/127.0.0.1.:7447", DialRefused::BadAddress),
-            ("tcp/127.1:7447", DialRefused::BadAddress),
-            ("tcp/0x7f.1:7447", DialRefused::BadAddress),
-            ("tcp/0x7f000001:7447", DialRefused::BadAddress),
-            ("tcp/127.0.0.256:7447", DialRefused::BadAddress),
+            ("tcp/.:7447", NO_HOST),
+            ("tcp/router\u{0}.example:7447", NO_HOST),
+            ("tcp/127.0.0.1.:7447", NO_HOST),
+            ("tcp/127.1:7447", NO_HOST),
+            ("tcp/0x7f.1:7447", NO_HOST),
+            ("tcp/0x7f000001:7447", NO_HOST),
+            ("tcp/127.0.0.256:7447", NO_HOST),
             ("tcp/localhost:7447?;", MALFORMED_METADATA),
             ("quicx/localhost:7447", DialRefused::Unsupported),
         ] {
@@ -1644,7 +1665,7 @@ mod tests {
         let longest = std::format!("tcp/{}:7447", &labels[..HOST_NAME_MAX]);
         std::assert!(read_dial_target(&longest, true).is_ok(), "{longest}");
         let past = std::format!("tcp/{labels}:7447");
-        std::assert_eq!(read_dial_target(&past, true), Err(DialRefused::BadAddress));
+        std::assert_eq!(read_dial_target(&past, true), Err(NO_HOST));
         let wide_label = std::format!("tcp/{}.example:7447", "a".repeat(64));
         std::assert!(read_dial_target(&wide_label, true).is_ok(), "{wide_label}");
     }
@@ -1658,10 +1679,13 @@ mod tests {
     #[cfg(feature = "dial-address-reader")]
     #[test]
     fn a_host_name_is_refused_where_no_dial_of_it_reaches_the_host() {
-        for resolves in [true, false] {
+        for (resolves, why) in [
+            (true, DialRefused::NoHost { as_it_opens: true }),
+            (false, DialRefused::BadAddress),
+        ] {
             std::assert_eq!(
                 read_dial_target("tls/127.1:7447", resolves),
-                Err(DialRefused::BadAddress),
+                Err(why),
                 "resolves: {resolves}"
             );
             let at = SocketAddr::from(([127, 0, 0, 1], 7447));
@@ -1725,6 +1749,10 @@ mod tests {
             DialRefused::Unsupported
         };
 
+    /// The refusal of a host stated with its port that no resolver is handed, on a link made over
+    /// its address.
+    const NO_HOST: DialRefused = DialRefused::NoHost { as_it_opens: false };
+
     /// Under the `dial-address-reader` policy off, as in a build without it, a dial over a network
     /// that resolves hands every host its text names to the resolver as written, an address as a
     /// name is, out of the brackets an IPv6 address is written in, with its port read as every
@@ -1758,28 +1786,35 @@ mod tests {
             ("tcp/localhost:65536", DialRefused::BadAddress),
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
-            ("tcp/[::zz]:7447", DialRefused::BadAddress),
-            ("udp/[::zz]:7447", DialRefused::BadAddress),
-            ("tcp/[::1:7447", DialRefused::BadAddress),
-            ("udp/127.0.0.256:7447", DialRefused::BadAddress),
-            ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
+            ("tcp/[::zz]:7447", NO_HOST),
+            ("udp/[::zz]:7447", NO_HOST),
+            ("tls/[::zz]:7447", DialRefused::NoHost { as_it_opens: true }),
+            ("tcp/[::zz]:0", DialRefused::BadAddress),
+            ("tcp/[::1:7447", NO_HOST),
+            ("udp/127.0.0.256:7447", NO_HOST),
+            ("tcp/router\u{0}.example:7447", NO_HOST),
             ("tcp/127.0.0.1:7447?;", MALFORMED_METADATA),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
         ] {
             std::assert_eq!(hands_on(text), Err(why), "{text}");
         }
         let past = std::format!("tcp/{}:7447", "a".repeat(HOST_NAME_MAX + 1));
-        std::assert_eq!(hands_on(&past), Err(DialRefused::BadAddress));
-        for resolves in [true, false] {
+        std::assert_eq!(hands_on(&past), Err(NO_HOST));
+        for (resolves, why) in [(true, NO_HOST), (false, DialRefused::BadAddress)] {
+            let listens = if cfg!(feature = "listen-host-names") {
+                why
+            } else {
+                DialRefused::BadAddress
+            };
             std::assert_eq!(
                 read_listen_target("tcp/[::zz]:7447", resolves),
-                Err(DialRefused::BadAddress),
+                Err(listens),
                 "a port to listen on, {resolves}"
             );
             std::assert_eq!(
                 read_dial_target("tcp/[::zz]:7447", resolves),
-                Err(DialRefused::BadAddress),
-                "read by the reader of addresses, {resolves}"
+                Err(why),
+                "a dial's text, {resolves}"
             );
         }
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
