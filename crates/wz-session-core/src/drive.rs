@@ -1037,9 +1037,22 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
             }
             return None;
         }
-        // No message out of its step: the one the step took, which the network brought twice.
+        // No message out of its step: the one the step took, which the network brought twice, or
+        // whose answer it lost. The peer of an acceptor may wait for that answer yet; an initiator's
+        // has an OpenSyn to read, and asks it for nothing by its InitAck.
         Verdict::Reject if actions.is_init_repeated(unit) => {
-            (DriverLoopOutcome::HandshakeStrayIgnored, None)
+            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+            let answered = got == Message::InitSyn && actions.answer_init_again();
+            #[cfg(not(all(feature = "codec-init-body", feature = "session-unicast-accept")))]
+            let answered = false;
+            (
+                if answered {
+                    DriverLoopOutcome::HandshakeStrayReplayed
+                } else {
+                    DriverLoopOutcome::HandshakeStrayIgnored
+                },
+                None,
+            )
         }
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out

@@ -233,7 +233,8 @@ pub enum DriverLoopOutcome {
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was
-    /// first sent; the step goes on waiting under the deadline it had.
+    /// first sent; or, under `fail`, an acceptor read the InitSyn it answered again over a link that may
+    /// bring a message twice, and wrote its InitAck again, the same bytes; the step goes on waiting under the deadline it had.
     HandshakeStrayReplayed,
     /// The same repeat, with no answer held to send again (it, or the Init it answers, was longer
     /// than the `HELD_ANSWER_MAX` a `session-slot` build holds, or the link took no slot for it):
