@@ -443,6 +443,11 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
         self.told(at, false);
     }
 
+    /// A plan's write found no room for it on the face's link, and waits for that room with nothing
+    /// held. Nothing by default: a get's request alone has a row that is to stand meanwhile.
+    #[cfg(wz_request_planned)]
+    fn on_wait(&self) {}
+
     /// Answer the query a group's member asked through `push`, the group's send part under its
     /// row's send place: what the operation's own message is where its query came in on a group
     /// (`Session::write_at_query_place`). Nothing by default: only an answer is told a group as an operation's
