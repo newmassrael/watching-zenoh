@@ -29,6 +29,34 @@ use wz_capi_pico::app_transport::{
 };
 use wz_capi_pico::Z_OK;
 
+/// Where a transport of the program's lies: storage the library has from the door that makes the
+/// transport until the transport's `drop(context)` runs, when it is the program's again. So the
+/// context of the transport's calls holds it, and lets it go with itself in that call.
+pub(crate) struct TransportPlace(*mut zext_transport_storage_t);
+
+// SAFETY: a storage of the heap's, owned by this alone and reached through it by nobody but the
+// library, whose holds say when it is over.
+unsafe impl Send for TransportPlace {}
+
+impl TransportPlace {
+    pub(crate) fn new() -> Self {
+        Self(Box::into_raw(Box::new(zext_transport_storage_t::new())))
+    }
+
+    /// The storage, for the door that makes the transport ([`ProgramTransports::make`]).
+    pub(crate) fn storage(&self) -> *mut zext_transport_storage_t {
+        self.0
+    }
+}
+
+impl Drop for TransportPlace {
+    fn drop(&mut self) {
+        // SAFETY: made with `Box::into_raw` and let go of once, by the context in the transport's
+        // `drop`, which gives the storage back.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
 /// One transport of the program's: the address of its owned slot (0 when there is none) and how
 /// many calls are inside it now.
 #[derive(Clone, Copy)]
@@ -78,25 +106,18 @@ impl ProgramTransports {
         self.slots.lock()
     }
 
-    /// Make transport `index` over `calls`, owned at a stable address, which the program's own
-    /// thread names when it gives the transport to a config.
+    /// Make transport `index` over `calls` in `storage`, a [`TransportPlace`]'s the context of the
+    /// calls holds: owned at a stable address, which the program's own thread names when it gives
+    /// the transport to a config.
     pub(crate) fn make(
         &self,
         index: usize,
         calls: &zext_transport_t,
+        storage: *mut zext_transport_storage_t,
     ) -> *mut zext_owned_transport_t {
         let owned: *mut zext_owned_transport_t =
             Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
-        assert_eq!(
-            unsafe {
-                zext_transport_new(
-                    owned,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    calls,
-                )
-            },
-            Z_OK
-        );
+        assert_eq!(unsafe { zext_transport_new(owned, storage, calls) }, Z_OK);
         let mut slots = self.lock();
         assert_eq!(slots[index].owned, 0, "transport {index} is made once");
         slots[index].owned = owned as usize;

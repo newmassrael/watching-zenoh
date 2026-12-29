@@ -1386,7 +1386,18 @@ where
 
     /// The bytes staged of the message `frag`, of the slots its `plan` read, would take past the
     /// longest a chain may reach, which its ingest gives back with the chain; none where it takes
-    /// none there, or begins the message.
+    /// none there, or begins the message. Gated as its reader (`driver_loop::rejoin_fragment`) is.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(
+            feature = "session-unicast",
+            all(
+                feature = "session-multicast",
+                feature = "codec-join",
+                feature = "codec-close",
+            )
+        )
+    ))]
     pub(crate) fn overrun(&self, plan: &IngestPlan, frag: &Fragment<'_>) -> &[u8] {
         let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
         slot.and_then(|slot| slot.open.as_ref())
