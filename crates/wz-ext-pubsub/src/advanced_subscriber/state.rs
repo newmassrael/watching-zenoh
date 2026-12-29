@@ -47,8 +47,6 @@ use super::plans::AdvPublisherSource;
 use crate::advanced_cache::records::lent_table;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::records::{Chain, SPAN_ALIGN};
-#[cfg(feature = "engine-host")]
-use crate::advanced_cache::CacheMemoryAt;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
@@ -62,10 +60,13 @@ pub use wz_capi_port::column::{Job, JobOut};
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "engine-host")]
 use wz_session_core::bounded::left_empty;
-#[cfg(feature = "advanced-recovery")]
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(test, feature = "callback-outlet", not(feature = "engine-host"))
+))]
 use wz_session_core::cache_arena::CacheTable;
 #[cfg(feature = "engine-host")]
-use wz_session_core::cache_arena::HOLD_BACK_BYTES;
+use wz_session_core::held_place::LateAt;
 
 #[cfg(feature = "engine-host")]
 use super::host::SourceJob;
@@ -736,19 +737,38 @@ struct SourceState {
     /// not asked again.
     #[cfg(feature = "advanced-recovery")]
     job: bool,
-    /// The first number of the hole the last recovery get of this sequenced source asked for whole:
-    /// one with no bound of its own, asked while a later sample was held, so all of the hole was put
-    /// by then. `None` for any other get, and once what is held went on ([`Self::unasked`]).
+    /// Whether the last recovery get of this sequenced source asked for a hole whole: one with no
+    /// bound of its own, asked while a later sample was held, so all of the hole was put by then. Not
+    /// once what is held went on ([`Self::unasked`]).
     #[cfg(feature = "advanced-recovery")]
-    asked_from: Option<u32>,
-    /// Whether a recovery get of this source found no row in the engine's table of gets and is asked
-    /// again once there is one ([`State::owe_recovery`]); counted in `pending_queries` meanwhile, so
-    /// what the source holds back waits for it as for one that is out.
+    asked_whole: bool,
+    /// The first number of that hole, where `asked_whole`.
+    #[cfg(feature = "advanced-recovery")]
+    asked_from: u32,
+    /// Whether a get of this source is asked again, and what it waits for; counted in
+    /// `pending_queries` meanwhile, so what the source holds back waits for it as for one that is out.
     #[cfg(feature = "engine-host")]
-    owed: bool,
-    /// The low bits of the host's millisecond the owed get is given up at.
+    owed: Owes,
+    /// The low bits of the nodes the engine came to reach as the source's last get was asked
+    /// ([`State::note_asking`]): one that came since may answer what a node that went did not.
+    #[cfg(feature = "engine-host")]
+    asked_at_nodes: u16,
+    /// The low bits of the host's millisecond the source's last get is over at, and one owed is given
+    /// up at.
     #[cfg(feature = "engine-host")]
     owed_by: u32,
+}
+
+/// What a get of a source that is owed waits for.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owes {
+    /// None is owed.
+    Nothing,
+    /// A row in the engine's table of gets, which had none for it ([`State::owe_recovery`]).
+    Room,
+    /// A node: the one asked went before it answered, or there was none ([`State::owe_to_node`]).
+    Node,
 }
 
 /// What a walk knows of the engine's table of gets, which a recovery owed waits for.
@@ -770,6 +790,12 @@ pub(super) enum Owed {
     Ask(RecoveryRequest, u32),
     /// It found no row in its time: what the source holds back goes on, its holes told.
     Over(SourceTag),
+    /// It waits for a node past the so many the engine had come to reach, for so many milliseconds
+    /// more: asked once one came ([`State::take_owed`]).
+    Node(SourceTag, u16, u32),
+    /// No node came in its time, or the source waits for none of it any more
+    /// ([`State::unanswered`]).
+    Unanswered(SourceTag),
 }
 
 /// Whether the millisecond `by` names by its low bits is come at `now`, no more than half their
@@ -800,9 +826,13 @@ impl SourceState {
             #[cfg(feature = "advanced-recovery")]
             job: false,
             #[cfg(feature = "advanced-recovery")]
-            asked_from: None,
+            asked_whole: false,
+            #[cfg(feature = "advanced-recovery")]
+            asked_from: 0,
             #[cfg(feature = "engine-host")]
-            owed: false,
+            owed: Owes::Nothing,
+            #[cfg(feature = "engine-host")]
+            asked_at_nodes: 0,
             #[cfg(feature = "engine-host")]
             owed_by: 0,
         }
@@ -921,7 +951,7 @@ impl SourceState {
         }
         #[cfg(feature = "advanced-recovery")]
         {
-            self.asked_from = None;
+            self.asked_whole = false;
         }
     }
 
@@ -930,7 +960,8 @@ impl SourceState {
     #[cfg(feature = "advanced-recovery")]
     fn asks(&mut self, open: bool) -> Option<u32> {
         let from = self.last_sn().map(|sn| sn.wrapping_add(1));
-        self.asked_from = from.filter(|_| open && self.held.len() != 0);
+        self.asked_whole = open && self.held.len() != 0 && from.is_some();
+        self.asked_from = from.unwrap_or(0);
         from
     }
 
@@ -942,7 +973,8 @@ impl SourceState {
     fn unasked(&self, sn: u32) -> bool {
         let next = self.last_sn().map(|last| last.wrapping_add(1));
         next.is_some_and(|next| {
-            sn_follows(next, sn) && (self.pending_queries != 0 || self.asked_from != Some(next))
+            sn_follows(next, sn)
+                && (self.pending_queries != 0 || !self.asked_whole || self.asked_from != next)
         })
     }
 
@@ -1129,8 +1161,8 @@ pub(crate) struct HoldIn {
 }
 
 /// The memory a subscriber holds samples back in, and what it does with a sample it has no room
-/// for: a span its host lends it, sized for that subscriber, or a share of a memory its host
-/// keeps for its session, reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
+/// for: a span its host lends it, sized for that subscriber, or the bytes the place its host keeps
+/// the subscriber in ends in (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
 /// for a host that lends neither, a span of that size its part keeps.
 ///
 /// Under [`Overflow::EvictOldest`] a sample it has no room for gives up the oldest wait: the hole
@@ -1150,11 +1182,8 @@ pub struct HoldBack {
 #[cfg(feature = "engine-host")]
 #[derive(Debug)]
 pub(crate) enum HoldFrom {
-    /// Bytes its host lent, shared whole.
-    Lent(NonNull<[u8]>),
-    /// A share of a memory, given back to it as the subscriber goes: none until the
-    /// declaration is admitted ([`HoldBack::reserved`]).
-    Memory(Option<CacheMemoryAt>, Option<CacheTable>),
+    /// Bytes its host lent, shared whole, and where the host keeps how far they are committed.
+    Lent(NonNull<[u8]>, LateAt),
     /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap,
@@ -1162,28 +1191,21 @@ pub(crate) enum HoldFrom {
 
 #[cfg(feature = "engine-host")]
 impl HoldBack {
-    /// A share of `memory`, its session's, which gives up the wait once it has no room. It is
-    /// reserved whole as the declaration it is handed to is admitted, which is refused as a spent
-    /// memory's is where the session keeps none, and given back as the subscriber goes, before its
-    /// core is.
-    pub fn share_of(memory: Option<CacheMemoryAt>) -> Self {
+    /// The bytes of the place its host keeps the subscriber in ([`HoldBackPlace::span`]), which gives up
+    /// the wait once it has no room: a subscriber lent too few for a block holds nothing back. How far
+    /// they are committed is kept where `late` says as the subscriber goes, for the place's next one.
+    ///
+    /// # Safety
+    /// `span` lies on [`HOLD_BACK_ALIGN`], is valid for reads and writes as far as `late` says it is
+    /// committed, and nothing but the subscriber it is handed to reaches either until that
+    /// subscriber's core is given back (`LentCore::new`).
+    ///
+    /// [`HoldBackPlace::span`]: wz_session_core::held_place::HoldBackPlace::span
+    pub unsafe fn in_place(span: NonNull<[u8]>, late: LateAt) -> Self {
         Self {
-            from: HoldFrom::Memory(memory, None),
+            from: HoldFrom::Lent(span, late),
             overflow: Overflow::EvictOldest,
         }
-    }
-
-    /// This, its share of a memory taken now; `None` when the memory has no block free for it. A
-    /// build that holds no sample back (`HOLD_BACK_BYTES` of none) takes none.
-    pub(crate) fn reserved(self) -> Option<Self> {
-        let Self { from, overflow } = self;
-        let from = match from {
-            HoldFrom::Memory(memory, _) if HOLD_BACK_BYTES != 0 => {
-                HoldFrom::Memory(memory, Some(memory?.get().reserve()?))
-            }
-            from => from,
-        };
-        Some(Self { from, overflow })
     }
 
     /// A span its part keeps, which gives up the wait once it has no room.
@@ -1206,7 +1228,7 @@ impl HoldBack {
         let least = hold_back_bytes(1, 0)?;
         ((span.cast::<u8>().as_ptr() as usize).is_multiple_of(SPAN_ALIGN) && span.len() >= least)
             .then_some(Self {
-                from: HoldFrom::Lent(span),
+                from: HoldFrom::Lent(span, LateAt::NONE),
                 overflow,
             })
     }
@@ -1221,11 +1243,9 @@ pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
 /// `sample_bytes` together; `None` past the address space.
 #[cfg(feature = "engine-host")]
 pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
-    span_aligned(crate::advanced_cache::records::span_bytes(
-        0,
-        samples.max(1),
-        sample_bytes,
-    )?)
+    use crate::advanced_cache::records::{span_bytes, LINK_PEER_BYTES};
+    let sample_bytes = sample_bytes.checked_add(LINK_PEER_BYTES)?;
+    span_aligned(span_bytes(0, samples.max(1), sample_bytes)?)
 }
 
 /// The job outlet of a machine its engine's host walks as a column of its subscriber's row: the
@@ -1645,7 +1665,7 @@ fn next_of(
                 let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
                 if stops {
                     if state.pending_queries == 0 {
-                        state.asked_from = None;
+                        state.asked_whole = false;
                     }
                     return None;
                 }
@@ -1873,6 +1893,10 @@ pub struct State {
     /// then, as what is live meanwhile is of the nodes that answered or this node's own.
     #[cfg(feature = "engine-host")]
     history_awaits_node: bool,
+    /// Whether a node the links of the session's opening come to may be one to ask still
+    /// ([`Self::await_opening`]).
+    #[cfg(feature = "engine-host")]
+    awaits_opening: bool,
     /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
     #[cfg(feature = "engine-host")]
     nodes_at_ask: u32,
@@ -1884,8 +1908,8 @@ pub struct State {
     /// such a stop.
     #[cfg(feature = "engine-host")]
     links_at_first: u64,
-    /// Whether a source's recovery get is owed ([`Self::owe_recovery`]), and the low bits of the
-    /// millisecond the first of them is given up at.
+    /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]), and the low
+    /// bits of the millisecond the first of them is given up at.
     #[cfg(feature = "engine-host")]
     recoveries_owed: Option<u32>,
     /// R2503 — the pending buffer's CEILING, from the same config the history
@@ -1981,6 +2005,8 @@ impl State {
             history_owed: false,
             #[cfg(feature = "engine-host")]
             history_awaits_node: false,
+            #[cfg(feature = "engine-host")]
+            awaits_opening: false,
             #[cfg(feature = "engine-host")]
             nodes_at_ask: 0,
             #[cfg(feature = "engine-host")]
@@ -2082,6 +2108,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             left_empty(core::ptr::addr_of_mut!((*at).history_owed));
             left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
+            left_empty(core::ptr::addr_of_mut!((*at).awaits_opening));
             left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
             left_empty(core::ptr::addr_of_mut!((*at).stops_at_first));
             left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
@@ -2111,6 +2138,7 @@ impl State {
                 global_pending_queries: _,
                 history_owed: _,
                 history_awaits_node: _,
+                awaits_opening: _,
                 nodes_at_ask: _,
                 stops_at_first: _,
                 links_at_first: _,
@@ -2131,18 +2159,6 @@ impl State {
     #[cfg(feature = "advanced-recovery")]
     pub fn holds_at(&self, address: usize) -> bool {
         self.held.is_some_and(|held| held.holds(address))
-    }
-
-    /// Let go of every record the sources hold back: the subscriber goes, and its share goes back
-    /// whole to the table that lent them.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn let_go_every_held(&mut self) {
-        let Some(mut held) = self.held else {
-            return;
-        };
-        for (_, _, state) in self.sources.iter_mut() {
-            held.chain_let_go_all(&mut state.held);
-        }
     }
 
     /// The listener registry, for declaring and retracting a listener.
@@ -3246,6 +3262,19 @@ impl State {
         self.history_awaits_node = true;
     }
 
+    /// Whether a node the links of the session's opening come to is still to be asked its history as
+    /// it comes: nothing is held back for it until then, as the nodes reached are asked already.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn await_opening(&mut self, awaited: bool) {
+        self.awaits_opening = awaited;
+    }
+
+    /// What [`Self::await_opening`] last noted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn awaits_opening(&self) -> bool {
+        self.awaits_opening
+    }
+
     /// Whether a history waits for a node to ask ([`Self::await_node`]).
     #[cfg(feature = "engine-host")]
     pub(super) fn awaits_node(&self) -> bool {
@@ -3263,12 +3292,85 @@ impl State {
 
     /// Count the asking of a get of the source `tag` names beside the get's own count, so a get
     /// that ends as it is asked gives up no hole before its asker knows why: given back by
-    /// [`Self::recovery_ended`], or kept by [`Self::owe_recovery`].
+    /// [`Self::recovery_ended`], or kept by [`Self::owe_recovery`] or [`Self::owe_to_node`].
     #[cfg(feature = "engine-host")]
     pub(super) fn count_asking(&mut self, tag: SourceTag) {
         if let Some((_, state)) = self.sources.tagged_mut(tag) {
             state.pending_queries += 1;
         }
+    }
+
+    /// A get of the source `tag` names is about to be asked, over at `by_ms`, of an engine that came
+    /// to reach `nodes` nodes so far.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_asking(&mut self, tag: SourceTag, by_ms: u64, nodes: u32) {
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            (state.owed_by, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
+        }
+    }
+
+    /// Whether the get of the source `tag` names just asked, whose asking is still counted
+    /// ([`Self::count_asking`]), ended as it was asked and left the source holding samples back.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn ended_short(&mut self, tag: SourceTag) -> bool {
+        (self.sources.tagged_mut(tag))
+            .is_some_and(|(_, state)| state.pending_queries == 1 && state.held.len() != 0)
+    }
+
+    /// A get of the source `tag` names ended with a node it was asked of gone, or none to ask, so it
+    /// says nothing of what that node holds: it is owed to the next that comes, until the get would
+    /// have been over ([`Self::note_asking`]), the count the call would give back kept. Not owed,
+    /// which the answer says, once that is past, for a source that holds nothing back, whose next
+    /// sample asks, for a hole of a subscriber that recovers none, and for a first sample another get
+    /// of every publisher's history is out for.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn owe_to_node(&mut self, tag: SourceTag, now_ms: u64) -> bool {
+        let (recovers, history) = (self.retransmission, self.global_pending_queries != 0);
+        let Some((SourceKey::Sequenced(_), state)) = self.sources.tagged_mut(tag) else {
+            return false;
+        };
+        let by = state.owed_by;
+        let owes = state.owed == Owes::Nothing
+            && state.held.len() != 0
+            && if state.delivers { recovers } else { !history }
+            && !is_come(by, now_ms);
+        if owes {
+            state.owed = Owes::Node;
+            self.note_owed(by);
+        }
+        owes
+    }
+
+    /// The get owed for the source `tag` names, to be asked now: `None` where none is.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn take_owed(&mut self, tag: SourceTag) -> Option<RecoveryRequest> {
+        let (SourceKey::Sequenced(source), state) = self.sources.tagged_mut(tag)? else {
+            return None;
+        };
+        if core::mem::replace(&mut state.owed, Owes::Nothing) == Owes::Nothing {
+            return None;
+        }
+        Some(RecoveryRequest {
+            source: *source,
+            tag,
+            from_sn: state.asks(true),
+            to_sn: None,
+        })
+    }
+
+    /// No node came for what the source `tag` names was owed: what it holds back goes on, every hole
+    /// of it told, as the get that was cut asked for each and there is nobody to ask again.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn unanswered(&mut self, tag: SourceTag) -> Run {
+        let history = self.global_pending_queries != 0;
+        let Some((_, state)) = self.sources.tagged_mut(tag) else {
+            return Run::NONE;
+        };
+        state.pending_queries = state.pending_queries.saturating_sub(1);
+        if state.pending_queries != 0 || history {
+            return Run::NONE;
+        }
+        Run::draining(Drain::one(tag, How::All))
     }
 
     /// The recovery get of the source `tag` names found no row in the engine's table of gets: it is
@@ -3282,7 +3384,7 @@ impl State {
         let history = self.global_pending_queries != 0;
         let owes = match self.sources.tagged_mut(tag) {
             Some((_, state)) if !history || state.last_sn().is_some() => {
-                (state.owed, state.owed_by) = (true, by);
+                (state.owed, state.owed_by) = (Owes::Room, by);
                 true
             }
             _ => false,
@@ -3330,27 +3432,32 @@ impl State {
         loop {
             let (tag, row) = self.sources.at_slot_mut(*from)?;
             *from += 1;
-            let Some((SourceKey::Sequenced(source), state)) = row.filter(|(_, state)| state.owed)
+            let Some((SourceKey::Sequenced(_), state)) =
+                row.filter(|(_, state)| state.owed != Owes::Nothing)
             else {
                 continue;
             };
             let by = state.owed_by;
+            let left = by.wrapping_sub(now_ms as u32);
+            if state.owed == Owes::Node {
+                if is_come(by, now_ms) || state.held.len() == 0 {
+                    state.owed = Owes::Nothing;
+                    return Some(Owed::Unanswered(tag));
+                }
+                let nodes = state.asked_at_nodes;
+                self.note_owed(by);
+                return Some(Owed::Node(tag, nodes, left));
+            }
             let over = room == RoomWord::Over || is_come(by, now_ms);
             if !over && room == RoomWord::None {
                 self.note_owed(by);
                 continue;
             }
-            state.owed = false;
             if over {
+                state.owed = Owes::Nothing;
                 return Some(Owed::Over(tag));
             }
-            let request = RecoveryRequest {
-                source: *source,
-                tag,
-                from_sn: state.asks(true),
-                to_sn: None,
-            };
-            return Some(Owed::Ask(request, by.wrapping_sub(now_ms as u32)));
+            return self.take_owed(tag).map(|request| Owed::Ask(request, left));
         }
     }
 }

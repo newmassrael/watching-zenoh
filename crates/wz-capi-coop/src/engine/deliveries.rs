@@ -463,7 +463,9 @@ impl Deliveries {
     }
 
     /// Run the let-goes deferred where no delivery is in flight, taken out of the list under its
-    /// lock and run with none held; where one is, its own end runs them.
+    /// lock and run with none held; where one is, its own end runs them. They run as a delivery of
+    /// this thread's, as each may drop a callback of the program's: what it asks of the session there
+    /// waits for no let-go, its own among them.
     #[cold]
     #[inline(never)]
     fn pay_owed(&self) {
@@ -474,10 +476,17 @@ impl Deliveries {
                 core::ptr::null_mut()
             }
         });
-        // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
-        // reach it, and each stands until it runs.
-        let ran = unsafe { run_deferred(head) };
-        self.paid(ran);
+        if head.is_null() {
+            return;
+        }
+        self.within(|| {
+            // SAFETY: each was deferred while a delivery was in flight, and none that could reach it
+            // is now, a delivery begun since reaching only what the tables hold still; each stands
+            // until it runs.
+            let ran = unsafe { run_deferred(head) };
+            // Paid before this delivery ends, which reads what is owed as it does.
+            self.paid(ran);
+        });
     }
 
     /// Enter a delivery of the thread of `word`, which found the owner's place held:
@@ -500,12 +509,19 @@ impl Deliveries {
                 return Entry::Place(at);
             }
         }
+        self.link(word, link);
+        Entry::Linked
+    }
+
+    /// Link `word` into the list by `link`, written here, which stands in its thread's frame until
+    /// [`Self::unlink`] took it out.
+    fn link(&self, word: usize, link: &MaybeUninit<Beside>) {
         let at = link.as_ptr();
         self.with_others(|others| {
             // SAFETY: every byte of a `Beside` lies in a `Cell`, so the place a shared borrow of the
             // caller's frame names may be written through it; nothing reads it before this write,
             // and it stands until the caller's frame ends, after the link is taken out
-            // (`Entered`).
+            // (`Entered`, `Dropping`).
             unsafe {
                 at.cast_mut().write(Beside {
                     word: Cell::new(word),
@@ -515,7 +531,27 @@ impl Deliveries {
             others.0 = at;
         });
         self.beside.fetch_add(1, Ordering::AcqRel);
-        Entry::Linked
+    }
+
+    /// Run `f`, which drops what an undeclaration of this thread's took out of the session's tables,
+    /// the thread linked meanwhile as one inside such a drop ([`Self::drops_here`]). It delivers no
+    /// more for it: an undeclaration the program makes in `f` waits for the calls of its row.
+    pub(super) fn dropping<R>(&self, f: impl FnOnce() -> R) -> R {
+        let link = MaybeUninit::<Beside>::uninit();
+        self.link(dropping_word(os::current_word()), &link);
+        let _dropping = Dropping {
+            set: self,
+            link: &link,
+        };
+        f()
+    }
+
+    /// Whether this thread is inside the drop of what an undeclaration of its own took out
+    /// ([`Self::dropping`]): a wait for the drops under way made there would wait for that one, and
+    /// two threads each inside such a drop would wait for each other.
+    pub(super) fn drops_here(&self) -> bool {
+        self.beside.load(Ordering::Acquire) != 0
+            && self.is_beside(dropping_word(os::current_word()))
     }
 
     /// Leave the delivery `entry` entered, `link` its link where it was linked: what it held let
@@ -637,9 +673,12 @@ impl Deliveries {
             false
         });
         if now {
-            // SAFETY: the caller's; no delivery is in flight to reach it.
-            unsafe { DeferredLetGo::run(node) };
-            self.paid(1);
+            // As a delivery, as the end of one runs it (`Self::pay_owed`).
+            self.within(|| {
+                // SAFETY: the caller's; no delivery is in flight to reach it.
+                unsafe { DeferredLetGo::run(node) };
+                self.paid(1);
+            });
         }
     }
 
@@ -670,7 +709,6 @@ impl Deliveries {
 
     /// Whether no thread delivers for the session and no let-go of it is owed, read by a thread
     /// that delivers none.
-    #[cfg(feature = "held-close")]
     pub(super) fn at_rest(&self) -> bool {
         self.none_in_flight() && !self.owes()
     }
@@ -784,6 +822,30 @@ impl Drop for Entered<'_> {
             None => self.set.park(),
             Some(entry) => self.set.leave(entry, self.link),
         }
+    }
+}
+
+/// The word a thread of `word` is linked by while it drops what an undeclaration took out
+/// ([`Deliveries::dropping`]): no thread's own word, each of which is the address of an aligned
+/// place or the system's small or even number of a thread, so no read of who delivers finds it.
+#[cfg(feature = "threads")]
+const fn dropping_word(word: usize) -> usize {
+    !word
+}
+
+/// The drop of what an undeclaration of this thread's took out (`Deliveries::dropping`), its link
+/// taken out as this drops, so a drop of the program's that unwinds takes it out too.
+#[cfg(feature = "threads")]
+struct Dropping<'a> {
+    set: &'a Deliveries,
+    link: &'a MaybeUninit<Beside>,
+}
+
+#[cfg(feature = "threads")]
+impl Drop for Dropping<'_> {
+    fn drop(&mut self) {
+        // SAFETY: written as it was linked (`Deliveries::dropping`), before this was made.
+        self.set.unlink(unsafe { self.link.assume_init_ref() });
     }
 }
 

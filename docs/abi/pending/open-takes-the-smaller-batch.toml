@@ -1,0 +1,8 @@
+summary = '''
+z_open opens to a peer whose InitAck names a larger batch than the open offered, or names none, which
+reads as 65535, over the smaller of the two batches, as zenoh does; it answered
+_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101), as zenoh-pico's still does.
+'''
+change = "meaning"
+reason = '''the owner's standing rule, of 2026-12-24, is that a defect of zenoh-pico is not followed, and, of 2026-12-26, that an existing public contract is put right. The delegate's judgement: a zenoh-pico listener built with a batch of 65535 answers with an InitAck that names no batch, and an open that refuses it never reaches a peer that would have taken the smaller of the two.'''
+approved_by = "the owner's delegate, 2026-12-28"

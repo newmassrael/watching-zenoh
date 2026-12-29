@@ -17,8 +17,8 @@
 //! reader here knows read and every other key passed over (`metadata_part`), in a build that
 //! reads one (`endpoint-metadata`), and refused as a part no link reads in one that does not. A build
 //! with the QoS metadata of a link (`session-extqos`) reads an endpoint's `prio` and `rel`,
-//! which its link offers in its handshake, and one with the buffers of a stream socket
-//! (`stream-socket-buffers`) a `tcp/` or `tls/` endpoint's `#config` of `so_sndbuf` and
+//! which its link offers in its handshake, and one with the buffers of a link's socket
+//! (`stream-socket-buffers`) a `tcp/`, `tls/` or `udp/` endpoint's `#config` of `so_sndbuf` and
 //! `so_rcvbuf`, which its dial or its listener applies. One that places a link's socket
 //! (`link-socket-place`) reads `iface`, `bind` and `dscp` of the text of a `tcp/`, `tls/`, `udp/` or
 //! `quic/` link to open (`crate::socket_place`). All are
@@ -214,7 +214,8 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 ///
 /// Refused before the resolver: a scheme no link here carries and a `#config` part no link here
 /// reads ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
-/// 0 or past 65535, no host, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
+/// 0 or past 65535, no host, a host that is neither an address nor a name
+/// (`wz_session_core::address_text::may_be_a_host`), and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
 /// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]). A host the
 /// resolver answers no address for is the dial's refusal of a link the other end did not take, as a
 /// name's is.
@@ -382,10 +383,16 @@ pub fn link_text<'a>(endpoint: &'a str, view: &EndpointView<'a>) -> Option<&'a s
 /// of its scheme refuses a sealed link's and is told of any other's
 /// (`wz_session_core::endpoint::EndpointView::admits_keys`). The keys are those its link reads
 /// ([`config_keys_of`]) and, of a `tls/` or a `dtls/` endpoint, those of the material the host
-/// makes the link of. The open asks it once of each endpoint to dial and to listen on, in one place
-/// for both.
+/// makes the link of. A build that honours no key of the metadata (no `endpoint-metadata`) and
+/// passes the span over, as zenoh-pico's rule has it, tells of each key of it
+/// (`EndpointView::tell_unread_metadata`). The open asks it once of each endpoint to dial and to
+/// listen on, in one place for both.
 pub fn admits_keys(endpoint: &str) -> bool {
     let view = read_endpoint(endpoint);
+    #[cfg(not(feature = "endpoint-metadata"))]
+    if PairRule::OF_THE_BUILD.is_pico() {
+        view.tell_unread_metadata();
+    }
     let read = match view.scheme {
         Scheme::Tls => tls_text_keys(),
         #[cfg(feature = "dtls")]
@@ -407,7 +414,26 @@ pub fn admits_keys(endpoint: &str) -> bool {
             None => return true,
         },
     };
+    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
+    if dtls_leaves_buffers(&view) {
+        wz_session_core::diag_warn!(
+            "the endpoint {}: `so_sndbuf` and `so_rcvbuf` size no socket of the dtls transport",
+            view.locator
+        );
+    }
     view.admits_keys(&|pair: &str| read.reads(pair))
+}
+
+/// Whether `view` is a `tls/` endpoint of the `dtls` transport that states a buffer of its socket,
+/// which the host binds by the `dtls/` text of its address alone ([`dtls_address_of_tls`]).
+#[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
+fn dtls_leaves_buffers(view: &EndpointView<'_>) -> bool {
+    use wz_session_core::locator_grammar::StreamBuffers;
+    let sized = || {
+        let read = read_link_config(view.config, tls_text_keys(), PairRule::OF_THE_BUILD);
+        read.row.buffers != StreamBuffers::NONE
+    };
+    dtls_address_of_tls(view).is_some() && sized()
 }
 
 /// The keys of a `tls/` endpoint's config that a reader of the build reads: its link's and those
@@ -713,8 +739,9 @@ fn place_keys() -> LinkKeys {
 
 /// The keys of a `#config` span this build reads on `link`: zenoh-pico's link timeout on a `tcp/`,
 /// a `udp/` or a `ws/` link, which both presets open with whatever its value
-/// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
-/// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them,
+/// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` the two
+/// buffers of the socket of a `tcp/` or a `tls/` link, as upstream's links of those schemes read
+/// them, and of a `udp/` one, whose datagrams no peer sends again,
 /// with `link-settings` the batch of the endpoint's links and whether they batch at all on
 /// every link here but a QUIC one, whose reader takes its own (`quic_keys`). The batch
 /// is judged by the open before a link reads its text, and read by the link's statement
@@ -749,9 +776,14 @@ fn link_keys(link: NamedLink) -> LinkKeys {
         NamedLink::Ip(LinkProto::Udp) if pico => tout
             .with(LinkKey::Iface)
             .with(LinkKey::Join)
+            .and(buffers)
             .and(batches)
             .and(place),
-        NamedLink::Ip(LinkProto::Udp) => tout.with(LinkKey::Iface).and(batches).and(place),
+        NamedLink::Ip(LinkProto::Udp) => tout
+            .with(LinkKey::Iface)
+            .and(buffers)
+            .and(batches)
+            .and(place),
         NamedLink::Ip(LinkProto::Tls) if pico => buffers
             .and(batches)
             .and(TLS_MATERIAL_KEYS)
@@ -1001,10 +1033,10 @@ fn socket_addr<const IPV6: bool>(
     // read by the build's rule as zenoh-pico's links read it, for a dial and a listener alike
     // (`vendor/zenoh-pico/src/link/endpoint.c` @
     // `unsigned long port_val = strtoul(port, &endptr, 10);`).
-    if !IPV6 && parts.address.starts_with('[') {
+    let (host, bracketed, port) = parts.address_parts().ok_or(DialRefused::BadAddress)?;
+    if !IPV6 && bracketed {
         return Err(DialRefused::Unsupported);
     }
-    let (host, bracketed, port) = parts.address_parts().ok_or(DialRefused::BadAddress)?;
     let read = if IPV6 {
         socket_addr_at(host.as_bytes(), bracketed, port)
     } else {
@@ -1313,6 +1345,25 @@ mod tests {
             ("udp/127.0.0.1:7448#transport=dtls", None),
         ] {
             std::assert_eq!(dtls_address_of_tls(&read_endpoint(endpoint)), address, "{endpoint}");
+        }
+    }
+
+    /// A `tls/` endpoint of the `dtls` transport that states a buffer is told of it, as its socket is
+    /// not sized, and is taken all the same; one of the `tls` transport, whose stream is sized, one
+    /// that states none and one of a `udp/` link are not. Turned red by a buffer left unsaid.
+    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
+    #[test]
+    fn a_tls_endpoint_of_the_dtls_transport_is_told_of_the_buffers_it_leaves() {
+        for (endpoint, left) in [
+            ("tls/127.0.0.1:7448#transport=dtls;so_rcvbuf=65536", true),
+            ("tls/127.0.0.1:7448#so_sndbuf=1;transport=dtls", true),
+            ("tls/127.0.0.1:7448#transport=dtls", false),
+            ("tls/127.0.0.1:7448#transport=tls;so_rcvbuf=65536", false),
+            ("udp/127.0.0.1:7448#so_rcvbuf=65536", false),
+        ] {
+            let view = read_endpoint(endpoint);
+            std::assert_eq!(dtls_leaves_buffers(&view), left, "{endpoint}");
+            std::assert!(admits_keys(endpoint), "{endpoint}");
         }
     }
 
@@ -1658,6 +1709,8 @@ mod tests {
             ("tcp/[::1]:7447", "::1", 7447),
             ("tcp/[fe80::1%eth0]:7447", "fe80::1%eth0", 7447),
             ("tcp/localhost:00080", "localhost", 80),
+            ("tcp/[localhost]:7447", "localhost", 7447),
+            ("tcp/[127.0.0.1]:7447", "127.0.0.1", 7447),
             ("tls/127.0.0.1:7447", "127.0.0.1", 7447),
             ("tls/router.example:7447", "router.example", 7447),
         ] {
@@ -1672,6 +1725,10 @@ mod tests {
             ("tcp/localhost:65536", DialRefused::BadAddress),
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
+            ("tcp/[::zz]:7447", DialRefused::BadAddress),
+            ("udp/[::zz]:7447", DialRefused::BadAddress),
+            ("tcp/[::1:7447", DialRefused::BadAddress),
+            ("udp/127.0.0.256:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.1:7447?;", MALFORMED_METADATA),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
@@ -1680,6 +1737,18 @@ mod tests {
         }
         let past = std::format!("tcp/{}:7447", "a".repeat(HOST_NAME_MAX + 1));
         std::assert_eq!(hands_on(&past), Err(DialRefused::BadAddress));
+        for resolves in [true, false] {
+            std::assert_eq!(
+                read_listen_target("tcp/[::zz]:7447", resolves),
+                Err(DialRefused::BadAddress),
+                "a port to listen on, {resolves}"
+            );
+            std::assert_eq!(
+                read_dial_target("tcp/[::zz]:7447", resolves),
+                Err(DialRefused::BadAddress),
+                "read by the reader of addresses, {resolves}"
+            );
+        }
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
         std::assert_eq!(
             dial_reader(false, false)("tcp/127.0.0.1:7447"),
@@ -1704,7 +1773,7 @@ mod tests {
         for text in [
             "tcp/localhost: 7447",
             "tcp/localhost:+7447",
-            "udp/[localhost]:\t\x0b+7447",
+            "udp/localhost:\t\x0b+7447",
         ] {
             let read = read_dial_host(text).map(|target| match target {
                 DialTarget::Named(name) => (name.host(), name.port()),
@@ -1788,9 +1857,9 @@ mod tests {
     }
 
     /// An IPv6 address is read in the brackets zenoh writes it in, with a numeric scope inside
-    /// them, on every scheme; the same address without brackets, an empty pair, a scope that names
-    /// no interface of the host and a bracketed IPv4 address are not a socket address's text and
-    /// are refused.
+    /// them, on every scheme; the same address without brackets, an empty pair, and a scope that
+    /// names no interface of the host are not a socket address's text and are refused. An IPv4
+    /// address in brackets is read as without them.
     #[test]
     fn udp_tcp_or_tls_to_a_bracketed_ipv6_address_is_dialable() {
         use core::net::{Ipv6Addr, SocketAddrV6};
@@ -1817,13 +1886,17 @@ mod tests {
             parse_listen_locator("tcp/[::]:0"),
             Ok(Locator::tcp(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))))
         );
+        std::assert_eq!(
+            parse_locator("tcp/[127.0.0.1]:7447"),
+            parse_locator("tcp/127.0.0.1:7447")
+        );
+        std::assert!(parse_locator("tcp/[127.0.0.1]:7447").is_ok());
         for (text, why) in [
             ("tcp/::1:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/[::1]", DialRefused::BadAddress),
             ("tcp/[::1]:0", DialRefused::BadAddress),
             ("tcp/[fe80::1%wz-no-such-if0]:7447", DialRefused::BadAddress),
-            ("tcp/[127.0.0.1]:7447", DialRefused::BadAddress),
             ("tcp/[::1]:7447?;", MALFORMED_METADATA),
             ("udp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
         ] {
@@ -1963,6 +2036,8 @@ mod tests {
             "udp/001.0.0.1:7447",
             "quic/1.2.3.4:5",
             "udp/1.2.3.4:5?prio=1",
+            "tcp/[127.0.0.1]:7447",
+            "tcp/[]:7447",
         ] {
             std::assert_eq!(
                 parse_locator_for(text, false),
@@ -1974,8 +2049,7 @@ mod tests {
         for text in [
             "tcp/[::1]:7447",
             "udp/[fe80::1%3]:7447",
-            "tcp/[]:7447",
-            "tcp/[127.0.0.1]:7447",
+            "tcp/[::zz]:7447",
             "tcp/[::1]:0",
         ] {
             std::assert_eq!(
@@ -2106,10 +2180,7 @@ mod tests {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
             std::assert_eq!(read_dial_host(text).map(|_| ()), Err(why), "{text}");
         }
-        for text in [
-            "tcp/127.0.0.1:7447?prio=1#iface=eth0",
-            "tcp/127.0.0.1:7447?",
-        ] {
+        for text in ["tcp/127.0.0.1:7447?prio=1#other=1", "tcp/127.0.0.1:7447?"] {
             std::assert_eq!(
                 parse_locator(text),
                 answered(text, Locator::tcp(at)),
@@ -2425,8 +2496,8 @@ mod tests {
     /// of `so_sndbuf` and `so_rcvbuf` alone, for an address, a dial's host and a port to listen
     /// on alike; a value upstream refuses names no link; another key beside them, a pair with no
     /// `=`, the keys on a scheme whose upstream link reads none and an empty part are refused as
-    /// before. Turned red by a reader that takes another key beside the buffers, or the buffers on
-    /// `udp/`.
+    /// before. Turned red by a reader that takes another key beside the buffers, or passes the
+    /// buffers of a `udp/` text over.
     #[cfg(feature = "stream-socket-buffers")]
     #[test]
     fn a_stream_text_reads_the_two_buffers_its_endpoint_states() {
@@ -2438,6 +2509,7 @@ mod tests {
                 Locator::tcp(at),
             ),
             ("tls/127.0.0.1:7447#so_sndbuf=65000", Locator::tls(at)),
+            ("udp/127.0.0.1:7447#so_rcvbuf=65000", Locator::udp(at)),
         ] {
             std::assert_eq!(parse_locator(text), Ok(locator), "{text}");
             std::assert_eq!(
@@ -2463,13 +2535,13 @@ mod tests {
                 DialRefused::BadAddress,
             ),
             ("tcp/127.0.0.1:7447#so_rcvbuf", DialRefused::BadAddress),
+            ("udp/127.0.0.1:7447#so_rcvbuf=big", DialRefused::BadAddress),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
             std::assert_eq!(read_dial_host(text).map(|_| ()), Err(why), "{text}");
         }
         for text in [
             "tcp/127.0.0.1:7447#so_rcvbuf=1;other=eth0",
-            "udp/127.0.0.1:7447#so_rcvbuf=1",
             "tcp/127.0.0.1:7447#",
             #[cfg(feature = "ws")]
             "ws/127.0.0.1:7447#so_rcvbuf=1",
@@ -2516,6 +2588,7 @@ mod tests {
         std::assert_eq!(opened, Ok(receive(Some(1))));
         // The pairs on either side of a key the link does not read are its own.
         for text in [
+            "udp/127.0.0.1:7447#so_rcvbuf=1;other=eth0",
             "tcp/127.0.0.1:7447#so_rcvbuf=1;other=eth0",
             "tcp/127.0.0.1:7447#other=eth0;so_rcvbuf=1",
         ] {
@@ -2539,13 +2612,15 @@ mod tests {
             "",
             "nolink/127.0.0.1:7447",
             "tcp/127.0.0.1:7447",
-            "udp/127.0.0.1:7447#so_rcvbuf=1",
+            #[cfg(feature = "ws")]
+            "ws/127.0.0.1:7447#so_rcvbuf=1",
         ] {
             std::assert_eq!(link_config(text), Ok(LinkConfigRow::default()), "{text}");
         }
         for text in [
             "tcp/127.0.0.1:7447#so_rcvbuf=big",
             "tls/127.0.0.1:7447#so_sndbuf=4294967296",
+            "udp/127.0.0.1:7447#so_rcvbuf=-1",
         ] {
             std::assert_eq!(link_config(text), Err(DialRefused::BadAddress), "{text}");
         }

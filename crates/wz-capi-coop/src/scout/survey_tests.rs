@@ -8,7 +8,7 @@
 use core::cell::Cell;
 use core::net::{IpAddr, Ipv4Addr};
 
-use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+use wz_session_core::ext_admit::ScoutingExtRule;
 
 use super::*;
 
@@ -95,7 +95,6 @@ fn ask(budget_ms: u64) -> ScoutAsk {
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: ChainRules::PICO,
         wildcard: false,
         multicast_interfaces: false,
     }

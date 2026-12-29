@@ -332,9 +332,6 @@ pub struct LinkRxConf {
     pub max_message_size: usize,
     /// How a link over a TCP connection sizes its MTU.
     pub tcp_mtu: TcpLinkMtu,
-    /// What an opening session does with an InitAck that names a larger batch
-    /// than its InitSyn advertised.
-    pub wider_init_ack_batch: WiderInitAckBatch,
     /// Whether the session reads the peer's region name off its Init and its
     /// remote bound off its Open, and decides a bound of its own to announce,
     /// in a build with `handshake-regions`. `true` is zenoh's, whose handshake
@@ -379,14 +376,11 @@ impl Default for LinkRxConf {
             buffer_size: RX_BUFFER_SIZE,
             max_message_size: RX_MAX_MESSAGE_SIZE,
             tcp_mtu: TcpLinkMtu::BUILD,
-            wider_init_ack_batch: WiderInitAckBatch::Adopt,
             handshake_regions: true,
             chain_rules: crate::ext_admit::ChainRules::BUILD,
         }
     }
 }
-
-pub use crate::peer_init_caps::WiderInitAckBatch;
 
 /// How a link over a TCP connection sizes its MTU: the two rules wz's presets
 /// differ by.
