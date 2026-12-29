@@ -6820,7 +6820,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self {
             session: own,
@@ -6985,7 +6985,7 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self
     }
@@ -7102,7 +7102,7 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self
     }
@@ -8450,6 +8450,15 @@ mod relisten_heap;
 // What the log says of a port the session goes on without.
 #[cfg(all(feature = "push", feature = "listen-in-background"))]
 mod listener_refused;
+// What the log says, at either end, of a link a full listener has no face for.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod link_unplaced;
 // The transport a session's links offer, and the modes a build refuses.
 #[cfg(feature = "push")]
 mod transport_mode;

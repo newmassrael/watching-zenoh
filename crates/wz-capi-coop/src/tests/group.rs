@@ -2416,11 +2416,11 @@ fn a_turn_beside_the_read_that_finds_a_group_held_is_rung_as_it_is_let_go_of() {
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
 /// place and is sent once it is let go of: no such hold drops a put. So it is behind another put,
-/// which waits for no room with the place held; in a build whose sends wait there (`wz_put_marks`)
-/// the pico profile drops it at once and tells its caller, as pico's try of its held transmit lock
-/// fails. Each put is made on a thread of its own while this thread holds the place; its finding
-/// the place held is the witness that the hold is let go of only after. CONTROL: a put with the
-/// place free is sent. Turned red by a droppable put dropped at a held place
+/// for the put's own wait at most (`tests::group_congested::turns`); in a build whose sends to a
+/// link wait there (`wz_put_marks`) the pico profile drops it at once and tells its caller, as
+/// pico's try of its held transmit lock fails. Each put is made on a thread of its own while this
+/// thread holds the place; its finding the place held is the witness that the hold is let go of
+/// only after. CONTROL: a put with the place free is sent. Turned red by a droppable put dropped at a held place
 /// (`Session::place_in_turn`), or, where sends wait in place, by one that does not read the row's
 /// mark (`Session::behind_held_place`) or a put's send that leaves the row unmarked (`PutOnRow`).
 #[cfg(all(feature = "threads", feature = "std", wz_face_places))]
@@ -5693,7 +5693,8 @@ mod alive {
 
     /// Three members of `network` that know each other, the second and the third saying
     /// [`SHARED`] and a key of its own each, and what the first's liveliness subscriber, declared
-    /// with `history`, heard once it was told of all four.
+    /// with `history`, heard once it was told of all four. A member whose link is lost joins again
+    /// 100 ms later.
     fn three_that_say(
         turns: &Turns,
         network: &Arc<Network>,
@@ -5701,7 +5702,11 @@ mod alive {
     ) -> ([crate::EngineHold<WorldMember>; 3], Heard) {
         let members = [1, 2, 3].map(|member| {
             turns
-                .open(network, member, member_config(member, GROUP))
+                .open(
+                    network,
+                    member,
+                    member_config(member, GROUP).under(crate::tests::rejoined_after(100)),
+                )
                 .expect("the member joins")
         });
         turns.until("each member to list the others", || {
@@ -5780,6 +5785,46 @@ mod alive {
                         "loss {loss}, history {history}"
                     );
                     assert_eq!(frames_of(&network, 1) - before, 1, "one ask a return");
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
+    /// A session whose own link to the group was lost hears its members again once it joined again,
+    /// and has each key they say told alive again, once, whether or not the subscriber asked for
+    /// history: all were told gone with the link, and no member knows of the loss. It is so for
+    /// each loss. The CONTROL is each key told gone. Turned red by a link let go of that forgets the
+    /// members it held (`MulticastDispatcher::session_duties`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_session_that_joins_its_group_again_is_told_its_members_tokens_again_once() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            for history in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, history);
+                let told = |kind| {
+                    let mut taken = taken(&heard);
+                    assert!(taken.iter().all(|(of, _)| *of == kind), "{taken:?}");
+                    taken.sort_by(|(_, a), (_, b)| a.cmp(b));
+                    taken.into_iter().map(|(_, key)| key).collect::<Vec<_>>()
+                };
+                let mut every = [SHARED, OF_TWO, OF_THREE];
+                every.sort_unstable();
+                for loss in 1..=2 {
+                    network.cut(1);
+                    turns.until("CONTROL: the keys to go with the link", || {
+                        heard.lock().unwrap().len() >= every.len()
+                    });
+                    assert_eq!(told(Delete), every, "loss {loss}, history {history}");
+                    turns.until("the members to be heard again", || {
+                        members[0].group_member_zids().len() == 2
+                    });
+                    turns.for_ms(2_000);
+                    assert_eq!(told(Put), every, "loss {loss}, history {history}");
                 }
                 for member in &members {
                     SessionDrive::close(&**member);
@@ -5868,7 +5913,11 @@ mod alive {
                 }
                 ids
             };
-            assert_eq!(asked(), [], "CONTROL: nothing is asked before the return");
+            assert_eq!(
+                asked(),
+                [] as [u64; 0],
+                "CONTROL: nothing is asked before the return"
+            );
             let answer = |id: u64, frames: &[u64]| {
                 let token = |of, key| {
                     fx::declare_envelope_decl_token_with_interest(
@@ -6051,6 +6100,96 @@ mod alive {
                 assert_eq!(told, gone(&[own]), "link first: {link_first}");
                 let (own, told) = ends(!link_first);
                 assert_eq!(told, gone(&[SHARED, own]), "link first: {link_first}");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A token a node says over the group and over a link to it is told alive once and gone once,
+    /// whichever of the two takes it back first. The node is two sessions of one zid, one in the
+    /// group and one at the end of the link, whose first entity is the token. The CONTROLs are the
+    /// link up, the one id and the second token of the link's session, which it alone says. Turned
+    /// red by a member of a group read as another node than the peer of the link
+    /// (`FaceGroups::node_at`, `FaceGroups::tag_at`). Run under each seed of `SEEDS`, the clock
+    /// standing still.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "listen"))]
+    #[test]
+    fn a_token_a_node_says_over_a_group_and_a_link_is_told_alive_once_and_gone_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::{Delete, Put};
+        const OF_LINK: &str = "demo/alive/link";
+        const NODE: u8 = 0xc5;
+        fn say<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+            engine: &crate::Session<L, C>,
+            key: &str,
+        ) -> EntityRow {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness")
+                .id
+        }
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+                    |_| {},
+                );
+                let endpoint = listened(&session).pop().expect("one port is bound");
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let member = open_member_under(&sim, at(5), NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let link = sim.open_ip_on(
+                    at(6),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(NODE),
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
+                let _link_turned = sim.beside(&link);
+                let has = |key: &str| heard.lock().unwrap().iter().any(|(_, held)| held == key);
+                let of_member = say(&member, SHARED);
+                sim.turns_until("CONTROL: the member's token", || has(SHARED));
+                let of_link = say(&link, SHARED);
+                assert_eq!(
+                    link.entity_id_of(of_link),
+                    member.entity_id_of(of_member),
+                    "CONTROL: one id"
+                );
+                say(&link, OF_LINK);
+                sim.turns_until("CONTROL: the link's own token", || has(OF_LINK));
+                sim.turns_to_rest();
+                let alive = [(Put, SHARED.to_owned()), (Put, OF_LINK.to_owned())];
+                assert_eq!(taken(&heard), alive, "link first: {link_first}");
+                let take_back = |by_link: bool| {
+                    if by_link {
+                        link.undeclare_entity(of_link);
+                    } else {
+                        member.undeclare_entity(of_member);
+                    }
+                    sim.turns_to_rest();
+                    taken(&heard)
+                };
+                let gone = [(Delete, SHARED.to_owned())];
+                assert_eq!(take_back(link_first), gone, "link first: {link_first}");
+                assert_eq!(take_back(!link_first), [], "link first: {link_first}");
+                SessionDrive::close(&*link);
+                SessionDrive::close(&*member);
                 SessionDrive::close(&*session);
             }
         });

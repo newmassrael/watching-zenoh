@@ -187,6 +187,57 @@ fn links_lost_count_each_link_that_came_up_and_went() {
     });
 }
 
+/// A link is counted lost by the read that has it gone from the session's links, whatever is left
+/// of it to end: at no turn of the world does the listener read neither the link nor its loss. Its
+/// peer hangs, its stream full, behind a batch no message begins, which has the listener close the
+/// session of the link: its Close finds no room, and the stream is let go of later. The CONTROL is
+/// that the stream was held past the link's going. Turned red by a loss counted as the link's
+/// stream is let go of (`FaceLinks::note_link_lost`) and not as its session is seen to end
+/// (`Ending::end_closed_facts`).
+#[cfg(feature = "push")]
+#[test]
+fn a_link_gone_from_the_counts_is_counted_lost_by_the_same_read() {
+    use core::sync::atomic::Ordering;
+
+    use wz_capi_port::SessionApi;
+
+    /// How far the clock goes on after each turn: a part of the wait for the stream's end.
+    const STEP_MS: u64 = 50;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        let counts = || SessionApi::session_link_counts(&*listener);
+        let peer = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
+        sim.turns_until("the peer's link to come up", || counts().accepted == 1);
+        assert_eq!(counts().links_lost, 0, "CONTROL, seed {seed:#x}");
+        let at = sim
+            .dialled_from(DIALLER_HOST, LISTENER_AT)
+            .expect("the peer dialled the listener");
+        peer.freeze();
+        sim.withhold_room(at);
+        // A batch no message of the wire begins.
+        sim.write_into(LISTENER_AT, &[1, 0, 0xff]);
+        let let_go = || listener.takes.losses_noted.load(Ordering::SeqCst) == 1;
+        let mut held = 0;
+        sim.turns_with_time(STEP_MS, "the listener to let the link go", || {
+            let read = counts();
+            assert_eq!(
+                read.accepted as u64 + read.links_lost,
+                1,
+                "seed {seed:#x}: {read:?}"
+            );
+            held += usize::from(read.accepted == 0 && !let_go());
+            let_go()
+        });
+        assert_ne!(
+            held, 0,
+            "CONTROL, seed {seed:#x}: the stream outlived the link"
+        );
+        assert_eq!(counts().links_lost, 1, "seed {seed:#x}: counted once");
+    });
+}
+
 /// A link lost before a turn of the session's declarations was made over it is counted among the
 /// links lost and not among those whose peer was being told: the mark is off as the link comes up
 /// and on once its first turn was made, the session holding no declaration at all, and the loss
