@@ -20966,21 +20966,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let priority = self.link.tx.facts().numbered_lane()?;
         // Tried: a sender may hold the conduit while it waits for room, and speaks next itself.
         let ring = self.negotiated_sn_mask();
-        let sn = self.tx.conduits.take_conduit(priority, false, |batch| {
-            batch.place.last_left(ring, priority, true)
-        })??;
-        // The header, a number of at most nine bytes and the priority.
-        let mut room = [0u8; 13];
-        let mut out = crate::tx_buf::Layout::window(&mut room);
-        crate::frame_encode::begin_frame(
-            &mut out,
-            crate::sn::to_wire(sn),
-            crate::frame_encode::frame_flags(true),
-            (priority != crate::qos::Priority::DEFAULT).then_some(priority),
-        );
-        let len = out.stored().ok()?;
-        let bytes = room.get(..len)?;
-        Some(self.hand_keep_alive(bytes, crate::reliability::Reliability::Reliable))
+        // Handed over under the hold the number is read in, so no chain begins in between: zenoh-pico
+        // empties the place it puts a message together in at a number it had
+        // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+        // `_z_wbuf_clear(&peer->common._dbuf_reliable);`).
+        self.tx.conduits.take_conduit(priority, false, |batch| {
+            let sn = batch.place.last_left(ring, priority, true)?;
+            // The header, a number of at most nine bytes and the priority.
+            let mut room = [0u8; 13];
+            let mut out = crate::tx_buf::Layout::window(&mut room);
+            crate::frame_encode::begin_frame(
+                &mut out,
+                crate::sn::to_wire(sn),
+                crate::frame_encode::frame_flags(true),
+                (priority != crate::qos::Priority::DEFAULT).then_some(priority),
+            );
+            let len = out.stored().ok()?;
+            let bytes = room.get(..len)?;
+            Some(self.hand_keep_alive(bytes, crate::reliability::Reliability::Reliable))
+        })?
     }
 
     /// Hand `bytes`, a KeepAlive, to the carriage that frames of `class` leave by.
