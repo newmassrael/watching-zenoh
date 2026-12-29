@@ -5253,6 +5253,7 @@
 "wz-capi-coop:tests::start_conditions:::32dbcbdb" = "wz-capi-coop|hook|tests::start_conditions::|"
 "wz-capi-coop:tests::start_conditions:::32dbcbdb gossip" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness-get" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb model" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb open-plan" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb router" = ""

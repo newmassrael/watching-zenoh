@@ -1953,7 +1953,8 @@ impl AskedKind {
 /// one told in the first turn, whose end the peer hears too. Turned red by an answer written while
 /// the face is owed declarations (`DirectSink::tell_before_answer`): the tables hold what the
 /// answer alone named as told to nobody, so no end of it is sent and the peer keeps it for as long
-/// as the link stands.
+/// as the link stands. The initial Final ends the declarations before the answer, a turn it would
+/// else wait for or not, and comes once.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -2009,6 +2010,13 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
         );
         peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
         sim.turns_to_rest();
+        let finals = || peer.seen(|s| s.interest_finals.clone());
+        let ends = [wz_session_core::extbound::INITIAL_INTEREST_ID, ASKED];
+        assert_eq!(
+            finals(),
+            ends,
+            "{kind:?}, {final_in_burst:?}: with no turn waited for"
+        );
         for gone in [rows[0], rows[LAST]] {
             listener.undeclare_entity(gone);
         }
@@ -2016,10 +2024,7 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
             sim.advance_ms(super::declaration_pace::INTERVAL_MS);
             sim.turns_to_rest();
         }
-        assert!(
-            peer.seen(|s| s.interest_finals.contains(&ASKED)),
-            "the Interest is answered to its end"
-        );
+        assert_eq!(finals(), ends, "{kind:?}, {final_in_burst:?}: each once");
         let (told, retracted) = (kind.told(&peer), kind.gone(&peer));
         assert!(
             retracted.contains(&ids[0]),
