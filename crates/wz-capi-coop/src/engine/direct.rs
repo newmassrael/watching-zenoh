@@ -11368,7 +11368,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let retries = matches!(&why, TransportRefusal::Group(refused)
             if refused.why.retries() && refused.why.listened_again());
-        if Doublings::TELLS && !retries {
+        if wz_session_core::diag::Doublings::TELLS && !retries {
             if let (TransportRefusal::Group(refused), Some(plan)) =
                 (&why, groups_of(&state.faces).plan(row))
             {
