@@ -714,8 +714,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn read_ahead(&self) -> Option<bool> {
-        on_flow!(self, flow => flow.read_ahead())
+    fn read_ahead(&self, by: crate::session_drive::ReadBy<'_>) -> Option<bool> {
+        on_flow!(self, flow => flow.read_ahead(by))
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn take_back(&self, store: &dyn crate::session_drive::InputStore) -> bool {
+        on_flow!(self, flow => flow.take_back(store))
     }
 
     fn loses_untold(&self) -> bool {

@@ -647,8 +647,13 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn read_ahead(&self) -> Option<bool> {
-        self.0.read_ahead()
+    fn read_ahead(&self, by: crate::session_drive::ReadBy<'_>) -> Option<bool> {
+        self.0.read_ahead(by)
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn take_back(&self, store: &dyn crate::session_drive::InputStore) -> bool {
+        self.0.take_back(store)
     }
 
     fn loses_untold(&self) -> bool {

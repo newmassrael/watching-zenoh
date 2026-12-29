@@ -2547,7 +2547,10 @@ unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
         .sealed()
-        .map_err(datagram_fault::<S>)
+        .map_err(|error| SocketFault {
+            lost: Some(S::unsealed_cause_of(&error)),
+            lost_datagram: None,
+        })
 }
 
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {

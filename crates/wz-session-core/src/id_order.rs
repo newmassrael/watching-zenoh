@@ -38,6 +38,13 @@ impl IdAt {
             place: place as u8,
         }
     }
+
+    /// The bytes of the id in `text`, the text of its table's ids; `None` where that ends before
+    /// it.
+    pub fn of_text(self, text: &[u8]) -> Option<&[u8]> {
+        let at = usize::from(self.at);
+        text.get(at..at.saturating_add(usize::from(self.len)))
+    }
 }
 
 /// The place of the row whose id is `id`, of the ids `ids` of `text`. Those of another length are

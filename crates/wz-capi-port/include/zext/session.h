@@ -126,7 +126,11 @@ typedef struct zext_session_step_report_t {
  * on a quiet link bounds it as well), keeps each lease, dials a lost link
  * again, runs what is due, and hands what it read to the callbacks before the
  * call returns. While a dial is under way the same timeout_ms bounds the wait
- * for its answer, and a step with 0 returns at once.
+ * for its answer, and a step with 0 returns at once. That holds of the replies
+ * its callbacks make too: since revision @abi-revision(callback-reply-waits)
+ * one its link has no room for, past those the library keeps for that link, is
+ * refused at once whatever the callback-reply-waits policy says, and is counted
+ * lost there (messages_lost_this_life, zext/links.h).
  * @arm(multi-threaded)
  * The program picks it at the open: z_open with auto_start_read_task false in
  * its z_open_options_t, then a step each cycle where the read task would run.
@@ -259,6 +263,29 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                the session's links are the system's sockets, whose room
  *                the system makes: a put waits for it, and a DROP one is
  *                dropped, as in a session the library drives.
+ *   a long put   made while a link that came up is still told the session's
+ *                declarations, one past a frame, is kept by the library until
+ *                the last of them left, and answers Z_OK at once, whichever
+ *                its congestion control, in a session the application drives
+ *                and in one the library drives; each put made on that link
+ *                after it leaves behind it. Its bytes are copied, and the
+ *                caller's are not read after the call. It waits then for the
+ *                link's room as an answer the link is owed does, for
+ *                wait_before_close; one that found none, or whose link ended
+ *                first, is counted in messages_lost_every_life
+ *                (zext/links.h). z_close sends the puts kept first. A link
+ *                keeps 64 of them and 65535 bytes: one past that finds no
+ *                room, as above, so a session the application drives refuses
+ *                it, and in one the library drives a BLOCK one waits for the
+ *                end and a DROP one waits its wait_before_drop and is
+ *                counted. One longer than 65535 bytes is never kept: a
+ *                session the application drives refuses it, and the put is
+ *                to be made again once the link's declarations_synced
+ *                (zext/links.h) reads true; one the library drives waits for
+ *                the end with it, and counts a DROP one's wait from there. In
+ *                a library whose sessions take their memory in the system's
+ *                pages and send to each link under its own lock; any other
+ *                treats such a put as one its link has no room for.
  *   before the   session holds a transport (a link up, a listener that
  *   transport    listens, or a group joined), a declaration is kept and
  *                declared once a link comes up, and nothing of a write is

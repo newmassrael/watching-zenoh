@@ -409,6 +409,11 @@ where
         S::lost_cause_of(error)
     }
 
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &S::Error) -> LostCause {
+        D::unsealed_cause_of(error)
+    }
+
     fn lost_datagram(error: &S::Error) -> Option<DatagramLoss> {
         S::lost_datagram(error)
     }
