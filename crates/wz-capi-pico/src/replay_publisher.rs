@@ -360,10 +360,13 @@ struct Shared {
     publisher: z_loaned_publisher_t,
     /// What the session runs behind the final of each answer in progress whose link has no [`Lane`]
     /// ([`after_final`]), one for all of them; each holds a share of the state until it ran. Its `run`, `context` and `awaits`
-    /// are written before the cache serves, and the rest is the session's, as of the three below.
+    /// are written before the cache serves, and the rest is the session's, as of the four below.
     after: UnsafeCell<zext_after_answer_t>,
     /// The same for an answer given up, whose requester is told an error before the final.
     short: UnsafeCell<zext_after_answer_t>,
+    /// What the session runs in its turn for what is held behind an answer it ran neither of those for
+    /// ([`after_turn`]).
+    held: UnsafeCell<zext_after_answer_t>,
     /// What gives up an answer whose link has a [`Lane`], which is told its end by that.
     gives_up: UnsafeCell<zext_after_answer_t>,
     /// What the session runs once a link has room to go on with its answer ([`after_room`]), one for
@@ -986,11 +989,21 @@ impl Shared {
         !self.is_segmented() || locked(&self.live_segments).is_some()
     }
 
-    /// An answer with no lane is over, `cut` or not: end it, and when it was the last, send what
-    /// every link is owed by ordinary puts.
-    fn end_answer(&self, cut: bool) {
+    /// The answer to `query`, which has no lane, is over, `cut` or not, and the session runs nothing
+    /// behind its end: end it here, and when it was the last have a run send what every link is owed
+    /// ([`after_turn`]), by ordinary puts where the session makes none.
+    ///
+    /// # Safety
+    /// As [`Self::runs_after`]'s.
+    unsafe fn end_answer(self: &Arc<Self>, query: *const z_loaned_query_t, cut: bool) {
         self.count_answer_over(cut);
-        self.release_held(false);
+        let owes = locked(&self.cache)
+            .as_ref()
+            .is_some_and(|cache| cache.is_due_to_all());
+        // Refused as kept already: the run to come finds this answer over.
+        if owes && !matches!(self.runs_after(query, self.held.get()), Z_OK | Z_EINVAL) {
+            self.release_held(false);
+        }
         self.ask_due();
     }
 
@@ -1382,7 +1395,7 @@ impl Shared {
         let whole = told.is_whole();
         let node = if whole { &self.after } else { &self.short };
         if self.runs_after(query, node.get()) != Z_OK {
-            self.end_answer(!whole);
+            self.end_answer(query, !whole);
         }
         Settled::ended(told)
     }
@@ -1682,13 +1695,27 @@ unsafe extern "C" fn after_short(context: *mut c_void) {
     after_answer(context, |_| true);
 }
 
+/// What the session runs in its turn where it runs nothing behind an answer that ended
+/// ([`Shared::end_answer`]): what was held goes out. Run again as [`after_final`] is.
+unsafe extern "C" fn after_turn(context: *mut c_void) {
+    puts_held(context, |shared| shared.release_held(true));
+}
+
 /// The run of the share `context` is, of an answer `cut` says was cut or not.
 ///
 /// # Safety
-/// `context` is a share of the state, left to this until its last run.
+/// [`puts_held`]'s.
 unsafe fn after_answer(context: *mut c_void, cut: fn(&Shared) -> bool) {
+    puts_held(context, |shared| shared.run_after_final(cut(shared)));
+}
+
+/// The run `run` of the share `context` is, which comes again where it says so.
+///
+/// # Safety
+/// `context` is a share of the state, left to this until its last run.
+unsafe fn puts_held(context: *mut c_void, run: impl FnOnce(&Shared) -> bool) {
     let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
-    let comes = crate::ffi::catch(|| shared.run_after_final(cut(&shared)));
+    let comes = crate::ffi::catch(|| run(&shared));
     // The share is the next run's where the session makes one.
     if !matches!(comes, Some(true)) {
         drop(ManuallyDrop::into_inner(shared));
@@ -1902,11 +1929,21 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 after_short,
                 ZEXT_AFTER_ANSWER_OVER_SHORT | ZEXT_AFTER_ANSWER_PUTS,
             )),
+            held: UnsafeCell::new(awaiting(
+                after_turn,
+                ZEXT_AFTER_ANSWER_ROOM | ZEXT_AFTER_ANSWER_PUTS,
+            )),
             gives_up: UnsafeCell::new(awaiting(after_giving_up, ZEXT_AFTER_ANSWER_OVER_SHORT)),
             room: UnsafeCell::new(awaiting(after_room, ZEXT_AFTER_ANSWER_ROOM)),
         });
         let state = Arc::as_ptr(&shared);
-        for node in [&shared.after, &shared.short, &shared.gives_up, &shared.room] {
+        for node in [
+            &shared.after,
+            &shared.short,
+            &shared.held,
+            &shared.gives_up,
+            &shared.room,
+        ] {
             (*node.get()).context = state.cast_mut().cast();
         }
         for lane in shared.lanes.iter() {
@@ -3684,7 +3721,9 @@ mod tests {
                         .is_some_and(ReplayPublisher::is_due_to_all)
                 };
                 let room = locked(&shared.release);
-                shared.end_answer(false);
+                shared.count_answer_over(false);
+                shared.release_held(false);
+                shared.ask_due();
                 drop(room);
                 assert_eq!((served.heard(), owed()), (0, true), "CONTROL: left");
                 assert!(!shared.run_lane(lane, answer), "its answer goes on");
