@@ -1336,6 +1336,26 @@ pub(crate) const fn refused_in_call() -> ZResult {
     Z_ERR_TRANSPORT_TX_FAILED
 }
 
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a flush whose link did not write what it was handed:
+/// told as that link ended, or as one with no room where it stands.
+#[cfg(feature = "call-cause")]
+#[cold]
+#[inline(never)]
+fn unwritten(engine: &Engine) -> ZResult {
+    use crate::call_cause::{because, Why};
+    engine.note_refusing_links();
+    let room = Why::of(wz_session_core::link::LinkCauseKind::SendRoom);
+    let why = wz_session_core::write_failure::take().map_or(room, Why::of_links);
+    because(Z_ERR_TRANSPORT_TX_FAILED, why)
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a flush whose link did not write what it was handed.
+#[cfg(not(feature = "call-cause"))]
+#[inline(always)]
+const fn unwritten(_engine: &Engine) -> ZResult {
+    Z_ERR_TRANSPORT_TX_FAILED
+}
+
 /// `code`, what the undeclaration of an entity or a key on `engine` answers. One whose retraction
 /// went on no link is told why: as [`refused_in_call`] where the thread is inside such a call, which
 /// leaves the row to the session's next step, else as its links ended.
@@ -11047,7 +11067,7 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             match engine.batch_door(step) {
                 None => Z_ERR_TRANSPORT_NOT_AVAILABLE,
                 Some(true) => Z_OK,
-                Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
+                Some(false) => unwritten(engine),
             }
         }
         None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),

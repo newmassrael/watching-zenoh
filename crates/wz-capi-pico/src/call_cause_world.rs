@@ -790,3 +790,44 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
     }
     assert_eq!(untold, []);
 }
+
+/// The flush of a batch over a link whose peer reads nothing, spent waiting for its room, tells the
+/// want of room. The CONTROL is the flushes the link took before. Turned red by a flush told as a
+/// failure of a cause unknown.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_flush_a_full_link_refuses_tells_the_room() {
+    /// More flushes than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    let world = World::moving(1);
+    let listening = world.listening();
+    let client = world.dialling();
+    world.turns_to_rest();
+    world.stop_reading(&listening, 0);
+    let before = fail_for_a_key();
+    // SAFETY: a session of the world's; each payload is the put's.
+    let (code, taken) = unsafe {
+        let zs = z_session_loan(client.place());
+        let mut taken = 0;
+        loop {
+            assert_eq!(zp_batch_start(zs), Z_OK);
+            let mut payload: z_owned_bytes_t = zeroed();
+            let bytes = [b'x'; 1000];
+            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+            assert_eq!(copied, Z_OK);
+            let put = z_put(zs, &key("demo/full"), z_bytes_move(&mut payload), null());
+            assert_eq!(put, Z_OK, "after {taken} taken");
+            let code = zp_batch_flush(zs);
+            if code != Z_OK {
+                break (code, taken);
+            }
+            taken += 1;
+            assert!(taken < FILL_AT_MOST, "the link fills");
+        }
+    };
+    assert!(taken > 0, "CONTROL: a flush the link takes");
+    assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED);
+    assert_eq!(last(), next(before, code, LinkCauseKind::SendRoom));
+    world.read_again();
+    world.end([client, listening]);
+}
