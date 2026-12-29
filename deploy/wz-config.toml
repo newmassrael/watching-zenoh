@@ -11577,9 +11577,10 @@ members for theirs, and a matching status counts what the members declared. A
 write filter holds no write back from a group either way, where zenoh-pico's
 switch does: a member's declaration may be lost with nobody told, so none is no
 proof that no member wants the write. Under either, a session that joins a group
-asks its members once for the subscribers, queryables and tokens they declared
-before it, and asks again where it lost something a member said. A build without the
-multicast-declarations capability has only off.
+asks its members once for the subscribers and queryables they declared before
+it, and asks again where it lost something a member said, then for tokens as
+well, by the key of each liveliness subscriber that hears the group. A build
+without the multicast-declarations capability has only off.
 '''
 
 [policy.original_default]
