@@ -29,6 +29,12 @@ static FAILED: ThreadWords<WORDS> = ThreadWords::new();
 /// Why the stack under a thread's last failed send refused it, until the write reads it.
 static REFUSED: ThreadWords<WORDS> = ThreadWords::new();
 
+/// The words of a thread that hold the record its door keeps of its last call that failed.
+pub const RECORD_WORDS: usize = 16usize.div_ceil(size_of::<usize>());
+
+/// The door's record of each thread's last call that failed, laid as the door lays it, zero for none.
+static RECORD: ThreadWords<RECORD_WORDS> = ThreadWords::new();
+
 /// Whether anything was noted on any thread of the process: until it is, no thread's notes are read
 /// around a callback.
 static ANY: AtomicBool = AtomicBool::new(false);
@@ -229,29 +235,64 @@ pub fn mark_noted() {
     ANY.store(true, Ordering::Relaxed);
 }
 
-/// What a thread's notes held as a callback of the program's began ([`set_aside`]).
-#[derive(Clone, Copy, Debug)]
-pub struct Aside(u64);
-
-impl Aside {
-    /// Nothing noted.
-    pub const NONE: Self = Self(0);
+/// The calling thread's record, as its door laid it.
+pub fn record() -> [usize; RECORD_WORDS] {
+    RECORD.read()
 }
 
-/// The calling thread's notes, kept from the calls a callback of the program's makes: they read as
+/// The calling thread's record as `words`, written only where it is another: a thread on which
+/// nothing failed takes no place of its own for it.
+pub fn set_record(words: [usize; RECORD_WORDS]) {
+    if RECORD.read() != words {
+        let _ = RECORD.write(words);
+    }
+}
+
+/// What a thread's notes and its record held as a callback of the program's began ([`set_aside`]).
+struct Aside {
+    record: [usize; RECORD_WORDS],
+    failed: u64,
+}
+
+/// Run `call`, a call into the program, with nothing noted and no record on its thread, and put back
+/// what the thread had. While no call of the process has failed nothing is read of the thread.
+#[inline(always)]
+pub fn in_callback<R>(call: impl FnOnce() -> R) -> R {
+    let before = if any_noted() {
+        set_aside()
+    } else {
+        Aside {
+            record: [0; RECORD_WORDS],
+            failed: 0,
+        }
+    };
+    let answer = call();
+    if any_noted() {
+        put_back(before);
+    }
+    answer
+}
+
+/// What the calling thread has, kept from the calls a callback of the program's makes: it reads as
 /// none until [`put_back`].
 #[cold]
 #[inline(never)]
-pub fn set_aside() -> Aside {
-    Aside(take_from(&FAILED))
+fn set_aside() -> Aside {
+    let record = record();
+    set_record([0; RECORD_WORDS]);
+    Aside {
+        record,
+        failed: take_from(&FAILED),
+    }
 }
 
-/// The calling thread's notes as they were before the callback.
+/// What the calling thread had before the callback.
 #[cold]
 #[inline(never)]
-pub fn put_back(before: Aside) {
-    if bits_of(FAILED.read()) != before.0 {
-        keep(&FAILED, before.0);
+fn put_back(before: Aside) {
+    set_record(before.record);
+    if bits_of(FAILED.read()) != before.failed {
+        keep(&FAILED, before.failed);
     }
 }
 
@@ -264,6 +305,7 @@ pub unsafe fn let_go_at_unload() {
     unsafe {
         FAILED.let_go();
         REFUSED.let_go();
+        RECORD.let_go();
     }
 }
 
@@ -299,10 +341,17 @@ mod tests {
         assert_eq!(take(), None, "the write was answered as sent");
 
         on_link(Some(0), ROOM);
-        let before = set_aside();
-        assert_eq!(take(), None, "a callback starts with none");
-        on_link(Some(9), RESET);
-        put_back(before);
+        set_record([7; RECORD_WORDS]);
+        let answer = in_callback(|| {
+            assert_eq!(take(), None, "a callback starts with none");
+            assert_eq!(record(), [0; RECORD_WORDS]);
+            on_link(Some(9), RESET);
+            set_record([9; RECORD_WORDS]);
+            5
+        });
+        assert_eq!(answer, 5);
+        assert_eq!(record(), [7; RECORD_WORDS]);
+        set_record([0; RECORD_WORDS]);
         assert_eq!(
             take(),
             Some(WriteFailure {

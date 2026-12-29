@@ -10,8 +10,8 @@
 //! ([`because`]): it is kept on the thread until the boundary that answers the code takes it.
 //!
 //! The program's callback starts with no record, and what its thread had is put back once it
-//! returns ([`in_callback`]), so a program reads the same whether a thread of the library or a step
-//! of its own runs the callback.
+//! returns ([`write_failure::in_callback`]), so a program reads the same whether a thread of the
+//! library or a step of its own runs the callback.
 
 use wz_platform::os::ThreadWords;
 use wz_session_core::link::LinkCauseKind;
@@ -30,11 +30,10 @@ use crate::sized::{Out, SizedOut};
 /// and the slot in one.
 const PARTS: usize = 4;
 
-/// The words of a thread that hold [`PARTS`] parts of 32 bits.
-const WORDS: usize = (PARTS * size_of::<u32>()).div_ceil(size_of::<usize>());
-
-/// Each thread's last failure.
-static LAST: ThreadWords<WORDS> = ThreadWords::new();
+/// The words of a thread that hold [`PARTS`] parts of 32 bits: each thread's last failure is the
+/// record the session core keeps around every call into the program ([`write_failure::in_callback`]).
+const WORDS: usize = write_failure::RECORD_WORDS;
+const _: () = assert!(WORDS * size_of::<usize>() == PARTS * size_of::<u32>());
 
 /// What the code a thread is about to answer does not say, the number of its record unused.
 static NOTED: ThreadWords<WORDS> = ThreadWords::new();
@@ -285,7 +284,7 @@ pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
     let before = before_a_step();
     let code = call();
     if code < 0 {
-        set_record(before);
+        write_failure::set_record(before);
     }
     code
 }
@@ -294,7 +293,7 @@ pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
 #[inline(always)]
 fn before_a_step() -> [usize; WORDS] {
     if write_failure::any_noted() {
-        LAST.read()
+        write_failure::record()
     } else {
         [0; WORDS]
     }
@@ -306,7 +305,7 @@ fn before_a_step() -> [usize; WORDS] {
 #[inline(never)]
 fn step_failed(code: ZResult, before: [usize; WORDS]) {
     let why = last().why;
-    set_record(before);
+    write_failure::set_record(before);
     if why != Why::of(kind_of(code)) {
         because(code, why);
     }
@@ -329,7 +328,7 @@ fn failed(code: ZResult) {
     } else {
         links.map_or(Why::of(kind_of(code)), Why::of_links)
     };
-    let _ = LAST.write(
+    write_failure::set_record(
         Failure {
             serial: last().serial.wrapping_add(1),
             result: code,
@@ -357,60 +356,7 @@ fn kind_of(code: ZResult) -> LinkCauseKind {
 
 /// The calling thread's last failure.
 pub(crate) fn last() -> Failure {
-    Failure::of_words(LAST.read())
-}
-
-/// Run a callback of the program's with no failure on its thread's record, and put back what the
-/// thread had. While no call of the process has failed nothing is read of the thread.
-#[inline(always)]
-pub(crate) fn in_callback(call: impl FnOnce()) {
-    let before = if write_failure::any_noted() {
-        set_aside()
-    } else {
-        Before {
-            record: [0; WORDS],
-            write: write_failure::Aside::NONE,
-        }
-    };
-    call();
-    if write_failure::any_noted() {
-        put_back(before);
-    }
-}
-
-/// What a thread had as a callback began: its record, and what a write that is still being made
-/// noted of its links.
-struct Before {
-    record: [usize; WORDS],
-    write: write_failure::Aside,
-}
-
-/// What the calling thread has, which reads as none after.
-#[cold]
-#[inline(never)]
-fn set_aside() -> Before {
-    let record = LAST.read();
-    set_record([0; WORDS]);
-    Before {
-        record,
-        write: write_failure::set_aside(),
-    }
-}
-
-/// What the calling thread had, as `before` kept it.
-#[cold]
-#[inline(never)]
-fn put_back(before: Before) {
-    set_record(before.record);
-    write_failure::put_back(before.write);
-}
-
-/// The calling thread's record as `record`, written only where it is another: a thread on which
-/// nothing failed takes no place of its own for it.
-fn set_record(record: [usize; WORDS]) {
-    if LAST.read() != record {
-        let _ = LAST.write(record);
-    }
+    Failure::of_words(write_failure::record())
 }
 
 /// Give the host the places of the records back.
@@ -421,7 +367,6 @@ fn set_record(record: [usize; WORDS]) {
 pub(crate) unsafe fn let_go_at_unload() {
     // SAFETY: the caller's.
     unsafe {
-        LAST.let_go();
         NOTED.let_go();
         write_failure::let_go_at_unload();
     }
@@ -433,6 +378,7 @@ mod tests {
     use crate::ffi::{guarded, InCallback};
     use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use crate::sized::a_short_struct_is_refused_untouched;
+    use wz_session_core::write_failure::in_callback;
 
     /// An export called for another call is no failure of the thread's: refused as a step, its reason
     /// is told of the call that answers its code, once and of no other code, and refused aside it is

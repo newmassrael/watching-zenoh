@@ -392,7 +392,7 @@ impl InCallback {
     #[inline(always)]
     pub(crate) fn run(mut call: impl FnMut()) {
         #[cfg(feature = "call-cause")]
-        let mut call = || crate::call_cause::in_callback(&mut call);
+        let mut call = || wz_session_core::write_failure::in_callback(&mut call);
         #[cfg(feature = "supervision")]
         Self::run_thin(wz_session_core::thin_call::Step::new(&mut call));
         #[cfg(not(feature = "supervision"))]
