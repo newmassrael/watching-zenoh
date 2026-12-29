@@ -818,6 +818,35 @@ impl<
         (look_again, stack_us, dialling)
     }
 
+    /// The time left on the earliest timer a port's stack keeps of its own, in microseconds, as a
+    /// wait on the ports reads it ([`Self::put_session_waits`]): `None` where no port keeps one now,
+    /// and `u64::MAX` where each that does is held, whose timer runs once it is let go.
+    #[cfg(all(
+        feature = "listen",
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
+    pub fn ports_due_us(&self) -> Option<u64> {
+        let held = self.ports.held();
+        self.ports
+            .rows()
+            .iter()
+            .filter_map(|port| {
+                let PortRow::Held(listening) = port else {
+                    return None;
+                };
+                let left_ms = listening.listener.as_ref()?.step_due_ms()?;
+                let waits =
+                    listening.held_by(held) && matches!(listening.state, PortState::Listening);
+                Some(if waits {
+                    u64::MAX
+                } else {
+                    left_ms.saturating_mul(1_000)
+                })
+            })
+            .min()
+    }
+
     /// The faces' entries of a wait read off the wires the records of `faces` keep, each face whose
     /// row is lent passed over: what a test of the supervisor, whose faces lie in no rows, puts in
     /// a wait's rows (`put_face_entries`) in the place of the rows' entries (`super::row_wait`).
