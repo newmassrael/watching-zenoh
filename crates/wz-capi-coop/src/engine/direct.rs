@@ -20109,7 +20109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the link of the face at place `at` keeps a chain for the sends `sender` names
     /// (`SessionLinkActions::keeps_chain_for`), asked by a sender that holds nothing of the session.
-    #[cfg(all(wz_replies_wait, wz_behind_waiters, not(wz_plans)))]
+    #[cfg(wz_replies_in_line)]
     #[cold]
     #[inline(never)]
     pub(super) fn keeps_chain_at(&self, at: usize, sender: u64) -> bool {
