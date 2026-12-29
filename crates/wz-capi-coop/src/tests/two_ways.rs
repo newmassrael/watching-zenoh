@@ -211,11 +211,14 @@ impl Late {
     }
 }
 
-/// A value read on another thread while the callback of the one before it runs, each come first by a way
-/// of its own, is heard again as its copy comes after that callback, so what a program that keeps
-/// the last value of a key is left with is the value put last. The callbacks are counted as they
-/// return. CONTROL: the callback of the second value returned before that of the first. Turned red by
-/// a value known as handed though the other way's callback ran beside it (`Way::told_through`).
+/// A value the group brings while the callback of the one before it, which the link brought, runs on
+/// another thread is heard again as the link's copy comes after that callback, so what a program that
+/// keeps the last value of a key is left with is the value put last. The callbacks are counted as
+/// they return. The other direction, the link's value beside the group's callback, is a test of
+/// `wz_session_core::way_number`: these two threads read by steps, and a step turns a group in the
+/// reader's seat, beside which no other step reads. CONTROL: the callback of the second value
+/// returned before that of the first. Turned red by a value known as handed though the other way's
+/// callback ran beside it (`WayNumbers::begun`).
 #[cfg(all(wz_leaders, feature = "std"))]
 #[test]
 fn the_value_heard_last_is_the_one_put_last_where_both_ways_callbacks_run_at_once() {
@@ -228,87 +231,81 @@ fn the_value_heard_last_is_the_one_put_last_where_both_ways_callbacks_run_at_onc
     const BOUND: Duration = Duration::from_secs(10);
 
     each_seed(|seed| {
-        for (late, early) in [(Late::Link, Late::Group), (Late::Group, Late::Link)] {
-            let sim = Sim::new(seed);
-            let nodes = Nodes::open_hearing(&sim, GroupLinkOnce::On, |policy| {
-                policy
-                    .select_concurrent_reads(ConcurrentReads::On)
-                    .expect("a build whose reads lead and follow admits it");
-            });
-            let returned = Heard::default();
-            let (begins, begun) = channel::<()>();
-            let (lets_go, let_go) = channel::<()>();
-            let held = Mutex::new(Some((begins, let_go)));
-            let into = Arc::clone(&returned);
-            let ask = ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    // The first callback alone is held, until the test lets it go.
-                    let first = held.lock().unwrap().take();
-                    if let Some((begins, let_go)) = first {
-                        let _ = begins.send(());
-                        let _ = let_go.recv_timeout(BOUND);
-                    }
-                    into.lock().unwrap().push(sample.payload.to_vec());
-                }),
-            );
-            nodes
-                .hears
-                .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
-                .expect("the session declares the subscriber");
-            sim.turns_to_rest();
-            let Nodes {
-                says,
-                hears,
-                says_turned,
-                _hears_turned: hears_turned,
-            } = nodes;
-            // The test's two threads read the session from here on.
-            drop(hears_turned);
-            let step_until = |heard: usize| {
-                for _ in 0..STEPS {
-                    if returned.lock().unwrap().len() >= heard {
-                        return;
-                    }
-                    SessionDrive::step_once(&*hears, 0).expect("the session is read");
+        let sim = Sim::new(seed);
+        let nodes = Nodes::open_hearing(&sim, GroupLinkOnce::On, |policy| {
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build whose reads lead and follow admits it");
+        });
+        let returned = Heard::default();
+        let (begins, begun) = channel::<()>();
+        let (lets_go, let_go) = channel::<()>();
+        let held = Mutex::new(Some((begins, let_go)));
+        let into = Arc::clone(&returned);
+        let ask = ListenerAsk::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                // The first callback alone is held, until the test lets it go.
+                let first = held.lock().unwrap().take();
+                if let Some((begins, let_go)) = first {
+                    let _ = begins.send(());
+                    let _ = let_go.recv_timeout(BOUND);
                 }
-            };
-            late.hold(&sim);
-            put(&says, &[1]);
-            sim.turns_to_rest();
-            std::thread::scope(|scope| {
-                let reading = scope.spawn(|| step_until(1));
-                begun
-                    .recv_timeout(BOUND)
-                    .expect("the first value's callback runs on the other thread");
-                early.hold(&sim);
-                put(&says, &[2]);
-                late.carry(&sim);
-                step_until(1);
-                assert_eq!(
-                    taken(&returned),
-                    payloads([2]),
-                    "{late:?} late: CONTROL: the second value's callback returned first"
-                );
-                let _ = lets_go.send(());
-                reading.join().expect("the other thread's read returned");
-            });
-            assert_eq!(taken(&returned), payloads([1]), "{late:?} late");
-            let hears_turned = sim.beside(&hears);
-            early.carry(&sim);
+                into.lock().unwrap().push(sample.payload.to_vec());
+            }),
+        );
+        nodes
+            .hears
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        let Nodes {
+            says,
+            hears,
+            says_turned,
+            _hears_turned: hears_turned,
+        } = nodes;
+        // The test's two threads read the session from here on.
+        drop(hears_turned);
+        let step_until = |heard: usize| {
+            for _ in 0..STEPS {
+                if returned.lock().unwrap().len() >= heard {
+                    return;
+                }
+                SessionDrive::step_once(&*hears, 0).expect("the session is read");
+            }
+        };
+        Late::Group.hold(&sim);
+        put(&says, &[1]);
+        sim.turns_to_rest();
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| step_until(1));
+            begun
+                .recv_timeout(BOUND)
+                .expect("the first value's callback runs on the other thread");
+            Late::Link.hold(&sim);
+            put(&says, &[2]);
+            Late::Group.carry(&sim);
+            step_until(1);
             assert_eq!(
                 taken(&returned),
                 payloads([2]),
-                "{late:?} late: the last value again"
+                "CONTROL: the second value's callback returned first"
             );
-            Nodes {
-                says,
-                hears,
-                says_turned,
-                _hears_turned: hears_turned,
-            }
-            .close();
+            let _ = lets_go.send(());
+            reading.join().expect("the other thread's read returned");
+        });
+        assert_eq!(taken(&returned), payloads([1]));
+        let hears_turned = sim.beside(&hears);
+        Late::Link.carry(&sim);
+        assert_eq!(taken(&returned), payloads([2]), "the last value again");
+        Nodes {
+            says,
+            hears,
+            says_turned,
+            _hears_turned: hears_turned,
         }
+        .close();
     });
 }
 
