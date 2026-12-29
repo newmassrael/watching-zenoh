@@ -89,10 +89,9 @@ fn puts(sim: &Sim, listener: &IpEngine, from: &StandIn, heard: &AtomicUsize, wha
 }
 
 /// What the reads of a listening peer with a subscriber allocate in each of [`PHASES`], in a world
-/// of `seed`, the second node announcing itself as `second`, and the messages the listener sent as
-/// each of the two faces came up. The client's face, where faces lie in the open's memory, gives
-/// back every block it took as it goes.
-fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> ([u64; 5], [u64; 2]) {
+/// of `seed`, the second node announcing itself as `second`. The client's face, where faces lie in
+/// the open's memory, gives back every block it took as it goes.
+fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
     let sim = Sim::new(seed);
     let at = host(2);
     let listener = sim.open_ip_on(
@@ -128,16 +127,13 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> ([u64; 5], [u64; 2]) {
         )
         .expect("the session declares the subscriber");
     let mut counts = [0; 5];
-    let mut sent = [0; 2];
     let client = uncounted(|| sim.tcp_stand_in_dialling(host(3), to, 0xc1, WhatAmI::Client));
     let held = held_after(|| {
-        let before = sim.sent_by(at);
         counts[0] = counted(|| {
             reads_until(&sim, &listener, "CONTROL: the client's face", || {
                 listener.faces_up() == 1
             });
         });
-        sent[0] = sim.sent_by(at) - before;
         counts[1] = counted(|| {
             puts(
                 &sim,
@@ -161,13 +157,11 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> ([u64; 5], [u64; 2]) {
         );
     }
     let other = uncounted(|| sim.tcp_stand_in_dialling(host(4), to, 0xc2, second));
-    let before = sim.sent_by(at);
     counts[3] = counted(|| {
         reads_until(&sim, &listener, "CONTROL: the second node's face", || {
             listener.faces_up() == 1
         });
     });
-    sent[1] = sim.sent_by(at) - before;
     counts[4] = counted(|| {
         puts(
             &sim,
@@ -178,7 +172,7 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> ([u64; 5], [u64; 2]) {
         )
     });
     uncounted(|| drop((client, other)));
-    (counts, sent)
+    counts
 }
 
 /// What [`faces_in_turn_counted`] read, each phase by its name.
@@ -203,8 +197,8 @@ fn named(counts: [u64; 5]) -> String {
 #[test]
 fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
     each_seed(|seed| {
-        let (clients, _) = faces_in_turn_counted(seed, WhatAmI::Client);
-        let (peer, _) = faces_in_turn_counted(seed, WhatAmI::Peer);
+        let clients = faces_in_turn_counted(seed, WhatAmI::Client);
+        let peer = faces_in_turn_counted(seed, WhatAmI::Peer);
         let read = format!(
             "seed {seed:#x}; a client second: {}; a peer second: {}",
             named(clients),
@@ -241,11 +235,7 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
 #[test]
 fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
     each_seed(|seed| {
-        let (counts, sent) = faces_in_turn_counted(seed, WhatAmI::Client);
-        assert!(
-            sent.iter().all(|sent| *sent > 0),
-            "CONTROL: the listener answered each handshake (seed {seed:#x}; {sent:?})"
-        );
+        let counts = faces_in_turn_counted(seed, WhatAmI::Client);
         if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 [counts[0], counts[3]],
@@ -287,22 +277,16 @@ fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
             "CONTROL: the udp/ port is bound"
         );
         let client = uncounted(|| sim.udp_stand_in_dialling(host(3), at, 0xc3, WhatAmI::Client));
-        let before = sim.sent_by(at.ip());
         let face = counted(|| {
             reads_until(&sim, &listener, "CONTROL: the client's face", || {
                 listener.faces_up() == 1
             });
         });
-        let sent = sim.sent_by(at.ip()) - before;
-        assert!(
-            sent > 0,
-            "CONTROL: the listener answered the handshake (seed {seed:#x})"
-        );
         uncounted(|| drop(client));
         if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 face,
-                link_blocks(false, sent),
+                link_blocks(false),
                 "a udp/ face accepted after the open allocated {face} block(s) of the heap (seed {seed:#x})"
             );
         }

@@ -307,7 +307,6 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.assembled_ip(sim.config());
         engine.hold_links_to_first_step();
-        let before = sim.sent_by(SESSION_HOST);
         let mut taken = counted(|| {
             let _ = SessionDrive::step_once(&*engine, 0);
         });
