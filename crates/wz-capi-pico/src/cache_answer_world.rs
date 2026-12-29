@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The answer of a history cache to a peer that stops reading, or that answers as much itself, over the simulated world
-//! (`crate::sim_world`), whose links the peers' alone are. The world's time moves as a session reads
-//! it, so how long a step of the session waits is a fact of the step.
+//! The answer of a history cache to a peer that stops reading, or that answers as much itself, over
+//! the simulated world (`crate::sim_world`), whose links the peers' alone are. The world's time
+//! moves as a session reads it, so how long a step of the session waits is a fact of the step.
 
 use core::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
