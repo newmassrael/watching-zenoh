@@ -272,6 +272,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|handlers::tests::a_callback_at_a_full_fifo_ends_beside_its_handlers_end_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times|\
@@ -426,6 +428,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, in its part quick; a run of the model this table would run again"
     "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_undeclare_returns_once_the_handler_of_its_full_channel_is_let_go|\
+Layer C1mc's, in its part quick; a search of the model checker this table would run again"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
     # `#[ignore]` because it counts the process's allocations, which Layer C1nh reads with
     # --ignored; the leg of the target runs the test beside it.

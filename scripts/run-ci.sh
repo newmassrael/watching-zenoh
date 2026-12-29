@@ -6987,8 +6987,9 @@ layer_c1mq_model_checked_doors() {
 # model's clock, every schedule within a preemption bound and runs drawn by PCT's priorities from a
 # fixed seed, a deadlock a failure rather than a hang. Each verdict is a function of the sources.
 # The reply channel's waits (`src/placed_channel.rs`, its deadline, a put and a close from another
-# thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
-# run under it too, as unit tests of the library behind the same feature.
+# thread), a full fifo's push beside its handler's end (`src/handlers.rs`) and the session's time
+# given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`) run under it too, as unit tests
+# of the library behind the same feature.
 #
 # `hub-close` is the engine's own: the close of a routing hub beside a step that sends on its face
 # and its own read, in every schedule of one preemption, most of an hour in one test and the bound of
@@ -7035,9 +7036,9 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::an_open_its_peer_never_answers_fails_as_its_time_passes models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::an_open_its_peer_never_answers_fails_as_its_time_passes models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program models::an_undeclare_returns_once_the_handler_of_its_full_channel_is_let_go --test-threads=1
     _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
-        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close handlers::tests::a_callback_at_a_full_fifo_ends_beside_its_handlers_end_in_every_schedule --exact --test-threads=1
     _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
         cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order --exact --test-threads=1
     _runci_leg supervision-doors -- _runci_guarded_test "C1mc supervision-doors" \

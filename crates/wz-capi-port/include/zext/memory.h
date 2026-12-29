@@ -272,6 +272,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * unseen, and their receive waits with no bound or not at all. Present only in
  * a build with the placed-channels capability.
  *
+ * Before you undeclare a subscriber whose zenoh-pico fifo channel is full, drop
+ * the channel's handler or empty the channel: the undeclare waits for the
+ * callback, and the callback for a place in the channel.
+ *
  * THE STORAGE. zext_channel_K_storage_size answers, in out, the bytes a
  * channel of options takes (its state and capacity places of
  * sizeof(z_owned_K_t)), and zext_channel_K_new_in writes callback, a closure
