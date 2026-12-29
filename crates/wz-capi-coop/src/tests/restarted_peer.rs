@@ -123,9 +123,15 @@ fn a_peer_restarted_at_its_address_is_linked_at_once() {
             at,
             "CONTROL: it dials from the address it had (seed {seed:#x})"
         );
+        let sent: Vec<_> = sim.kept_datagrams()[before..]
+            .iter()
+            .map(|kept| (kept.to, Message::of_header(kept.bytes.first().copied())))
+            .collect();
         assert!(
             new.established(),
-            "linked with no clock moved (seed {seed:#x})"
+            "linked with no clock moved (seed {seed:#x}): {sent:?}, {} faces up, ended {}",
+            listening.engine.faces_up(),
+            new.ended()
         );
         assert_eq!(*listening.lost.lock().unwrap(), 1, "seed {seed:#x}");
         assert_eq!(listening.engine.faces_up(), 1, "seed {seed:#x}");
