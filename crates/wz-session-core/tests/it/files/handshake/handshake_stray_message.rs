@@ -22,7 +22,7 @@ use super::world::{
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkEvent, LinkSendOutcome, RxFrame};
-use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage, SessionPolicy};
+use wz_session_core::policy::HandshakeStrayMessage;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
@@ -268,7 +268,6 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
     if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
         return;
     }
-    let holds = SessionPolicy::from_build().handshake_cookie() != HandshakeCookie::Stateless;
     let (first, other) = (craft_initsyn_wire(), craft_initsyn_wire_with_patch(1));
     assert_ne!(first, other, "CONTROL");
     for (again, over_a_stream, answered) in [
@@ -294,7 +293,11 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
                 break;
             }
             let sends = recorder.snapshot().sends;
-            assert_eq!(sends.len(), if holds { sent } else { 1 }, "{case}");
+            assert_eq!(
+                sends.len(),
+                if actions.fixed_cookie() { sent } else { 1 },
+                "{case}"
+            );
             assert_eq!(sends.last(), sends.first(), "{case}");
         }
         assert_eq!(
