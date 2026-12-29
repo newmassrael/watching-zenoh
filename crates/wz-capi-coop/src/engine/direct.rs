@@ -26879,7 +26879,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// No link of the session took a message of the calling thread's that is no write: a
     /// declaration, a retraction or a get. Noted, as a write's links are, for each link that takes
-    /// no more, and for what its stack said of the send where they all stand. Asked with nothing of
+    /// no more, for the last that ended where none is left, and for what its stack said of the send
+    /// where they all stand. Asked with nothing of
     /// the session held, by a call that answers the refusal.
     #[cfg(feature = "call-cause")]
     #[cold]
@@ -26901,8 +26902,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.note_link_at(at, ended);
             }
         }
-        if let (false, Some(refused)) = (write_failure::noted(), write_failure::refusal()) {
-            write_failure::on_link(None, refused);
+        if write_failure::noted() {
+            return;
+        }
+        match write_failure::refusal() {
+            _ if self.declaration_unlinked() => self.last_end.on_write(),
+            Some(refused) => write_failure::on_link(None, refused),
+            None => {}
         }
     }
 

@@ -1239,7 +1239,8 @@ impl Told {
         #[cfg(feature = "call-cause")]
         {
             use crate::call_cause::{because, Why};
-            engine.note_last_end();
+            // The link of a session that has not read its end yet lies there still, and says it.
+            engine.note_refusing_links();
             if let Some(ended) = wz_session_core::write_failure::take() {
                 because(code, Why::of_links(ended));
             }
