@@ -140,6 +140,19 @@ unsafe fn publisher_with_history(
     key: &z_view_keyexpr_t,
     sequenced: bool,
 ) -> ze_owned_advanced_publisher_t {
+    let publisher = cached_publisher(session, key, sequenced);
+    for word in HISTORY {
+        put(&publisher, word);
+    }
+    publisher
+}
+
+/// [`publisher_with_history`]'s publisher, which has put nothing.
+unsafe fn cached_publisher(
+    session: &z_owned_session_t,
+    key: &z_view_keyexpr_t,
+    sequenced: bool,
+) -> ze_owned_advanced_publisher_t {
     let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = true;
@@ -155,10 +168,25 @@ unsafe fn publisher_with_history(
         ),
         Z_OK
     );
-    for word in HISTORY {
-        put(&publisher, word);
-    }
     publisher
+}
+
+/// The samples `subscriber` lost that no miss listener is told of.
+unsafe fn unattributed_losses(subscriber: &ze_owned_advanced_subscriber_t) -> u64 {
+    let mut losses = zext_advanced_subscriber_losses_t {
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+        unattributed: u64::MAX,
+    };
+    assert_eq!(
+        zext_advanced_subscriber_get_losses(ze_advanced_subscriber_loan(subscriber), &mut losses),
+        Z_OK
+    );
+    assert_eq!(
+        losses.struct_size,
+        std::mem::size_of::<zext_advanced_subscriber_losses_t>()
+    );
+    losses.unattributed
 }
 
 /// Put `word`, filled to [`PAYLOAD_BYTES`].
@@ -352,6 +380,82 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
     }
 }
 
+/// The histories of four publishers of one session, longer together than the bytes the subscriber was
+/// lent, are each delivered whole and in order, once: over the link and within the session, whether
+/// none of the four numbers its samples or one does. Turned red by a history handed on as the first
+/// cache answers, which leaves the others' older samples behind.
+#[test]
+fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole() {
+    const KEYS: [&std::ffi::CStr; 4] = [
+        c"demo/lent/four/a",
+        c"demo/lent/four/b",
+        c"demo/lent/four/c",
+        c"demo/lent/four/d",
+    ];
+    let _program = crate::programs::admit();
+    for (within, numbered) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+        let named = format!("within {within}, {numbered} numbered");
+        unsafe {
+            let world = World::new();
+            let streams = Streams::new();
+            let (listener, dialler) = connected_pair(&world, &streams);
+            let mut publishers: Vec<_> = (KEYS.iter().enumerate())
+                .map(|(nth, text)| {
+                    let mut key: z_view_keyexpr_t = std::mem::zeroed();
+                    assert_eq!(z_view_keyexpr_from_str(&mut key, text.as_ptr()), Z_OK);
+                    cached_publisher(&listener, &key, nth < numbered)
+                })
+                .collect();
+            for word in HISTORY {
+                for (nth, publisher) in publishers.iter().enumerate() {
+                    put(publisher, &format!("{nth} {word}"));
+                }
+            }
+            let mut key: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/lent/four/*".as_ptr()),
+                Z_OK
+            );
+            let released = AtomicUsize::new(0);
+            let mut words = lent_words(3);
+            let (mut subscriber, delivered) = subscribed_with_history(
+                &world,
+                if within { &listener } else { &dialler },
+                &key,
+                &mut words,
+                ZEXT_HISTORY_EVICT_OLDEST,
+                &released,
+                KEYS.len() * HISTORY.len(),
+            );
+            // Whatever comes twice has arrived by now.
+            world.for_ms(300);
+            let delivered = delivered.lock().unwrap().clone();
+            assert_eq!(delivered.len(), KEYS.len() * HISTORY.len(), "{named}");
+            for nth in 0..KEYS.len() {
+                let of = format!("{nth} ");
+                let heard: Vec<_> = (delivered.iter())
+                    .filter_map(|word| word.strip_prefix(&of))
+                    .collect();
+                assert_eq!(heard, HISTORY, "{named}: publisher {nth}");
+            }
+            assert_eq!(unattributed_losses(&subscriber), 0, "{named}");
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+                Z_OK
+            );
+            assert_eq!(released.load(Ordering::SeqCst), 1);
+            for publisher in &mut publishers {
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher)),
+                    Z_OK
+                );
+            }
+            world.close(dialler);
+            world.close(listener);
+        }
+    }
+}
+
 #[test]
 fn a_timestamped_history_longer_than_the_lent_bytes_is_delivered_whole() {
     let _program = crate::programs::admit();
@@ -381,25 +485,10 @@ fn a_timestamped_history_longer_than_the_lent_bytes_is_delivered_whole() {
             ["one", "two", "three", "four"],
             "what had no room was asked for again"
         );
-        let mut losses = zext_advanced_subscriber_losses_t {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
-            unattributed: u64::MAX,
-        };
         assert_eq!(
-            zext_advanced_subscriber_get_losses(
-                ze_advanced_subscriber_loan(&subscriber),
-                &mut losses
-            ),
-            Z_OK
-        );
-        assert_eq!(
-            losses.unattributed, 0,
+            unattributed_losses(&subscriber),
+            0,
             "each sample of no sequence number came back"
-        );
-        assert_eq!(
-            losses.struct_size,
-            std::mem::size_of::<zext_advanced_subscriber_losses_t>()
         );
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),

@@ -6437,6 +6437,81 @@ fn a_listener_undeclared_from_its_own_call_returns_and_is_told_no_more() {
     assert_eq!(after_second, 1);
 }
 
+/// A subscriber of the script's on `demo/data`, declared in `lent`, which asks for its history and for
+/// no hole, and the first byte of each sample it is handed.
+fn asking_history_in(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
+) -> (
+    EngineSubscriber<Arc<wz_capi_port::PortEngine>>,
+    Arc<Mutex<Vec<u8>>>,
+) {
+    let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let into = Arc::clone(&delivered);
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+                into.lock().unwrap().push(first_byte(&s))
+            })),
+            scope: None,
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    (unsafe { place.assume_init_read() }, delivered)
+}
+
+/// A history is asked for once where the hold-back has room for it, and a numbered publisher's however
+/// long it is: that goes on as it comes. Turned red by a history asked for again with nothing let go.
+#[test]
+fn a_history_that_goes_on_whole_is_asked_for_once() {
+    for (named, numbered, long) in [
+        ("numbered", true, 4),
+        ("numbered, longer than the hold-back", true, 40),
+        ("of no number", false, 4),
+    ] {
+        let given = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        for v in 1..=long {
+            let mut reply = reply(u32::from(v), v);
+            if let InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            } = &mut reply.body
+            {
+                *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+                if !numbered {
+                    *source_info = None;
+                }
+            }
+            script.reply(0, 0, &reply);
+        }
+        script.answer_leg(0, 0);
+        assert_eq!(script.get_count(), 1, "{named}");
+        let whole: Vec<u8> = (1..=long).collect();
+        assert_eq!(*delivered.lock().unwrap(), whole, "{named}");
+        drop(subscriber);
+    }
+}
+
 /// What a full hold-back let go of a publisher's samples of no number is asked of its node's caches of
 /// such samples again and again, each get asked at the end of the one before, and handed on as the
 /// samples come; one of a node that answers no more, by its time or by its link, hands on what is held
@@ -6484,26 +6559,7 @@ fn a_history_longer_than_the_hold_back_is_asked_for_again_until_it_is_in() {
         );
         // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
         let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
-        let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let into = Arc::clone(&delivered);
-        let mut place = core::mem::MaybeUninit::uninit();
-        let _ = EngineSubscriber::declare_in(
-            &mut place,
-            &engine(&script),
-            "demo/data",
-            &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
-            &Literal,
-            Callbacks {
-                on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-                    into.lock().unwrap().push(first_byte(&s))
-                })),
-                scope: None,
-            },
-            lent,
-        )
-        .expect("the subscriber declares in the lent core");
-        // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
-        let subscriber = unsafe { place.assume_init_read() };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
         let mut live = script.callback(0);
         for v in 11..=20 {
             live(&of(v).record());
