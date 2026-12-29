@@ -107,6 +107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let index = self.paths.read_of(self.paths.of_row(at)?)?;
         let task = self.paths.tasks.get(index)?;
         let mut held = lock(&task.held);
+        let row = self.direct.get(at)?;
         let reader = held.read.reader.filter(|reader| reader.run() == run);
         let (Some(reader), Some(set)) = (reader, held.read.set.clone()) else {
             return Some(false);
@@ -118,6 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.read.given.push(Owned {
             at,
             on: Some(on),
+            link: row.words.gate.link(),
             room: false,
             owed: true,
         });

@@ -784,6 +784,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         now_ms >= self.sends_due_ms()
     }
 
+    /// Whether a step at `now_ms` is due the session's beacon, whether it sends it or finds that a
+    /// sender beside the steps did ([`GroupHost::dues_beside`]): once for each beacon.
+    pub fn owes_beacon(&self, now_ms: u64) -> bool {
+        now_ms >= self.beacon_due_ms
+    }
+
     /// When the step's next send of its own is due: its beacon, or the end of its keep-alive tick.
     fn sends_due_ms(&self) -> u64 {
         self.beacon_due_ms

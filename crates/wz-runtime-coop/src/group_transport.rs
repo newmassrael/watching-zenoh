@@ -445,6 +445,16 @@ pub trait GroupReceive {
         false
     }
 
+    /// Ask whether `iface`, the interface the group's endpoint names, is still what the half was
+    /// joined by, and end the link where it is another by now, as a failed receive ends it
+    /// ([`Self::failed`]): the name on another device, or the address the group is sent from no
+    /// longer that device's. Asked at each beacon of the session, so it takes no memory and waits
+    /// for nothing while the answer is yes. The provided form asks nothing, for a stack whose
+    /// groups are joined by no interface's name.
+    fn look_at_interface(&mut self, iface: &str) {
+        let _ = iface;
+    }
+
     /// Whether [`Self::await_input`] waits: a half whose socket's receive itself waits, for at
     /// most a time it is given. The provided answer is no, and a reader of such a half waits on
     /// [`Self::input_wait`] instead.
@@ -533,6 +543,10 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
 
     fn failed(&self) -> bool {
         (**self).failed()
+    }
+
+    fn look_at_interface(&mut self, iface: &str) {
+        (**self).look_at_interface(iface);
     }
 
     fn carrier_up(&self) -> bool {
@@ -1166,6 +1180,10 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 
     fn failed(&self) -> bool {
         on_group!(self, half => half.failed())
+    }
+
+    fn look_at_interface(&mut self, iface: &str) {
+        on_group!(self, half => half.look_at_interface(iface))
     }
 
     fn carrier_up(&self) -> bool {
