@@ -650,6 +650,12 @@ mod entries {
             .filter(move |row| row.key() == key)
         }
 
+        /// The key of each value held, in the order the rows were taken: once a value.
+        #[cfg(feature = "log-sink")]
+        pub(crate) fn keys(&self) -> impl Iterator<Item = u8> + Clone + '_ {
+            self.held_rows().iter().map(|row| row.key())
+        }
+
         /// Whether a value is held under a key of `FIRST..=LAST`.
         pub(crate) fn holds_any<const FIRST: u8, const LAST: u8>(&self) -> bool {
             self.held_rows()

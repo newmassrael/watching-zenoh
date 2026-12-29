@@ -81,7 +81,7 @@ pub(crate) const KEPT_REQUEST_BYTES: usize = BATCH + REQUEST_MOST;
 
 /// The bytes the source of a group's datagram takes ahead of it (`source_bytes`).
 #[cfg(wz_reads_on)]
-pub(super) const SOURCE: usize = 27;
+pub(super) const SOURCE: usize = 2 * core::mem::size_of::<u128>();
 
 /// The bytes of a kept Request's head: its place, its link's generation, its key's length and its
 /// wire's, two bytes each, and its flags and priority.
@@ -243,26 +243,14 @@ impl LentInput<'_> {
     /// Keep the input still, the first of its row's again.
     fn put_back(self) {
         let lent = ManuallyDrop::new(self);
-        let store = lent.store;
-        let mut kept = store.kept.lock();
-        let head = store.head(lent.at);
-        store.set_head(
-            lent.at,
-            &Head {
-                flags: head.flags & !LENT,
-                ..head
-            },
-        );
-        kept.lent = kept.lent.saturating_sub(1);
+        lent.store.lend_over(lent.at, true);
     }
 }
 
 #[cfg(all(wz_reads_on, feature = "group"))]
 impl Drop for LentInput<'_> {
     fn drop(&mut self) {
-        let mut kept = self.store.kept.lock();
-        self.store.let_go(&mut kept, self.at);
-        kept.lent = kept.lent.saturating_sub(1);
+        self.store.lend_over(self.at, false);
     }
 }
 
@@ -287,12 +275,14 @@ impl<'s> KeptDatagrams<'s> {
     }
 
     /// The next datagram and its source, the one before it let go of.
+    #[cold]
+    #[inline(never)]
     pub(super) fn lend_next(&mut self) -> Option<(&[u8], core::net::SocketAddr)> {
         self.lent = None;
         self.lent = self.store.lend_input(self.of);
         let bytes: &[u8] = self.lent.as_ref()?.bytes;
         let (source, datagram) = bytes.split_first_chunk::<SOURCE>()?;
-        Some((datagram, source_of(source)))
+        Some((datagram, source_of(source)?))
     }
 
     /// Keep the datagram lent last, the next again.
@@ -303,43 +293,42 @@ impl<'s> KeptDatagrams<'s> {
     }
 }
 
-/// `source` as the bytes ahead of a datagram kept hold it: which address family, the address, the port,
-/// and of an IPv6 one its flow and its scope.
+/// `source` as the bytes ahead of a datagram kept hold it: its address, an IPv4 one as the IPv6 one that
+/// maps it, and then which family it is of, its port, and of an IPv6 one its flow and its scope.
 #[cfg(all(wz_reads_on, feature = "group"))]
 pub(super) fn source_bytes(source: core::net::SocketAddr) -> [u8; SOURCE] {
-    use core::net::{IpAddr, SocketAddr};
-    let (kind, ip) = match source.ip() {
-        IpAddr::V4(ip) => (4, ip.to_ipv6_mapped().octets()),
-        IpAddr::V6(ip) => (6, ip.octets()),
+    use core::net::SocketAddr;
+    let (kind, ip, flow, scope) = match source {
+        SocketAddr::V4(source) => (4u8, source.ip().to_ipv6_mapped(), 0, 0),
+        SocketAddr::V6(source) => (6, *source.ip(), source.flowinfo(), source.scope_id()),
     };
-    let (flow, scope) = match source {
-        SocketAddr::V4(_) => (0, 0),
-        SocketAddr::V6(source) => (source.flowinfo(), source.scope_id()),
-    };
+    let rest = u128::from(kind)
+        | u128::from(source.port()) << 8
+        | u128::from(flow) << 24
+        | u128::from(scope) << 56;
     let mut bytes = [0; SOURCE];
-    let fields = [kind].into_iter().chain(ip);
-    let fields = fields.chain(source.port().to_le_bytes());
-    let fields = fields.chain(flow.to_le_bytes()).chain(scope.to_le_bytes());
-    for (at, byte) in bytes.iter_mut().zip(fields) {
-        *at = byte;
+    if let Some(at) = bytes.first_chunk_mut() {
+        *at = ip.octets();
+    }
+    if let Some(at) = bytes.last_chunk_mut() {
+        *at = rest.to_le_bytes();
     }
     bytes
 }
 
 /// The source `source_bytes` wrote as `bytes`.
 #[cfg(all(wz_reads_on, feature = "group"))]
-fn source_of(bytes: &[u8; SOURCE]) -> core::net::SocketAddr {
-    use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-    let [kind, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, port0, port1, f0, f1, f2, f3, s0, s1, s2, s3] =
-        *bytes;
+fn source_of(bytes: &[u8; SOURCE]) -> Option<core::net::SocketAddr> {
+    use core::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+    let ip = Ipv6Addr::from(*bytes.first_chunk::<16>()?);
+    let [kind, port0, port1, f0, f1, f2, f3, s0, s1, s2, s3, ..] = *bytes.last_chunk::<16>()?;
     let port = u16::from_le_bytes([port0, port1]);
     if kind == 4 {
-        return SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(m, n, o, p), port));
+        return Some(SocketAddr::from((ip.to_ipv4_mapped()?, port)));
     }
-    let ip = Ipv6Addr::from([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]);
     let (flow, scope) = ([f0, f1, f2, f3], [s0, s1, s2, s3]);
     let (flow, scope) = (u32::from_le_bytes(flow), u32::from_le_bytes(scope));
-    SocketAddr::V6(SocketAddrV6::new(ip, port, flow, scope))
+    Some(SocketAddr::V6(SocketAddrV6::new(ip, port, flow, scope)))
 }
 
 /// The room of one Request in the store, taken before it is read (`KeptRequests::room_for`): what
@@ -527,21 +516,21 @@ impl KeptRequests {
 
     /// Lend `read` the room for input of the link `link` of place `at` behind all that is kept,
     /// `least` bytes or more, and keep what it answers it wrote: behind the bytes kept of the link last
-    /// where nothing was kept since, and as an entry of its own where `apart`. Whether there was so
-    /// much room, those let go of and those of a link `live` names no more taken back first where
-    /// there was not. The store is held while `read` runs, which waits for nothing.
+    /// where nothing was kept since, and as an entry of its own where `apart`. How many it wrote,
+    /// `None` where there was not so much room, those let go of and those of a link `live` names no
+    /// more taken back first. The store is held while `read` runs, which waits for nothing.
     #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn keep_input(
         &self,
         (at, link): (usize, u16),
         least: usize,
         apart: bool,
-        live: impl Fn(usize, u16) -> bool,
+        live: &dyn Fn(usize, u16) -> bool,
         read: &mut dyn FnMut(&mut [u8]) -> usize,
-    ) -> bool {
-        let Ok(place) = u16::try_from(at) else {
-            return false;
-        };
+    ) -> Option<usize> {
+        let place = u16::try_from(at).ok()?;
         let mut kept = self.kept.lock();
         // The bytes an entry begun now has for its input.
         let free = |kept: &Kept| {
@@ -554,11 +543,11 @@ impl KeptRequests {
             most.saturating_sub(used.saturating_add(HEAD))
         };
         if free(&kept) < least && kept.lent == 0 {
-            self.move_down(&mut kept, &live);
+            self.move_down(&mut kept, live);
         }
         let room = free(&kept);
         if room < least {
-            return false;
+            return None;
         }
         let last = self.heads(&kept).last().filter(|(_, head)| {
             !apart
@@ -579,11 +568,9 @@ impl KeptRequests {
         // other reader and writer of them off until `read` returned.
         let lent = unsafe { core::slice::from_raw_parts_mut(self.base().add(body), room) };
         let got = read(lent).min(room);
-        let Ok(more) = u16::try_from(got) else {
-            return true;
-        };
+        let more = u16::try_from(got).ok()?;
         if more == 0 {
-            return true;
+            return Some(0);
         }
         if let Some((from, head)) = last {
             let wire = head.wire.saturating_add(more);
@@ -601,24 +588,33 @@ impl KeptRequests {
             self.count.fetch_add(1, Ordering::AcqRel);
         }
         kept.used = body.saturating_add(got);
-        true
+        Some(got)
+    }
+
+    /// The first input kept of the link `link` of place `at`, read under the lock `kept` is of: where
+    /// its entry lies, its head, and whether more of the link's follows.
+    #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
+    fn first_input(&self, kept: &Kept, (at, link): (usize, u16)) -> Option<(usize, Head, bool)> {
+        let mut mine = self.heads(kept).filter(|(_, head)| {
+            head.flags & (INPUT | FREE) == INPUT
+                && usize::from(head.place) == at
+                && head.link == link
+        });
+        let (start, head) = mine.next()?;
+        Some((start, head, mine.next().is_some()))
     }
 
     /// Move the first input kept of the link `link` of place `at` into `room`, as much of its entry as
     /// `room` takes: how many bytes, and whether more of the link's is kept.
     #[cfg(wz_reads_on)]
-    pub(super) fn give_input(&self, (at, link): (usize, u16), room: &mut [u8]) -> (usize, bool) {
+    pub(super) fn give_input(&self, of: (usize, u16), room: &mut [u8]) -> (usize, bool) {
         if !self.any() {
             return (0, false);
         }
         let mut kept = self.kept.lock();
-        let (first, more) = {
-            let mut mine = self.heads(&kept).filter(|(_, head)| {
-                head.flags == INPUT && usize::from(head.place) == at && head.link == link
-            });
-            (mine.next(), mine.next().is_some())
-        };
-        let Some((start, head)) = first else {
+        let Some((start, head, more)) = self.first_input(&kept, of) else {
             return (0, false);
         };
         let gave = usize::from(head.wire).min(room.len());
@@ -655,16 +651,14 @@ impl KeptRequests {
     /// Lend the first input kept of the link `link` of place `at`, a unit kept apart, as it lies; none
     /// where none is kept, or that one is lent.
     #[cfg(all(wz_reads_on, feature = "group"))]
-    fn lend_input(&self, (at, link): (usize, u16)) -> Option<LentInput<'_>> {
+    #[cold]
+    #[inline(never)]
+    fn lend_input(&self, of: (usize, u16)) -> Option<LentInput<'_>> {
         if !self.any() {
             return None;
         }
         let mut kept = self.kept.lock();
-        let (start, head) = self.heads(&kept).find(|(_, head)| {
-            head.flags & (INPUT | FREE) == INPUT
-                && usize::from(head.place) == at
-                && head.link == link
-        })?;
+        let (start, head, _) = self.first_input(&kept, of)?;
         if head.flags & LENT != 0 {
             return None;
         }
@@ -689,20 +683,34 @@ impl KeptRequests {
         })
     }
 
-    /// Whether input of the link `link` of place `at` is kept.
+    /// The lend of the input at `start` is over: it is kept still, the first of its link's again, where
+    /// `keeps`, and let go of else.
     #[cfg(all(wz_reads_on, feature = "group"))]
-    pub(super) fn keeps_input_of(&self, (at, link): (usize, u16)) -> bool {
+    #[cold]
+    #[inline(never)]
+    fn lend_over(&self, start: usize, keeps: bool) {
+        let mut kept = self.kept.lock();
+        kept.lent = kept.lent.saturating_sub(1);
+        if keeps {
+            let head = self.head(start);
+            let flags = head.flags & !LENT;
+            self.set_head(start, &Head { flags, ..head });
+        } else {
+            self.let_go(&mut kept, start);
+        }
+    }
+
+    /// Whether input of the link `of` names is kept.
+    #[cfg(all(wz_reads_on, feature = "group"))]
+    pub(super) fn keeps_input_of(&self, of: (usize, u16)) -> bool {
         let kept = self.kept.lock();
-        let found = self.heads(&kept).any(|(_, head)| {
-            head.flags & (INPUT | FREE) == INPUT
-                && usize::from(head.place) == at
-                && head.link == link
-        });
-        found
+        self.first_input(&kept, of).is_some()
     }
 
     /// Let go of the input of the link `link` of place `at`, which nothing takes any more.
     #[cfg(all(wz_reads_on, feature = "group"))]
+    #[cold]
+    #[inline(never)]
     pub(super) fn let_go_input(&self, of: (usize, u16)) {
         while let Some(gone) = self.lend_input(of) {
             drop(gone);
@@ -873,7 +881,9 @@ impl KeptRequests {
 
     /// Move the Requests still kept down over those let go of and those of a link `live` names no
     /// more, the second counted stale, under the lock while none is lent.
-    fn move_down(&self, kept: &mut Kept, live: &impl Fn(usize, u16) -> bool) {
+    #[cold]
+    #[inline(never)]
+    fn move_down(&self, kept: &mut Kept, live: &dyn Fn(usize, u16) -> bool) {
         let (mut from, mut to) = (0usize, 0usize);
         while from.saturating_add(HEAD) <= kept.used {
             let head = self.head(from);
@@ -910,10 +920,11 @@ mod tests {
     /// Have `kept` keep `bytes` as input of the link `from` names, as a read into it does.
     #[cfg(wz_reads_on)]
     fn keep_input(kept: &KeptRequests, from: (usize, u16), apart: bool, bytes: &[u8]) -> bool {
-        kept.keep_input(from, bytes.len(), apart, live, &mut |room| {
+        let kept = kept.keep_input(from, bytes.len(), apart, &live, &mut |room| {
             room[..bytes.len()].copy_from_slice(bytes);
             bytes.len()
-        })
+        });
+        kept.is_some_and(|got| got == bytes.len())
     }
 
     /// Input of a link lies beside the Requests: each link's comes back in the order it was read, a
@@ -958,13 +969,20 @@ mod tests {
     #[test]
     fn input_leaves_the_room_of_a_request_and_a_gone_link_s_is_taken_back() {
         let kept = store();
-        assert!(kept.keep_input((1, 1), 1, false, live, &mut |_| 0));
+        assert_eq!(
+            kept.keep_input((1, 1), 1, false, &live, &mut |_| 0),
+            Some(0)
+        );
         assert!(!kept.any(), "nothing was read");
         let mut took = 0;
-        while kept.keep_input((1, 1), 1, false, live, &mut |room| {
+        let fill = |room: &mut [u8]| {
             room.fill(0x5a);
             room.len()
-        }) {
+        };
+        while kept
+            .keep_input((1, 1), 1, false, &live, &mut { fill })
+            .is_some()
+        {
             took += 1;
         }
         assert!(took >= 1, "CONTROL: some was kept");
@@ -977,17 +995,19 @@ mod tests {
         let other = [0x5b; SOURCE + 1];
         assert!(keep_input(&kept, (3, 1), true, &other), "past a batch");
         assert!(!keep_input(&kept, (2, 1), true, &other), "no other");
-        assert!(
-            kept.keep_input(
-                (2, 1),
-                other.len(),
-                true,
-                |place, _| place != 1,
-                &mut |room| {
-                    room[..other.len()].copy_from_slice(&other);
-                    other.len()
-                }
-            ),
+        let taken = kept.keep_input(
+            (2, 1),
+            other.len(),
+            true,
+            &|place, _| place != 1,
+            &mut |room| {
+                room[..other.len()].copy_from_slice(&other);
+                other.len()
+            },
+        );
+        assert_eq!(
+            taken,
+            Some(other.len()),
             "the gone link's bytes are taken back"
         );
         let mut room = [0u8; SOURCE + 2];

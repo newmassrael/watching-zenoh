@@ -526,6 +526,7 @@ fn a_port_passed_over_at_the_open_leaves_the_look_to_open() {
             Err(OpenError::Listen(EndpointRefusal {
                 endpoint: EndpointAt::Listen(0),
                 why: Refusal::Locator(_),
+                ..
             }))
         ),
         "CONTROL: a required port that does not parse fails the open"
@@ -583,6 +584,7 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
             Err(OpenError::Group(EndpointRefusal {
                 endpoint: EndpointAt::Group(0),
                 why: Refusal::GroupEndpoint(_),
+                ..
             }))
         ),
         "CONTROL: a required group that names no group fails the open"

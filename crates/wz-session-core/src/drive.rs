@@ -373,6 +373,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         read_for
             .actions
             .admit_peer_key_table(chain.key_table_digest());
+        // What the peer says of the dictionary it was opened with, likewise: before it is taken the
+        // link's form alone says whether the peer holds this node's.
+        #[cfg(feature = "shared-key-ids")]
+        read_for
+            .actions
+            .admit_peer_dictionary(chain.dictionary_digest());
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -1033,13 +1039,20 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
             // of its step: the first told is kept.
-            if step == LinkStep::Awaits(Message::OpenAck)
-                && matches!(got, Message::Data | Message::KeepAlive)
-            {
-                actions.note_end(
-                    answer_refused(),
-                    crate::transport_refusal::HandshakeLoss::OpenAckLost,
-                );
+            if matches!(got, Message::Data | Message::KeepAlive) {
+                use crate::transport_refusal::HandshakeLoss;
+                let how = match step {
+                    LinkStep::Awaits(Message::OpenAck) => Some(HandshakeLoss::OpenAckLost),
+                    // Over a stream such a message is the answer of the node dialled: the stream is
+                    // this dial's alone.
+                    LinkStep::Awaits(Message::InitAck) if !actions.link.brings_each_once() => {
+                        Some(HandshakeLoss::SessionHeld)
+                    }
+                    _ => None,
+                };
+                if let Some(how) = how {
+                    actions.note_end(answer_refused(), how);
+                }
             }
             (
                 DriverLoopOutcome::HandshakeStrayRejected,
@@ -2070,6 +2083,18 @@ where
     )
 }
 
+/// Tell `on_event` that a chain dropped was an answer past the face's room, `answered` being whose.
+// Out of line: the event is then on no frame the message of a whole chain is walked on.
+#[cfg(feature = "reassembly")]
+#[cold]
+#[inline(never)]
+fn tell_overlong<F: crate::driver_loop::EventSink + ?Sized>(
+    on_event: &mut F,
+    answered: crate::network_message::Answered,
+) {
+    on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+}
+
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
@@ -2206,7 +2231,7 @@ where
         ));
     }
     if let Some(answered) = rejoined.overlong {
-        on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+        tell_overlong(on_event, answered);
     }
     if let Some(reason) = rejoined.dropped {
         on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -2350,10 +2375,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         step_session(engine, event, &mut sink);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    // What the step left the link reading the build's key table by is told after it, once the
+    // What the step left the link reading an undeclared id by is told after it, once the
     // engine took the message (an acceptor lets its agreement go with the InitAck it sent, and an
     // OpenSyn's cookie puts it back), so every reader of the link's records reads it alike.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
         on_event.event(crate::driver_loop::IterationEvent::KeyTable(
             read_for.actions.key_table_reading(),
@@ -3388,7 +3413,7 @@ fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
         DriverLoopOutcome::LinkRefused
     };
     sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
         sink.event(crate::driver_loop::IterationEvent::KeyTable(
             actions.key_table_reading(),

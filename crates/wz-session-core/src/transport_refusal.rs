@@ -15,6 +15,8 @@ use crate::group_locator::GroupLocatorError;
 use crate::link::LinkCause;
 #[cfg(feature = "call-cause")]
 use crate::link::LinkCauseKind;
+#[cfg(feature = "call-cause")]
+use crate::link_restriction::LinkSlot;
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
 /// row of the config, and why.
@@ -30,12 +32,34 @@ pub struct EndpointRefusal {
     pub endpoint: EndpointAt,
     /// Why it could not be used.
     pub why: Refusal,
+    /// Why, as a program is told it: `why`'s own cause ([`Refusal::link_cause`]), or what the
+    /// endpoint's link was told of its handshake's end ([`Refusal::handshake_cause`]).
+    #[cfg(feature = "call-cause")]
+    pub cause: LinkCause,
 }
 
 impl EndpointRefusal {
     /// The refusal of the endpoint `endpoint` names, for `why`.
     pub const fn new(endpoint: EndpointAt, why: Refusal) -> Self {
-        Self { endpoint, why }
+        Self {
+            endpoint,
+            why,
+            #[cfg(feature = "call-cause")]
+            cause: why.link_cause(),
+        }
+    }
+
+    /// The refusal, told as `cause`, which its link was told and `why` does not hold.
+    #[cfg(feature = "call-cause")]
+    pub const fn told_as(mut self, cause: LinkCause) -> Self {
+        self.cause = cause;
+        self
+    }
+
+    /// The refusal, of the endpoint `endpoint` names.
+    pub const fn named(mut self, endpoint: EndpointAt) -> Self {
+        self.endpoint = endpoint;
+        self
     }
 
     /// The refusal as a program prints it, `text` being its endpoint's: the text of the row the
@@ -68,6 +92,18 @@ pub enum EndpointAt {
 }
 
 impl EndpointAt {
+    /// The slot the links of the endpoint are numbered by; none for an endpoint of no row, or of a
+    /// row past those the build numbers.
+    #[cfg(feature = "call-cause")]
+    pub const fn slot(self) -> Option<LinkSlot> {
+        match self {
+            EndpointAt::Dial(row) => LinkSlot::dial(row),
+            EndpointAt::Listen(row) => LinkSlot::listener(row),
+            EndpointAt::Group(row) => LinkSlot::group(row),
+            EndpointAt::Unnamed | EndpointAt::Named => None,
+        }
+    }
+
     /// The list of the config the endpoint is a row of, in the word a log names it with, and the
     /// row: `("dial", 2)`; an endpoint of no row is `("named", 0)`, and none `("none", 0)`.
     pub const fn row(self) -> (&'static str, usize) {
@@ -172,11 +208,15 @@ pub enum HandshakeLoss {
     /// This end refused a message only a standing session sends (a Frame, a Fragment, a KeepAlive),
     /// read where the OpenAck was due: the far end opened, and its OpenAck was lost on the way.
     OpenAckLost = 6,
+    /// This end refused such a message read where the InitAck was due over a link that carries
+    /// datagrams: the far end holds a session with the address this end dials from, opened by a node
+    /// that is gone, and passed over the InitSyn. This end's Close ended that session.
+    SessionHeld = 7,
 }
 
 impl HandshakeLoss {
     /// Whether this end refused what the far end answered: the same node would answer a second
-    /// dial the same, save where its answer was lost ([`Self::OpenAckLost`]), and the end is told
+    /// dial the same, save where it would answer anew ([`Self::answers_anew`]), and the end is told
     /// as this and not by the reason its Close carries.
     pub const fn is_refusal(self) -> bool {
         matches!(
@@ -185,6 +225,16 @@ impl HandshakeLoss {
                 | HandshakeLoss::MessageRefused
                 | HandshakeLoss::PatchRefused
                 | HandshakeLoss::OpenAckLost
+                | HandshakeLoss::SessionHeld
+        )
+    }
+
+    /// Whether what was refused was no answer to this dial, so that the same node would answer a
+    /// second one otherwise: its answer was lost, or a session before this one was in its way.
+    pub const fn answers_anew(self) -> bool {
+        matches!(
+            self,
+            HandshakeLoss::OpenAckLost | HandshakeLoss::SessionHeld
         )
     }
 
@@ -219,6 +269,7 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => "handshake_open_ack_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => "handshake_session_held",
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
             Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
@@ -289,13 +340,12 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
             Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
-            Refusal::ScoutNotSent => LinkCauseKind::NoSocket,
-            Refusal::HandshakeEnded(_)
-            | Refusal::ScoutSocketsLost
-            | Refusal::LinkLost
-            | Refusal::GroupLinkDidNotOpen
-            | Refusal::SessionClosed
-            | Refusal::FacesFull => LinkCauseKind::Other,
+            Refusal::ScoutNotSent | Refusal::ScoutSocketsLost | Refusal::GroupLinkDidNotOpen => {
+                LinkCauseKind::NoSocket
+            }
+            Refusal::FacesFull => LinkCauseKind::EntityLimit,
+            Refusal::SessionClosed => LinkCauseKind::WrongState,
+            Refusal::HandshakeEnded(_) | Refusal::LinkLost => LinkCauseKind::Other,
         };
         LinkCause::new(kind, 0)
     }
@@ -426,6 +476,9 @@ impl core::fmt::Display for Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => {
                 f.write_str("the peer opened and its last answer to the handshake did not come")
             }
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => {
+                f.write_str("the peer held an earlier session with this node's address")
+            }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::ScoutNotSent => f.write_str("no Scout could be sent to look for a node"),
@@ -492,7 +545,7 @@ impl TransportRefusal {
     pub const fn link_cause(&self) -> LinkCause {
         match self {
             Self::Listen(refused) | Self::Group(refused) | Self::Unreachable(refused) => {
-                refused.why.link_cause()
+                refused.cause
             }
             Self::NoEndpoint => LinkCause::new(LinkCauseKind::Endpoint, 0),
             Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::Other, 0),
@@ -810,6 +863,7 @@ mod tests {
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::SessionHeld).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -839,6 +893,7 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,
@@ -1022,6 +1077,11 @@ mod tests {
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
                 LinkCauseKind::AnswerRefused,
             ),
+            (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
+            (Refusal::ScoutNotSent, LinkCauseKind::NoSocket),
+            (Refusal::ScoutSocketsLost, LinkCauseKind::NoSocket),
+            (Refusal::FacesFull, LinkCauseKind::EntityLimit),
+            (Refusal::SessionClosed, LinkCauseKind::WrongState),
         ] {
             assert_eq!(why.link_cause().kind, kind, "{why:?}");
         }

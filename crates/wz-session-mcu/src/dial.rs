@@ -887,6 +887,10 @@ mod tests {
             type Group = wz_runtime_coop::group_transport::NoGroup;
             type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body>;
             type Waits = wz_runtime_coop::session_drive::NoWaits;
+            fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+                wz_runtime_coop::group_transport::GroupsApart::ByNothing
+            }
+
             fn waits(&self) -> Self::Waits {
                 wz_runtime_coop::session_drive::NoWaits
             }

@@ -227,6 +227,10 @@ pub mod key_arena;
 // The hash a text is placed by, one body for every table of texts.
 mod text_hash;
 
+// The hash a reply refused is known by as it is made again.
+#[cfg(feature = "storage-profile")]
+mod sip_hash;
+
 // The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
 // own), and the one door an engine offers it for holding, sharing and letting go of a block.
 #[cfg(feature = "alloc")]
@@ -2222,8 +2226,9 @@ pub mod extregion;
 
 // The `0xF` KEY-TABLE establishment ext, wz's own: the digest of the key ids the build was made
 // with, announced on Init and read off the peer's, which decides per link whether a key of the
-// table is named by its id there (`static-key-ids`).
-#[cfg(feature = "static-key-ids")]
+// table is named by its id there (`static-key-ids`); and the `0xE` DICTIONARY one, of the key-id
+// dictionary a session was opened with (`shared-key-ids`).
+#[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
 pub mod extkeytable;
 
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region

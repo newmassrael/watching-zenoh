@@ -21,6 +21,50 @@ pub(crate) fn hash(seed: u64, bytes: &[u8]) -> u64 {
         .fold(FNV_OFFSET ^ seed, |fnv, byte| fnv_byte(fnv, *byte)))
 }
 
+/// What a list of numbered keys adds up to in the digest a node announces of it.
+///
+/// Each entry is hashed apart, its id with its key, and the words are summed: a hash of the set of
+/// entries and not of the order they are held in. The count is mixed in last. It tells apart lists
+/// that differ; it is no defence against a list made to collide with another, which a deployment's
+/// own lists are not.
+#[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
+#[derive(Clone, Copy)]
+pub(crate) struct KeyListDigest {
+    sum: u64,
+    count: u64,
+}
+
+#[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
+impl KeyListDigest {
+    /// The list of no entry.
+    pub(crate) const EMPTY: Self = Self { sum: 0, count: 0 };
+
+    /// The list with `key` numbered `id` too: 64-bit FNV-1a of the id, little-endian, then of the
+    /// key's bytes, finished by [`mix`]. The id is two bytes always, so no two entries hash the
+    /// same bytes.
+    pub(crate) const fn and(self, id: crate::wire_id::ExprId, key: &str) -> Self {
+        let [low, high] = id.to_le_bytes();
+        let mut fnv = fnv_byte(fnv_byte(FNV_OFFSET, low), high);
+        let mut rest = key.as_bytes();
+        while let [byte, tail @ ..] = rest {
+            fnv = fnv_byte(fnv, *byte);
+            rest = tail;
+        }
+        Self {
+            sum: self.sum.wrapping_add(mix(fnv)),
+            count: self.count.wrapping_add(1),
+        }
+    }
+
+    /// What a node announces of the list, `None` for the list of no entry, which none announces.
+    pub(crate) const fn announced(self) -> Option<u64> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(mix(self.sum ^ self.count))
+    }
+}
+
 /// MurmurHash3's 64-bit finaliser (`fmix64`).
 pub(crate) const fn mix(mut word: u64) -> u64 {
     word ^= word.wrapping_shr(33);

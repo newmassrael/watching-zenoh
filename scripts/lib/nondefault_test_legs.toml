@@ -4922,6 +4922,14 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# A peer that restarts at the address its old link stands on, over `udp/` (`udp-listen`) and over TCP,
+# and a node that dials from the address of its session of before.
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1" = "wz-capi-coop|hook|tests::restarted_peer::|"
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 connectivity" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 query" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 queryable" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 udp-listen" = ""
+
 # How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
 # (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
 # resolver answers late, retried in the open and behind it.
@@ -6722,6 +6730,17 @@
 "wz-capi-pico:cache_answer_world:::effc4708 time-base" = ""
 "wz-capi-pico:cache_answer_world:::effc4708 unstable-api" = ""
 
+# Why a call of a session of the simulated world failed (`call_cause_world::`): a declaration past
+# its kind's limit, on a closed session, and a put whose link was reset.
+"wz-capi-pico:call_cause_world:::57e7480d" = "wz-capi-pico|hook|call_cause_world::|"
+"wz-capi-pico:call_cause_world:::57e7480d app-transport" = ""
+"wz-capi-pico:call_cause_world:::57e7480d call-cause" = ""
+"wz-capi-pico:call_cause_world:::57e7480d config-drive" = ""
+"wz-capi-pico:call_cause_world:::57e7480d config-limits" = ""
+"wz-capi-pico:call_cause_world:::57e7480d connectivity" = ""
+"wz-capi-pico:call_cause_world:::57e7480d session-step" = ""
+"wz-capi-pico:call_cause_world:::57e7480d time-base" = ""
+
 # The gets of a build of one thread cancelled inside the library's own calls
 # (`cancel_inside_world::`), where a cancel that waits waits for the thread it is made on and
 # nothing ends it; the snapshot that reads the session's own tokens is one of them. The arm of
@@ -7844,6 +7863,11 @@
 "wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-tls-psk-legacy-suite" = ""
 "wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e object-pool" = ""
 "wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e time-base" = ""
+
+# That every exported function that answers a code tells the thread's record of its failure, read
+# off the crate's sources.
+"wz-capi-pico:files::told_doors:::e7f3f7d3" = "wz-capi-pico|hook|files::told_doors::|"
+"wz-capi-pico:files::told_doors:::e7f3f7d3 call-cause" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a
@@ -10639,6 +10663,30 @@
 # rest, read off their keys.
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
+
+# The sessions of a build that carries `keep-alive-after-send`, whose `keep-alive-pace` is
+# `after-last-send` where nothing states it: a test that reads `tick` and does not say so is green
+# in every row whose build has tick alone, and red here. The features are the lend-only unicast
+# set with a group, the batch and a link's own times. The filter is EMPTY so a test added later is
+# claimed without touching this row.
+"wz-session-core:*:1ba10ec5" = "wz-session-core|hook||"
+"wz-session-core:*:1ba10ec5 carries-keep-alive-after-send" = ""
+"wz-session-core:*:1ba10ec5 codec-close" = ""
+"wz-session-core:*:1ba10ec5 codec-frame" = ""
+"wz-session-core:*:1ba10ec5 codec-init-body" = ""
+"wz-session-core:*:1ba10ec5 codec-keep-alive" = ""
+"wz-session-core:*:1ba10ec5 codec-open-body" = ""
+"wz-session-core:*:1ba10ec5 codec-push" = ""
+"wz-session-core:*:1ba10ec5 link-times" = ""
+"wz-session-core:*:1ba10ec5 pubsub-put" = ""
+"wz-session-core:*:1ba10ec5 session-multicast" = ""
+"wz-session-core:*:1ba10ec5 session-unicast" = ""
+"wz-session-core:*:1ba10ec5 session-unicast-accept" = ""
+"wz-session-core:*:1ba10ec5 session-unicast-open" = ""
+"wz-session-core:*:1ba10ec5 storage-profile" = ""
+"wz-session-core:*:1ba10ec5 transport-batching" = ""
+"wz-session-core:*:1ba10ec5 transport-keepalive" = ""
+"wz-session-core:*:1ba10ec5 tx-lend-only" = ""
 
 # The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
 # read by the message that names the key by the alias, whose tests (the plan's compile, its count

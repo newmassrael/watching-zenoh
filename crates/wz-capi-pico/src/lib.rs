@@ -1157,6 +1157,22 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// Why a call of a session of the simulated world failed: a limit, a state, a key, a link lost.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "call-cause"
+))]
+mod call_cause_world;
 // The functions of a session a program of the simulated world calls from inside its own
 // transport's send: none waits there for the send to return.
 #[cfg(all(
@@ -1284,8 +1300,11 @@ pub mod time_base;
 #[cfg(feature = "token-state")]
 pub mod token_state;
 // The names of a setting no reader reads, told to the library's log.
-#[cfg(all(feature = "config-document", feature = "log-sink"))]
+#[cfg(feature = "log-sink")]
 mod told_names;
+// What a config states and the session it opens does not read, told as it opens.
+#[cfg(feature = "log-sink")]
+mod unread_settings;
 // The memory the TLS library's arena lies in, which the program may place before the library
 // starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
 #[cfg(feature = "tls-mbedtls")]
