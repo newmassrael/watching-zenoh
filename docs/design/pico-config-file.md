@@ -61,7 +61,7 @@ key, the form of its value and how the value is written.
 | `scouting/multicast/enabled` | `Z_CONFIG_MULTICAST_SCOUTING_KEY` 0x45 | boolean | `true` / `false` |
 | `scouting/multicast/address` | `Z_CONFIG_MULTICAST_LOCATOR_KEY` 0x46 | `"<ip>:<port>"` | `udp/<ip>:<port>` |
 | `timestamping/enabled` | `Z_CONFIG_ADD_TIMESTAMP_KEY` 0x4A | boolean (*) | `true` / `false` |
-| `transport/link/tx/queue/congestion_control/drop/wait_before_drop` | none: the session's | whole number of microseconds, a negative one no end | how long a message that may be dropped waits, for all of its peers together; 0 waits for nothing (***) |
+| `transport/link/tx/queue/congestion_control/drop/wait_before_drop` | none: the session's | whole number of microseconds, a negative one no end | how long a message that may be dropped waits, for all of its peers together; 0 waits for nothing, another thread's put that is writing among them (***) |
 | `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` | none: the session's | as `wait_before_drop` | how much longer the fragments of such a message may have it wait |
 | `transport/link/tx/queue/congestion_control/block/wait_before_close` | none: the session's | as `wait_before_drop` | how long a peer may take nothing before a message that may not be dropped is given up on its link |
 | `zext` | none: the `zext` layer | as `zext_config_apply_document` reads it today | the layer |
@@ -79,7 +79,11 @@ by the config's rows (`CONFIG_ENTRIES`) and nothing else.
 
 (***) A peer waited for in vain loses that message alone, counted in its link's
 `messages_lost_this_life`; the messages after it are dropped there at once while the link has no
-room, until the peer took all it was behind with then.
+room, until the peer took all it was behind with then. At a `wait_before_drop` of 0 a message is
+dropped behind another thread's put that is writing to the same peer though the peer has room, as
+zenoh-pico's is in a client and on a group (`src/transport/common/tx.c`, its try of the transmit
+lock); a zenoh-pico peer's put takes the lock of its peers first and waits there with no bound. A
+program that does not want the drop states a short wait, as 10000.
 
 Refused, not stepped over, because a session would open on something other than what the document
 states: a value of a form zenoh's config does not take, `null` for an object member (`connect`,
