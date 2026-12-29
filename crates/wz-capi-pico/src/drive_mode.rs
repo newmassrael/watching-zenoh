@@ -173,17 +173,6 @@ impl DriveThread {
         core::num::NonZeroUsize::new(self.word)
     }
 
-    /// The datagrams not sent since the last take, made off the drive thread over the program's
-    /// transport (`AppTransport::take_sends_not_made`): none for a session over no such transport.
-    #[cfg(feature = "session-step")]
-    pub(crate) fn take_sends_not_made(&self) -> u32 {
-        #[cfg(feature = "app-transport")]
-        if let Some(transport) = self.transport.as_ref() {
-            return transport.take_sends_not_made();
-        }
-        0
-    }
-
     /// Run `step` as the session's step ([`Self::begin_step`]).
     #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {

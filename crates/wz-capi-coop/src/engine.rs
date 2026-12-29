@@ -1318,6 +1318,10 @@ pub struct StepReport {
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
+    /// How many datagrams were lost since the last report, made off the thread that drives the
+    /// session on a link over the program's transport that does not hold them
+    /// ([`LinkWaits::take_sends_not_made`]).
+    pub sends_not_made: u32,
 }
 
 /// What a read the program made came to ([`Session::read_took`]), which zenoh-pico's read answers
@@ -20636,6 +20640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             next_due_ms,
             faces_up: faces_up.unwrap_or(0),
             writes_not_sent: self.take_writes_not_sent(),
+            sends_not_made: self.rooms.waits().take_sends_not_made(),
         })
     }
 
