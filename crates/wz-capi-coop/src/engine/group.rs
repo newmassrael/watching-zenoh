@@ -3159,7 +3159,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.priority,
             |message| {
                 droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-                self.push(message)
+                self.push_in_line(message)
             },
         );
         if unwritable(sent) {
@@ -3661,6 +3661,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// What is sent once the group's link was let go is lost with it. A batch window that holds
     /// the message hands it over at its flush.
     pub(super) fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
+        self.push_in_line(message)
+    }
+
+    /// [`Self::push`] in its caller's own frame: a put's, the one message a program sends under all
+    /// of its own call (`Self::publish`).
+    #[inline(always)]
+    fn push_in_line(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         let sent = self.leaving_open(|| self.send(message, false));
         if matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired) {
             self.cells().count_told_drop();
