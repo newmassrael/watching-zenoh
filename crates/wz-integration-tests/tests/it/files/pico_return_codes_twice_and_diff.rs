@@ -94,6 +94,22 @@ static z_result_t publisher_put(const z_owned_publisher_t *p) {
     return z_publisher_put(z_loan(*p), z_move(payload), NULL);
 }
 
+/* An advanced publisher that keeps `samples` where `cached`, and beats by `mode` otherwise. */
+static void advanced_stating(const char *what, const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke, bool cached,
+                             size_t samples, int mode) {
+    ze_advanced_publisher_options_t options;
+    ze_advanced_publisher_options_default(&options);
+    options.cache.is_enabled = cached;
+    options.cache.max_samples = samples;
+    options.sample_miss_detection.is_enabled = !cached;
+    options.sample_miss_detection.heartbeat_mode = (ze_advanced_publisher_heartbeat_mode_t)mode;
+    options.sample_miss_detection.heartbeat_period_ms = 60000;
+    ze_owned_advanced_publisher_t publisher;
+    z_result_t rc = ze_declare_advanced_publisher(s, &publisher, ke, &options);
+    printf("%s rc=%d made=%d\n", what, (int)rc, (int)ze_internal_advanced_publisher_check(&publisher));
+    ze_advanced_publisher_drop(ze_advanced_publisher_move(&publisher));
+}
+
 static void on_token(z_loaned_sample_t *sample, void *ctx) { (void)sample; (void)ctx; }
 static void on_token_reply(z_loaned_reply_t *reply, void *ctx) { (void)reply; (void)ctx; }
 
@@ -127,6 +143,11 @@ int main(int argc, char **argv) {
         row("put-unnamed-congestion", put_stating(z_loan(s), z_loan(ke), unnamed[i]));
         row("delete-unnamed-congestion", delete_stating(z_loan(s), z_loan(ke), unnamed[i]));
     }
+    advanced_stating("advanced-cache-of-one", z_loan(s), z_loan(ke), true, 1, 0);
+    advanced_stating("advanced-cache-of-no-samples", z_loan(s), z_loan(ke), true, 0, 0);
+    advanced_stating("advanced-periodic-heartbeat", z_loan(s), z_loan(ke), false, 1,
+                     ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC);
+    advanced_stating("advanced-unnamed-heartbeat-mode", z_loan(s), z_loan(ke), false, 1, 3);
     z_owned_publisher_t publisher;
     row("publisher-open", z_declare_publisher(z_loan(s), &publisher, z_loan(ke), NULL));
 
@@ -489,6 +510,12 @@ fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
 /// one and a loan of no session. A put and a delete that state a congestion control its enum does
 /// not name are the exception, held on each arm to that library's own code: zenoh-pico sends each
 /// as DROP, and wz refuses it, `Z_EINVAL`, the cell `z_put 0 scene-unnamed-congestion` and the cell `z_delete 0 scene-unnamed-congestion`.
+/// So are an advanced publisher of a cache of no samples, which both refuse, zenoh-pico with the
+/// generic error once its publisher was declared and wz with `Z_EINVAL`, the cell
+/// `ze_declare_advanced_publisher 0 scene-cache-of-no-samples`, and one of a heartbeat mode its enum
+/// does not name, which zenoh-pico declares and beats nothing for, the cell
+/// `ze_declare_advanced_publisher 0 scene-unnamed-heartbeat-mode`; one of one sample and one of a
+/// mode it names are the CONTROL, alike on both.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \
@@ -519,7 +546,14 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
 
     assert_reference_reached(
         &reference,
-        &["open rc=0", "put-open rc=0", "close rc=0 closed=1", "DONE"],
+        &[
+            "open rc=0",
+            "put-open rc=0",
+            "advanced-cache-of-one rc=0 made=1",
+            "advanced-periodic-heartbeat rc=0 made=1",
+            "close rc=0 closed=1",
+            "DONE",
+        ],
     );
     let (reference_unnamed, reference) = apart(&reference, "-unnamed-congestion ");
     let (wz_unnamed, wz) = apart(&wz, "-unnamed-congestion ");
@@ -541,6 +575,38 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
         Answer {
             said: wz_unnamed,
             own: each("-75"),
+        },
+    );
+    let (reference_of_none, reference) = apart(&reference, "-cache-of-no-samples ");
+    let (wz_of_none, wz) = apart(&wz, "-cache-of-no-samples ");
+    let of_none = |code: &str| vec![format!("advanced-cache-of-no-samples rc={code} made=0")];
+    each_its_own(
+        &[JudgedCell::named(
+            "ze_declare_advanced_publisher 0 scene-cache-of-no-samples",
+        )],
+        Answer {
+            said: reference_of_none,
+            own: of_none("-128"),
+        },
+        Answer {
+            said: wz_of_none,
+            own: of_none("-75"),
+        },
+    );
+    let (reference_mode, reference) = apart(&reference, "-unnamed-heartbeat-mode ");
+    let (wz_mode, wz) = apart(&wz, "-unnamed-heartbeat-mode ");
+    let of_mode = |answer: &str| vec![format!("advanced-unnamed-heartbeat-mode {answer}")];
+    each_its_own(
+        &[JudgedCell::named(
+            "ze_declare_advanced_publisher 0 scene-unnamed-heartbeat-mode",
+        )],
+        Answer {
+            said: reference_mode,
+            own: of_mode("rc=0 made=1"),
+        },
+        Answer {
+            said: wz_mode,
+            own: of_mode("rc=-75 made=0"),
         },
     );
     assert_arms_agree(&wz, &reference, "a closed session's doors");
