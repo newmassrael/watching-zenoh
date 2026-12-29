@@ -499,7 +499,7 @@ typedef struct zext_task_attributes_t {
  * task-deadlines or on a platform that keeps none, and any attributes in a
  * library that runs every session on a thread of its own; Z_EINVAL for a
  * deadline stated of a path's task. A refused call changes nothing.
- * Requires: task-attributes. Unstable. */
+ * Requires: task-attributes. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
     const z_loaned_session_t *session, size_t index,
     const zext_task_attributes_t *attributes);
