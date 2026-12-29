@@ -5372,8 +5372,10 @@ impl<R: SessionRuntime> core::fmt::Debug for TxConduits<R> {
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unframed {
-    /// A KeepAlive of the carriage `.0`: it carries no sequence number and overtakes what the
-    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    /// A KeepAlive of the carriage `.0`: it takes no sequence number and overtakes what the
+    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)). One
+    /// that repeats a number is sent where the link holds nothing
+    /// (`SessionLinkActions::send_repeated_number`).
     #[cfg(feature = "transport-keepalive")]
     KeepAlive(crate::reliability::Reliability),
     /// A Close, the link's last write

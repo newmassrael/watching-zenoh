@@ -67,7 +67,7 @@ fn subscribes(sim: &Sim, node: &HandedSession) -> wz_capi_port::EntityRow {
         )
         .expect("the session declares the subscriber");
     sim.turns_to_rest();
-    row
+    row.id
 }
 
 /// What the listener of `told` was told, in order.
