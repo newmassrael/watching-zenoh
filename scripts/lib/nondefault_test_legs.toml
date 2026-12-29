@@ -4617,6 +4617,7 @@
 # The same answers under the limits a zenoh preset opens with (`wz-session-core/limits-zenoh`, a
 # batch of 65,535 bytes), beside the chains that grow with the peers, which those presets name too.
 "wz-capi-coop:tests::queryable:::f29c92aa" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::f29c92aa driven-reader" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa grow-with-peers" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa listen" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa push" = ""
