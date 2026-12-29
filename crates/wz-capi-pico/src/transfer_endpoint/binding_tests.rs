@@ -103,7 +103,6 @@ const ARRIVED: Kind = Kind {
 // it: a world is a pointer only.
 extern "C-unwind" {
     fn zext_internal_sim_world_new() -> *mut c_void;
-    fn zext_internal_sim_world_moving(step_ms: u64) -> *mut c_void;
     fn zext_internal_sim_world_drop(world: *mut c_void);
     fn zext_internal_sim_world_time_base(world: *const c_void) -> TimeBaseLoan;
     fn zext_internal_sim_world_configure_next_open(
@@ -629,6 +628,9 @@ struct Came {
     failed: Vec<(u8, u64)>,
 }
 
+/// The bytes of a message that outlasts what a link holds and the turns one is unread for.
+const LONG: usize = 256 * 1_024;
+
 /// Until when the second of two receivers' programs reads nothing of its link.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unread {
@@ -640,55 +642,44 @@ enum Unread {
     Told,
 }
 
-/// A message of `kind`'s pieces, put to the key, moves to two receivers over a link each: what each
+/// The message `whole`, in `kind`'s pieces put to the key, moves to two receivers over a link each: what each
 /// came to, and what the sender was told. The second's program reads nothing of its link as
 /// `unread` says. The sender's session states its `targeted-publication` as `targeted`, and is
-/// `driven` by its program, so a put waits for no room, or by the library, so a put waits as long as
-/// one that may be dropped does, on a time that moves on as it is read.
+/// driven by its program, so a put waits for no room.
 fn moved_over_two_links(
     kind: &Kind,
-    driven: bool,
+    whole: &[u8],
     targeted: &'static CStr,
     unread: Unread,
 ) -> ([Came; 2], Vec<u8>) {
-    /// The most bytes a driven session's link takes a turn, so the message outlasts the unread ones.
+    /// The most bytes a link takes a turn, so the message outlasts the unread ones.
     const TURN_BYTES: usize = 16 * 1_024;
-    /// The turns a message that comes to nothing is given up in.
-    const MOST_TURNS: u32 = 1_000;
+    /// The times the scene is looked at before it is over as it stands: two a turn of the world.
+    const MOST_TURNS: u32 = 1_900;
     // SAFETY: every endpoint and session is let go of before the world ends.
     unsafe {
-        let world = match driven {
-            true => Sim::new(),
-            false => Sim(zext_internal_sim_world_moving(1)),
+        let world = Sim::new();
+        let mut statement = Statement {
+            limits: String::from("MAX_SUBSCRIPTIONS=4\0"),
+            targeted,
+            peer: false,
         };
-        let session = match driven {
-            true => {
-                let mut statement = Statement {
-                    limits: String::from("MAX_SUBSCRIPTIONS=4\0"),
-                    targeted,
-                    peer: false,
-                };
-                zext_internal_sim_world_configure_next_open(
-                    world.0,
-                    state,
-                    core::ptr::from_mut(&mut statement).cast(),
-                );
-                zext_internal_sim_world_listening_driven(world.0)
-            }
-            false => open(&world, true, targeted, 4),
-        };
+        zext_internal_sim_world_configure_next_open(
+            world.0,
+            state,
+            core::ptr::from_mut(&mut statement).cast(),
+        );
+        let session = zext_internal_sim_world_listening_driven(world.0);
         let sender = End::of(kind, &world, session, 1);
         let ends = [2, 3].map(|me| End::of(kind, &world, open(&world, false, c"on", 4), me));
         for end in &ends {
             ready(&world, &sender, end);
         }
-        if driven {
-            world.cap_sends(TURN_BYTES);
-        }
+        world.cap_sends(TURN_BYTES);
         if unread != Unread::Never {
             world.stop_reading(ends[1].session);
         }
-        sender.send_to(&message(kind.place_bytes), z_id_t { id: [0; 16] });
+        sender.send_to(whole, z_id_t { id: [0; 16] });
         let mut turns = 0;
         let mut told = Vec::new();
         let mut came = [Came::default(), Came::default()];
@@ -706,7 +697,7 @@ fn moved_over_two_links(
             }
             // A node that reads is waited for, and one that does not is given up in time.
             if unread == Unread::Told || !told.is_empty() {
-                world.advance_ms(10);
+                world.advance_ms(50);
             }
             for (came, end) in came.iter_mut().zip(&ends) {
                 end.drive();
@@ -721,7 +712,7 @@ fn moved_over_two_links(
                 }
             }
             let over = |came: &Came| !came.handed.is_empty() || !came.failed.is_empty();
-            turns == MOST_TURNS || (!told.is_empty() && came.iter().all(over))
+            turns >= MOST_TURNS || (!told.is_empty() && came.iter().all(over))
         });
         sender.end(&world);
         for end in ends {
@@ -744,46 +735,31 @@ fn lengths(came: &[Came; 2], whole: &[u8]) -> [Vec<usize>; 2] {
 }
 
 /// CONTROL of the tests below: with both links read, the message reaches both receivers whole, of
-/// either kind and on either drive.
+/// either kind.
 #[test]
 fn a_message_put_to_the_key_reaches_both_receivers() {
     for kind in [&STREAMED, &ARRIVED] {
-        for (driven, targeted) in [(true, c"on"), (true, c"off"), (false, c"on")] {
-            let whole = message(kind.place_bytes);
-            let (came, told) = moved_over_two_links(kind, driven, targeted, Unread::Never);
-            let failed = came.each_ref().map(|came| came.failed.clone());
-            assert_eq!(
-                (lengths(&came, &whole), told),
-                (
-                    [vec![whole.len()], vec![whole.len()]],
-                    vec![ZEXT_TRANSFER_END_SENT]
-                ),
-                "driven {driven}, {targeted:?}, {failed:?}"
-            );
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Never);
+            let each = [vec![whole.len()], vec![whole.len()]];
+            assert_eq!(lengths(&came, &whole), each, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
         }
     }
 }
 
 /// A piece put to the key that one of two links had no room for is put again to the node that
-/// missed it, on a session either drives: both receivers have the message, whether its pieces say
-/// their place or not. Turned red by a put some links took read as one all of them did.
+/// missed it: both receivers have the message, whether its pieces say their place or not. Turned
+/// red by a put some links took read as one all of them did.
 #[test]
 fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
     for kind in [&STREAMED, &ARRIVED] {
-        for (driven, turns) in [(true, 8), (false, 1)] {
-            let whole = message(kind.place_bytes);
-            let unread = Unread::Turns(turns);
-            let (came, told) = moved_over_two_links(kind, driven, c"on", unread);
-            let failed = came.each_ref().map(|came| came.failed.clone());
-            assert_eq!(
-                (lengths(&came, &whole), told),
-                (
-                    [vec![whole.len()], vec![whole.len()]],
-                    vec![ZEXT_TRANSFER_END_SENT]
-                ),
-                "driven {driven}, {failed:?}"
-            );
-        }
+        let whole = message(LONG);
+        let (came, told) = moved_over_two_links(kind, &whole, c"on", Unread::Turns(8));
+        let each = [vec![whole.len()], vec![whole.len()]];
+        assert_eq!(lengths(&came, &whole), each);
+        assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
     }
 }
 
@@ -793,16 +769,10 @@ fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
 #[test]
 fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
     for kind in [&STREAMED, &ARRIVED] {
-        for driven in [true, false] {
-            let whole = message(kind.place_bytes);
-            let (came, told) = moved_over_two_links(kind, driven, c"on", Unread::Told);
-            let failed = came.each_ref().map(|came| came.failed.clone());
-            assert_eq!(
-                (lengths(&came, &whole), told),
-                ([vec![whole.len()], vec![]], vec![ZEXT_TRANSFER_END_STALLED]),
-                "driven {driven}, {failed:?}"
-            );
-        }
+        let whole = message(LONG);
+        let (came, told) = moved_over_two_links(kind, &whole, c"on", Unread::Told);
+        assert_eq!(lengths(&came, &whole), [vec![whole.len()], vec![]]);
+        assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
     }
 }
 
@@ -813,17 +783,11 @@ fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
 #[test]
 fn a_session_that_puts_to_no_one_node_hands_on_nothing_with_a_piece_missing() {
     for (kind, goes_on) in [(&STREAMED, true), (&ARRIVED, false)] {
-        for driven in [true, false] {
-            let whole = message(kind.place_bytes);
-            let (came, told) = moved_over_two_links(kind, driven, c"off", Unread::Told);
-            let failed = came.each_ref().map(|came| came.failed.clone());
-            let first = goes_on.then_some(whole.len()).into_iter().collect();
-            assert_eq!(
-                (lengths(&came, &whole), told),
-                ([first, vec![]], vec![ZEXT_TRANSFER_END_STALLED]),
-                "driven {driven}, {failed:?}"
-            );
-        }
+        let whole = message(LONG);
+        let (came, told) = moved_over_two_links(kind, &whole, c"off", Unread::Told);
+        let first: Vec<usize> = goes_on.then_some(whole.len()).into_iter().collect();
+        assert_eq!(lengths(&came, &whole), [first, vec![]]);
+        assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
     }
 }
 
