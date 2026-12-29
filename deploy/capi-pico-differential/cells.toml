@@ -2707,6 +2707,11 @@
 # other endpoint without a word. An IPv4 address or a name in brackets both libraries open.
 "z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address" = "pico-defect `vendor/zenoh-pico/src/link/endpoint.c` @ `host_start = _z_cptr_char_offset(host_start, 1);` against `io/zenoh-link-commons/src/lib.rs` @ `let iter = tokio::net::lookup_host(address.as_str().to_string())` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone"
 
+# A host that is neither an address nor a name, beside an endpoint that opens: a bracket never closed, a
+# number of four parts past an octet. zenoh-pico hands each to its resolver, which knows no such host, and
+# opens on the other endpoint without a word. The old forms of an IPv4 address (`127.1`) both open.
+"z_open 0 scene-a-host-that-is-neither-address-nor-name" = "pico-defect `vendor/zenoh-pico/src/link/endpoint.c` @ `host_start = _z_cptr_char_offset(host_start, 1);` against `io/zenoh-link-commons/src/lib.rs` @ `let iter = tokio::net::lookup_host(address.as_str().to_string())` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_host_that_is_neither_address_nor_name_is_refused_by_wz_alone"
+
 # A config that states `Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY` and then the one endpoint to listen on.
 # zenoh-pico's read of every value of a key hands the rest of the key's bucket of its map with them, so
 # its open counts the key's file as a second endpoint to listen on and refuses the config, and opens it

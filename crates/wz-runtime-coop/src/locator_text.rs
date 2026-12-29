@@ -214,8 +214,8 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 ///
 /// Refused before the resolver: a scheme no link here carries and a `#config` part no link here
 /// reads ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
-/// 0 or past 65535, no host, a host in brackets that holds a `:` and is no IPv6 address, which the
-/// resolver would look up as a name, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
+/// 0 or past 65535, no host, a host that is neither an address nor a name
+/// (`wz_session_core::address_text::may_be_a_host`), and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
 /// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]). A host the
 /// resolver answers no address for is the dial's refusal of a link the other end did not take, as a
 /// name's is.

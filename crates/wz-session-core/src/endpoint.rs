@@ -12,7 +12,7 @@
 
 use core::net::SocketAddr;
 
-use crate::address_text::{cut_host_port, is_scoped_ipv6, read_port};
+use crate::address_text::{cut_host_port, may_be_a_host, read_port};
 use crate::locator_grammar::{
     split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule, KEY_SEPARATOR,
     PAIR_SEPARATOR, TLS_MATERIAL,
@@ -221,15 +221,15 @@ impl<'a> EndpointView<'a> {
     /// (`vendor/zenoh-pico/src/link/endpoint.c` @
     /// `unsigned long port_val = strtoul(port, &endptr, 10);`). A port of 0 is told where it is
     /// written in digits alone, for a listener whose port the system chooses: it names nothing a
-    /// dial reaches. `None` for any other text, a host in brackets that holds a `:` and is no IPv6
-    /// address among them ([`is_scoped_ipv6`]): no host's name holds one, so no resolver knows it.
+    /// dial reaches. `None` for any other text, a host that is neither an address nor a name among them
+    /// ([`may_be_a_host`]), which no resolver would ever find.
     ///
     /// The host and the port of [`Self::address_parts`], for the door that judges an endpoint and
     /// every reader that hands its host on.
     #[inline]
     pub fn host_port(&self) -> Option<(&'a str, u16)> {
-        let (host, bracketed, port) = self.address_parts()?;
-        (!bracketed || is_scoped_ipv6(host.as_bytes())).then_some((host, port))
+        let (host, _, port) = self.address_parts()?;
+        may_be_a_host(host.as_bytes()).then_some((host, port))
     }
 
     /// The host, whether it is written as an IPv6 address is, in brackets with a `:` in it, and the

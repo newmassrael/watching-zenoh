@@ -80,8 +80,9 @@ pub(crate) struct Checked<'a> {
 /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
 /// 0 among them: a listen locator takes one under `listen-port-zero` on
-/// ([`Side::Listen`]). A host in brackets that holds a `:` and is no IPv6 address is refused with that code too: the
-/// cell `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address`.
+/// ([`Side::Listen`]). A host that is neither an address nor a name is refused with that code too: the cells
+/// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address` and
+/// `z_open 0 scene-a-host-that-is-neither-address-nor-name`.
 ///
 /// A key its link does not read refuses nothing here: the open judges the keys of every endpoint
 /// in one place (`wz_capi_coop::open_source::OpenEndpoints::judge`), a sealed link's refused.
