@@ -348,8 +348,9 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * the one the session tells of the get. A channel dropped before is not told.
  * Not told: a reply past the capacity the program gave the channel, which a
  * library of one thread drops in a fifo, and a ring for a newer one, as
- * zenoh-pico does. Drop each reply before you receive the next, or give the
- * library room for what you keep (zext_context_open), and none is lost so.
+ * zenoh-pico does. Drop each reply before you receive the next, or, in a build
+ * with the object-pool capability, reserve the replies and the payload bytes
+ * you keep (zext_object_pool_reserve, zext/memory.h), and none is lost so.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of
