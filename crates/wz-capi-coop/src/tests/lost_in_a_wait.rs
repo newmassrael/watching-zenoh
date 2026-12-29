@@ -500,7 +500,7 @@ fn a_declaration_whose_peer_leaves_in_its_wait_returns_then() {
             let sim = Sim::new(seed);
             let (_router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
             let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
-            (0..FILL)
+            let _waited = (0..FILL)
                 .map(|one| {
                     engine.declare_entity_on_wire(
                         &format!("demo/own/{one}"),

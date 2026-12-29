@@ -6900,7 +6900,7 @@ const fn held_wait_us(
 /// (`replay::at_once`), and the looks of a send that waits for its links' room
 /// (`Session::look_for_room`, `Session::passes_until_room`).
 #[cfg(any(
-    wz_window_waits,
+    all(wz_window_waits, feature = "threads"),
     all(wz_send_waits, not(wz_one_link)),
     all(wz_told_at_once, not(wz_in_place))
 ))]
@@ -6909,6 +6909,24 @@ fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64)
         Some(on) => {
             let _ = waits.wait_room(on, left_us);
         }
+        None => sleep_idle(wz_runtime_coop::session_drive::LOOK_US.min(left_us)),
+    }
+}
+
+/// [`wait_owed`] in a build of one thread, for the links `owing` names
+/// (`LinkSupervisor::owing_waits`): for the input too of one that reads ahead, as nothing else
+/// reads it meanwhile and the peer's leaving would else be found at the wait's end alone.
+#[cfg(all(
+    not(feature = "threads"),
+    any(wz_window_waits, all(wz_told_at_once, not(wz_in_place)))
+))]
+fn wait_owing<W: LinkWaits + ?Sized>(
+    waits: &W,
+    owing: &wz_runtime_coop::faces::OwingWaits,
+    left_us: u64,
+) {
+    match owing.first().filter(|first| waits.waits_for_room(first.on)) {
+        Some(_) => waits.wait(owing, left_us),
         None => sleep_idle(wz_runtime_coop::session_drive::LOOK_US.min(left_us)),
     }
 }
@@ -28196,8 +28214,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if left_us == 0 {
             return Some(false);
         }
+        match self.wait_for_debts(on, left_us) {
+            true => None,
+            false => Some(!self.answers_unsent()),
+        }
+    }
+
+    /// The wait of a flush or a stop for what the links owe, whose first names `on`, `left_us` at
+    /// most, with nothing of the session held: `false`, with no wait made, where the peer of one
+    /// left, whose link writes nothing more. Where the session has one thread the links are read
+    /// ahead of the wait, their rows told what they then hold.
+    #[cfg(wz_window_waits)]
+    fn wait_for_debts(&self, on: Option<WaitOn>, left_us: u64) -> bool {
+        #[cfg(feature = "threads")]
         wait_owed(self.rooms.waits(), on, left_us);
-        None
+        #[cfg(not(feature = "threads"))]
+        {
+            let _ = on;
+            // A session ended meanwhile owes nothing, which its caller's next look answers.
+            let Some(core) = self.live() else {
+                return true;
+            };
+            let owing = core.0.engine.transport.links.owing_waits(&core.0.faces);
+            #[cfg(any(feature = "listen", feature = "group"))]
+            self.look_moved();
+            drop(core);
+            let Some(owing) = owing else {
+                return false;
+            };
+            wait_owing(self.rooms.waits(), &owing, left_us);
+        }
+        true
     }
 
     /// A build whose links owe nothing waits for no write: each wrote what the step handed it in
@@ -28303,7 +28350,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if left_us == 0 {
                 return false;
             }
-            wait_owed(self.rooms.waits(), on, left_us);
+            if !self.wait_for_debts(on, left_us) {
+                return !self.answers_unsent();
+            }
         }
     }
 

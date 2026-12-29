@@ -208,8 +208,16 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             let _ = wire.actions.settle_blocking_expiry();
             return Sent::Refused;
         }
-        // The send made after the wait writes what the link owes before it asks for room.
-        super::super::wait_owed(core.engine.rooms.waits(), room_of(core, at), left_us);
+        // The send made after the wait writes what the link owes before it asks for room, and finds
+        // a link whose peer left refusing it.
+        let waits = core.engine.rooms.waits();
+        match core.engine.transport.links.owing_waits(&core.faces) {
+            Some(owing) if !owing.is_empty() => {
+                super::super::wait_owing(waits, &owing, left_us);
+            }
+            Some(_) => super::super::wait_owed(waits, room_of(core, at), left_us),
+            None => {}
+        }
         wire.actions.offer_kept();
     }
 }
