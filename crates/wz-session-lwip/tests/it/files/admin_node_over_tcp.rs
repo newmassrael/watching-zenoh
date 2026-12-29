@@ -30,6 +30,7 @@
 ))]
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use wz_admin::adminspace::SessionAdminRow;
 use wz_link_lwip::tcp::LwipTcpListener;
@@ -43,18 +44,21 @@ use wz_runtime_coop::stream_link::NoStream;
 use wz_runtime_coop::udp_link::NoDatagram;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::ByteCells;
+use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent, RecordKind};
+use wz_session_core::query_parts::{GetParts, QueryParts};
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::slot_observer::{ObserverCell, Requesters};
+use wz_session_core::wire_key::WireKey;
 use wz_session_core::WhatAmI;
 use wz_session_lwip::stream::{LwipTcpDial, LwipTcpListen, LwipTcpStack};
 use wz_session_mcu::admin_fixed::{
     host_admin_queryable_fixed, AdminHost, AdminSinks, FixedNodeIdentity, FixedNodeStatus,
 };
 use wz_session_mcu::admin_host::{host_connect_writes_fixed, ConfigWriteBody, ConnectControl};
-use wz_session_mcu::app_layer::{NoReplies, SlotApp, SlotDispatch};
+use wz_session_mcu::app_layer::{NoReplies, SessionEvents, SlotApp, SlotDispatch};
 use wz_session_mcu::connect_manager::{PeerStore, SlotState};
 use wz_session_mcu::slot_admin::AcceptingAdminNode;
 use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
@@ -180,6 +184,30 @@ struct Statics<const S: usize> {
     peers: PeerStore,
     admin: AdminHost<1024>,
     app: SlotApp<Sinks<S>>,
+    heard: Heard,
+}
+
+/// The answers a node's peers sent it, over every session it held.
+struct Heard {
+    replies: AtomicU32,
+    finals: AtomicU32,
+}
+
+impl Heard {
+    const fn new() -> Self {
+        Self {
+            replies: AtomicU32::new(0),
+            finals: AtomicU32::new(0),
+        }
+    }
+
+    fn replies(&self) -> u32 {
+        self.replies.load(Ordering::Relaxed)
+    }
+
+    fn finals(&self) -> u32 {
+        self.finals.load(Ordering::Relaxed)
+    }
 }
 
 impl<const S: usize> Statics<S> {
@@ -198,6 +226,7 @@ impl<const S: usize> Statics<S> {
             peers: PeerStore::new(),
             admin: AdminHost::new(),
             app: SlotApp::new(),
+            heard: Heard::new(),
         }
     }
 }
@@ -230,11 +259,36 @@ fn params(zid: u8) -> SessionInitParams {
 struct Factory<const S: usize> {
     zid: u8,
     observer: &'static ObserverCell<Sinks<S>>,
+    heard: &'static Heard,
+}
+
+/// The node's application layer, which counts the answers its session is sent.
+struct Counted<const S: usize> {
+    layer: SlotDispatch<Frozen, NoReplies, NoReplies, Sinks<S>, Driver>,
+    heard: &'static Heard,
+}
+
+impl<const S: usize> SessionEvents for Counted<S> {
+    fn on_event(&mut self, event: IterationEvent<'_, '_>) {
+        self.layer.on_event(event);
+    }
+
+    fn on_record(&mut self, record: InPlaceRecord<'_, '_>) {
+        let count = match record.kind() {
+            RecordKind::Response => Some(&self.heard.replies),
+            RecordKind::ResponseFinal => Some(&self.heard.finals),
+            _ => None,
+        };
+        if let Some(count) = count {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        self.layer.on_record(record);
+    }
 }
 
 impl<const S: usize> SessionFactory<Frozen, Driver> for Factory<S> {
     type Entropy = Counting;
-    type Events = SlotDispatch<Frozen, NoReplies, NoReplies, Sinks<S>, Driver>;
+    type Events = Counted<S>;
 
     fn entropy(&mut self) -> Counting {
         Counting(self.zid)
@@ -245,7 +299,10 @@ impl<const S: usize> SessionFactory<Frozen, Driver> for Factory<S> {
     }
 
     fn events(&mut self, handle: &SessionHandle<Frozen, Driver>) -> Self::Events {
-        SlotDispatch::new(self.observer, handle.clone(), Requesters::new())
+        Counted {
+            layer: SlotDispatch::new(self.observer, handle.clone(), Requesters::new()),
+            heard: self.heard,
+        }
     }
 }
 
@@ -307,8 +364,11 @@ fn rig<const S: usize>(s: &'static Statics<S>, link: LinkRef, zid: u8, port: u16
         &s.pumps,
         stack.clone(),
     )));
-    let factory: &'static RefCell<Factory<S>> =
-        Box::leak(Box::new(RefCell::new(Factory { zid, observer })));
+    let factory: &'static RefCell<Factory<S>> = Box::leak(Box::new(RefCell::new(Factory {
+        zid,
+        observer,
+        heard: &s.heard,
+    })));
     let node = AcceptingAdminNode::new(
         host,
         stack,
@@ -346,6 +406,21 @@ impl<const S: usize> Rig<S> {
             &self.config_key,
             ConfigWriteBody::Put(endpoints.as_bytes()),
         );
+    }
+
+    /// Ask `key` of the node this one dialled, `count` times at once.
+    fn ask(&self, key: &str, count: usize) {
+        self.node.core().for_each_dialled(|_, session| {
+            for _ in 0..count {
+                let actions = session.actions();
+                let asked = actions.send_get_parts(GetParts {
+                    rid: actions.alloc_next_request_id(),
+                    key: WireKey::literal(key).expect("a key"),
+                    query: &QueryParts::PLAIN,
+                });
+                assert_eq!(asked, Ok(()), "the link takes the query");
+            }
+        });
     }
 
     /// How many of the sessions a peer opened to this node, and how many this node dialled, are
@@ -456,5 +531,48 @@ fn a_written_tcp_endpoint_is_dialled_and_the_listening_node_accepts_it() {
     assert!(
         dst.starts_with("tcp/127.0.0.1:"),
         "B's end is a port the stack picked: {dst}"
+    );
+}
+
+/// The queries one read of a link brings a node are each answered whole, though their answers are
+/// more than the link and its stream take at once: the node leaves the next query unread until its
+/// link has room, and goes on from it. What one query is answered with says what eight are owed.
+/// Turned red by a node that answers a query its link has no room for, whose replies and `Final`
+/// are then lost.
+#[test]
+fn every_query_of_one_read_is_answered_whole_however_little_the_link_takes() {
+    static A: Statics<N> = Statics::new();
+    static B: Statics<N> = Statics::new();
+    const ASKED: u32 = 8;
+    let (_serial, link) = wz_link_lwip::lwip_test_link();
+    let link: LinkRef = Box::leak(Box::new(link));
+    let mut a = rig(&A, link, 0xa3, 47_803);
+    let mut b = rig(&B, link, 0xb4, 47_804);
+    b.write_endpoints("[\"tcp/127.0.0.1:47803\"]");
+    run(&mut a, &mut b, "each node reports the other", |a, b| {
+        a.s.status.session_count() == 1 && b.s.status.session_count() == 1
+    });
+
+    let key = format!("@/{}/peer/**", a.zid_hex);
+    b.ask(&key, 1);
+    run(&mut a, &mut b, "one query is answered", |_, b| {
+        b.s.heard.finals() == 1
+    });
+    let each = b.s.heard.replies();
+    assert!(each > 0, "CONTROL: the admin space answers its own key");
+
+    b.ask(&key, ASKED as usize);
+    run(&mut a, &mut b, "every query of the read ends", |_, b| {
+        b.s.heard.finals() == 1 + ASKED
+    });
+    assert_eq!(
+        b.s.heard.replies(),
+        each * (1 + ASKED),
+        "every query has all its replies"
+    );
+    assert_eq!(
+        (a.established(), b.established()),
+        ((1, 0), (0, 1)),
+        "the session stands"
     );
 }
