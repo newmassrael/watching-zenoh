@@ -371,55 +371,112 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
     unset();
 }
 
-/// A document that states `transport/unicast` is taken whatever its `accept_pending` is, writes no
-/// key by it, and the log says once that the member changes nothing; one that states `transport`
-/// without it says nothing, the CONTROL. Turned red by a member stepped over in silence, by one
-/// refused, or by a warning for a document that states none.
-#[cfg(feature = "config-document")]
+/// The names a config's document states and its session does not read are told as the session opens,
+/// in one line, of every session opened over it, and not as the document is handed; a protection no
+/// session gives is told by its name and refuses the open; and no value of either is told. Turned
+/// red by a member stepped over in silence, by a line told of a document alone or of the first
+/// session's alone, by a line of each name, or by a line that holds a value.
+#[cfg(all(
+    feature = "config-document",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 #[test]
-fn a_document_that_states_accept_pending_is_taken_and_the_sink_told_it_is_not_read() {
+fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
+    use streams::{Answers, Streams};
     use wz_capi_pico::config_policy::zext_config_apply_document;
-    use wz_capi_pico::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
+    use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
 
     let _alone = alone();
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
     let told = || {
         wz_session_core::diag::flush();
         let mut told = kept.messages("session");
-        told.retain(|(_, message)| message.contains("transport/unicast"));
+        told.retain(|(_, message)| message.contains("read:") || message.contains("protect"));
         told
     };
-    let apply = |document: &str| {
-        let document = std::ffi::CString::new(document).expect("no NUL");
-        // SAFETY: a config of this frame, let go of here, and a text live for the call.
+    // How many lines stood as the open began.
+    let handed = Cell::new(0);
+    // What the open of a config of `document` and `keys` answered: its dial is refused, so none
+    // stays open.
+    let open = |document: &str, keys: &[(u8, &str)]| {
+        streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
+        // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session
+        // the failed open left unopened.
         unsafe {
-            let mut cfg = std::mem::zeroed();
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut cfg), Z_OK);
-            let taken = zext_config_apply_document(z_config_loan_mut(&mut cfg), document.as_ptr());
-            z_config_drop(z_config_move(&mut cfg));
-            taken
+            let loaned = z_config_loan_mut(&mut cfg);
+            assert_eq!(
+                zext_config_apply_document(loaned, text(document).as_ptr()),
+                Z_OK,
+                "{document}"
+            );
+            let dialled = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR.as_ptr());
+            assert_eq!(dialled, Z_OK);
+            for (key, value) in keys {
+                assert_eq!(zp_config_insert(loaned, *key, text(value).as_ptr()), Z_OK);
+            }
+            handed.set(told().len());
+            streams.carry(&mut cfg);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
         }
     };
-    assert_eq!(
-        apply("{ transport: { multicast: { max_sessions: 2 }, link: { rx: {} } } }"),
-        Z_OK
+    assert_ne!(
+        open("{ transport: { unicast: null } }", &[]),
+        Z_OK,
+        "the dial is refused"
     );
-    assert_eq!(told(), [], "CONTROL: a document that states none");
-    for (before, value) in ["1", "11", "0", "1000", "\"x\""].into_iter().enumerate() {
-        assert_eq!(told().len(), before);
-        let document = format!("{{ transport: {{ unicast: {{ accept_pending: {value} }} }} }}");
-        assert_eq!(apply(&document), Z_OK, "{value}");
+    assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
+
+    const UNREAD: &str = "{ adminspace: { enabled: true }, \
+                            transport: { unicast: { accept_pending: 4711 } } }";
+    for session in 0..2 {
+        assert_ne!(open(UNREAD, &[]), Z_OK, "the dial is refused");
+        assert_eq!(handed.get(), session, "the document alone tells nothing");
         let told = told();
-        assert_eq!(told.len(), before + 1, "{value}: {told:?}");
-        assert!(
-            told.iter()
-                .all(|(level, message)| *level == ZEXT_LOG_LEVEL_WARN
-                    && message.contains("accept_pending")),
-            "{told:?}"
+        assert_eq!(told.len(), session + 1, "{told:?}");
+        assert_eq!(
+            told.last(),
+            Some(&(
+                ZEXT_LOG_LEVEL_WARN,
+                "z_open: the config's document states what this session does not read: \
+                 adminspace, transport/unicast"
+                    .to_owned()
+            ))
         );
     }
+
+    const ASKS: &str = "{ transport: { auth: { usrpwd: { user: 'alice' } } } }";
+    assert_eq!(
+        open(ASKS, &[(0x43, "alice"), (0x44, "secret")]),
+        ZEXT_ERR_UNSUPPORTED
+    );
+    let told = told();
+    assert_eq!(
+        told.get(2..),
+        Some(
+            &[(
+                ZEXT_LOG_LEVEL_WARN,
+                "z_open: this library does not protect a session by transport/auth, \
+                 Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY, which its config asks for"
+                    .to_owned()
+            )][..]
+        )
+    );
     unset();
 }
 
