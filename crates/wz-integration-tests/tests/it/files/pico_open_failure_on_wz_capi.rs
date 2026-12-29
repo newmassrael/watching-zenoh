@@ -152,6 +152,17 @@ fn probes(dir: &Path) -> (PathBuf, PathBuf) {
 #[test]
 #[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
 fn a_failed_open_names_its_cause_as_the_real_library_does() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_failed_open_names_its_cause_as_the_real_library_does),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
 

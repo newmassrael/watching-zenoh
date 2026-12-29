@@ -87,6 +87,9 @@ wz-runtime-posix = { path = "../wz-runtime-posix" }
 rustls = { workspace = true, features = ["ring", "std"] }
 # The peer's self-signed certificate, as a zenoh router's operator makes one.
 rcgen = "0.13"
+# The peer of a pre-shared key on TLS 1.2 alone (`src/tests/psk/tls12_peer.rs`), made over another
+# implementation than the one under test: rustls has no such key exchange.
+ring = "0.17"
 # The cooperative engine, listening and dialling over the channel: two sessions of it meet over
 # `tls/` (`tests/engine_tls.rs`). It names no secure channel itself; the links it is given do.
 wz-capi-coop = { path = "../wz-capi-coop", features = ["listen", "runtime-plan"] }
@@ -181,11 +184,12 @@ psk = []
 # asks nothing of a heap: a dial's session reads its socket itself, and a port serves its peers out
 # of the memory whoever opens it lends it (`datagram::PortMemory`), off the place a link is.
 dtls = ["psk", "wz-runtime-coop/dtls"]
-# A stream session of a pre-shared key on TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256
-# (RFC 4279, RFC 5487) in place of TLS 1.3's exchange of a key with an ephemeral one beside it,
-# for a peer that speaks no other: no forward secrecy, and neither end meets an end of the default.
-# Off by default; a build without it carries no TLS 1.2 for a stream. Needs `vendored` to build
-# that configuration here.
+# A stream session of a pre-shared key may take TLS 1.2 and the one suite
+# TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487) beside TLS 1.3's exchange of a key with an
+# ephemeral one beside it, for a peer that speaks no other: each session states whether it does
+# (`channel::PskVersions::FromTls12`), and one met on TLS 1.2 has no forward secrecy. Off by
+# default; a build without it carries no TLS 1.2 for a stream. Needs `vendored` to build that
+# configuration here.
 psk-legacy-suite = ["psk"]
 # A datagram session's socket holds a sender that waits for its paced fragments as the socket below
 # does (`wz-runtime-coop`'s `fragment-pacing`), so a `dtls/` link paces as a `udp/` one.

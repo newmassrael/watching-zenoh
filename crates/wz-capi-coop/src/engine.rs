@@ -11888,6 +11888,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         } else {
             wz_session_core::session_actions::RoomAsk::Tries
         });
+        // As a put's that waits there does (`Session::on_dial`).
+        #[cfg(all(wz_one_link, wz_owes_answers))]
+        if self.waits {
+            actions.give_chain(&wz_session_core::tx_deadline::names_an_answer, 0);
+        }
         let took = face_took(
             self.passes_ended.get(),
             || !actions.sends_open(),
@@ -21345,6 +21350,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`CoreGuard::let_go_read`). `None` once the session is closed.
     #[cfg(any(
         feature = "link-facts",
+        feature = "call-cause",
         all(feature = "link-sets", feature = "liveliness")
     ))]
     #[inline(always)]
@@ -26119,7 +26125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             lacks: core::cell::Cell::new(false),
             #[cfg(all(wz_owes_answers, feature = "link-facts"))]
             counted: core::cell::Cell::new(false),
-            #[cfg(wz_replies_wait)]
+            #[cfg(wz_replies_in_line)]
             waits: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             spent: core::cell::Cell::new(false),
@@ -26466,7 +26472,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (at, generation): (usize, u64),
         own: &OwnMsg<'_, L, C, Abi>,
     ) -> bool {
-        #[cfg(any(wz_answers_go_on, wz_replies_wait))]
+        #[cfg(wz_owes_answers)]
         {
             let OwnMsg::Reply(reply) = own else {
                 return false;
@@ -26478,7 +26484,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 with_link(&link, tx, |actions| actions.keeps_chain_for(sender)).unwrap_or(false)
             })
         }
-        #[cfg(not(any(wz_answers_go_on, wz_replies_wait)))]
+        #[cfg(not(wz_owes_answers))]
         {
             let _ = (core, tx, at, generation, own);
             false
@@ -26615,13 +26621,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_owes_answers))]
         let waits = |row| self.answers(row) && awaited != Awaited::Room;
         // Before the wait is kept, whose run may come at once.
-        #[cfg(wz_answers_go_on)]
+        #[cfg(wz_owes_answers)]
         if awaited == Awaited::Room {
             self.answer_comes_back(row);
         }
         // SAFETY: the caller's.
         let kept = unsafe { self.answered.keep(node, row, waits) };
-        #[cfg(wz_answers_go_on)]
+        #[cfg(wz_owes_answers)]
         if awaited == Awaited::Room && kept.is_err() {
             self.answer_left(row);
         }
@@ -26806,7 +26812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => !is_of_no_link(row),
         };
         // The query whose room the run to come was asked for.
-        #[cfg(wz_answers_go_on)]
+        #[cfg(wz_owes_answers)]
         let roomed = core::cell::Cell::new(None);
         self.answered.run(
             &|room, row| {
@@ -26816,7 +26822,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(not(wz_owes_answers))]
                     let asked = false;
                     let over = !(asked && self.answers(row));
-                    #[cfg(wz_answers_go_on)]
+                    #[cfg(wz_owes_answers)]
                     if over {
                         roomed.set(Some(row));
                     }
@@ -26830,7 +26836,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // full.
             &|after| {
                 self.deliveries.within(|| Abi::run_after(after));
-                #[cfg(wz_answers_go_on)]
+                #[cfg(wz_owes_answers)]
                 if let Some(row) = roomed.take() {
                     self.answer_left(row);
                 }
@@ -30988,6 +30994,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The session's [`SessionApi::silence_ms`]: its keep-alive interval while it is in a group with
+    /// a member, whose datagrams alone may be lost with nobody told.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    pub(crate) fn silence_ms(&self) -> u32 {
+        self.live().map_or(0, |held| {
+            let core = &held.0;
+            let meets = groups_of(&core.faces)
+                .joins()
+                .any(|group| group.member_count() > 0);
+            if !meets {
+                return 0;
+            }
+            let config = &core.engine.config;
+            u32::try_from(config.keep_alive.interval_ms(config.lease_ms)).unwrap_or(u32::MAX)
+        })
+    }
+
+    /// The session's [`SessionApi::tells_by`].
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn tells_by(&self, by_ms: u64) {
+        if let Some(mut held) = self.live() {
+            let engine = &mut held.0.engine;
+            engine.get_room.tells_by(by_ms.saturating_mul(1000));
+            engine.owe_get_room();
+        }
+    }
+
     /// The session's [`SessionApi::node_after`]: the first of the faces whose links came up past the
     /// `since`th node, while the session's opening stood or, `later`, whenever, that is up still. A
     /// node that went meanwhile has nothing to ask.
@@ -32460,6 +32495,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
         Session::node_after(self, since, later)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    #[inline(always)]
+    fn silence_ms(&self) -> u32 {
+        Session::silence_ms(self)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    #[inline(always)]
+    fn tells_by(&self, by_ms: u64) {
+        Session::tells_by(self, by_ms)
     }
 
     #[cfg(all(
