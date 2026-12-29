@@ -124,6 +124,10 @@ impl StreamSocket for TestConnection {
         self.due.get()
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn wait_readable(&self, _timeout_ms: c_int) {}
 
     fn try_read_by(
@@ -877,6 +881,7 @@ fn a_link_its_owner_waits_on_reports_its_connections_next_timer() {
     assert_eq!(dialled.pump().step_due_ms(), None);
     open.0.due.set(Some(7));
     assert_eq!(dialled.pump().step_due_ms(), Some(7));
+    assert!(dialled.pump().keeps_timer(), "a link asked for its timer");
 }
 
 /// A listener reports when its endpoint's timers next come due, which a handshake under way on

@@ -533,6 +533,8 @@ pub struct SocketOps {
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
     #[cfg(wz_link_steps)]
     step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
+    #[cfg(wz_link_steps)]
+    keeps_timer: unsafe fn(&SocketPlace) -> bool,
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
@@ -739,6 +741,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ms_since_apart: stream_ms_since_apart::<S>,
             #[cfg(wz_link_steps)]
             step_due_ms: stream_step_due_ms::<S>,
+            #[cfg(wz_link_steps)]
+            keeps_timer: stream_keeps_timer::<S>,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
@@ -873,6 +877,10 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             step_due_ms: datagram_step_due_ms::<S>,
             #[cfg(all(wz_link_steps, not(feature = "dtls")))]
             step_due_ms: no_ms,
+            #[cfg(feature = "dtls")]
+            keeps_timer: datagram_keeps_timer::<S>,
+            #[cfg(all(wz_link_steps, not(feature = "dtls")))]
+            keeps_timer: no_timer,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: no_expiry,
             #[cfg(any(
@@ -1027,6 +1035,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         ms_since_apart: no_ms,
         #[cfg(wz_link_steps)]
         step_due_ms: no_ms,
+        #[cfg(wz_link_steps)]
+        keeps_timer: no_timer,
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
@@ -1501,6 +1511,13 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.step_due_ms)(self.place()) })
     }
 
+    /// Whether the socket ever names such a time (`StreamSocket::keeps_timer`).
+    #[cfg(wz_link_steps)]
+    pub fn keeps_timer(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.keeps_timer)(self.place()) })
+    }
+
     /// How long until the stream closes at its peer's expiry (`StreamSocket::expiry_left_ms`).
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     pub fn expiry_left_ms(&self) -> Option<u64> {
@@ -1973,6 +1990,9 @@ fn datagram_send_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: match lost_datagram {
             Some(_) => None,
+            #[cfg(feature = "dtls")]
+            None => Some(S::unsealed_cause_of(&error)),
+            #[cfg(not(feature = "dtls"))]
             None => Some(S::lost_cause_of(&error).unwrap_or(LostCause::OsError(0))),
         },
         lost_datagram,
@@ -2121,6 +2141,12 @@ unsafe fn stream_ms_since_apart<S: StreamSocket>(place: &SocketPlace) -> Option<
 unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.step_due_ms()
+}
+
+#[cfg(wz_link_steps)]
+unsafe fn stream_keeps_timer<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.keeps_timer()
 }
 
 #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -2543,6 +2569,12 @@ unsafe fn datagram_step_due_ms<S: DatagramSocket>(place: &SocketPlace) -> Option
 }
 
 #[cfg(feature = "dtls")]
+unsafe fn datagram_keeps_timer<S: DatagramSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.keeps_timer()
+}
+
+#[cfg(feature = "dtls")]
 unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
@@ -2640,6 +2672,12 @@ unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> 
 #[cfg(any(feature = "quic", all(wz_link_steps, feature = "serial")))]
 unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
     None
+}
+
+// No timer of a socket whose kind keeps none in this build.
+#[cfg(all(wz_link_steps, any(not(feature = "dtls"), feature = "serial")))]
+unsafe fn no_timer(_: &SocketPlace) -> bool {
+    false
 }
 
 // No date of a socket that is no secure channel's.
