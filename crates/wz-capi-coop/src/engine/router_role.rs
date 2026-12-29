@@ -2037,7 +2037,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     query.to().link.unwrap_or(ROUTED_QUERY),
                 );
             }
-            None => self.release_routed(query.rid(), super::query::Release::Hold),
+            None => {
+                self.release_routed(query.rid(), super::query::Release::Hold);
+            }
         }
         if held {
             drop(query);
