@@ -10,7 +10,7 @@
 //! speaks is a stream the test holds, and the bounds are read on the session's clock. What the read
 //! task does on a thread of its own, against the wall clock, is `tests::listen_host`'s.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
