@@ -1612,7 +1612,8 @@ mod tests {
             let tls = session_tls(&config(&keys)).expect("no endpoint reads the session's");
             let own = material_of(&tls, role, &endpoint).expect("the endpoint's own");
             assert_eq!(own.tls.root_ca_pem.as_deref(), Some(b"OWN".as_slice()));
-            assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));
+            let listened = (role == TlsRole::Listen).then_some(b"OWN".as_slice());
+            assert_eq!(own.tls.listen_cert_pem.as_deref(), listened);
             assert!(
                 !own.tls.verify_name_on_connect,
                 "the session's key fills the rest"
