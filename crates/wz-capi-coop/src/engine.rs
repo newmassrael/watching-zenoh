@@ -356,9 +356,8 @@ pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 mod parked;
 #[cfg(wz_owes_answers)]
 pub(crate) use parked::KEPT_REQUEST_BYTES;
-// Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the forms
-// a build lays out at the open.
-#[cfg(feature = "queryable")]
+// Read where the rows of the Finals and refusals lie apart (`table_rows`).
+#[cfg(all(feature = "queryable", wz_rows_apart))]
 pub(crate) use query::{FinalHold, RefusedReplies};
 
 #[cfg(feature = "group")]
@@ -2406,7 +2405,7 @@ fn outer_layer_of(
             },
             pace: policy.keep_alive_pace(),
             #[cfg(feature = "link-capacity")]
-            max_links: None,
+            session_links: None,
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
@@ -2415,7 +2414,7 @@ fn outer_layer_of(
             max_members: None,
             pace: policy.keep_alive_pace(),
             #[cfg(feature = "link-capacity")]
-            max_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
+            session_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
         },
     }
 }
@@ -28605,7 +28604,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the calling thread stand for one of the program's that runs the session's read task, until
     /// what this returns is let go of: the task is told as running and steps nothing, and no thread of
     /// the library's is made for it, whose looks would come beside the test's own.
-    #[cfg(all(test, feature = "threads", feature = "replay-cache"))]
+    #[cfg(all(
+        test,
+        wz_owes_answers,
+        feature = "listen",
+        feature = "model",
+        feature = "query",
+        feature = "replay-cache",
+        feature = "threads"
+    ))]
     pub(crate) fn stands_for_the_reader(&self) -> impl Drop + '_ {
         struct Stands<F: Fn()>(F);
         impl<F: Fn()> Drop for Stands<F> {

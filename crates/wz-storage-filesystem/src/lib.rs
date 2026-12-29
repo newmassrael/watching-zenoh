@@ -481,7 +481,7 @@ impl FilesystemStorage {
     /// A file with no row keeps none after the move, which is upstream's net
     /// effect: its fallback there writes a row under the NEW key's path, which
     /// the new key's own row then overwrites.
-    fn move_ancestor_files_aside(&self, target: &Path) -> Result<(), WriteFailure> {
+    fn move_ancestor_files_aside(&self, target: &Path) -> Result<(), FileFailure> {
         let Some(parent) = target.parent() else {
             return Ok(());
         };
@@ -491,7 +491,7 @@ impl FilesystemStorage {
             }
             if ancestor.is_file() {
                 let aside = conflict_path(ancestor);
-                let io_failure = |what, err| WriteFailure::Io {
+                let io_failure = |what, err| FileFailure::Io {
                     what,
                     path: ancestor.to_path_buf(),
                     err,
@@ -505,7 +505,7 @@ impl FilesystemStorage {
                 }
                 self.data_info
                     .rename(ancestor, &aside)
-                    .map_err(WriteFailure::DataInfo)?;
+                    .map_err(FileFailure::DataInfo)?;
             }
         }
         Ok(())
@@ -513,8 +513,8 @@ impl FilesystemStorage {
 
     /// Write `payload` so that `file` names it only once it is complete:
     /// staging file, `fsync`, `rename`, `fsync` of the directory naming it.
-    fn write_payload(&self, file: &Path, payload: &[u8]) -> Result<(), WriteFailure> {
-        let failure = |what, path: &Path, err, landed| WriteFailure::Io {
+    fn write_payload(&self, file: &Path, payload: &[u8]) -> Result<(), FileFailure> {
+        let failure = |what, path: &Path, err, landed| FileFailure::Io {
             what,
             path: path.to_path_buf(),
             err,
@@ -557,10 +557,10 @@ impl FilesystemStorage {
         target: &Path,
         payload: &[u8],
         row: &DataInfo,
-    ) -> Result<(), WriteFailure> {
+    ) -> Result<(), FileFailure> {
         self.move_ancestor_files_aside(target)?;
         if let Some(parent) = target.parent() {
-            self.create_dirs(parent).map_err(|e| WriteFailure::Io {
+            self.create_dirs(parent).map_err(|e| FileFailure::Io {
                 what: "create the key's directories",
                 path: parent.to_path_buf(),
                 err: e,
@@ -575,7 +575,7 @@ impl FilesystemStorage {
         self.write_payload(&file, payload)?;
         self.data_info
             .put(&file, row)
-            .map_err(WriteFailure::DataInfo)
+            .map_err(FileFailure::DataInfo)
     }
 
     /// Remove every file that holds the value placed at `target`, and their
@@ -586,7 +586,7 @@ impl FilesystemStorage {
     /// then `a` written after that directory emptied -- and reads prefer `a`, so
     /// removing only `a` would make the older `a.##z` the key's value again: a
     /// deleted key coming back with a stale value. A delete removes the key.
-    fn delete_value(&self, target: &Path) -> Result<bool, WriteFailure> {
+    fn delete_value(&self, target: &Path) -> Result<bool, FileFailure> {
         let mut durable = true;
         for file in [target.to_path_buf(), conflict_path(target)] {
             if file.is_file() {
@@ -594,7 +594,7 @@ impl FilesystemStorage {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => {
-                        return Err(WriteFailure::Io {
+                        return Err(FileFailure::Io {
                             what: "remove the key's file",
                             path: file,
                             err: e,
@@ -617,7 +617,7 @@ impl FilesystemStorage {
             // this, for both names.
             self.data_info
                 .delete(&file)
-                .map_err(WriteFailure::DataInfo)?;
+                .map_err(FileFailure::DataInfo)?;
         }
         Ok(durable)
     }
@@ -733,7 +733,7 @@ impl core::fmt::Display for ReadFailure {
 /// Why a mutation could not be committed. Logged by the backend; the seam
 /// carries the payload-free [`StorageWriteError`].
 #[derive(Debug)]
-enum WriteFailure {
+enum FileFailure {
     /// A filesystem step failed. `landed` says whether the key's path already
     /// names the new state -- which no longer moves anything in this store (a
     /// read shows the directory either way) and is kept for the operator, who
@@ -747,10 +747,10 @@ enum WriteFailure {
     DataInfo(DataInfoError),
 }
 
-impl core::fmt::Display for WriteFailure {
+impl core::fmt::Display for FileFailure {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            WriteFailure::Io {
+            FileFailure::Io {
                 what,
                 path,
                 err,
@@ -765,7 +765,7 @@ impl core::fmt::Display for WriteFailure {
                     "the stored value is unchanged"
                 }
             ),
-            WriteFailure::DataInfo(e) => write!(f, "{e}"),
+            FileFailure::DataInfo(e) => write!(f, "{e}"),
         }
     }
 }
