@@ -2035,6 +2035,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "group")]
     #[inline(never)]
     fn ask_returned(&mut self) {
+        let Some(take) = self.group.as_ref().map(|group| group.notes.ask_take()) else {
+            return;
+        };
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
@@ -2046,7 +2049,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let names = wz_session_core::wire_id::RequestNames::on_group(self.engine.zid.as_slice());
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        group.notes.hold_row(
+        group.notes.lend_row(
+            take,
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
