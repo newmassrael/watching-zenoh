@@ -5170,8 +5170,8 @@ fn late_reply(
 /// The replies a program makes outside of the callback wait for as long as their peer reads what its
 /// stack holds, however far apart the stack has room: two thousand of them reach a peer whose stack
 /// has room again at 1.3 s, none refused. The CONTROL is the longest call, twice what the session's
-/// lease leaves a message. Turned red by a reply's wait bounded by the lease, as a put's is
-/// (`Session::reply_left_us`).
+/// lease leaves a message. Turned red by a reply's wait bounded by the lease, as a put's is, and
+/// not by the rest of its peer (`Session::progress_left_us`).
 #[cfg(all(
     feature = "push",
     feature = "listen",
@@ -5207,11 +5207,11 @@ fn late_replies_wait_for_as_long_as_their_peer_reads_a_full_stack() {
 
 /// A peer that reads nothing is waited for once: the first reply made outside of the callback that its
 /// link has no room for stands `wait_before_close` and is refused, and each one after it is refused
-/// as soon as a put is, whether or not the peer says still that it lives. Once the peer reads again
-/// each reply waits for it as before, from its first acknowledgement on. The CONTROLs are the KeepAlives that came meanwhile, and the
-/// peer's stack, whose room comes later than a put waits. Turned red by a wait that counts what comes
-/// of the peer as its progress, by one that forgets the peer stopped
-/// (`Session::stop_replies`), or by one that remembers it past what the peer reads.
+/// at once, whether or not the peer says still that it lives. Once the peer reads again each reply
+/// waits for it as before, from its first acknowledgement on. The CONTROLs are the KeepAlives that
+/// came meanwhile, and the peer's stack, whose room comes later than a put waits. Turned red by a
+/// wait that counts what comes of the peer as its progress, by one that forgets the peer rested
+/// (`Session::progress_left_us`), or by one that remembers it past what the peer reads.
 #[cfg(all(
     feature = "push",
     feature = "listen",
@@ -5246,20 +5246,24 @@ fn a_peer_that_reads_nothing_is_waited_for_once_by_late_replies() {
             );
             for _ in 0..3 {
                 let (answer, took_us) = late_reply(&sim, &engine, rows[0]);
-                assert_eq!(answer, Err(ReplyError::NoRoom));
-                assert!(
-                    (400_000..600_000).contains(&took_us),
-                    "{took_us} us, {signals}, {seed:#x}"
+                assert_eq!(
+                    (answer, took_us),
+                    (Err(ReplyError::NoRoom), 0),
+                    "{signals}, {seed:#x}"
                 );
             }
             assert_eq!(sim.signals_beside_the_stack() > 0, signals, "CONTROL");
             sim.read_full_stack_at(Some(10));
             routers[0].thaw();
-            // Nothing says that it reads until its stack is told of the first lump, past a short wait.
+            // Nothing says that it reads until its stack is told of the first lump.
             assert_eq!(
                 late_reply(&sim, &engine, rows[0]).0,
                 Err(ReplyError::NoRoom)
             );
+            sim.steps_with_time(&engine, 10, "the peer to have read", || {
+                late_reply(&sim, &engine, rows[0]).0.is_ok()
+            });
+            sent += 1;
             let mut longest_us = 0;
             for made in 0..400 {
                 let (answer, took_us) = late_reply(&sim, &engine, rows[0]);
@@ -5282,7 +5286,7 @@ fn a_peer_that_reads_nothing_is_waited_for_once_by_late_replies() {
 /// A reply that waits for a stopped peer holds back no other peer's: one made to another query while
 /// it waits is taken at once and reaches its peer. The CONTROL is the wait it is made in, which ends
 /// refused. Turned red by a wait that holds the session, or by the other link's place asked for the
-/// stopped one's count (`Session::acked_by`).
+/// stopped one's count (`Session::progress_left_us`).
 #[cfg(all(
     feature = "push",
     feature = "listen",

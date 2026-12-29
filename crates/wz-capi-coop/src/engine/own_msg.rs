@@ -90,7 +90,7 @@ where
     }
 }
 
-#[cfg(wz_replies_wait)]
+#[cfg(wz_peer_progress)]
 impl<L, C, Abi> OwnMsg<'_, L, C, Abi>
 where
     L: CoopLinks + 'static,
