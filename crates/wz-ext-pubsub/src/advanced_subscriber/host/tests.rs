@@ -820,7 +820,7 @@ impl wz_capi_port::SessionApi for Script {
             addressed: (query.target_peer, query.allowed_destination),
             legs,
             owner,
-            over_by: self.now.load(Ordering::SeqCst) + u64::from(query.timeout_ms),
+            over_by: self.now.load(Ordering::SeqCst) + u64::from(query.parts.timeout_ms),
             callback: kept,
             over: Arc::new(Mutex::new(over)),
         });
