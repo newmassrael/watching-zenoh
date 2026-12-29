@@ -5372,6 +5372,36 @@
       "carry_forward_bullets": [
         "Read in the source and not tested: a close does not wait for a callback drop that another thread's undeclaration is running at that moment, where zenoh-pico's close waits for it by its sync group. It was so before this change."
       ]
+    },
+    "Round 8534": {
+      "decision_summary": "A transfer endpoint kept eight answers until its next puts were asked for, and dropped the ninth without a word. Nine offers heard between two polls by an endpoint of one place filled the eight with busy answers, and the word that took the message was the one lost: the receiver held its place for a sender that had given up, and nothing arrived. A receiver that gave ten transfers up at once told eight senders, and an answer its link had no room for was dropped too, whether a slot was free or not. A place now keeps the words it owes the sender of the transfer it names, in the order they came to be owed, and writes each when it is put, so they are as many as the places are and no busy answer can take their room. The answers of transfers no place names share a queue of bytes no larger than the eight slots were. An answer the session had no room for is put again after the next poll. An endpoint bound to a session puts one of the queue from the callback that left no room for the next. Every sample is taken whatever waits, so a flood of offers breaks no transfer a place names; an answer that finds no room is counted, and the log tells of the first and of each doubling.",
+      "changes_bullets": [
+        "wz-app-schema transfer_endpoint/receiving.rs: a place owes Words (at most four, 3 bits each) in place of queued replies; Answers holds the rest as varints in 1,624 bytes; the eight Reply slots, REPLIES, say_of and replied's shift are deleted",
+        "a place that owes a word is the last given to another transfer, and its words are moved to the queue first; where they have no room the new offer is answered busy",
+        "settle: an answer or word of the outcome Later is kept and put again after the next poll, and next_due_ms says when, 10 ms later",
+        "wz-capi-pico transfer_endpoint/binding.rs, both C ABIs: a callback that leaves the queue without room for one more answer puts the last of it, with no lock of the endpoint held; a put on the reading thread waits for no room",
+        "zext_transfer_endpoint_receive answers what it did; the headers and wz_capi_c.h say that an answer past the room kept is not put, as if the network had lost it",
+        "an endpoint is 2,544 bytes where it was 2,560, a place 640 as before (x86_64)",
+        "no exported function and no result code is new"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-app-schema --features transfer-endpoint --lib transfer_endpoint:: : 97 passed at a02e7c597a8",
+        "the new tests on the slots of ddda210c8a3: nine offers and one place were answered eight times, ten and more transfers given up in one turn told eight, and of nine messages sent at once one ended unanswered",
+        "cargo test -p wz-capi-pico --lib transfer_endpoint:: in the binding's features: 36 passed at ebc9e04ded5; the tip's one later commit moves the zeroing of the queue",
+        "cargo test -p wz-capi-c --lib transfer_endpoint:: : 18 passed at ebc9e04ded5",
+        "cargo check --release of wz-capi-pico in the forms host-peer-ext-admin and host-peer-ext-admin-st at the tip",
+        "cargo clippy -D warnings, all targets: wz-app-schema at the tip, wz-capi-pico in the binding's features and wz-capi-c at ebc9e04ded5",
+        "the 18 static gates 0 at the tip, and the landing preflight 0 against 4ddaea431487",
+        "not run: the sizes of the images, mutants, the shipped forms' own tests, and anything for Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a bound endpoint whose queue and link are both full loses the answer its callback puts; it is counted and logged. A program that carries the samples and asks for no put loses answers past the queue, counted and logged the same",
+        "the queue holds about 60 answers of small numbers, and 7 of the longest there are",
+        "a sender not answered asks again at its answer_ms, up to its offers (1,000 ms and 3 by default); one told to offer once ends unanswered. An end not answered is asked for again up to ends. An abort_answer lost is asked for by no one and changes nothing; an abort of a transfer no place names, lost, leaves the other side to its lease"
+      ]
     }
   },
   "inventory_entries": {
