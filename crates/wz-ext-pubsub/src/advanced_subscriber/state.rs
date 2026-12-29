@@ -3103,6 +3103,8 @@ impl State {
         // Either: held while the source holds samples still, as a put the program makes from inside its
         // callback comes while the history's end hands on what was held, this source's yet to go.
         let holds = state.held.len() != 0;
+        let waits_its_turn =
+            holds && !state.delivers && !held_for_history && state.pending_queries == 0;
         let hold_depth = match &source {
             SourceKey::Sequenced(_) => match state.last_sn() {
                 None => (held_for_history || state.pending_queries != 0 || holds)
@@ -3215,8 +3217,8 @@ impl State {
             out.start_job(state, tag);
         }
         // Sample-driven trigger, read once the sample and what follows it went on
-        // ([`Self::recovery_after`]).
-        if live && retransmission {
+        // ([`Self::recovery_after`]): none for what a history that ended is about to hand on.
+        if live && retransmission && !waits_its_turn {
             run.ask_after = Some(tag);
         }
         run
