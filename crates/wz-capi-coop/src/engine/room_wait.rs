@@ -1235,6 +1235,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
             let left_us = self.keep_in_wait(left_us);
+            // A thread that reads the links on looks at them as often as at the room, whatever it sleeps for:
+            // the wait names no input under the read slots of a build of threads, nor a joined group's
+            // socket, and no send ahead of it in a line rings for input.
+            #[cfg(all(wz_reads_on, any(feature = "threads", feature = "group")))]
+            let left_us = {
+                #[cfg(feature = "group")]
+                let unnamed = cfg!(feature = "threads") || self.joins_groups;
+                #[cfg(not(feature = "group"))]
+                let unnamed = true;
+                match wait.reads_on() {
+                    Some(_) if unnamed => left_us.min(super::ROOM_LOOK_MS.saturating_mul(1_000)),
+                    _ => left_us,
+                }
+            };
             // Passed over on every face it waits on, the send sleeps until one of them may hold it
             // back no more: a look at a link that has room would find it at once, again and again
             // while the sends and the answers ahead of it wait for this thread's processor. Behind
@@ -1262,23 +1276,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     })));
             #[cfg(not(wz_behind_waiters))]
             let slept = behind || waits_end;
-            // A thread that reads the links on looks at them as often as at the room, where the wait names
-            // no input: under the read slots of a build of threads, and of a joined group's socket.
-            #[cfg(all(
-                wz_reads_on,
-                any(feature = "threads", feature = "group"),
-                not(wz_behind_waiters)
-            ))]
-            let left_us = {
-                #[cfg(feature = "group")]
-                let unnamed = cfg!(feature = "threads") || self.joins_groups;
-                #[cfg(not(feature = "group"))]
-                let unnamed = true;
-                match wait.reads_on() {
-                    Some(_) if unnamed => left_us.min(super::ROOM_LOOK_MS.saturating_mul(1_000)),
-                    _ => left_us,
-                }
-            };
             if !slept && left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
             }
