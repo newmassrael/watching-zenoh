@@ -1421,7 +1421,7 @@ fn a_query_past_the_rows_ends_with_a_final_without_a_callback() {
         );
         assert_eq!(
             router.seen(|s| s.responses.clone()),
-            [Some(b"too many queries kept".to_vec())],
+            [Some(b"query past the limits".to_vec())],
             "the Err says why"
         );
         let finals = || {
@@ -1566,7 +1566,7 @@ fn a_query_past_those_a_member_of_the_group_keeps_is_answered_with_an_err() {
             [(
                 ReplyKind::Err,
                 String::new(),
-                b"too many queries kept".to_vec()
+                b"query past the limits".to_vec()
             )],
             "why nothing answers it"
         );
@@ -1963,7 +1963,7 @@ fn a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram
 /// [`left_while_the_link_owes`] of a query that crosses in fragments: its last fragment is left in
 /// its datagram, the fragments before it kept where the message is rejoined, and the query is
 /// answered whole once the link has room. Turned red by a last fragment taken whatever its link
-/// owes (`drive::leaves_last_fragment`).
+/// owes (`drive::leaves_request`).
 #[cfg(not(wz_one_lock))]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -1976,7 +1976,7 @@ fn a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes() {
 /// read stops, and the queries sent after it stay in the stream. None is refused. Once the link
 /// takes bytes again every query reaches the callback and has its Final, in the order sent, and
 /// the link stays up. CONTROL: the read keeps more than one query before it stops. Turned red by a
-/// query past those kept refused (`DirectSink::keep_request`), by a read that does not stop past
+/// query past those kept refused, by a read that does not stop past
 /// a batch (`DirectSink::takes_another`), or by a query left in the stream lost.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
@@ -2057,6 +2057,88 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
             finals,
             (1..=sent).collect::<Vec<_>>(),
             "every query has its Final, in the order sent"
+        );
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
+/// A query a link that owes answers brings while other reads hold the room for those they were let
+/// on to is left where the link holds it, the read stopped at it, though the queries kept take less than a
+/// batch; once the link takes bytes again it reaches the callback and has its Final after those
+/// before it. CONTROL: the query before it, read with that room free, is kept. Turned red by a query
+/// read with no room taken for it (`DirectSink::leaves_request`), which is kept past the store or
+/// refused.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+#[test]
+fn a_query_with_no_room_beside_other_reads_waits_in_the_stream_and_is_answered() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf6),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let asked: Arc<Mutex<u32>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/beside/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        for rid in [1, 2] {
+            router.send(Command::Query(rid, "demo/beside/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query to be read", || {
+                sim.waiting_for_the_session() == 0
+            });
+        }
+        assert_eq!(
+            *asked.lock().unwrap(),
+            1,
+            "CONTROL: the first is answered, and the second kept behind its answer"
+        );
+        assert!(!engine.reads_stopped_for_room(), "CONTROL: read on");
+        let beside = engine.rooms_of_other_reads();
+        assert!(!beside.is_empty(), "CONTROL: room beside the kept");
+        router.send(Command::Query(3, "demo/beside/a"));
+        sim.turn();
+        sim.steps_until(&engine, 0, "the read to stop", || {
+            engine.reads_stopped_for_room()
+        });
+        router.send(Command::Query(4, "demo/beside/a"));
+        let mut steps = 0;
+        sim.steps_until(&engine, 0, "steps with the read stopped", || {
+            steps += 1;
+            steps > 20
+        });
+        assert!(
+            sim.waiting_for_the_session() > 0,
+            "the query after the one left waits in the stream"
+        );
+        assert_eq!(*asked.lock().unwrap(), 1, "and none is handed");
+        drop(beside);
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(*asked.lock().unwrap(), 4, "every query is handed");
+        assert_eq!(engine.queries_refused(), 0, "none refused");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            [["reply", "final"]; 4].concat(),
+            "each with its reply and its Final"
+        );
+        assert_eq!(
+            router.seen(|s| s.answer_ids.clone()),
+            [1, 1, 2, 2, 3, 3, 4, 4],
+            "in the order sent"
         );
         assert_eq!(engine.faces_up(), 1, "the link stays up");
     });
@@ -2155,8 +2237,8 @@ fn a_link_whose_read_stopped_stands_while_its_peer_lives() {
 /// the stream, and it reaches the callback once the link has room, after the queries read before it
 /// and before the one behind it, each with its reply and its Final. CONTROL: with no room the
 /// queries answered are those sent until the link owed, and the one after them is kept. Turned red
-/// by a query refused for its length (`DirectSink::leaves_long_request`), by a read that goes on past
-/// one left (`owed::Debts::leaves_long`), or by one handed before the queries kept.
+/// by a query refused for its length (`DirectSink::leaves_request`), by a read that goes on past
+/// one left (`owed::Debts::leaves_one`), or by one handed before the queries kept.
 #[cfg(all(feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
 #[test]
 fn a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn() {

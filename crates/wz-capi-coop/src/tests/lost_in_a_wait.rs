@@ -51,6 +51,10 @@ const FILL: usize = 64;
 enum Call {
     Blocking,
     Droppable,
+    /// A put with a report of its one send, told as one its session answers wrongly where the
+    /// report says that its link had no room.
+    #[cfg(wz_write_reports)]
+    Reported(CongestionControl),
     /// A put to the set of the peer's node alone.
     #[cfg(all(feature = "publish-targets", wz_promises))]
     Nodes(CongestionControl),
@@ -64,6 +68,10 @@ enum Call {
 const CALLS: &[Call] = &[
     Call::Blocking,
     Call::Droppable,
+    #[cfg(wz_write_reports)]
+    Call::Reported(CongestionControl::Block),
+    #[cfg(wz_write_reports)]
+    Call::Reported(CongestionControl::Drop),
     #[cfg(all(feature = "publish-targets", wz_promises))]
     Call::Nodes(CongestionControl::Block),
     #[cfg(all(feature = "publish-targets", wz_promises))]
@@ -95,6 +103,8 @@ impl Call {
     fn asks(self) -> bool {
         match self {
             Self::Blocking | Self::Droppable => false,
+            #[cfg(wz_write_reports)]
+            Self::Reported(_) => false,
             #[cfg(all(feature = "publish-targets", wz_promises))]
             Self::Nodes(_) => false,
             #[cfg(feature = "query")]
@@ -140,6 +150,14 @@ impl Call {
         match self {
             Self::Blocking => (put(&options(CongestionControl::Block)), None),
             Self::Droppable => (put(&options(CongestionControl::Drop)), None),
+            #[cfg(wz_write_reports)]
+            Self::Reported(congestion) => {
+                use wz_session_core::link_report::LinkOutcome;
+                let report = crate::tests::Reported::with_room(2);
+                let told = put(&options(congestion).with_link_report(&report));
+                let full = (report.entries().iter()).any(|entry| entry.2 == LinkOutcome::Dropped);
+                (if full { Told::Other } else { told }, None)
+            }
             #[cfg(all(feature = "publish-targets", wz_promises))]
             Self::Nodes(congestion) => {
                 let zid = super::config_zid(ROUTER_ZID).expect("the peer's id");
@@ -337,7 +355,8 @@ fn says_the_rest(_told: Told, heard: &Heard) -> bool {
 /// get is taken, whatever the session accepts, as zenoh-pico's peer's is
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A get that was taken is told
-/// by its callback that its link ended, once, and one refused by its call alone. Turned red
+/// by its callback that its link ended, once, and one refused by its call alone. A put's report
+/// names no link for want of room. Turned red
 /// by a wait that runs to the message's deadline on a link whose peer left, by a session's Close
 /// that waits for room of such a link before the wait ends, by a message that waited and left
 /// nowhere answered as sent, and by a taken get that ends with the drop of its callback alone.
@@ -441,7 +460,12 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
 fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     let wrong = core::cell::RefCell::new(Vec::new());
     for session in [Session::Client, Session::Peer] {
-        for call in [Call::Blocking, Call::Droppable] {
+        for call in [
+            Call::Blocking,
+            Call::Droppable,
+            #[cfg(wz_write_reports)]
+            Call::Reported(CongestionControl::Block),
+        ] {
             for leaves in [
                 Leaves::Close,
                 Leaves::CloseThenEnd,

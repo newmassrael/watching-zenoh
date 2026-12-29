@@ -359,7 +359,8 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
 
 /// A query whose composed key is past the buffer a build of a fixed one composes keys in is handed
 /// by its owned projection, once, under its whole key, and ended; composed and handed as any other
-/// where the buffer grows; and ended with no queryable asked in a build that keeps no projection.
+/// where the buffer grows, and in the longer row of a build that keeps no projection; and ended with
+/// no queryable asked in a build that has neither.
 /// Turned red by `DirectSink::request` leaving a Request `request_in` owes to its projection, by
 /// `request_projected` handing it with no hold of the session, or by a projection made of a Request
 /// the lent form represents.
@@ -367,7 +368,7 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
 #[test]
 fn a_query_past_the_key_buffer_is_handed_by_its_projection() {
     use wz_session_core::driver_loop::OwedToProjection;
-    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+    use wz_session_core::wireexpr_resolve::{COMPOSES_LONG_KEYS, KEYEXPR_BUF_IS_FIXED};
 
     const PREFIX: &str = "demo/h/";
     const SUFFIX: &str = "/past/the/buffer";
@@ -402,7 +403,7 @@ fn a_query_past_the_key_buffer_is_handed_by_its_projection() {
         sim.reads_until(&engine, "the query's Final", || {
             router.seen(|s| s.answers.len()) >= 1
         });
-        let asked = !KEYEXPR_BUF_IS_FIXED || OwedToProjection::BUILT;
+        let asked = !KEYEXPR_BUF_IS_FIXED || OwedToProjection::BUILT || COMPOSES_LONG_KEYS;
         let whole = format!("{base}{SUFFIX}");
         assert_eq!(
             *seen.lock().unwrap(),

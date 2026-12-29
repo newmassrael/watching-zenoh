@@ -596,9 +596,16 @@ impl KeySpace {
         self.store().longest.get().admits(len)
     }
 
-    /// Whether the arena holds one more key of the longest it keeps, in the bytes no block of it has
-    /// reached: the room its keys left between them is not looked through. An arena with no bound on a
-    /// key holds not every one.
+    /// Whether the arena keeps a key of `len` bytes a peer declared under an id
+    /// (`MaxKeyexprBytesHeld::admits_peer_key`).
+    fn holds_peer_key(&self, len: usize) -> bool {
+        self.store().longest.admits_peer_key(len)
+    }
+
+    /// Whether the arena holds one more key of the longest [`Self::holds_key`] admits, in the bytes no
+    /// block of it has reached: the room its keys left between them is not looked through. An arena with
+    /// no bound on a key holds not every one. A peer's key of an id may be longer
+    /// ([`Self::holds_peer_key`]) and is not asked after: no row but the id's own keeps one.
     #[cfg(wz_owes_interest)]
     #[inline(never)]
     pub(crate) fn holds_any(&self) -> bool {
@@ -1207,6 +1214,18 @@ impl KeyMaker<KeyRef> for LentKeys {
             return Err(KeyUnkept::TooLong);
         }
         keys.key(text).map_err(|_| KeyUnkept::NoRoom)
+    }
+
+    fn peer_key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
+        if crate::caps::PEER_KEYS_RUN_LONGER {
+            if let Some(keys) = &self.0 {
+                if !keys.holds_key(text.len()) && keys.holds_peer_key(text.len()) {
+                    cold_path();
+                    return keys.key(text).map_err(|_| KeyUnkept::NoRoom);
+                }
+            }
+        }
+        self.key(text)
     }
 
     type Found<'t> = Option<TextFound<'t>>;
@@ -1844,6 +1863,29 @@ mod tests {
         assert!(!keys_of(0).holds_any(), "an arena of no bytes");
     }
 
+    /// An arena with room for the longest key of the session's own and none for the longest of a peer's
+    /// says it holds any, and keeps the first: what reads the word keeps a key under the session's own
+    /// bound (`InterestSide::owe`). Turned red by an arena that asks room for a peer's longest key,
+    /// whose reader then stops before an Interest it has the room to keep.
+    #[cfg(wz_owes_interest)]
+    #[test]
+    fn an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own() {
+        use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+        let keys = keys_of(block_bytes(MAX_KEYEXPR_BYTES).expect("the longest of its own"));
+        let lent = LentKeys::from(keys);
+        assert!(KeyMaker::holds_any(&lent));
+        if PEER_KEYEXPR_BYTES > MAX_KEYEXPR_BYTES {
+            assert_eq!(
+                lent.peer_key(&"p".repeat(PEER_KEYEXPR_BYTES)).err(),
+                Some(KeyUnkept::NoRoom),
+                "CONTROL: no room for a peer's longest"
+            );
+        }
+        let held = lent.key(&"k".repeat(MAX_KEYEXPR_BYTES));
+        assert!(held.is_ok(), "it said it holds any");
+        assert!(!KeyMaker::holds_any(&lent), "full");
+    }
+
     /// A key made of what a find of its text found is the block found, with the one holder the
     /// find took; of a find that found none, a new block, which the next find finds; with no room
     /// left, refused and counted once; and with no arena, refused. Turned red by a making that
@@ -2113,6 +2155,47 @@ mod tests {
         assert_eq!(lent.key("k").map(|key| key.len()), Ok(1));
         assert_eq!(LentKeys::default().key("k").err(), Some(KeyUnkept::NoRoom));
         assert!(LentKeys::default().space().is_none());
+    }
+
+    /// A key a peer declared under an id is kept up to `PEER_KEYEXPR_BYTES` where the session holds
+    /// its own keys to the build's bound, past which none of them goes; one byte more is too long,
+    /// asking no room, one with no room is said to have none, and a session that stated a bound under
+    /// the build's holds the peer's keys to it too. Turned red by an arena that keeps a peer's key to
+    /// the bound of the session's own, or that takes the longer one of either.
+    #[test]
+    fn a_peers_key_is_kept_past_the_bound_of_the_sessions_own() {
+        use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+        let block = block_bytes(PEER_KEYEXPR_BYTES).expect("the longest key");
+        let keys = keys_of(block);
+        let lent = LentKeys::from(keys);
+        let past = "k".repeat(PEER_KEYEXPR_BYTES + 1);
+        assert_eq!(lent.peer_key(&past).err(), Some(KeyUnkept::TooLong));
+        assert_eq!(keys.counts().refused, 0, "a key too long asks no room");
+        let longest = "k".repeat(PEER_KEYEXPR_BYTES);
+        if PEER_KEYEXPR_BYTES > MAX_KEYEXPR_BYTES {
+            assert_eq!(lent.key(&longest).err(), Some(KeyUnkept::TooLong));
+        }
+        let held = lent.peer_key(&longest).expect("the arena holds it");
+        assert_eq!(held.as_str(), longest);
+        let other = "o".repeat(PEER_KEYEXPR_BYTES);
+        assert_eq!(lent.peer_key(&other).err(), Some(KeyUnkept::NoRoom));
+        drop(held);
+        assert_eq!(lent.peer_key("k").map(|key| key.len()), Ok(1));
+        assert_eq!(
+            LentKeys::default().peer_key("k").err(),
+            Some(KeyUnkept::NoRoom)
+        );
+
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_keyexpr_bytes(Quota::at_most(8)).is_ok() {
+            let lent = LentKeys::from(keys_held_to(256, limits.max_keyexpr_bytes_held()));
+            assert_eq!(
+                lent.peer_key(&"k".repeat(9)).err(),
+                Some(KeyUnkept::TooLong),
+                "the bound the session stated is a peer's key's too"
+            );
+            assert!(lent.peer_key(&"k".repeat(8)).is_ok());
+        }
     }
 
     /// An arena its owner's lock guards takes, shares and lets go of keys while the owner marks

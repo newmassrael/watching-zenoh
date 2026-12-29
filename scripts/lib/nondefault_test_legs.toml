@@ -2424,6 +2424,7 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 host-sys" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 lease-expiry-close" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 link-report" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 listen" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 liveliness" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 liveliness-get" = ""
@@ -2471,6 +2472,7 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb admission-retry" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb link-report" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb listen" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb model" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb publish-targets" = ""
@@ -2497,6 +2499,12 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 query" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
+
+# A close beside the drop of a declaration watch another thread undeclares, which only a build that
+# hears its peers' declarations (`remote-declaration-watch`) compiles.
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580" = "wz-capi-coop|hook|tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch|"
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 model" = ""
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 remote-declaration-watch" = ""
 
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
@@ -3377,6 +3385,19 @@
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a queryable" = ""
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
 
+# What a full group had no room for, told it again, in a build of one thread, whose calls tell the
+# group themselves: the crate's other forms write it from a plan's leg.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738" = "wz-capi-coop|hook|tests::group_congested::untold::|"
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 -default" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 app-transport" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 group" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 liveliness" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 push" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 std" = ""
+
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
 # (`tests::group_held::`, 1).
@@ -4006,6 +4027,7 @@
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 host-sys" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 lease-expiry-close" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 link-report" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness-get" = ""
@@ -4025,6 +4047,7 @@
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb admission-retry" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb link-report" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb publish-targets" = ""
@@ -4035,6 +4058,7 @@
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 -default" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 connectivity" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 link-report" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 publish-targets" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 push" = ""
@@ -5235,6 +5259,17 @@
 "wz-capi-coop:tests::took_in_part:::5295080a publish-target" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a query" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a queryable" = ""
+
+# The same where every face shares the session's send lock.
+"wz-capi-coop:tests::took_in_part:::8cb79542" = "wz-capi-coop|hook|tests::took_in_part::|"
+"wz-capi-coop:tests::took_in_part:::8cb79542 admission-retry" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 link-report" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 listen" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 publish-target" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 query" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 queryable" = ""
 
 # The rate and size limits and the QoS overwrite of a session's traffic policy
 # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
@@ -10781,6 +10816,11 @@
 
 # What a key arena says of its room to the read of a face that owes an answer
 # (`carries-interest-answer`).
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own|"
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 carries-interest-answer" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 declare-subscriber" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 declare-undeclare" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 interest-future" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_refuses_none|"
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 carries-interest-answer" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 declare-subscriber" = ""

@@ -1630,12 +1630,8 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.goes_on(now_ms);
     }
 
-    fn leaves_request(&mut self) -> bool {
-        self.sink.leaves_request()
-    }
-
-    fn leaves_long_request(&mut self, wire: usize) -> bool {
-        self.sink.leaves_long_request(wire)
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.sink.leaves_request(wire)
     }
 
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
