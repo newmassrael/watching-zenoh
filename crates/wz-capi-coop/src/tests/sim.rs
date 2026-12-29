@@ -496,6 +496,9 @@ struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
+    /// The most datagrams each end holds, one past them lost (`Sim::hold_at_most`).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    rooms: BTreeMap<SocketAddr, usize>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
     /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
@@ -1226,9 +1229,13 @@ impl NetState {
     }
 
     /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
-    /// queued there. A datagram for an end nobody bound is lost.
+    /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         if let Some(queue) = self.queues.get_mut(&to) {
+            #[cfg(all(feature = "push", feature = "udp-listen"))]
+            if self.rooms.get(&to).is_some_and(|room| queue.len() >= *room) {
+                return;
+            }
             let at = queue
                 .len()
                 .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
@@ -6419,6 +6426,13 @@ impl Sim {
     ))]
     pub(super) fn owes_a_refusal(&self, host: IpAddr) -> bool {
         self.net.state().refused.contains_key(&host)
+    }
+
+    /// The end bound at `at` holds at most `datagrams` unread, and what comes past them is lost, as
+    /// a host's socket whose receive buffer is full loses it, its sender told nothing.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn hold_at_most(&self, at: SocketAddr, datagrams: usize) {
+        self.net.state().rooms.insert(at, datagrams);
     }
 
     /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
