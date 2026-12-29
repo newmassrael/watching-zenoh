@@ -2097,6 +2097,33 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     unsafe { ask_history(shared, on, finish, false) };
 }
 
+/// Admit `sample`, a live one or a get's: what its step hands on is its caller's to hand. What
+/// its source held back of a life of its publisher that is over goes on first
+/// ([`Run::begins_again`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a live sample and a reply are admitted by this one body.
+#[inline(never)]
+unsafe fn step_of<E: SubscriberHost>(
+    shared: &Shared<E>,
+    sample: Delivery<'_>,
+    live: bool,
+    now: u64,
+) -> Run {
+    loop {
+        // SAFETY: the caller's.
+        let mut run = unsafe { decide(shared, |state| state.admit(sample, live, now)) };
+        if !run.begins_again() {
+            return run;
+        }
+        if let Some(mut drain) = run.first() {
+            // SAFETY: the caller's.
+            unsafe { hand_drain(shared, &mut drain) };
+        }
+    }
+}
+
 /// Admit `view`, the first live sample of a numbered source nothing was asked of. Where word of what
 /// its node declared may still be on its way, the source's publisher may have declared its token and
 /// its cache earlier than the sample, so its history is asked for here, as its token would have it
@@ -2318,8 +2345,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     match entry {
         Entry::Sample(view) => {
             // SAFETY: as above.
-            let mut run =
-                unsafe { decide(shared, |state| state.admit(Delivery::of(view), true, now)) };
+            let mut run = unsafe { step_of(shared, Delivery::of(view), true, now) };
             if run.stopped_at_first() {
                 // SAFETY: as above.
                 run = unsafe { admit_first(shared, view, now) };
@@ -2405,11 +2431,7 @@ unsafe fn walk_reply<E: SubscriberHost>(shared: &Shared<E>, reply: &ReplyRef<'_>
         return;
     };
     // SAFETY: the caller's.
-    let run = unsafe {
-        decide(shared, |state| {
-            state.admit(Delivery::of(&sample), false, now)
-        })
-    };
+    let run = unsafe { step_of(shared, Delivery::of(&sample), false, now) };
     // SAFETY: the caller's.
     unsafe { hand_run(shared, run, Some(Delivery::of(&sample)), now) };
 }

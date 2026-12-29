@@ -5804,7 +5804,7 @@ fn reply_at(sn: u32, secs: u64, v: u8) -> InboundReply {
 /// A publisher that started again under its session's fixed id is heard on an engine: its
 /// history as its token comes anew, with no live sample, and its live samples once the one held
 /// back of its life before went on, its hole told. Turned red by a reply or a live sample whose
-/// walk admits it once, to a source that still holds samples back (`admitted`).
+/// walk admits it once, to a source that still holds samples back (`step_of`).
 #[test]
 fn a_restarted_publisher_is_heard_on_an_engine() {
     let script = Script::new(1);

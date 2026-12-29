@@ -108,7 +108,9 @@ fn silent(retransmission: bool) -> State {
 #[cfg(feature = "advanced-recovery")]
 fn source_at(last_delivered: Option<u32>) -> SourceState {
     let mut state = SourceState::new(NOW);
-    state.last_delivered = last_delivered.map(u64::from);
+    if let Some(sn) = last_delivered {
+        state.deliver(u64::from(sn));
+    }
     state
 }
 
@@ -792,7 +794,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
     assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
     assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
 
-    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2u64);
+    seq_mut(&mut state, &src(&[0x10], 3)).deliver(2);
     assert!(
         state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
         "something delivered, a get out holds the beacon back"
@@ -1404,7 +1406,7 @@ fn the_holes_a_history_of_all_leaves_are_asked_for_at_its_end() {
 fn a_subscriber_with_no_recovery_gives_up_the_hole_at_its_historys_end() {
     let (mut state, delivered, misses) = past_its_first();
     state.retransmission = false;
-    seq_mut(&mut state, &src(&[0x02], 7)).last_delivered = None;
+    seq_mut(&mut state, &src(&[0x02], 7)).delivers = false;
     let tag = state
         .handle_late_publisher(&[0x02], 7, NOW)
         .expect("the token asks the history");
@@ -1870,7 +1872,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     assert_eq!(holes, [None, Some(1)], "6 is the hole before 7");
     assert_eq!(drained.held.len(), 0, "nothing of the source is left held");
     assert_eq!(
-        drained.last_delivered,
+        drained.last_delivered(),
         Some(7),
         "the last handed on is the last delivered"
     );

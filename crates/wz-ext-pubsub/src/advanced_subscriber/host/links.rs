@@ -48,7 +48,7 @@ use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_zid::SessionZid;
 
-use super::{ask_history, in_turn, Finish, GetOn, Shared, SubscriberHost};
+use super::{ask_history, decide, in_turn, Finish, GetOn, Shared, SubscriberHost};
 
 /// The gates of one subscriber: a row for each node a link of its session reaches.
 pub(super) type Gates = LinkGates<{ wz_session_core::caps::MAX_FACES }>;
@@ -118,7 +118,7 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
 }
 
 /// Close the gate of `peer`, a link newly met at `now`, until the get's timeout at the latest,
-/// and ask that link's history: whether the gate closed. A table with no row free gates nothing,
+/// and ask that link's history, its sources met anew: whether the gate closed. A table with no row free gates nothing,
 /// and the link's samples pass.
 ///
 /// # Safety
@@ -129,6 +129,8 @@ unsafe fn close<E: SubscriberHost>(shared: &Shared<E>, peer: GateKey, now: u64) 
     let Some(Ok(ticket)) = (unsafe { with_gates(shared, |gates| gates.close(peer, until)) }) else {
         return false;
     };
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.node_came_anew(&peer)) };
     // SAFETY: the caller's.
     unsafe { ask_now(shared, ticket) };
     true
