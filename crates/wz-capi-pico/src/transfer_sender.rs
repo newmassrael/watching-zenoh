@@ -412,7 +412,9 @@ pub unsafe extern "C" fn zext_transfer_sender_put(
         let put = |frame: &[u8]| -> Result<(), ZResult> {
             // All zero is the gravestone, which the copy fills.
             let mut payload: z_owned_bytes_t = core::mem::zeroed();
-            let copied = z_bytes_copy_from_buf(&mut payload, frame.as_ptr(), frame.len());
+            let copied = crate::ffi::step(|| {
+                z_bytes_copy_from_buf(&mut payload, frame.as_ptr(), frame.len())
+            });
             if copied != Z_OK {
                 return Err(copied);
             }

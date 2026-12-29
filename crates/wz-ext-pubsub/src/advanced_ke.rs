@@ -324,11 +324,11 @@ mod tests {
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-    use super::{entity_adv_ke, KE_ADV_SUB, KE_ADV_UHLC};
+    use super::{entity_adv_ke, write_node_get_ke, KE_ADV_SUB, KE_ADV_UHLC};
     use super::{
         history_get_ke, publisher_adv_ke, publisher_detection_ke, recovery_get_ke,
-        subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke, write_node_get_ke,
-        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB,
+        subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke, write_publisher_detection_ke,
+        write_recovery_get_ke, KE_ADV_PUB,
     };
     use crate::advanced_contract::AdvancedContract;
 

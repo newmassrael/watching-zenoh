@@ -412,6 +412,10 @@ impl SessionLinks<LinkCount> for Refusals {
 
     type Waits = KeptWaits;
 
+    fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+        self.inner.groups_apart()
+    }
+
     fn waits(&self) -> Self::Waits {
         self.waits_taken.fetch_add(1, Ordering::SeqCst);
         KeptWaits {

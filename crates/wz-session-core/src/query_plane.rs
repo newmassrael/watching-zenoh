@@ -54,7 +54,8 @@ use crate::round::PlaneCalls;
 use crate::wire_id::RequestId;
 
 pub use crate::query_rows::{
-    FinalHold, FinalHolds, FinalTurn, HeldFinals, RowAnswer, RowFinal, UnsentFinal, OWN_PLACE,
+    FinalHold, FinalHolds, FinalTurn, HeldFinals, RefusedReplies, RefusedRows, RowAnswer, RowFinal,
+    UnsentFinal, OWN_PLACE,
 };
 
 /// The generation a query asked by the session's OWN get is held and answered under: no link ever

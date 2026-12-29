@@ -115,6 +115,10 @@ impl DatagramSocket for Session {
         self.due.get()
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.wait
     }
@@ -324,7 +328,8 @@ fn a_dial_makes_its_dtls_link_at_once_and_its_handshake_seals_it() {
 
 /// A `dtls/` link its owner waits on waits on the input of its session's socket, and is stepped
 /// at its session's timer, read as it stands: what the dial's handshake wakes its owner by. Turned
-/// red by a link that hides its socket's timer (`StreamFlow::step_due_ms`).
+/// red by a link that hides its socket's timer (`StreamFlow::step_due_ms`), or that
+/// says it keeps none (`StreamFlow::keeps_timer`).
 #[test]
 fn a_dtls_link_waits_on_its_sockets_input_and_its_sessions_timer() {
     let open = TestOpen::default();
@@ -336,6 +341,7 @@ fn a_dtls_link_waits_on_its_sockets_input_and_its_sessions_timer() {
         .expect("a link made at once");
     assert_eq!(link.pump().input_wait(), Some(WaitOn::Socket(5)));
     assert_eq!(link.pump().step_due_ms(), Some(40));
+    assert!(link.pump().keeps_timer(), "a link asked for its timer");
     open.0.dial_due.set(Some(0));
     assert_eq!(link.pump().step_due_ms(), Some(0), "read as it stands");
 }
@@ -535,6 +541,51 @@ fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
         .with_tls(Secure)
         .placed_in::<Place>();
     the_stack_beside_is_handed_the_row(&DtlsLinks::new(stack, TestOpen::default()));
+}
+
+/// Joins no group and tells a pair of them apart by their interfaces.
+struct Apart;
+
+impl<L: crate::group_transport::RxBytes> crate::group_transport::GroupJoiner<L> for Apart {
+    type Transport = crate::group_transport::NoGroup;
+
+    fn join(
+        &self,
+        _group: &wz_session_core::group_locator::GroupLocator,
+        _options: crate::group_transport::GroupOptions,
+        _rx: crate::group_transport::GroupBuffer<L>,
+        _joined: &crate::group_transport::JoinedGroup<'_>,
+    ) -> Result<crate::group_transport::GroupHalves<Self::Transport>, LinkOpenError> {
+        Err(LinkOpenError::Unsupported)
+    }
+
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        crate::group_transport::GroupsApart::ByInterface
+    }
+}
+
+/// What the wrapped stack says of its groups and of its streams is what the links say: by what a
+/// pair of groups on one port is told apart, which an open of two reads, and whether a link may be
+/// a stream, by which a session sizes its links' slots. The CONTROL is the stack that joins none.
+/// Turned red by links that answer either for themselves.
+#[test]
+fn the_links_say_of_groups_and_streams_what_the_stack_beside_says() {
+    use crate::group_transport::GroupsApart;
+    let open = TestOpen::default();
+    let apart = IpLinks::<NoDatagram, NoDial>::new(NODE, NoDial)
+        .with_groups(Apart)
+        .placed_in::<Place>();
+    assert_eq!(
+        [
+            DtlsLinks::new(apart, open.clone()).groups_apart(),
+            links(&open).groups_apart(),
+        ],
+        [GroupsApart::ByInterface, GroupsApart::ByNothing]
+    );
+    assert_eq!(
+        <DtlsLinks<Stack, TestOpen> as SessionLinks>::STREAMS,
+        <Stack as SessionLinks>::STREAMS
+    );
 }
 
 /// A host whose dials run over `D` and whose ports over `P`, which opens nothing.

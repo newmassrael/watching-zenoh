@@ -5824,7 +5824,7 @@ pub(crate) unsafe fn write_family(
 ) -> ZResult {
     #[cfg(test)]
     send_rows::hand(write.facts);
-    guarded(|| {
+    crate::ffi::guard_val(|| {
         // The options' moved values are taken first and what they came to held, so the payload is
         // taken after them whatever that was.
         let parts = SendParts::of(write.options, write.facts);
@@ -5925,7 +5925,7 @@ pub(crate) unsafe fn publisher_write(
 ) -> ZResult {
     #[cfg(test)]
     send_rows::hand(write.facts);
-    guarded(|| {
+    crate::ffi::guard_val(|| {
         let parts = SendParts::of(write.options, write.facts);
         let is_put = write.kind == SampleKind::Put && !payload.is_null();
         let _spent = is_put.then(|| Spent(payload));
@@ -6280,13 +6280,15 @@ pub unsafe extern "C" fn z_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_put_options_t,
 ) -> ZResult {
-    write_family(
-        WriteSource::session(zs, keyexpr),
-        payload,
-        WriteOf::put(options),
-        DoorRetry::NONE,
-        None,
-    )
+    guarded(|| {
+        write_family(
+            WriteSource::session(zs, keyexpr),
+            payload,
+            WriteOf::put(options),
+            DoorRetry::NONE,
+            None,
+        )
+    })
 }
 
 /// Publish a DELETE on a session (pico `z_delete`).
@@ -6305,13 +6307,15 @@ pub unsafe extern "C" fn z_delete(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_delete_options_t,
 ) -> ZResult {
-    write_family(
-        WriteSource::session(zs, keyexpr),
-        core::ptr::null_mut(),
-        WriteOf::delete(options),
-        DoorRetry::NONE,
-        None,
-    )
+    guarded(|| {
+        write_family(
+            WriteSource::session(zs, keyexpr),
+            core::ptr::null_mut(),
+            WriteOf::delete(options),
+            DoorRetry::NONE,
+            None,
+        )
+    })
 }
 
 /// Publish a DELETE through a declared publisher (pico `z_publisher_delete`).
@@ -6326,13 +6330,15 @@ pub unsafe extern "C" fn z_publisher_delete(
     publisher: *const z_loaned_publisher_t,
     options: *const z_publisher_delete_options_t,
 ) -> ZResult {
-    publisher_write(
-        publisher,
-        core::ptr::null_mut(),
-        WriteOf::publisher_delete(options),
-        DoorRetry::NONE,
-        None,
-    )
+    guarded(|| {
+        publisher_write(
+            publisher,
+            core::ptr::null_mut(),
+            WriteOf::publisher_delete(options),
+            DoorRetry::NONE,
+            None,
+        )
+    })
 }
 
 // --- publisher exports -----------------------------------------------------
@@ -6413,15 +6419,17 @@ pub unsafe extern "C" fn z_declare_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_publisher_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &PUBLISHER,
-        PUBLISHER_MOVES,
-        zs,
-        publisher.cast(),
-        keyexpr,
-        core::ptr::null_mut(),
-        options.cast(),
-    )
+    guarded(|| {
+        crate::door::declare(
+            &PUBLISHER,
+            PUBLISHER_MOVES,
+            zs,
+            publisher.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast(),
+        )
+    })
 }
 
 /// The publisher door's row, its upstream door's and its `zext` door's.
@@ -6552,8 +6560,10 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    let write = WriteOf::publisher_put(options);
-    publisher_door(publisher, payload, write, DoorRetry::NONE, None)
+    guarded(|| {
+        let write = WriteOf::publisher_put(options);
+        publisher_door(publisher, payload, write, DoorRetry::NONE, None)
+    })
 }
 
 /// [`z_publisher_put`] with no options of the put of the number `number` left to the nodes that stand
@@ -6676,15 +6686,17 @@ pub unsafe extern "C" fn z_declare_subscriber(
     }
     #[cfg(not(feature = "switch-doors"))]
     {
-        crate::door::declare(
-            &SUBSCRIBER,
-            SUBSCRIBER_MOVES,
-            zs,
-            subscriber.cast(),
-            keyexpr,
-            callback.cast(),
-            options.cast(),
-        )
+        crate::ffi::guarded(|| {
+            crate::door::declare(
+                &SUBSCRIBER,
+                SUBSCRIBER_MOVES,
+                zs,
+                subscriber.cast(),
+                keyexpr,
+                callback.cast(),
+                options.cast(),
+            )
+        })
     }
 }
 
@@ -7122,12 +7134,14 @@ pub unsafe extern "C" fn z_sample_clone(
     dst: *mut z_owned_sample_t,
     this_: *const z_loaned_sample_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
-        dst.cast(),
-        this_.cast(),
-        <z_owned_sample_t>::facts(),
-        <z_owned_sample_t>::KEEP_COPY,
-    )
+    guarded(|| {
+        crate::abi::element_copy_into(
+            dst.cast(),
+            this_.cast(),
+            <z_owned_sample_t>::facts(),
+            <z_owned_sample_t>::KEEP_COPY,
+        )
+    })
 }
 
 #[cfg(test)]

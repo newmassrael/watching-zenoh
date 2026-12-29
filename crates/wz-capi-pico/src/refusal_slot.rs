@@ -48,8 +48,9 @@ pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
 ))]
 pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static core::ffi::CStr) {
     // A null slot is refused and nothing else is.
-    let _ =
-        crate::bytes::z_string_from_str(out, rule.as_ptr().cast_mut(), None, core::ptr::null_mut());
+    let _ = crate::ffi::aside(|| {
+        crate::bytes::z_string_from_str(out, rule.as_ptr().cast_mut(), None, core::ptr::null_mut())
+    });
 }
 
 /// Write `text` as the caller's refusal, when it gave a slot for one: a string the core's
@@ -77,7 +78,7 @@ pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
 /// Whether `text` was copied into `out`, which is left null when it was not.
 unsafe fn copy(out: *mut z_owned_string_t, text: &str) -> bool {
     // The copy refuses only a null slot, a null text with a length, and a text no block holds.
-    z_string_copy_from_substr(out, text.as_ptr().cast::<c_char>(), text.len())
+    crate::ffi::aside(|| z_string_copy_from_substr(out, text.as_ptr().cast::<c_char>(), text.len()))
         != Z_ERR_SYSTEM_OUT_OF_MEMORY
 }
 
