@@ -2979,12 +2979,19 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         )
     }
 
-    /// Whether it says a token is alive, and is no retraction of one.
+    /// The token it says is alive, by the id a table holds it under
+    /// ([`crate::wire_id::sender_entity_id`]); `None` for a retraction of one and every other
+    /// declaration.
     #[cfg(feature = "liveliness-get")]
     #[inline(always)]
-    pub fn of_alive_token(self) -> bool {
+    pub fn alive_token(self) -> Option<u64> {
         use wz_codecs::declare::DeclareViewVariant as V;
-        matches!(self.declare.body, V::CodecZenohDeclToken(_))
+        match &self.declare.body {
+            V::CodecZenohDeclToken(token) => {
+                Some(crate::wire_id::sender_entity_id(self.sender(), token.id))
+            }
+            _ => None,
+        }
     }
 
     /// The record it is, for a reader of every kind.

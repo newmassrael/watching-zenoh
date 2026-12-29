@@ -33,7 +33,7 @@ use wz_host_test_support::stall::until;
 
 #[path = "program_transports.rs"]
 mod program_transports;
-use program_transports::ProgramTransports;
+use program_transports::{ProgramTransports, TransportPlace};
 
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
@@ -1012,6 +1012,8 @@ impl Pipe {
 pub(crate) struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
+    /// Where the side's transport lies, given back with this in the transport's `drop`.
+    _place: TransportPlace,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -1224,9 +1226,12 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 /// A transport of `side` over the pipe, owned at a stable address.
 #[cfg(feature = "link-tcp")]
 pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
+    let place = TransportPlace::new();
+    let storage = place.storage();
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
+        _place: place,
     })) as *mut c_void;
     let calls = zext_transport_t {
         struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -1239,7 +1244,7 @@ pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_tr
         datagram_facts: 0,
         reserved: 0,
     };
-    pipe.transports.make(side.index(), &calls)
+    pipe.transports.make(side.index(), &calls, storage)
 }
 
 /// Release the program's reference to `side`'s transport and free its slot, once no call is
@@ -1789,6 +1794,8 @@ pub(crate) struct Group {
 struct MemberCtx {
     group: Arc<Group>,
     member: usize,
+    /// Where the member's transport lies, given back with this in the transport's `drop`.
+    _place: TransportPlace,
 }
 
 unsafe fn member_ctx<'a>(context: *mut c_void) -> &'a MemberCtx {
@@ -1880,9 +1887,12 @@ unsafe extern "C" fn group_drop(context: *mut c_void) {
 
 /// A member's transport over the group, owned at a stable address.
 fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_transport_t {
+    let place = TransportPlace::new();
+    let storage = place.storage();
     let context = Box::into_raw(Box::new(MemberCtx {
         group: Arc::clone(group),
         member,
+        _place: place,
     })) as *mut c_void;
     let calls = zext_transport_t {
         struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -1895,7 +1905,7 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
         datagram_facts: 0,
         reserved: 0,
     };
-    group.transports.make(member, &calls)
+    group.transports.make(member, &calls, storage)
 }
 
 /// How a member joins: the group its listen key names, if any, and what its config is given

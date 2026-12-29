@@ -7934,28 +7934,27 @@ kconfig = "WZ_LIMIT_WAIT_BEFORE_DROP_US"
 kind = "parameter"
 range = [0, 4294967295]
 default = 1000
-# A session's document states its own over it (`transport/link/tx/queue/congestion_control`), and a
-# link a shorter one over both, so the build's value is a constant where neither states one.
-storage = "build-constant"
+# A session's value: a profile and a document's `zext/limits` state it by this id, the document's
+# `transport/link/tx/queue/congestion_control` over them, and a link its own over all.
+storage = "quota"
 scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
 wire = "timing"
 help = '''
 How long, in microseconds, a message that may be dropped waits in all for room
 on the links of its peers before it is dropped on those that have none, where
 the session's document states no
-transport/link/tx/queue/congestion_control/drop/wait_before_drop; a link that
-states its own wait is waited for as long as that. 0 waits for nothing, another
-thread's send that is writing to the same peer among them, so a message is
-dropped behind it though the peer has room: a program whose threads send beside
-one another and that does not want this states a short wait. As built it is
+transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
+over this whichever layer states it; a link that states its own wait is waited
+for as long as that. 0 waits for nothing, another thread's send that is writing
+to the same peer among them, so a message is dropped behind it though the peer
+has room: a program whose threads send beside one another and that does not
+want this states a short wait. As built it is
 zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
 interface alone.
 '''
-
-[limit.layers_owed]
-reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
 
 [limit.pico_preset]
 value = 100000
@@ -7972,25 +7971,23 @@ kind = "parameter"
 range = [0, 4294967295]
 default = 5000000
 # As WAIT_BEFORE_DROP_US.
-storage = "build-constant"
+storage = "quota"
 scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
 wire = "timing"
 help = '''
 How long, in microseconds, a message that may not be dropped (a blocking put, a
 get, a declaration, an answer) waits for a peer that takes nothing before it is
 given up on that link, where the session's document states no
-transport/link/tx/queue/congestion_control/block/wait_before_close; a link that
-states its own wait is waited for as long as that, and none longer than the
-session's lease leaves. 0 waits for nothing: such a message is given up at once
-on a link with no room. The window of tx-no-progress-deadline is within it: a
+transport/link/tx/queue/congestion_control/block/wait_before_close, which
+stands over this whichever layer states it; a link that states its own wait is
+waited for as long as that, and none longer than the session's lease leaves. 0
+waits for nothing: such a message is given up at once on a link with no room. The window of tx-no-progress-deadline is within it: a
 window no shorter than this wait ends with it. As built it is zenoh's 5
 seconds.
 '''
-
-[limit.layers_owed]
-reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
 
 [limit.pico]
 bound = "none"
@@ -9937,7 +9934,13 @@ while it sends them. A declaration made while the replay runs is sent in its tur
 everything it depends on; the retraction of one the peer was never told of
 sends nothing. Until the replay ended, a query of that peer waits for its
 answer, and a message longer than a batch waits to be sent on that link: a
-peer may end a link on a fragment that comes before that end. Where the
+peer may end a link on a fragment that comes before that end. A put of one that
+may not be dropped returns once the turns left were taken: after the
+declarations left, divided by DECLARATION_SYNC_BURST_MESSAGES, times
+DECLARATION_SYNC_INTERVAL_MS. The declarations that go out are its progress, so
+wait_before_close ends neither the put nor the link meanwhile. One that may be
+dropped waits its wait_before_drop at most: it is then dropped on that link
+alone, which counts it lost, and goes to every other. Where the
 replay ends with the DeclareFinal of the initial interest, the
 declaration-sync-final-in-burst policy says which turn sends it.
 '''

@@ -441,10 +441,16 @@ where
             let of_link = |of: &wz_session_core::query_plane::UnsentFinal| {
                 of.is_of(self.generation).then_some(true)
             };
-            self.took.set(
-                self.session
-                    .write_owed(at, Some(on), ask, once, false, &of_link),
-            );
+            // Another link's is passed over, so none is found gone here.
+            let gone = Cell::new(0);
+            self.took.set(self.session.write_owed(
+                at,
+                Some(on),
+                (ask, once),
+                false,
+                &of_link,
+                &gone,
+            ));
         }
     }
 }

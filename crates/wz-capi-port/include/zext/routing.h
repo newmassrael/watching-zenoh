@@ -339,17 +339,25 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * A CHANNEL OF REPLIES. zenoh-pico's channels (z_fifo_channel_reply_new,
  * z_ring_channel_reply_new) keep the replies the program has not received yet,
  * in the memory the library has for what a program holds at once. A reply that
- * memory has no room for is not kept: at once in a library of one thread,
- * where nobody could make room meanwhile, and in one of several threads after
- * a fifo waited for the program to let some go. A program that receives is
- * told: after the last reply the channel kept, the receive hands one error
- * reply, "Reply lost" as above, and Z_CHANNEL_DISCONNECTED only after it. It
- * is the channel's own word, handed once however many were lost, and beside
- * the one the session tells of the get. A channel dropped before is not told.
- * Not told: a reply past the capacity the program gave the channel, which a
- * library of one thread drops in a fifo, and a ring for a newer one, as
- * zenoh-pico does. Drop each reply before you receive the next, or give the
- * library room for what you keep (zext_context_open), and none is lost so.
+ * memory has no room for is not kept.
+ * @arm(multi-threaded)
+ * A fifo first waits for the program to let some go.
+ * @arm-end
+ * @arm(single-threaded)
+ * Nothing waits for room, as nobody could make any meanwhile.
+ * @arm-end
+ * A program that receives is told: after the last reply the channel kept, the
+ * receive hands one error reply, "Reply lost" as above, and
+ * Z_CHANNEL_DISCONNECTED only after it. It is the channel's own word, handed
+ * once however many were lost, and beside the one the session tells of the
+ * get. A channel dropped before is not told. Not told either: a reply a full
+ * ring drops for a newer one, as zenoh-pico does.
+ * @arm(single-threaded)
+ * Nor a reply that finds a fifo full, which is dropped, as zenoh-pico does.
+ * @arm-end
+ * Drop each reply before you receive the next, or, in a build
+ * with the object-pool capability, reserve the replies and the payload bytes
+ * you keep (zext_object_pool_reserve, zext/memory.h), and none is lost so.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of

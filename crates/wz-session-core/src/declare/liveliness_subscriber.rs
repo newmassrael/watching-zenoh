@@ -365,11 +365,12 @@ impl TokenNews {
         self.historical
     }
 
-    /// The key's place, for a token that is no news and is handed out by its key alone: one that
-    /// answers a pending liveliness get. A record's token is one or the other, so a caller lends one
-    /// place for both.
+    /// The key's place, for the token `token_id` that is no news and is handed out by its key and its
+    /// id alone: one that answers a pending liveliness get. A record's token is one or the other, so a
+    /// caller lends one place for both.
     #[cfg(feature = "liveliness-get")]
-    pub fn key_room(&mut self) -> &mut KeyexprRow {
+    pub fn key_room(&mut self, token_id: u64) -> &mut KeyexprRow {
+        self.token_id = token_id;
         &mut self.key
     }
 

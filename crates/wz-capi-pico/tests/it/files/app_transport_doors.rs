@@ -43,7 +43,7 @@ use wz_host_sync::Thread;
 
 #[cfg(feature = "multicast-transport")]
 use crate::group_peers::{members, pico_join};
-use crate::program_transports::ProgramTransports;
+use crate::program_transports::{ProgramTransports, TransportPlace};
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
     zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
@@ -247,6 +247,8 @@ impl Pipe {
 struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
+    /// Where the side's transport lies, given back with this in the transport's `drop`.
+    _place: TransportPlace,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -471,9 +473,12 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 
 /// A transport of `side` over the pipe, owned at a stable address.
 fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
+    let place = TransportPlace::new();
+    let storage = place.storage();
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
+        _place: place,
     })) as *mut c_void;
     let calls = zext_transport_t {
         struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -486,7 +491,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
         datagram_facts: 0,
         reserved: 0,
     };
-    let owned = pipe.transports.make(side.index(), &calls);
+    let owned = pipe.transports.make(side.index(), &calls, storage);
     assert!(unsafe { zext_internal_transport_check(owned) });
     owned
 }

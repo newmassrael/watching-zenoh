@@ -1181,10 +1181,10 @@ pub const WAIT_BEFORE_DROP_US: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
     range: Some((0, 4294967295)),
-    storage: Storage::BuildConstant,
+    storage: Storage::Quota,
     scope: &[Scope::Session],
-    binding_heap: Some(Binding::Build),
-    binding_fixed: Some(Binding::Build),
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::Timing,
 };
 
@@ -1193,10 +1193,10 @@ pub const WAIT_BEFORE_CLOSE_US: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
     range: Some((0, 4294967295)),
-    storage: Storage::BuildConstant,
+    storage: Storage::Quota,
     scope: &[Scope::Session],
-    binding_heap: Some(Binding::Build),
-    binding_fixed: Some(Binding::Build),
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::Timing,
 };
 

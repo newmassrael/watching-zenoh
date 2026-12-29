@@ -3215,11 +3215,11 @@ impl<'k> KeyBeside<'k> {
     }
 }
 
-/// What the heads of a frame and of the two messages it holds ([`KeyBeside`]) take past their
-/// texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
+/// What the heads of a frame and of the two messages it holds
+/// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
 /// a queryable or an interest says past them).
-#[cfg(wz_key_beside)]
+#[cfg(wz_data_send)]
 const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
@@ -15612,16 +15612,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 return false;
             }
-            let class = crate::transport_tx::FrameClass::Reliable;
-            let (budget, _) = self.link.tx.limits.frame(class);
-            text.checked_add(BESIDE_HEADS)
-                .is_some_and(|both| both <= budget)
+            self.frame_holds(text)
         }
         #[cfg(not(wz_key_beside))]
         {
             let _ = text;
             false
         }
+    }
+
+    /// Whether one reliable frame of the link holds two messages whose texts take `text` bytes
+    /// together.
+    #[cfg(wz_data_send)]
+    pub fn frame_holds(&self, text: usize) -> bool {
+        let class = crate::transport_tx::FrameClass::Reliable;
+        let (budget, _) = self.link.tx.limits.frame(class);
+        text.checked_add(BESIDE_HEADS)
+            .is_some_and(|both| both <= budget)
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d
