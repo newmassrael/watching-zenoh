@@ -95,11 +95,11 @@ fn a_protection_a_document_asks_for_refuses_the_open_by_its_name() {
         ),
         (
             "{ transport: { link: { tls: { enable_mtls: false, root_ca_certificate: '/c' } } } }",
-            "transport/link/tls",
+            "transport/link/tls/root_ca_certificate",
         ),
         (
             "{ transport: { link: { tls: { listen_private_key_base64: 'AA==' } } } }",
-            "transport/link/tls",
+            "transport/link/tls/listen_private_key_base64",
         ),
         (
             "{ transport: { link: { protocols: ['tls'] } } }",
@@ -261,7 +261,7 @@ fn a_later_document_takes_back_the_ask_it_states_off() {
                 "{ transport: { auth: { usrpwd: { password: 'b' } } } }"
             ]
         )),
-        refused("transport/link/tls/enable_mtls, transport/auth/usrpwd/password"),
+        refused("transport/auth/usrpwd/password, transport/link/tls/enable_mtls"),
         "the names of the member it states again are its own"
     );
 }
