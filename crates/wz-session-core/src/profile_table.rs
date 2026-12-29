@@ -572,7 +572,7 @@ mod tests {
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, KeepAlivePace, SessionPolicy, ORIGINAL_PROFILES, PROFILES,
+        original_default, KeepAlivePace, SessionPolicy, TxHeldWait, ORIGINAL_PROFILES, PROFILES,
         STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
@@ -665,12 +665,16 @@ mod tests {
     }
 
     /// The value `original`'s own build gives `policy`: its own where the declaration states one
-    /// apart, else the policy's default, which `standard` states. `keep-alive-pace` is the one
-    /// policy whose default is not zenoh-pico's own value, which a session that states nothing
-    /// does not open at (`owner_default` in deploy/wz-config.toml).
+    /// apart, else the policy's default, which `standard` states. `keep-alive-pace` and
+    /// `tx-held-wait` are the policies a build may leave the code of out whose default is not
+    /// zenoh-pico's own value, which a session that states nothing does not open at
+    /// (`owner_default` in deploy/wz-config.toml).
     fn column(policy: &str, original: Original) -> Option<&'static str> {
         if original == Original::ZenohPico && policy == KeepAlivePace::POLICY {
             return Some(KeepAlivePace::Tick.id());
+        }
+        if original == Original::ZenohPico && policy == TxHeldWait::POLICY {
+            return Some(TxHeldWait::Off.id());
         }
         original_default(policy, original).or_else(|| standard().statements.value_of(policy))
     }
