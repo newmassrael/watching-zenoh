@@ -21666,7 +21666,7 @@ mod handshake_axes {
                 batch_size: 512,
             })
         });
-        let given: Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
+        let given: std::vec::Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
         assert!(given.iter().all(|rid| *rid <= 255), "{given:?}");
         assert_eq!(given[..2], [1, 2]);
     }
