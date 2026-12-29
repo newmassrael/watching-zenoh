@@ -222,7 +222,7 @@ fn settled(seed: u64, keeps: bool, by_put: bool) -> Settled {
     let of = format!("keeps {keeps}, by a put {by_put}, seed {seed:#x}");
     let (sim, peer, engine) = answering(seed, keeps, false);
     owing(&sim, &peer, &engine, 60);
-    sim.clock().advance_ms(WAIT_US / 1_000);
+    sim.clock().advance_ms(WAIT_US / 1_000 + u64::from(STEP_MS));
     warnings::take_of_links();
     assert_eq!(engine.answers_expired(), 0, "CONTROL: none looked, {of}");
     if by_put {
