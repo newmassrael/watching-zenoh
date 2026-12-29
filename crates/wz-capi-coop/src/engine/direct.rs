@@ -20061,10 +20061,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return false;
             };
             let on = on.as_ref().filter(|_| answered);
-            // Its maker makes the reply it was refused last no more.
+            // Their makers make the replies they were refused no more.
             #[cfg(feature = "link-facts")]
-            if let (true, Some(OwedOn::Link(actions))) = (owed.unsaid, on) {
-                actions.count_refused_lost(1);
+            if let (1.., Some(OwedOn::Link(actions))) = (owed.unsaid, on) {
+                actions.count_refused_lost(owed.unsaid);
                 self.plane.with_holds(|holds| holds.refused_said(&of));
             }
             let in_row = reply.is_none() && kept.is_none();

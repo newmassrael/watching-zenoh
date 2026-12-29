@@ -584,7 +584,7 @@ fn a_final_owed_is_read_with_whether_its_query_fell_short() {
             short,
             untold,
             #[cfg(feature = "link-loss-count")]
-            unsaid: false,
+            unsaid: 0,
         })
     };
     assert_eq!(
@@ -720,84 +720,84 @@ fn a_query_is_whole_once_each_reply_refused_of_it_went() {
     assert!(ends(past, past), "one more than the row keeps");
 }
 
-/// Each reply refused is said to be lost once, whatever became of the query after it: by the next one
-/// refused, or by the query's Final for the last. One its maker makes again is not, nor one its link
-/// counted. The CONTROL is what the query is read as, which none of it moves. Turned red by a mark
-/// that a give-up or a loss lets go of (`Marks::set_went`), or by one its maker's ask leaves.
+/// Each reply refused and not made again is said to be lost once, whatever became of its query after
+/// it: by the query's Final, or as it is refused where the row has no place for it. One that goes as it
+/// is made again is not, nor one its link counted, before or after. The CONTROL is what the query is
+/// read as, which none of it moves. Turned red by a refusal that forgets the mark of the one before it
+/// (`FinalHolds::refuse_reply`), by one made again that is counted, or by one counted twice.
 #[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]
 #[test]
 fn a_refused_reply_is_said_to_be_lost_once() {
     #[derive(Clone, Copy)]
     enum Step {
-        /// A reply refused for room, counted by its link or not.
-        Refused {
-            unsaid: bool,
-        },
+        /// The reply of this digest refused for room, counted by its link or not.
+        Refused(u32, bool),
+        /// The same to a maker that says itself where it gives the answer up.
+        Left(u32),
         /// One refused for its size, which is no loss of the link's.
         TooLong,
-        #[cfg(feature = "replay-cache")]
-        MadeAgain,
+        Went(u32),
         #[cfg(feature = "replay-cache")]
         GivenUp,
         FellShort,
     }
     use Step::*;
-    const ROOM: Step = Refused { unsaid: true };
+    const fn room(print: u32) -> Step {
+        Refused(print, true)
+    }
     let lost = |steps: &[Step]| {
         let mut holds = holds(1);
         assert!(holds.arrive(1, 7, 3));
         let mut lost = 0;
         for step in steps {
-            let (for_room, unsaid) = match *step {
-                Refused { unsaid } => (true, unsaid),
-                TooLong => (false, false),
-                #[cfg(feature = "replay-cache")]
-                MadeAgain => {
-                    holds.makes_again(1, 7);
-                    continue;
+            match *step {
+                Refused(print, unsaid) => {
+                    lost += u32::from(holds.say_refused(1, 7, print, unsaid));
+                    holds.refuse_reply(1, 7, Some(print));
+                }
+                Left(print) => lost += u32::from(holds.say_refused(1, 7, print, true)),
+                TooLong => holds.refuse_reply(1, 7, None),
+                Went(print) => {
+                    assert!(holds.answer_of(1, 7).expect("the row").refused);
+                    holds.reply_went(1, 7, print);
                 }
                 #[cfg(feature = "replay-cache")]
-                GivenUp => {
-                    holds.give_up(1, 7);
-                    continue;
-                }
-                FellShort => {
-                    holds.fall_short(&UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
-                    continue;
-                }
-            };
-            holds.refuse_reply(1, 7, for_room);
-            lost += usize::from(holds.say_refused(1, 7, unsaid));
+                GivenUp => holds.give_up(1, 7),
+                FellShort => holds.fall_short(&UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT)),
+            }
         }
         holds.owe(1, 7, QosLevel::DEFAULT);
         let _ = holds.end_turn(1, 7, Some(false), true);
         let owed = holds.row_final_at(3).expect("the Final waits in its row");
-        lost += usize::from(owed.unsaid);
+        lost += owed.unsaid;
         holds.refused_said(&owed.of);
         let after = holds.row_final_at(3).expect("the same");
-        assert_eq!((after.short, after.unsaid), (owed.short, false), "CONTROL");
-        holds.cut_told(&owed.of);
-        let told = holds.row_final_at(3).expect("the Final alone");
-        assert!(!told.unsaid && !told.untold, "CONTROL");
+        assert_eq!((after.short, after.unsaid), (owed.short, 0), "CONTROL");
         lost
     };
     assert_eq!(lost(&[]), 0);
-    assert_eq!(lost(&[ROOM]), 1);
-    assert_eq!(lost(&[ROOM, ROOM, ROOM]), 3);
-    assert_eq!(lost(&[ROOM, TooLong]), 1);
-    assert_eq!(lost(&[TooLong, ROOM]), 1);
-    assert_eq!(lost(&[Refused { unsaid: false }]), 0);
-    assert_eq!(lost(&[ROOM, Refused { unsaid: false }, ROOM]), 2);
-    assert_eq!(lost(&[ROOM, FellShort]), 1);
-    assert_eq!(lost(&[FellShort, ROOM, ROOM]), 2);
+    assert_eq!(lost(&[room(1)]), 1);
+    assert_eq!(lost(&[room(1), room(1)]), 1, "one reply refused twice");
+    assert_eq!(lost(&[room(1), room(2)]), 2);
+    let past: [Step; REFUSED_KEPT + 2] = core::array::from_fn(|at| room(1 + at as u32));
+    assert_eq!(lost(&past), past.len() as u32, "more than the row keeps");
+    assert_eq!(lost(&[room(1), TooLong]), 1);
+    assert_eq!(lost(&[TooLong, room(1)]), 1);
+    assert_eq!(lost(&[TooLong, room(1), Went(1)]), 0);
+    assert_eq!(lost(&[Refused(1, false)]), 0);
+    assert_eq!(lost(&[Refused(1, false), room(1)]), 0, "counted before");
+    assert_eq!(lost(&[room(1), Refused(1, false)]), 0, "counted since");
+    assert_eq!(lost(&[room(1), FellShort]), 1);
+    assert_eq!(lost(&[room(1), Went(1)]), 0);
+    assert_eq!(lost(&[room(1), room(2), Went(1)]), 1);
+    assert_eq!(lost(&[room(1), Went(1), room(1)]), 1);
+    assert_eq!(lost(&[Left(1), Went(1)]), 0);
     #[cfg(feature = "replay-cache")]
     {
-        assert_eq!(lost(&[ROOM, MadeAgain]), 0);
-        assert_eq!(lost(&[ROOM, ROOM, MadeAgain]), 1);
-        assert_eq!(lost(&[ROOM, MadeAgain, ROOM]), 1);
-        assert_eq!(lost(&[ROOM, GivenUp]), 1);
+        assert_eq!(lost(&[Left(1), GivenUp]), 1);
+        assert_eq!(lost(&[room(1), GivenUp]), 1);
     }
-    assert!(holds(1).say_refused(1, 7, true), "a query of no row");
+    assert!(holds(1).say_refused(1, 7, 1, true), "a query of no row");
 }
 
 /// A query one reply of which was refused for its size takes others, and its Final leaves behind an

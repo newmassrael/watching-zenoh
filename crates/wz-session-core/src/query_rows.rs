@@ -44,7 +44,8 @@ pub struct FinalHold {
     /// What else the row tells of its query, a bit each.
     marks: Marks,
     /// The replies refused for want of room and not made again yet, while `marks` says there are
-    /// ([`Went::Refused`]): each by its digest ([`print_of`]), a zero for none.
+    /// ([`Went::Refused`]): each by its digest ([`print_of`]), a zero for none, and marked while it is
+    /// counted lost nowhere ([`UNSAID`]).
     refused: [u16; REFUSED_KEPT],
 }
 
@@ -53,9 +54,17 @@ pub struct FinalHold {
 /// goes after all, which says too much and loses nothing. Fewer where memory is a target's own.
 pub(crate) const REFUSED_KEPT: usize = if cfg!(target_os = "none") { 2 } else { 4 };
 
+/// The bit beside a refused reply's digest that says no link counts it lost
+/// ([`FinalHolds::say_refused`]); the bits of the digest are the rest.
+const UNSAID: u16 = if cfg!(feature = "link-loss-count") {
+    1 << 15
+} else {
+    0
+};
+
 /// The digest `print` of a reply as a query's row keeps it: never the zero of an empty place.
 const fn print_of(print: u32) -> u16 {
-    let folded = (print ^ (print >> 16)) as u16;
+    let folded = (print ^ (print >> 16)) as u16 & !UNSAID;
     if folded == 0 {
         1
     } else {
@@ -64,6 +73,12 @@ const fn print_of(print: u32) -> u16 {
 }
 
 impl FinalHold {
+    /// How many of the replies refused and not made again are counted lost nowhere ([`UNSAID`]).
+    fn unsaid(&self) -> u32 {
+        let unsaid = self.refused.iter().filter(|kept| **kept & UNSAID != 0);
+        u32::try_from(unsaid.count()).unwrap_or(u32::MAX)
+    }
+
     /// Whether the query still answers to its id: its Final has not begun to leave. A row nothing
     /// holds stands for the Final it owes alone, until its link took it
     /// (`FinalHolds::keeping_finals`), which the engine sends and then lets go of
@@ -130,39 +145,12 @@ impl Marks {
             1 => Went::Refused,
             2 => Went::Cut,
             3 => Went::Short,
-            Self::TOLD => Went::Told,
-            #[cfg(feature = "link-loss-count")]
-            5 => Went::Refused,
-            #[cfg(feature = "link-loss-count")]
-            6 => Went::Cut,
-            _ => Went::Short,
+            _ => Went::Told,
         }
     }
 
-    /// Set what went, the reply refused last left as counted or not where one can still be.
     fn set_went(&mut self, went: Went) {
-        #[cfg(feature = "link-loss-count")]
-        let unsaid = self.unsaid();
         self.0 = (self.0 & !(u8::MAX << Self::WENT)) | ((went as u8) << Self::WENT);
-        #[cfg(feature = "link-loss-count")]
-        self.set_unsaid(unsaid);
-    }
-
-    /// What [`Went::Told`] is in the bits of `went`. The same bit beside any other but
-    /// [`Went::Whole`] says that the reply refused last is counted lost nowhere yet
-    /// ([`FinalHolds::say_refused`]), which is over once the Err left.
-    const TOLD: u8 = Went::Told as u8;
-
-    #[cfg(feature = "link-loss-count")]
-    const fn unsaid(self) -> bool {
-        self.0 >> Self::WENT > Self::TOLD
-    }
-
-    #[cfg(feature = "link-loss-count")]
-    fn set_unsaid(&mut self, unsaid: bool) {
-        if !matches!(self.went(), Went::Whole | Went::Told) {
-            self.set(Self::TOLD << Self::WENT, unsaid);
-        }
     }
 }
 
@@ -325,10 +313,10 @@ pub struct RowFinal {
     pub short: bool,
     /// Whether the Err that says so is still to leave before the Final ([`FinalHolds::cut_told`]).
     pub untold: bool,
-    /// Whether the reply refused last is still to be counted lost, as its maker makes it no more
+    /// How many replies refused are still to be counted lost, as their makers make them no more
     /// ([`FinalHolds::say_refused`]).
     #[cfg(feature = "link-loss-count")]
-    pub unsaid: bool,
+    pub unsaid: u32,
 }
 
 impl RowFinal {
@@ -339,7 +327,7 @@ impl RowFinal {
             short: false,
             untold: false,
             #[cfg(feature = "link-loss-count")]
-            unsaid: false,
+            unsaid: 0,
         }
     }
 }
@@ -636,7 +624,7 @@ impl<P: Storage> FinalHolds<P> {
             in_call: self.in_call(at),
             raised: row.marks.has(Marks::RAISED),
             short: row.marks.went() >= Went::Short,
-            refused: row.marks.went() == Went::Refused,
+            refused: row.marks.went() == Went::Refused || row.unsaid() != 0,
         })
     }
 
@@ -653,9 +641,11 @@ impl<P: Storage> FinalHolds<P> {
             .map(print_of)
             .filter(|_| row.marks.went() <= Went::Refused);
         let kept = print.is_some_and(|print| {
-            let held = row.refused.iter().position(|kept| *kept == print);
-            let place = held.or_else(|| row.refused.iter().position(|kept| *kept == 0));
-            match place.and_then(|at| row.refused.get_mut(at)) {
+            let mut places = row.refused.iter_mut();
+            if places.any(|kept| *kept & !UNSAID == print) {
+                return true;
+            }
+            match row.refused.iter_mut().find(|kept| **kept == 0) {
                 Some(place) => {
                     *place = print;
                     true
@@ -667,6 +657,54 @@ impl<P: Storage> FinalHolds<P> {
         row.marks.set_went(row.marks.went().max(went));
     }
 
+    /// Of the reply of digest `print` its maker is refused for want of room, asked before the row says
+    /// so ([`Self::refuse_reply`]), whether its link counts it lost nowhere (`unsaid`). It is lost
+    /// only where its maker does not make it again ([`Self::reply_went`]), which the query's Final
+    /// says for each the row keeps ([`RowFinal::unsaid`]). What is answered is whether it is to be
+    /// counted now: one the row has no place for, or whose query's Final reads none.
+    #[cfg(feature = "link-loss-count")]
+    pub fn say_refused(
+        &mut self,
+        generation: u64,
+        rid: RequestId,
+        print: u32,
+        unsaid: bool,
+    ) -> bool {
+        let row = self
+            .row(generation, rid)
+            .filter(|_| cfg!(feature = "query-reply-err"));
+        let Some(row) = row else {
+            return unsaid;
+        };
+        let print = print_of(print);
+        if let Some(kept) = row
+            .refused
+            .iter_mut()
+            .find(|kept| **kept & !UNSAID == print)
+        {
+            // Counted by its link now or before, it is counted once.
+            if !unsaid {
+                *kept = print;
+            }
+            return false;
+        }
+        match row.refused.iter_mut().find(|kept| unsaid && **kept == 0) {
+            Some(place) => {
+                *place = print | UNSAID;
+                false
+            }
+            None => unsaid,
+        }
+    }
+
+    /// The replies refused of the query `of` names were counted lost ([`RowFinal::unsaid`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn refused_said(&mut self, of: &UnsentFinal) {
+        if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
+            row.refused.iter_mut().for_each(|kept| *kept &= !UNSAID);
+        }
+    }
+
     /// A reply to the query of `rid` on link `generation`, of digest `print`, went: where it is one
     /// refused before ([`Self::refuse_reply`]), it is missing no more, and the query is whole again
     /// once none is. Another leaves the query as it is, each refused one still to be made.
@@ -675,7 +713,11 @@ impl<P: Storage> FinalHolds<P> {
             return;
         };
         let print = print_of(print);
-        if let Some(place) = row.refused.iter_mut().find(|kept| **kept == print) {
+        if let Some(place) = row
+            .refused
+            .iter_mut()
+            .find(|kept| **kept & !UNSAID == print)
+        {
             *place = 0;
         }
         if row.marks.went() == Went::Refused && row.refused == [0; REFUSED_KEPT] {
@@ -1044,16 +1086,14 @@ impl<P: Storage> FinalHolds<P> {
     /// read in one hold: what the writer of a place's owed answers reads before it sends a Final.
     pub fn row_final_at(&self, at: usize) -> Option<RowFinal> {
         let of = self.owed_at(at)?;
-        let marks = self.owed().find(|row| row.answers(&of))?.marks;
-        let went = marks.went();
-        #[cfg(feature = "link-loss-count")]
-        let unsaid = marks.unsaid();
+        let row = self.owed().find(|row| row.answers(&of))?;
+        let went = row.marks.went();
         Some(RowFinal {
             of,
             short: went != Went::Whole,
             untold: went != Went::Whole && went != Went::Told,
             #[cfg(feature = "link-loss-count")]
-            unsaid,
+            unsaid: row.unsaid(),
         })
     }
 

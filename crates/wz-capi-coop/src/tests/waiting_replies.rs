@@ -312,7 +312,7 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: none left");
         for made in 1..=2 {
             let began = sim.clock().now_us();
-            let spent = reply_kept(&engine, row, "demo/held/a", &[0xa5; LONG]);
+            let spent = reply_kept(&engine, row, "demo/held/a", &[made; LONG]);
             assert_eq!(spent, Err(ReplyError::NoRoom), "seed {seed:#x}");
             let waited = sim.clock().now_us() - began;
             assert_eq!(
