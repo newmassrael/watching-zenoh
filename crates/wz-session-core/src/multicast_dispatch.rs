@@ -6735,7 +6735,7 @@ mod tests {
                 d.admit_member_head(SRC_A, frame_head(true, 0), now_ms);
             };
             opens(&mut d, now_ms);
-            let mut apart = Vec::new();
+            let mut apart = std::vec::Vec::new();
             for _ in 0..8 {
                 let due_ms = d.join_due_ms();
                 apart.push(due_ms - now_ms);
@@ -6787,7 +6787,7 @@ mod tests {
             assert_eq!(due_ms - now_ms, JOIN_SOON_MS, "CONTROL: {nth}");
             now_ms = due_ms;
         }
-        let apart: Vec<u64> = (1..=6)
+        let apart: std::vec::Vec<u64> = (1..=6)
             .map(|more| {
                 let due_ms = meets(&mut d, JOIN_SOON_MOST + more, now_ms);
                 let apart = due_ms - now_ms;
