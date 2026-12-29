@@ -482,9 +482,7 @@ fn every_way_explore() {
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
         for depth in 1..=9 {
             let at = AtomicUsize::new(0);
-            let threads = std::thread::available_parallelism()
-                .map_or(4, |n| n.get())
-                .min(16);
+            let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
                 std::thread::scope(|scope| {
                     let hands: Vec<_> = (0..threads)
@@ -500,15 +498,21 @@ fn every_way_explore() {
                                     if started.elapsed().as_secs() > 420 {
                                         break found;
                                     }
-                                    for &does in &every {
+                                    let walks = || {
                                         let mut group = Group::opens(replays);
                                         for &before in path {
                                             group.does(before).expect("a way walked before");
                                         }
-                                        if !group.can(does) {
-                                            SessionDrive::close(&*group.session);
-                                            continue;
-                                        }
+                                        group
+                                    };
+                                    let mut walked = Some(walks());
+                                    let can: Vec<Does> = every
+                                        .iter()
+                                        .copied()
+                                        .filter(|does| walked.as_ref().unwrap().can(*does))
+                                        .collect();
+                                    for does in can {
+                                        let mut group = walked.take().unwrap_or_else(walks);
                                         let went = group.does(does);
                                         let print = group.print();
                                         let went = went.and_then(|()| {
@@ -537,17 +541,21 @@ fn every_way_explore() {
                 });
             let mut next = Vec::new();
             for (path, print, red) in found {
-                if !seen.insert(print) {
-                    continue;
-                }
+                let new = seen.insert(print);
                 match red {
                     Some((why, trace)) => {
-                        let at = reds
-                            .entry(format!("depth {depth} replays {replays} {why}"))
-                            .or_insert((0, trace));
-                        at.0 += 1;
+                        let kinds: Vec<String> = path
+                            .iter()
+                            .map(|does| {
+                                let does = format!("{does:?}");
+                                does.split(['(', ' ']).next().unwrap().to_owned()
+                            })
+                            .collect();
+                        let why = format!("{why}: {depth} replays {replays} {kinds:?}");
+                        reds.entry(why).or_insert((0, trace)).0 += 1;
                     }
-                    None => next.push(path),
+                    None if new => next.push(path),
+                    None => {}
                 }
             }
             eprintln!(
@@ -565,8 +573,16 @@ fn every_way_explore() {
             }
         }
     }
+    let mut whys: BTreeMap<String, usize> = BTreeMap::new();
     for (why, (count, trace)) in &reds {
         eprintln!("RED {why}: {count}");
+        let shown = whys
+            .entry(why.split(':').next().unwrap().to_owned())
+            .or_default();
+        *shown += 1;
+        if *shown > 4 {
+            continue;
+        }
         for line in trace {
             eprintln!("    {line}");
         }
