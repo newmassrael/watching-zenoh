@@ -7241,11 +7241,12 @@ mod alive_now {
             engine.entity_id_of(token.id)
         }
         super::super::sim::each_seed(|seed| {
-            for whatami in [
+            let roles: &[WhatAmI] = &[
                 WhatAmI::Client,
                 #[cfg(feature = "interest-answer")]
                 WhatAmI::Peer,
-            ] {
+            ];
+            for &whatami in roles {
                 let sim = Sim::new(seed);
                 let session = open_member_under(
                     &sim,
