@@ -2533,9 +2533,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // Its JOIN states the next number it sends: one it sent and this node did not hear is
                 // told so with nothing after it, the last of what it said lost.
                 let sent = sn::from_wire(baseline.next_sn_reliable);
-                if peer.matches_zid(&zid) && peer.rx.gates().lost_before(sent) {
+                let same = peer.matches_zid(&zid);
+                if same && peer.rx.gates().lost_before(sent) {
                     peer.back.lost();
                 }
+                // Another node, or one that numbers again from before what it sent, opened its
+                // transport anew at the address, and takes nothing of this session before its JOIN.
+                let opened_anew = !same
+                    || !peer
+                        .rx
+                        .gates()
+                        .admits(crate::qos::Priority::DEFAULT, true, sent);
                 if now_ms >= self.asks_from_ms {
                     if peer.back.join() {
                         tell_given_up(src);
@@ -2544,6 +2552,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         self.asks = true;
                         self.asks_from_ms = pause_after(now_ms, &self.config);
                     }
+                }
+                if opened_anew {
+                    self.owes_join.store(1, Ordering::Relaxed);
                 }
                 // Under zenoh's rule a member's JOIN of its admission's terms is a message heard
                 // from it, and seeds nothing.

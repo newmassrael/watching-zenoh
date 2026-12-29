@@ -5504,7 +5504,7 @@ mod alive {
         each_seed, member_config, members_know_each_other, open_member, Network, Turns,
         WorldMember, GROUP,
     };
-    use crate::tests::group_said::{beacon, hand_in, walk_datagram};
+    use crate::tests::group_wire::{beacon, hand_in, walk_datagram};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
@@ -6007,7 +6007,7 @@ mod alive {
         use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
         let params = MulticastParams {
             lease_ms,
-            ..crate::tests::group_said::params(member)
+            ..crate::tests::group_wire::params(member)
         };
         let mut datagram = wz_session_core::multicast_join::encode_join(
             &params,
@@ -9625,7 +9625,7 @@ mod in_place {
     use wz_session_core_test_support as fx;
 
     use super::{member_config, open_member, subscribe, until, Network, GROUP};
-    use crate::tests::group_said::{beacon, hand_in, params};
+    use crate::tests::group_wire::{beacon, hand_in, params};
 
     /// One reliable frame numbered `sn` whose records are a Put of `b"x"` on each of `keys`, in
     /// order: the first record's frame with the records of the others behind it. A frame numbered
@@ -10831,7 +10831,7 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
     use wz_session_core::shared_key_ids::KeyIds;
     use wz_session_core_test_support as fx;
 
-    use super::group_said::{beacon, hand_in};
+    use super::group_wire::{beacon, hand_in};
 
     const NAMED: &str = "demo/dictionary/key";
     const OWN: &str = "demo/member/key";
@@ -10912,7 +10912,7 @@ mod member_keyexprs {
     use wz_session_core_test_support as fx;
 
     use super::{each_seed, member_config, subscribe, Network, Turns, GROUP};
-    use crate::tests::group_said::{beacon, hand_in};
+    use crate::tests::group_wire::{beacon, hand_in};
 
     /// The two members, and the key each declares under the keyexpr id 1.
     const MEMBERS: [(u8, &str); 2] = [(9, "demo/alias/a"), (8, "demo/alias/b")];
@@ -11722,8 +11722,8 @@ mod member_gap {
     use wz_session_core::push_build::build_push_literal;
 
     use super::{member_config, subscribe, until, Engine, EngineHold, Network, GROUP};
-    use crate::tests::group_said::{beacon, hand_in};
     use crate::tests::group_stack::open_member_under;
+    use crate::tests::group_wire::{beacon, hand_in};
 
     /// The key the session's write filter asks the group for.
     const KEY: &str = "demo/gap/filtered";
@@ -11917,9 +11917,10 @@ mod member_interest {
 
     use super::{member_config, open_member, subscribe, Engine, Network, GROUP};
     use crate::tests::group_said::{
-        ask, beacon, declarations, hand_in, read_until, said, subscribers_on, Said, ASKING,
+        ask, declarations, read_until, said, subscribers_on, Said, ASKING,
     };
     use crate::tests::group_stack::open_member_under;
+    use crate::tests::group_wire::{beacon, hand_in};
 
     /// A session of member 1 that tells the group as `told`.
     fn open_told(network: &Arc<Network>, told: GroupDeclarations) -> super::EngineHold<Engine> {
@@ -12138,13 +12139,14 @@ mod member_interest {
         }
     }
 
-    /// A member's Interest that asks for the future alone, which nothing answers, still has the
-    /// session push a JOIN, as zenoh-pico pushes one before it reads any Interest whatever it asks;
-    /// the end of that Interest pushes none. Turned red by a JOIN pushed only ahead of an answer of
-    /// the CURRENT half, or one pushed for an Interest's end (`GroupTx::join_ahead` where the
-    /// group's read answers a member).
+    /// A member the session said a JOIN to as it met it has none pushed for an Interest, one that
+    /// asks for the future alone, which nothing answers, nor for the end of it; once the member
+    /// opens its transport anew at its address, which its JOIN tells by a number it sent before, an
+    /// Interest of the same kind has one JOIN pushed. The CONTROL is the JOIN of the meeting.
+    /// Turned red by a JOIN pushed ahead of every Interest (`DirectSink::answer_member`), or by an
+    /// opening anew taken for a beat (`MulticastDispatcher::meet_join_seated`).
     #[test]
-    fn a_members_future_interest_has_a_join_pushed_and_its_end_none() {
+    fn an_interest_has_a_join_pushed_for_a_node_that_heard_none_alone() {
         const INTEREST: u64 = 9;
         let network = Arc::new(Network::default());
         let mut config: crate::tests::Stated = member_config(1, GROUP);
@@ -12153,50 +12155,57 @@ mod member_interest {
         config.groups[0].profile.join_interval_ms = 600_000;
         let session = open_member(&network, 1, config).expect("the member joins");
         let _asked = subscribe(&session, "demo/answer/a");
-        hand_in(&network, 1, ASKING, &beacon(ASKING));
-        for _ in 0..4 {
-            SessionDrive::read(&*session, false).expect("the session reads");
-        }
         let joins = |since: usize| {
             said(&network, since, None)
                 .iter()
                 .filter(|said| **said == Said::Join)
                 .count()
         };
+        let reads = || {
+            for _ in 0..8 {
+                SessionDrive::read(&*session, false).expect("the session reads");
+            }
+        };
         let since = network.datagrams.lock().unwrap().len();
-        let future = build_interest_exact(
-            INTEREST,
-            InterestKinds::SUBSCRIBERS,
-            false,
-            true,
-            Some((0, Some("demo/answer/**"))),
-        )
-        .expect("an Interest");
-        hand_in(
-            &network,
-            1,
-            ASKING,
-            &encode_frame_with_interest(0, future, true),
-        );
-        read_until(&session, "a JOIN behind the future Interest", || {
-            joins(since) > 0
-        });
+        hand_in(&network, 1, ASKING, &beacon(ASKING));
+        reads();
+        assert_eq!(joins(since), 1, "CONTROL: the JOIN of the meeting");
+        let since = network.datagrams.lock().unwrap().len();
+        let asks = || {
+            let future = build_interest_exact(
+                INTEREST,
+                InterestKinds::SUBSCRIBERS,
+                false,
+                true,
+                Some((0, Some("demo/answer/**"))),
+            )
+            .expect("an Interest");
+            hand_in(
+                &network,
+                1,
+                ASKING,
+                &encode_frame_with_interest(0, future, true),
+            );
+            reads();
+        };
+        asks();
+        assert_eq!(joins(since), 0, "it heard the JOIN of the meeting");
         assert_eq!(
             declarations(&said(&network, since, Some(INTEREST))),
             [],
             "the future alone is answered with nothing"
         );
-        let since = network.datagrams.lock().unwrap().len();
         hand_in(
             &network,
             1,
             ASKING,
             &encode_frame_with_interest(1, build_interest_final(INTEREST), true),
         );
-        for _ in 0..8 {
-            SessionDrive::read(&*session, false).expect("the session reads");
-        }
+        reads();
         assert_eq!(joins(since), 0, "an Interest's end pushes no JOIN");
+        hand_in(&network, 1, ASKING, &beacon(ASKING));
+        asks();
+        assert_eq!(joins(since), 1, "the node opened its transport anew");
         SessionDrive::close(&*session);
     }
 
