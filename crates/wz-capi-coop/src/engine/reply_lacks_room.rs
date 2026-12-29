@@ -130,10 +130,12 @@ where
         self.answers_owed.count_unheld();
         // Whether its maker comes back with it is said by its ask for the room alone
         // (`Self::answer_comes_back`), which a build without `replay-cache` has none of.
-        use wz_session_core::tx_deadline::{answer_sender, refused_answer};
-        let name = answer_sender(answer.rid);
+        // A chain left under its maker's name would hold up the Err and the Final behind it: for good in
+        // a session its program drives, where no wait of the maker's ends it.
+        let name = self.answer_sender(answer.rid);
         let mine = |kept| kept == name;
-        self.give_chain_on(answer.generation, &mine, refused_answer(answer.rid));
+        let no_ones = wz_session_core::tx_deadline::refused_answer(answer.rid);
+        self.give_chain_on(answer.generation, &mine, no_ones);
         stale
     }
 
