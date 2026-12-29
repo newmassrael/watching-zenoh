@@ -53,7 +53,7 @@ impl PiecePuts {
                 ..zext_publisher_put_options_t::default()
             };
             // SAFETY: the caller's; the options are of this frame and the report outlives the put.
-            unsafe { zext_publisher_put(publisher, payload, options, &stated) }
+            unsafe { crate::ffi::step(|| zext_publisher_put(publisher, payload, options, &stated)) }
         })
     }
 

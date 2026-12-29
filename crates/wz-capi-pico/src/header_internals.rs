@@ -51,7 +51,7 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 #[cfg(feature = "query")]
 #[no_mangle]
 pub unsafe extern "C" fn _z_cancellation_token_clear(ct: *mut c_void) {
-    let _ = crate::ffi::guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if !ct.is_null() {
             // SAFETY: the caller's: a live handle's count, given up here.
             crate::cancellation::release_token(ct);
@@ -83,11 +83,7 @@ pub unsafe extern "C" fn _z_cancellation_token_remove_on_cancel_handler(
     ct: *mut c_void,
     _handler_id: usize,
 ) -> ZResult {
-    if ct.is_null() {
-        Z_ERR_NULL
-    } else {
-        Z_OK
-    }
+    crate::ffi::guarded(|| if ct.is_null() { Z_ERR_NULL } else { Z_OK })
 }
 
 /// Drop a sync group notifier (pico `_z_sync_group_notifier_drop`).

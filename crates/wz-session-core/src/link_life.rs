@@ -3192,10 +3192,11 @@ impl<P: FaceLives> SessionState<P> {
             // endpoint the life names with the end.
             if let Some(row) = effects.end_handshake() {
                 let why = io.end_handshake(self, at, row);
+                #[cfg(not(feature = "call-cause"))]
                 self.keep(at, EndpointAt::Dial(row), why);
                 #[cfg(feature = "call-cause")]
                 if let Some(up) = P::up_mut(&mut self.faces, at) {
-                    up.uncounted = why.handshake_cause(told).to_bits();
+                    up.keep_ended(EndpointAt::Dial(row), why, why.handshake_cause(told));
                 }
             }
             if effects.lose() {
@@ -3620,8 +3621,8 @@ mod state_look_tests {
     /// Each try of an endpoint is noted once by its own row: a dial refused with the refusal's
     /// cause before the next endpoint is tried, a dial given up unanswered as a timeout, a link lost
     /// in its handshake with what the link was told, and a link that came up as up. Turned red by a
-    /// cause noted at the row the life walked on to, one noted twice, or a handshake's end noted by
-    /// its own word where its link was told more.
+    /// cause noted at the row the life walked on to, one noted twice, or a handshake's end noted, or
+    /// kept for the session's end (`FaceUp::keep_ended`), by its own word where its link was told more.
     #[cfg(feature = "call-cause")]
     #[test]
     fn each_try_of_an_endpoint_is_noted_with_its_cause_at_its_own_row() {
@@ -3646,8 +3647,16 @@ mod state_look_tests {
         let mut lost = state(1, 1);
         let mut io = Io::default();
         assert_eq!(lost.look(0, LinkInput::Open, 0, &mut io), Ok(()));
-        let _ = lost.look(0, LinkInput::Ended, 0, &mut io);
+        let kept = match lost.look(0, LinkInput::Ended, 0, &mut io) {
+            Err(SessionEndedBy(kept)) => kept,
+            Ok(()) => Parts::up_mut(&mut lost.faces, 0).and_then(|up| up.refusal.take()),
+        };
         assert_eq!(lost.engine, [(0, 0, Came::Tried), failed(0, RESET)]);
+        assert_eq!(
+            kept.map(|why| why.link_cause()),
+            Some(RESET),
+            "what the session ends with tells the same"
+        );
         let mut up = state(1, 1);
         assert_eq!(up.look(0, LinkInput::Open, 0, &mut io), Ok(()));
         assert_eq!(up.look(0, LinkInput::Established, 0, &mut io), Ok(()));

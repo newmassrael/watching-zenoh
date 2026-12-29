@@ -821,7 +821,7 @@ impl BeforeLinks for Declaring<'_> {
     unsafe fn undo(&mut self) {
         for at in (0..self.declared).rev() {
             if let Ok(element) = Parts::of(&*self.elements.at(at)) {
-                let _ = undeclare_one(element.kind, element.entity);
+                let _ = crate::ffi::aside(|| undeclare_one(element.kind, element.entity));
             }
         }
         self.declared = 0;
@@ -865,7 +865,7 @@ pub unsafe extern "C" fn zext_open(
                     z_internal_session_null(session);
                 }
                 consume_config(config);
-                return code;
+                return crate::ffi::guarded(|| code);
             }
         }
     };
@@ -988,11 +988,13 @@ pub unsafe extern "C" fn zext_close(
     } else {
         match crate::sized_in::read_in(ext) {
             Ok(ext) => ext,
-            Err(code) => return code,
+            Err(code) => return crate::ffi::guarded(|| code),
         }
     };
     let Some(way) = CloseWay::of(&ext) else {
-        return CloseWay::refused(ext.on_failure, ext.pending, ext.reserved_timeout);
+        return crate::ffi::guarded(|| {
+            CloseWay::refused(ext.on_failure, ext.pending, ext.reserved_timeout)
+        });
     };
     if ext.count == 0 && !way.refuse_pending && !way.waits_for_threads() {
         return z_close(session, options.cast());
@@ -1049,7 +1051,7 @@ pub unsafe extern "C" fn zext_close(
             if !crate::abi::obj_check(element.entity.cast()) {
                 continue;
             }
-            let code = undeclare_one(element.kind, element.entity);
+            let code = crate::ffi::step(|| undeclare_one(element.kind, element.entity));
             if code != Z_OK && way.on_failure.stops() {
                 close_stopped(session, way.on_failure);
                 return code;
@@ -1059,9 +1061,9 @@ pub unsafe extern "C" fn zext_close(
             }
         }
         let closed = if way.refuse_pending {
-            crate::session::close_settled(session)
+            crate::ffi::step(|| crate::session::close_settled(session))
         } else {
-            z_close(session, options.cast())
+            crate::ffi::step(|| z_close(session, options.cast()))
         };
         // Only a close that refused what is owed leaves the session standing.
         if way.refuse_pending && closed != Z_OK {
