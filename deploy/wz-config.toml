@@ -13234,7 +13234,8 @@ ended, by the peer's close or by a failure, still owing the end of its answer, a
 the request to the end of its wait, or refusing it, and "Reply lost" where a reply
 that came while the callback ran for another had no room to be kept, and came by
 no link whose read could stop before it: of the session's own queryables or
-tokens, of a member of a group, or passed on by a router. One is told: the
+tokens, of a member of a group, or passed on by a router; or where a reply was
+longer than the longest message the session rejoins. One is told: the
 deadline's where it ended the get, else the first of the other three that came.
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a

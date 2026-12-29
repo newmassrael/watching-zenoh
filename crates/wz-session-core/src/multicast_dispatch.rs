@@ -3737,6 +3737,9 @@ where
                 &crate::driver_loop::DriverLoopOutcome::ParseError(parse_err),
             ));
         }
+        if let Some(answered) = rejoined.overlong {
+            sink.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+        }
         if let Some(dropped) = dropped {
             sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
                 dropped,
@@ -7005,6 +7008,7 @@ mod tests {
         struct Captured {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
+            overlong: Vec<crate::network_message::Answered>,
             open: Option<(bool, u64, usize)>,
         }
 
@@ -7015,6 +7019,7 @@ mod tests {
                         reliable, sn, ..
                     }) => self.payloads.push((*reliable, *sn, 0)),
                     IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
+                    IterationEvent::AnswerOverlong(answered) => self.overlong.push(answered),
                     _ => {}
                 }
             }
@@ -7110,6 +7115,38 @@ mod tests {
             assert_eq!(cap.payloads, [(true, 1, 1), (true, 1, 1)]);
             assert!(cap.drops.is_empty());
             assert_eq!(claims_left(&chains), 4);
+        }
+
+        /// A member's reply past the group's bound names the request it answers, ahead of the drop, as
+        /// a link's does. The CONTROL is its Push past the bound, which names none. Turned red by a
+        /// member's drop that hands nothing of what it answered (`MemberChains::hand`).
+        #[cfg(all(feature = "alloc", feature = "codec-response"))]
+        #[test]
+        fn a_members_reply_past_the_bound_names_its_request() {
+            use crate::network_message::Answered;
+            use wz_codecs::wire_const::{N_MID_PUSH, N_MID_RESPONSE};
+            let mut d = two_own_members();
+            let mut chains = own_chains();
+            chains.bound_messages(8);
+            let mut cap = Captured::default();
+            // The id is a variable-length integer: 300 is the two bytes after the header.
+            let reply: &[u8] = &[N_MID_RESPONSE, 0xac, 0x02, 0];
+            for (at, head) in [&[N_MID_PUSH, 0, 0, 0], reply].into_iter().enumerate() {
+                let sn = 2 * at as u64;
+                for (sn, more, part) in [(sn, true, head), (sn + 1, false, &[0; 8])] {
+                    ingest_multicast_fragment(
+                        &mut d,
+                        &mut chains,
+                        frag(SRC_B, true, sn, more, part),
+                        0,
+                        &mut cap,
+                    );
+                }
+                assert_eq!(cap.drops.len(), at + 1);
+            }
+            assert_eq!(cap.drops, [ReassemblyDropReason::CapacityOverflow; 2]);
+            let told = usize::from(crate::session_tables::MAY_TELL_CUT);
+            assert_eq!(cap.overlong[..], [Answered::Request(300)][..told]);
         }
 
         /// A frame a member sends between two fragments of its message on their channel ends the

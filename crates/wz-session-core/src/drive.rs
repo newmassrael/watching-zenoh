@@ -2093,6 +2093,9 @@ where
             &DriverLoopOutcome::ParseError(parse_err),
         ));
     }
+    if let Some(answered) = rejoined.overlong {
+        on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+    }
     if let Some(reason) = rejoined.dropped {
         on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
             reason,

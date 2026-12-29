@@ -18300,6 +18300,24 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRead<'a, '
         self.run
             .get_or_insert_with(|| FrameRun::begin(fwd, id, reliable, sn, priority))
     }
+
+    /// Route back an error in the place of the reply `answered` names, longer than the longest the
+    /// face rejoins: keyless, as the reply a branch that never answers is ended with
+    /// ([`build_response_timeout_err`](wz_session_core::response_build::build_response_timeout_err)),
+    /// and behind every reply that came before it. A token's declaration is told by the drop alone.
+    #[cold]
+    #[inline(never)]
+    fn answer_lost(&self, answered: wz_session_core::network_message::Answered) {
+        let wz_session_core::network_message::Answered::Request(qid) = answered else {
+            return;
+        };
+        let text = wz_session_core::reply_sink::reply_lost_reply(qid).payload;
+        let text = text.as_cow();
+        if let Ok(lost) = wz_session_core::response_build::build_response_err_empty(qid, &text) {
+            FrameRun::begin(self.fwd, self.id, true, 0, Priority::DEFAULT)
+                .route(&NetworkMessage::Response(Box::new(lost)));
+        }
+    }
 }
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
@@ -18307,6 +18325,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
 {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.run = None;
+        // A reply lost on its way to whoever asked is the router's to tell, whose requests alone are
+        // answered on a face of it: an error in its place, routed as the reply would have been.
+        if let IterationEvent::AnswerOverlong(answered) = event {
+            self.answer_lost(answered);
+            return;
+        }
         self.host.event(event);
     }
 
@@ -27034,6 +27058,7 @@ mod tests {
                 Some(Rejoined {
                     rejoin: Rejoin::Dropped,
                     dropped: Some(ReassemblyDropReason::CapacityOverflow),
+                    overlong: None,
                 }),
                 None
             ),
@@ -27045,6 +27070,7 @@ mod tests {
             Some(Rejoined {
                 rejoin: Rejoin::Handed,
                 dropped: None,
+                overlong: None,
             })
         );
         let handed = handed.expect("a receiver whose bound holds the message is handed it");
@@ -37027,6 +37053,47 @@ mod tests {
             forwarded_response(&sink_a.frame_bytes(0)).request_id,
             95,
             "with the rid rewritten to the querier's"
+        );
+    }
+
+    /// A reply too long for the router to rejoin is told to whoever asked by an error in its place,
+    /// under the id the asker gave, and the end of the replies follows it. Turned red by a router that
+    /// hands the loss to its own session alone (`FaceRead::event`), which asked nothing there.
+    #[test]
+    fn a_reply_the_router_could_not_rejoin_is_told_to_the_querier() {
+        use wz_session_core::network_message::Answered;
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (querier, asked) = face(zid(0xAA), WIRE_CLIENT);
+        let (queryable, sink_queryable) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.register(FaceId(1), &queryable);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/q", true));
+        asked.reset();
+        sink_queryable.reset();
+        forward_one(&fwd, FaceId(0), request_best(95, "demo/q"));
+        let qid = forwarded_request(&sink_queryable.frame_bytes(0)).rid;
+
+        let mut to_the_host = 0;
+        let mut host = |_: IterationEvent<'_, '_>| to_the_host += 1;
+        crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(1), &mut host, &mut |hand| {
+            hand.event(IterationEvent::AnswerOverlong(Answered::Request(qid)));
+            // No declaration of the queryable's is waited for by this router.
+            hand.event(IterationEvent::AnswerOverlong(Answered::Interest(7)));
+        });
+        assert_eq!(to_the_host, 0, "the router's to tell");
+        let ended = wz_session_core::response_final_build::build_response_final(
+            qid,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
+        forward_one(&fwd, FaceId(1), NetworkMessage::ResponseFinal(ended));
+
+        assert_eq!(responses_sent(&asked), ["Reply 95", "Final 95"]);
+        let told = forwarded_response(&asked.frame_bytes(0));
+        assert!(
+            matches!(&told.body, ResponseOwnedVariant::CodecZenohErr(err)
+                if err.payload.as_slice() == b"Reply lost"),
+            "{told:?}"
         );
     }
 
