@@ -89,6 +89,44 @@ fn a_long_put_amid_the_declarations_is_kept_for_their_end() {
     });
 }
 
+/// Puts of five thousand bytes one after another as the declarations are told, a put each
+/// declaration's turn or all at once, are each answered as sent with no time passed, the first and the
+/// last of six alike, none counted lost, and each crosses whole behind the end. Turned red by a put
+/// that waits for the end or is dropped amid the declarations (`Session::leg_on_link`).
+#[test]
+fn every_long_put_of_a_run_amid_the_declarations_goes() {
+    /// What each put carries, more than a stand-in rejoins: read off the stream.
+    const EACH: usize = 5_000;
+    /// How many are made one after another.
+    const RUN: usize = 6;
+    each_seed(|seed| {
+        for (driven, congestion) in WAYS {
+            for (subscribers, every_ms) in [(25, 0), (100, 0), (100, INTERVAL_MS)] {
+                let case = format!(
+                    "seed {seed:#x}: {subscribers}, {every_ms} ms, driven {driven}, {congestion:?}"
+                );
+                let world = world(seed, "tcp", driven, scene(subscribers));
+                let puts: Vec<_> = (1..=RUN).map(|n| numbered(n, EACH)).collect();
+                for put in &puts {
+                    let started = world.sim.clock().now_us();
+                    assert_eq!(world.put(put, congestion), Ok(0), "{case}");
+                    assert_eq!(world.sim.clock().now_us(), started, "{case}: no wait");
+                    world.sim.clock().advance_ms(every_ms);
+                    world.sim.rest(&world.engine);
+                }
+                assert!(!world.ended(), "CONTROL: {case}");
+                let each = |late| puts.iter().all(|put| world.carries(put, late, true));
+                assert!(each(false), "{case}: before the end");
+                world.to_the_end();
+                world.judged();
+                assert!(each(true), "{case}");
+                #[cfg(feature = "link-facts")]
+                assert_eq!(lost_of(&world.engine), 0, "{case}");
+            }
+        }
+    });
+}
+
 /// A put made as the end left, before the link had room for those kept, does not overtake them: the
 /// link's room is given back a write at a time, and each put, those made meanwhile too, is heard in
 /// the order it was made. Turned red by a put sent past what the store still holds
@@ -219,6 +257,8 @@ fn a_put_the_store_has_no_room_for_is_as_one_the_link_has_none_for() {
                 assert_eq!(took_us, 0, "{case}");
             } else if blocks {
                 assert_eq!(answer, Ok(0), "{case}");
+                // The peer reads what was sent it with no time passed.
+                world.sim.rest(&world.engine);
                 assert!(world.ended(), "{case}: behind the end");
                 puts.push(put);
             } else {
