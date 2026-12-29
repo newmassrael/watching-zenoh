@@ -65,8 +65,9 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     it to tell its peer its declarations again over the next
                     link: a change of them found no room it could wait for */
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
-                    ended it in order: it sent its peer its Close first */
-/* 8 to 17 and 64 to 70, since revision @abi-revision(call-cause). Told in
+                    closed it in order, or gave up waiting for that close to
+                    end */
+/* 8 to 18 and 64 to 70, since revision @abi-revision(call-cause). Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -106,6 +107,11 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_NO_SOCKET ((zext_cause_kind_t)17) /* the host gave no
                     socket, no port or no memory for it, or another socket
                     holds the port */
+#define ZEXT_LINK_CAUSE_PROTOCOL ((zext_cause_kind_t)18) /* the session ended a
+                    link that stood over what its peer sent: a message that
+                    does not read, one longer than its room, one or a priority
+                    the session did not agree to, or a missing number of the
+                    reliable channel. native: 0 */
 /* 64 to 70: causes of a call alone; no link ends for one of them. */
 #define ZEXT_CAUSE_NO_MEMORY ((zext_cause_kind_t)64) /* the system or the
                     memory provided had no room */
