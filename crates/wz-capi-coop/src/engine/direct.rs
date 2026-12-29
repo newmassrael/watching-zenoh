@@ -15160,8 +15160,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`HoldersWait`]): asleep on the session's wake, which that thread rings as it lets go and the
     /// program's word that the clock moved on rings too, whatever row's reader it is
     /// (`Self::wake_reader_of`). The session's lock is taken before each wait with no place held here.
-    /// Another walk asleep on that wake beside this one may take the one meant for this, so where two
-    /// may walk, each looks again (`Self::wait_for_a_holder`).
+    /// The wake this walk went on by may have been another's, asleep beside it for the holder of a
+    /// place of its own: where two may walk, it is passed on once this wait is over.
     #[cfg(wz_close_waits_place)]
     fn place_to_close<'p>(
         &self,
@@ -15169,8 +15169,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &mut HoldersWait,
     ) -> Option<DirectPlacing<'p, L, C, Abi>> {
         let mut placing = face.site.try_hold_for_placing();
-        while placing.is_none() && wait.waits {
-            cold_path();
+        if placing.is_some() || !wait.waits {
+            return placing;
+        }
+        cold_path();
+        while placing.is_none() {
             // A place let go of since has no holder left to tell.
             let over = face.site.tell_reader_if_held() && !self.wait_for_a_holder(wait);
             placing = face.site.try_hold_for_placing();
@@ -15178,7 +15181,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        #[cfg(wz_leaders)]
+        self.pass_wake_on();
         placing
+    }
+
+    /// Ring the session's wake for whoever sleeps on it still, by a thread that may have taken off it
+    /// a wake meant for another and sleeps on it no more: the walks of a closed session's rows sleep
+    /// there each for the holder of a place of its own (`Self::place_to_close`), and the first thread
+    /// up takes what every holder rang. Where nobody sleeps, the next wait on it ends at once.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    fn pass_wake_on(&self) {
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
     }
 
     /// One wait of a walk for the holder of a place, told to wake this thread: `false`, with no wait
@@ -15201,11 +15217,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(left_us) = left_us else {
             return false;
         };
-        // Reads that lead, and owners, each walk the rows a close left them, asleep on the one wake,
-        // which the first thread up takes for all: a walk whose wake went to another looks at its
-        // place again by then, as a close looks at a reader in the seat.
-        #[cfg(wz_leaders)]
-        let left_us = left_us.min(READER_LOOK_US);
         let whole_us = match wake {
             Some(wake) => (!self.rooms.waits().wait_wake(wake, left_us)).then_some(left_us),
             // Nothing the holder does ends a wait of a stack that makes no wake: a tick.
@@ -25803,6 +25814,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline]
     pub(super) fn hand_over_close(&self) {
+        // A session that is not open may have a walk asleep on the wake this reader sat on.
+        #[cfg(all(wz_leaders, wz_close_waits_place))]
+        {
+            if self.standing.stage() == Standing::OPEN {
+                return;
+            }
+            cold_path();
+            self.pass_wake_on();
+        }
         if self.standing.released() {
             cold_path();
             #[cfg(feature = "driven-reader")]
