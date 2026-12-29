@@ -1304,10 +1304,10 @@ fn declare_listener(
     );
     if let (true, Ok(id)) = (history, &declared) {
         let mut at = 0_usize;
-        while let Some(told) = session.announced_face_link_at(at) {
+        while let Some((kind, told)) = session.announced_face_link_at(at) {
             // No engine holds a row at `usize::MAX`, so the walk ends there.
             at = at.saturating_add(1);
-            listeners.tell_announced(*id, &told);
+            listeners.tell_announced(*id, kind, &told);
         }
     }
     session.end_face_history();

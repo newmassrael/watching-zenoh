@@ -1116,8 +1116,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[cfg(feature = "group")]
 struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     notes: super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
-    /// Whether the records handed are the retractions of a member that left
-    /// (`DirectSink::retract_member`), and not what a member said.
+    /// Whether the records handed are retractions no member said (`DirectSink::retract_rows`), of one
+    /// that left or that said again all it declares without them.
     #[cfg(feature = "liveliness")]
     left: bool,
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
@@ -2032,28 +2032,38 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Hand out the retraction of every declaration the group's member tagged `sender`, which
-    /// left, still held, each as a record the member sent. A token it takes back itself is told
-    /// gone whoever else says its key; one retracted here is not while another says it
-    /// (`Self::said_beside`).
+    /// Hand out the retraction of every declaration the member `lost` names, which left the group,
+    /// still held, but of those its node goes on with at another address
+    /// (`MulticastDispatcher::heir_of`): what a node declares stands while it does, wherever it does.
     // Out of line: a departure is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
-    fn retract_member(&mut self, sender: u64) {
-        #[cfg(feature = "liveliness")]
-        self.retracts_member(true);
+    fn retract_member(&mut self, lost: wz_session_core::multicast_peer_lost::MulticastPeerLost) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        if let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) {
+            let place = held.0.faces.get_mut(at);
+            if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
+                if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
+                    group.notes.note_handed(heir);
+                }
+            }
+        }
         self.retract_rows(wz_session_core::multicast_member_scope::MemberRows::of(
-            sender,
+            lost.sender,
         ));
-        #[cfg(feature = "liveliness")]
-        self.retracts_member(false);
     }
 
-    /// Hand out the retraction of each of `rows`, as a record its member sent.
+    /// Hand out the retraction of each of `rows`, as a record its member sent. A token it takes back
+    /// itself is told gone whoever else says its key; one retracted here is not while another says
+    /// it (`Self::said_beside`).
     #[cfg(feature = "group")]
     #[cold]
     #[inline(never)]
     fn retract_rows(&mut self, mut rows: wz_session_core::multicast_member_scope::MemberRows) {
+        #[cfg(feature = "liveliness")]
+        self.retracts_member(true);
         let face = self.records.face;
         loop {
             // A retraction handed in a take of units leaves the session held (`Self::end_declare`).
@@ -2064,10 +2074,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 .live()
                 .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows));
             let Some(retraction) = next else {
-                return;
+                break;
             };
             retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
         }
+        #[cfg(feature = "liveliness")]
+        self.retracts_member(false);
     }
 
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
@@ -2215,7 +2227,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         })
     }
 
-    /// Note whether the records handed from here on are the retractions of a member that left.
+    /// Note whether the records handed from here on are retractions no member said.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn retracts_member(&mut self, left: bool) {
         if let Some(group) = &mut self.group {
@@ -2226,10 +2238,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The holders of the key of the token `room`'s news tells of beside that token, which its rows
     /// are asked of, and whether the token goes over them too: in a session told of keys every other
     /// (`HeldKeys::news_holders`), every link the key is said over by another node for a token that
-    /// went with a member that left, or came again with one that returned, whose loss told the key
-    /// gone to none that hears such a link (`super::pinned::still_said`), and for any other the
-    /// links its node tells the same token over (`super::pinned::said_by_node`), which it goes over
-    /// too as its node takes it back. Read under the hold that bound the token or let go of it, so
+    /// went with a member that left or was left out of its whole answer, or came again with one that
+    /// returned, whose loss told the key gone to none that hears such a link
+    /// (`super::pinned::still_said`), and for any other the links its node tells the same token over
+    /// (`super::pinned::said_by_node`), which it goes over too as its node takes it back. Read under the hold that bound the token or let go of it, so
     /// of two faces' news on one key one alone is the first or the last.
     #[cfg(feature = "liveliness")]
     fn said_beside(
@@ -3459,7 +3471,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let group_held = self.group_held();
         #[cfg(feature = "group")]
         let left = match &event {
-            IterationEvent::MulticastPeerLost(lost) => Some(lost.sender),
+            IterationEvent::MulticastPeerLost(lost) => Some(*lost),
             _ => None,
         };
         #[cfg(feature = "group")]
@@ -3482,8 +3494,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(feature = "group")]
-        if let Some(sender) = left {
-            self.retract_member(sender);
+        if let Some(lost) = left {
+            self.retract_member(lost);
         }
         #[cfg(feature = "group")]
         if let Some(addr) = arrived {
