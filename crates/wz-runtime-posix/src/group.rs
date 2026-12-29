@@ -136,6 +136,12 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = false;
 
+    /// Whether this host hands a socket the datagrams of a group, of either family, only where that
+    /// socket joined it, and only those of the interface it joined it on, with nothing asked of it:
+    /// what lets group links share a port with nothing read of where a datagram was sent.
+    #[cfg(feature = "host-multicast")]
+    const HANDS_OWN_GROUPS: bool = false;
+
     /// Whether this host hands a socket the datagrams of an IPv6 group it joined whichever interface
     /// brought them, so that a link tells the ones of its own membership by the arrival of each
     /// ([`Self::receive_destination`]). The provided form is a host that hands it no other.

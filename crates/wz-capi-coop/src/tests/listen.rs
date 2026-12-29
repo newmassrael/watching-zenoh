@@ -2428,6 +2428,41 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
     });
 }
 
+/// What a write is told of the one link, numbered by `slot`, whose host refused its datagram for
+/// `errno`, as Linux numbers it: no room to send for the two that say so, and what the number
+/// itself says for any other.
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "call-cause"))]
+pub(super) fn refused_by(
+    errno: i32,
+    slot: Option<u8>,
+) -> wz_session_core::write_failure::WriteFailure {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    let cause = if [11, 105].contains(&errno) {
+        LinkCause::new(LinkCauseKind::SendRoom, errno)
+    } else {
+        LinkCause::of_os_error(errno)
+    };
+    wz_session_core::write_failure::WriteFailure {
+        links: 1,
+        slot,
+        cause,
+    }
+}
+
+/// What a write is told of `links` links of a session's one port, none of which had room for it.
+#[cfg(all(feature = "push", feature = "call-cause"))]
+pub(super) fn full(links: u16) -> wz_session_core::write_failure::WriteFailure {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    use wz_session_core::link_restriction::LinkSlot;
+    wz_session_core::write_failure::WriteFailure {
+        links,
+        slot: LinkSlot::listener(0)
+            .filter(|_| cfg!(feature = "link-sets"))
+            .map(LinkSlot::get),
+        cause: LinkCause::new(LinkCauseKind::SendRoom, 0),
+    }
+}
+
 /// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
 /// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
 /// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
@@ -2436,7 +2471,10 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
 /// Turned red by a table of refused sends that reads a code it does not name as the socket's end
 /// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
 /// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
-/// failure of a write as its link's end (`leg_failure_on`). Run under each seed of `SEEDS`.
+/// failure of a write as its link's end (`leg_failure_on`). With `call-cause` the writer is told
+/// the link's slot and the stack's number, turned red by a refusal its driver does not note
+/// (`datagram_send_fault`) or a link that is not named as it comes up. Run under each seed of
+/// `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
@@ -2456,13 +2494,31 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         let up = hearing(&listener, "demo/up/**");
         let down = hearing(&client, "demo/down/**");
         sim.turns_to_rest();
-        for (from, sender, key, heard) in [
+        // The client's one endpoint is its first connect row, and the listener's its first port.
+        #[cfg(feature = "call-cause")]
+        let slots = {
+            use wz_session_core::link_restriction::LinkSlot;
+            [LinkSlot::dial(0), LinkSlot::listener(0)].map(|slot| {
+                slot.filter(|_| cfg!(feature = "link-sets"))
+                    .map(LinkSlot::get)
+            })
+        };
+        #[cfg(not(feature = "call-cause"))]
+        let slots = [(), ()];
+        for ((from, sender, key, heard), slot) in [
             (host(3), &client, "demo/up/x", &up),
             (SESSION_HOST, &listener, "demo/down/x", &down),
-        ] {
+        ]
+        .into_iter()
+        .zip(slots)
+        {
+            #[cfg(not(feature = "call-cause"))]
+            let () = slot;
             put(sender, key, b"before");
             for errno in REFUSALS {
                 sim.refuse_next_datagram_of(from, 0, errno);
+                #[cfg(feature = "call-cause")]
+                wz_session_core::write_failure::forget();
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -2474,7 +2530,19 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     "CONTROL: the put met the refusal"
                 );
                 assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: errno {errno}");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take(),
+                    Some(refused_by(errno, slot)),
+                    "{key}: errno {errno}: told of the link that lost it"
+                );
                 put(sender, key, b"after");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take(),
+                    None,
+                    "{key}: a put its link took notes nothing"
+                );
             }
             let mut sent = vec![b"after".to_vec(); 1 + REFUSALS.len()];
             sent[0] = b"before".to_vec();

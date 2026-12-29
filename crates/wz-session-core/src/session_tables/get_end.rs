@@ -109,8 +109,8 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
 impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// What the get is handed where it ended short of a Final it was owed, after what it held and
     /// before its end, once: zenoh's timeout reply where its deadline ended it, else the word of what
-    /// cut it first, that a link of it ended, did not take its request or was still to be opened, or
-    /// that a reply of it was lost. `None` for a get every Final and reply of came, for one a pick
+    /// cut it first, that a link of it ended or did not take its request or that a reply of it was
+    /// lost, else that a link was still to be opened where nobody answered it. `None` for a get every Final and reply of came, for one a pick
     /// stopped, and in a session that tells none. `rid` is the get's id ([`super::request_of`]),
     /// which its caller made for what the get held.
     pub fn cut_reply(&self, rid: RequestId) -> Option<ReplyRef<'static>> {

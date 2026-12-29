@@ -1391,10 +1391,10 @@ mod tests {
             Ok(())
         );
         assert!(run_one(&mut waits, &[5], &[], |waits, _| {
-            assert!(waits.take_over(&|_, _, _| true, &|| true).is_none());
+            assert!(waits.take_over(&|_, _, _| true, &|| true, true).is_none());
         }));
         let run = waits
-            .take_over(&|_, _, _| true, &|| true)
+            .take_over(&|_, _, _| true, &|| true, true)
             .expect("its turn");
         let turn = run.puts().expect("it puts");
         run.run();
