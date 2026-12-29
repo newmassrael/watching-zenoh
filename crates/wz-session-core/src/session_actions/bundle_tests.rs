@@ -14569,11 +14569,10 @@ mod unicast_transport {
     /// A link this node's admission refuses in its handshake is told so by a Close written under
     /// the hold of the driver's sends, as a peer's Close is answered: the read writes it as one
     /// writer of the link, never beside another thread's send. The Close is one write, and none is
-    /// made under `fin` on a stream, whose end says it. This side ends the link at once under
-    /// `fin`, and under either value where the peer reads no end of it, as a link that went and not
-    /// as one unanswered; a stream told by a Close is left to its peer to end. Turned red by the
-    /// refusal written in the judgement of the handshake message, with no hold (`decide_admitted`
-    /// calling `refuse_link` itself), by no Close written, or by a refused link left standing.
+    /// made under `fin` on a stream, whose end says it. This side ends the link at once under either
+    /// value, as a link that went and not as one unanswered. Turned red by the refusal written in the
+    /// judgement of the handshake message, with no hold (`decide_admitted` calling `refuse_link`
+    /// itself), by no Close written, or by a refused link left standing.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-close",
@@ -14664,6 +14663,7 @@ mod unicast_transport {
                 0x03,
             ];
             let before = link.written.load(Ordering::SeqCst);
+            let closed = link.closed.load(Ordering::SeqCst);
             let mut holds = Holds {
                 link: &link,
                 held: alloc::vec::Vec::new(),
@@ -14692,17 +14692,20 @@ mod unicast_transport {
                 written,
                 "{of}: every write of the refusal made under the hold"
             );
-            let ends = fin || !streamed;
             assert_eq!(
-                engine.get_current_state()
-                    == crate::session_fsm_unicast::SessionFsmUnicastState::Closed,
-                ends,
-                "{of}: whether this side ends the link"
+                engine.get_current_state(),
+                crate::session_fsm_unicast::SessionFsmUnicastState::Closed,
+                "{of}: this side ends the link"
             );
             assert_eq!(
                 actions.handshake_loss(),
-                ends.then_some(crate::transport_refusal::HandshakeLoss::LinkLost),
+                Some(crate::transport_refusal::HandshakeLoss::LinkLost),
                 "{of}: how the handshake ended"
+            );
+            assert_eq!(
+                link.closed.load(Ordering::SeqCst) - closed,
+                1,
+                "{of}: the link closed"
             );
         }
     }

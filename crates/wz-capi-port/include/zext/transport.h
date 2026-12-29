@@ -93,8 +93,11 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     dtls/ peer answers nothing to a key it does not take, so a
                     dial to it ends as _TIMEOUT */
 #define ZEXT_LINK_CAUSE_PEER_FULL ((zext_cause_kind_t)13) /* the peer closed
-                    the handshake: it holds as many sessions or links as it
-                    may */
+                    the handshake and said why: it holds as many sessions or
+                    links as it may. A listener whose link-refusal policy is
+                    fin, the default, says nothing where its link has an end to
+                    read, as over tcp/ and tls/: its refusal is told here as
+                    _CLOSED_BY_PEER, or as _RESET */
 #define ZEXT_LINK_CAUSE_PEER_REFUSED ((zext_cause_kind_t)14) /* the peer closed
                     the handshake for another reason, a version it does not
                     speak among them. native: the reason its Close named */

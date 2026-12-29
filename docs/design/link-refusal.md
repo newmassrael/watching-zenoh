@@ -1,6 +1,6 @@
 # What a full listener tells the peer it refuses
 
-Status: reference, 2026-12-09.
+Status: reference, 2026-12-30.
 
 A session that listens takes each connection as a face of its own until it holds as many as
 `max_faces` admits, or has no place or memory left for another. The session policy `link-refusal`
@@ -29,17 +29,25 @@ is read, and keeps its own policy (`accept-pending-close`), as zenoh closes it w
 
 | | Meaning | wz mechanism | A caller's part | How a gain is measured |
 |---|---|---|---|---|
-| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream, the default) or `fin` (zenoh-pico's own value, the default of the zenoh-pico preset). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program states `fin` for the reference's behaviour. | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
+| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream) or `fin` (zenoh-pico's own value, the default). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program whose peers are to read why states `close-with-reason`. | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
 
 ## 3. The refusal
 
 Under `close-with-reason` the session, holding no row for the link and so no session on it:
 
-1. reads away what the peer sent first (a few reads at most), so that closing the socket ends the
-   stream in order and does not answer with a reset that can take the Close with it;
+1. reads what the peer sent first (a few reads at most), which answers the opening of a framing that
+   has one;
 2. writes a Close of the link (the session flag clear, as upstream's link close builds it) with
-   the reason `MAX_LINKS`, as the link's last write, ahead of anything else;
-3. has the link written as far as its wire takes it, then lets the link go.
+   the reason `MAX_LINKS`, as the link's last write, ahead of anything else, as far as its wire
+   takes it;
+3. ends the sending half of the stream, reads once what came meanwhile, since a socket let go of
+   over unread bytes answers with a reset that can take the Close with it, and lets the link go.
+
+None of it waits for the peer, neither for room nor for its end: the refusal is made on the thread
+that reads the session's other links. A message that reaches the listener's host only after the link
+went is answered with a reset by that host all the same. A peer whose stack keeps what it received
+before a reset (Linux) reads the Close then; one whose stack throws it away (Windows) may read the
+reset alone.
 
 Under `fin` the link is let go of unread, and its end is what the peer reads.
 
@@ -54,7 +62,10 @@ writes the Close on a link of any kind (`io/zenoh-transport/src/unicast/link.rs`
 `static z_result_t _z_udp_posix_listen(`), so its silence is a stream's alone.
 
 The link admission refuses the second link to a node the session holds the same way, at the
-OpenSyn. A node that died with no word and opens again is refused until the lease of its old link
+OpenSyn, and a link past the count its listening address states (`max_links`): both had their
+InitAck, then read the Close, or the end alone under `fin`. The listener ends such a link in the
+turn that refuses it, under either value, and its place is free for the next connection whether or
+not the peer keeps its own end open. A node that died with no word and opens again is refused until the lease of its old link
 ends it, and the Close is what lets it dial again at its own pace in the meantime.
 
 The log of a build that has one says both ends of it. The listener tells a link it has no face for
@@ -73,7 +84,9 @@ keeps one count for the session.
 - `wz-capi-coop` `listen`: `a_full_listener_tells_a_refused_connection_why_where_the_policy_says`
   (the bytes a refused peer reads under each value), `a_connection_past_max_faces_is_closed_unread`
   (`fin`, with its control), `a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says`
-  (the admission's refusal of a stream), `a_link_refused_over_datagrams_reads_why_under_either_link_refusal`
+  (the admission's refusal of a stream),
+  `a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it` (each of the
+  three bounds: the Close read behind a late message, no wait and no place held), `a_link_refused_over_datagrams_reads_why_under_either_link_refusal`
   (both refusals of a link of datagrams), `a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake`
   (what the refused node does with it, as a client and as a peer).
 - `wz-capi-coop` `link_unplaced`: what the log says of a refused link at the listener and at the

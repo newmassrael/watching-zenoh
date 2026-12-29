@@ -771,7 +771,7 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
 /// `_Z_INFO("Refusing connection as max connections currently reached");`). The listener asks its
 /// admission at the OpenSyn, once its InitAck went, so the refused peer reads the InitAck first.
 /// Either way the face that holds the node stands. Turned red by an admission's refusal that does
-/// not read the policy (`refuse_link` of the session core), or a `fin` refusal that leaves the
+/// not read the policy (`refuse_link` of the session core), or a refusal that leaves the
 /// link standing until its handshake's deadline. Run under each seed of `SEEDS`.
 #[cfg(feature = "link-admission")]
 #[test]
@@ -803,14 +803,10 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
             let ack = init_acked(&sim, &mut second, 0xc1);
             answer_init_ack(&mut second, &ack);
             let mut read = Vec::new();
-            // A Close is given time to leave before the link ends; under `fin` nothing is to leave,
-            // and the link ends with the clock standing, before its handshake's deadline.
-            let refused = || read_to_end(&second, &mut read);
-            if value == LinkRefusal::Fin {
-                sim.turns_until("the listener to end the refused link at once", refused);
-            } else {
-                sim.turns_with_time(10, "the listener to refuse the link", refused);
-            }
+            // With the clock standing: before its handshake's deadline.
+            sim.turns_until("the listener to end the refused link at once", || {
+                read_to_end(&second, &mut read)
+            });
             assert_eq!(
                 read, told,
                 "{value:?}: what the refused peer reads past the InitAck {ack:?}"
@@ -820,6 +816,120 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 1,
                 "{value:?}: the face that holds the node stands"
             );
+        }
+    });
+}
+
+/// Under `close-with-reason` a connection is told why and over in the turn that refuses it,
+/// whichever bound it is past: the faces the session holds, the links its address states, or the one
+/// link of its node. Each refused peer keeps its own end open, and reads the Close, then the end of
+/// the stream, and the listener holds no more of its places than before, all with the clock
+/// standing: peers refused one behind another take none. Where the session has no face for it, the peer's
+/// InitSyn comes only once its Close was written, on a host whose reset takes what its peer had not
+/// read, and the Close is read all the same; and where a refused stream takes no byte the refusal is
+/// as short. The CONTROLs are the InitAcks the peers past the other two bounds read first. Turned
+/// red by a refused link left to its peer to end (`refuse_link` of the session core), or a stream
+/// let go of over what came (`refuse_with_reason`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "link-admission",
+    feature = "link-capacity",
+    feature = "push",
+    feature = "std"
+))]
+#[test]
+fn a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it() {
+    use super::sim::write_beside;
+    use wz_session_core::policy::{LinkAdmission, LinkRefusal};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Past {
+        Session,
+        Address,
+        Node,
+    }
+
+    each_seed(|seed| {
+        for past in [Past::Session, Past::Address, Past::Node] {
+            for takes in [true, false] {
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = world_listener_under(
+                    &sim,
+                    SESSION_HOST,
+                    |config| match past {
+                        Past::Session => config.max_faces = 1,
+                        Past::Address => config.hold_at_most(Some(1)),
+                        Past::Node => {}
+                    },
+                    |config| {
+                        let mut policy = refusing(config, LinkRefusal::CloseWithReason);
+                        if past == Past::Node {
+                            policy
+                                .select_link_admission(LinkAdmission::On)
+                                .expect("a build carrying link-admission admits it on");
+                        }
+                        policy
+                    },
+                );
+                let listener = sim.hand(listener);
+                let _held = world_client(&sim, &endpoint, 3, 0xc1);
+                sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
+                sim.reset_takes_unread();
+                let clock = sim.clock();
+                let at: SocketAddr = endpoint
+                    .trim_start_matches("tcp/")
+                    .parse()
+                    .expect("a tcp endpoint names an address");
+                let mut refused = Vec::new();
+                for last in 4..7 {
+                    let of = format!("{past:?}, takes {takes}, peer {last}");
+                    let mut over = raw_dial(&endpoint, last);
+                    let from = sim
+                        .dialled_from(host(last), at)
+                        .expect("the peer's stream is bound");
+                    let answer = (past != Past::Session).then(|| {
+                        let zid = if past == Past::Node {
+                            0xc1
+                        } else {
+                            0xc0 + last
+                        };
+                        init_acked(&sim, &mut over, zid)
+                    });
+                    if !takes {
+                        sim.withhold_room(from);
+                    }
+                    match &answer {
+                        Some(ack) => answer_init_ack(&mut over, ack),
+                        None => {
+                            let (beside, mut speaks) = (clock.clone(), true);
+                            sim.beside_stream_waits(move || beside.advance_us(1_000));
+                            sim.beside_stream_writes(move || {
+                                if core::mem::take(&mut speaks) {
+                                    write_beside(from, &init_syn(0xc0 + last));
+                                }
+                            });
+                        }
+                    }
+                    let since_us = clock.now_us();
+                    let mut read = Vec::new();
+                    sim.turns_until(&format!("{of}: the end of the refused stream"), || {
+                        read_to_end(&over, &mut read)
+                    });
+                    let told: &[u8] = if takes { &[2, 0, 0x03, 0x04] } else { &[] };
+                    assert_eq!(read, told, "{of}: what the refused peer reads");
+                    sim.turns_until(
+                        &format!("{of}: the refused link's place to be free"),
+                        || listener.links_held() == 1,
+                    );
+                    assert_eq!(
+                        clock.now_us(),
+                        since_us,
+                        "{of}: the refusal waits for nothing"
+                    );
+                    refused.push(over);
+                }
+                assert_eq!(listener.faces_up(), 1, "{past:?}: the face it holds stands");
+            }
         }
     });
 }
