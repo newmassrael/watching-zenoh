@@ -47,9 +47,10 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // A blocking message refused for want of room by a sender that may not wait for it (a
         // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
         wz_capi_port::FanoutError::NoRoom => Z_EGENERIC,
-        // A group whose link was lost: zenoh-c's put hands the message to its transports and is
-        // told nothing of a link that failed under one, so its caller is answered success, as a
-        // congestion drop is.
+        // No link took the message and one was lost: a group's, or a face's where the session states
+        // `send-without-link = refuse`, which is not the value this ABI opens at. zenoh-c's put hands
+        // the message to its transports and is told nothing of a link that failed under one, so its
+        // caller is answered success, as a congestion drop is.
         wz_capi_port::FanoutError::LinkLost => Z_OK,
         // A message a link took and another it waited for did not, which had no room for one that may
         // not be dropped or was lost first: a put that failed for a peer, as one refused for want of

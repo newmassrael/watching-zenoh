@@ -1225,10 +1225,12 @@ pub enum FanoutError {
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
     /// link or to a subscriber of the session.
     NoPush,
-    /// A group the publish was for lost its link: its socket refused a send for good (the send
-    /// of this publish or one before it), or its session ended on such a loss and the group is
-    /// not joined again. Nothing of the publish left on that group, and nothing will until it
-    /// is joined again, so a caller told it sent is told what is not so. Where another face or
+    /// No link took the publish, and one it was for was lost. A group's: its socket refused a send
+    /// for good (the send of this publish or one before it), or its session ended on such a loss
+    /// and the group is not joined again. Nothing of the publish left on that group, and nothing
+    /// will until it is joined again, so a caller told it sent is told what is not so. A face's,
+    /// in a session whose `send-without-link` is `refuse`: a client's one link that was gone or
+    /// failed the write, or a link the publish waited on. Where another face or
     /// group took the publish it is answered as sent, as a held conduit's drop is, but for one that
     /// waited for a link that was lost ([`Self::TookInPart`]).
     LinkLost,

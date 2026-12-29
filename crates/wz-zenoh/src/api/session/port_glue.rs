@@ -662,8 +662,9 @@ pub(super) fn engine_stack_of(
 }
 
 /// What the engine's answer to `publication` comes to for its caller: sent, or the error the engine
-/// refused it with (`publish_error`). A group whose link was lost is not told: upstream's put hands
-/// the message to its transports and is told nothing of a link that failed under one. Nor is a
+/// refused it with (`publish_error`). A lost link that left the publication on none, a group's or a
+/// face's, is not told: upstream's put hands the message to its transports and is told nothing of a
+/// link that failed under one. Nor is a
 /// retry spent with no link taking the message, which is the congestion drop upstream's put ends
 /// with and does not tell.
 pub(super) fn publish_answer(
