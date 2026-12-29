@@ -552,6 +552,13 @@ impl StreamListen for WindowsTcpListener {
         if socket == ws::INVALID_SOCKET {
             return accept_refused(last_error());
         }
+        // The start of Winsock its close lets go of (`super::open_socket` takes one for each
+        // socket it makes), which this listener's own keeps from being the first.
+        if super::startup().is_err() {
+            // SAFETY: the socket made above, which nothing else holds, closed once.
+            unsafe { ws::closesocket(socket) };
+            return Taken::Nothing;
+        }
         self.taken(socket, into)
     }
 }
