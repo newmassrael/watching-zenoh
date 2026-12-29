@@ -731,7 +731,7 @@ impl NodeDebt {
     fn moved(&self, missed: bool) {
         let whole = match self.at() {
             Self::NONE | Self::HEARD => true,
-            Self::OWED => self.why() & (Self::WHY_RETURNED | Self::WHY_MISSED) == 0,
+            Self::OWED => matches!(self.why(), Self::WHY_JOINED | Self::WHY_BESIDE),
             _ => false,
         };
         let (step, why) = if missed {
@@ -866,6 +866,11 @@ impl NodeDebt {
     fn asked(&self, tokens: u8) {
         if tokens != 0 || self.owes_tokens() {
             self.tokens.store(tokens, Ordering::Relaxed);
+        } else if self.why() == Self::WHY_JOINED | Self::WHY_MISSED {
+            // Asked at another member's JOIN: its answer is none to the session's own asks for
+            // tokens, whose answer it may have said ahead of the JOIN it was met by.
+            self.step(Self::OWED, Self::HOLED);
+            return;
         }
         match self.at() {
             Self::HOLED => self.step(Self::HOLED, Self::OWED),
