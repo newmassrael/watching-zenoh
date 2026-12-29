@@ -1264,7 +1264,7 @@ fn a_driven_sessions_get_is_told_while_its_dial_was_never_up() {
 
         // A dial given up, of a session that goes on by its port.
         let sim = Sim::new(seed);
-        let config = unanswered(&sim, 1_000)
+        let config = tried_once(&sim, 100)
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
                 zid: super::config_zid(0xa1),
@@ -1285,8 +1285,8 @@ fn a_driven_sessions_get_is_told_while_its_dial_was_never_up() {
 
 /// A querier's get is held back by no filter while a get of the session would be told that a node is
 /// ahead, on a session that listens too, whose transport stands with no peer in it: during the
-/// opening, and past it while a dial never up is tried again. The filter holds it back once the dial
-/// is given up. The CONTROL is a publisher's filter, which holds its puts back throughout, as nobody
+/// opening, and past it while a dial never up is tried again. The filter holds it back past the
+/// opening where the dial was tried once and given up. The CONTROL is a publisher's filter, which holds its puts back throughout, as nobody
 /// asked for them. Turned red by a filter with no peer to judge by that ends a querier's get with
 /// nothing said (`Session::write_filter_holds_back`).
 #[cfg(all(feature = "query", feature = "push", feature = "listen"))]
@@ -1295,45 +1295,50 @@ fn a_filter_holds_no_queriers_get_back_while_a_node_is_ahead() {
     use wz_capi_port::FilterPlane;
 
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, false);
-        let filter = |plane| {
-            let key = WireKey::literal();
-            engine
-                .declare_write_filter(plane, "demo/g/a", &key, None, Locality::Remote, None)
-                .expect("a row is free")
-                .id
-        };
-        let puts = filter(FilterPlane::Subscribers);
-        let gets = filter(FilterPlane::Queryables {
-            complete_required: false,
-        });
-        let held = |when: &str| {
-            assert!(
-                engine.write_filter_holds_back(puts),
-                "CONTROL: seed {seed:#x}: {when}"
-            );
-            engine.write_filter_holds_back(gets)
-        };
-        assert!(!held("not begun"), "seed {seed:#x}: not begun");
-        SessionDrive::step_once(&*engine, 0).expect("the first step");
-        assert!(!held("dialling"), "seed {seed:#x}: dialling");
-        sim.steps_with_time(&engine, 10, "the first dials to be over", || {
-            !engine.opens_by_steps()
-        });
-        assert!(!held("tried again"), "seed {seed:#x}: tried again");
-        sim.steps_with_time(&engine, 10, "the dial to be given up", || {
-            asked(&engine, false) != (Ok(0), told_not_linked())
-        });
-        assert!(held("given up"), "seed {seed:#x}: given up");
-        SessionDrive::close(&*engine);
+        for given_up in [false, true] {
+            let case = format!("seed {seed:#x}: given up {given_up}");
+            let sim = Sim::new(seed);
+            let config = if given_up {
+                tried_once(&sim, 100)
+            } else {
+                unanswered(&sim, 1_000)
+            };
+            let engine = ports_standing(&sim, config, true, false);
+            let filter = |plane| {
+                let key = WireKey::literal();
+                engine
+                    .declare_write_filter(plane, "demo/g/a", &key, None, Locality::Remote, None)
+                    .expect("a row is free")
+                    .id
+            };
+            let puts = filter(FilterPlane::Subscribers);
+            let gets = filter(FilterPlane::Queryables {
+                complete_required: false,
+            });
+            let held = |when: &str| {
+                assert!(
+                    engine.write_filter_holds_back(puts),
+                    "CONTROL: {case}: {when}"
+                );
+                engine.write_filter_holds_back(gets)
+            };
+            assert!(!held("not begun"), "{case}: not begun");
+            SessionDrive::step_once(&*engine, 0).expect("the first step");
+            assert!(!held("dialling"), "{case}: dialling");
+            sim.steps_with_time(&engine, 10, "the first dials to be over", || {
+                !engine.opens_by_steps()
+            });
+            assert_eq!(held("past the opening"), given_up, "{case}");
+            SessionDrive::close(&*engine);
+        }
     });
 }
 
 /// Past the opening, a get of a session with no link, which listens and so goes on without its dial,
 /// is told that its links are still to be opened for as long as it tries a dial that never came up
-/// again: the node dialled may start any moment, and nobody was asked. It is let go alone once the dial is given up, and where the link was up and
-/// is dialled again, as then the session's links were opened. The CONTROLs are the get asked of the
+/// again, past the connect timeout too: the node dialled may start any moment, and nobody was asked. It
+/// is let go alone once a dial tried once is given up, and where the link was up and is dialled
+/// again, as then the session's links were opened. The CONTROLs are the get asked of the
 /// node once it started, and the session whose open waited for its first dials, told nothing. Turned
 /// red by a get told only until the first dial is refused, which the program cannot tell from one
 /// nobody answers (`Session::opening_over`), by one told of a dial given up or of one that came up
@@ -1366,9 +1371,17 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
                     assert_eq!(answered, told, "{case}, tokens {tokens}: tried again");
                 }
             }
-            sim.steps_with_time(&engine, 10, "the dial to be given up", || {
-                asked(&engine, false) != told
+            let from_us = sim.clock().now_us();
+            sim.steps_with_time(&engine, 10, "more than an open's time", || {
+                sim.clock().now_us() - from_us > 5_000_000
             });
+            let answered = asked(&engine, false);
+            assert_eq!(answered, told, "{case}: past the connect timeout");
+            SessionDrive::close(&*engine);
+
+            let sim = Sim::new(seed);
+            let engine = ports_standing(&sim, tried_once(&sim, 100), true, started);
+            past_the_opening(&sim, &engine);
             for tokens in TOKENS {
                 let answered = asked(&engine, *tokens);
                 assert_eq!(answered, nobody, "{case}, tokens {tokens}: given up");
