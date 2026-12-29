@@ -736,13 +736,14 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
 }
 
 /// A group on the port of an earlier group of the session, over the program's transport, which
-/// tells no group's datagrams apart, is refused at its join by the links, by its row, before the
-/// program is asked to join it: the program's stack would hand each group's link the other's
-/// datagrams. The refusal is not tried again under the open's listen retry, as the earlier group
-/// holds the port for as long as the session is open. Port 0, which asks for a port of its own,
-/// is never shared. The CONTROL is the same groups each on a port of its own, which the session
-/// joins. Turned red by a refusal the links do not make at the join (`AppLinks::open_group`), one
-/// that names another row, or one the open waits out its retry for.
+/// tells no group's datagrams apart, refuses the open by the later group's row before the program
+/// is asked to join any: the program's stack would hand each group's link the other's datagrams.
+/// So it does where the open requires none of its listen locators and tries them behind itself,
+/// and nothing is waited for, as the earlier group holds the port for as long as the session is
+/// open. Port 0, which asks for a port of its own, is never shared. The CONTROL is the same groups
+/// each on a port of its own, which the session joins. Turned red by a pair the open does not
+/// judge (`Groups::shares_a_port`), one that names another row, one judged by what the open
+/// requires, or one the open waits out its retry for.
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_by_nothing() {
@@ -760,35 +761,117 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         config.persistence.listen_required = true;
         config
     };
-    let network = Arc::new(Network::default());
-    // [`GROUP`]'s port under another endpoint, by a key every rule reads: the same endpoint
-    // again is a join of the same group, which the links do not refuse.
-    let mut retried = with(&group_on(7448), &format!("{GROUP};tout=2"));
-    retried.persistence.listen = OpenRetry::For { ms: 10_000 };
-    let turns = Turns::new(0x5eed_9207);
-    let started = turns.now_us();
-    match turns.open(&network, 1, retried) {
-        Err(OpenError::Group(refused)) => {
-            assert_eq!(refused.endpoint, EndpointAt::Group(2), "{refused}");
-            assert_eq!(refused.why, Refusal::Link(LinkOpenError::GroupPortShared));
-        }
-        Err(other) => panic!("refused as {other:?}"),
-        Ok(_) => panic!("opened"),
+    let required = wz_session_core::policy::SessionPolicy::defaults();
+    let mut opens = vec![(true, required)];
+    #[cfg(feature = "listen-in-background")]
+    {
+        let mut behind = required;
+        behind
+            .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
+            .expect("a build carrying listen-in-background admits it");
+        opens.push((false, behind));
     }
-    assert_eq!(
-        turns.now_us(),
-        started,
-        "the open waited for no try of its listen again"
-    );
-    assert_eq!(
-        network.joins_of(1),
-        2,
-        "the groups before it were joined, and it was not"
-    );
+    // [`GROUP`] under another endpoint, by a key every rule reads, written the same again, and
+    // another group on its port.
+    let beside = GROUP.replacen("udp/239.7.7.7:", "udp/239.7.7.8:", 1);
+    assert_ne!(beside, GROUP);
+    for shares in [format!("{GROUP};tout=2"), GROUP.to_owned(), beside] {
+        for (listen_required, policy) in &opens {
+            let network = Arc::new(Network::default());
+            let mut retried = with(&group_on(7448), &shares);
+            retried.persistence.listen = OpenRetry::For { ms: 10_000 };
+            retried.persistence.listen_required = *listen_required;
+            let turns = Turns::new(0x5eed_9207);
+            let started = turns.now_us();
+            match turns.open_under(&network, 1, retried, *policy) {
+                Err(OpenError::Group(refused)) => {
+                    assert_eq!(refused.endpoint, EndpointAt::Group(2), "{refused}");
+                    assert_eq!(refused.why, Refusal::Link(LinkOpenError::GroupPortShared));
+                }
+                Err(other) => panic!("{shares}: refused as {other:?}"),
+                Ok(_) => panic!("{shares}: opened, required {listen_required}"),
+            }
+            assert_eq!(
+                turns.now_us(),
+                started,
+                "the open waited for no try of its listen again"
+            );
+            assert_eq!(network.joins_of(1), 0, "{shares}: no group was joined");
+        }
+    }
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, with(&group_on(7448), &group_on(0)))
         .expect("CONTROL: each on a port of its own, and port 0");
     assert_eq!(network.joins_of(1), 3, "CONTROL: the stack joined each");
+    SessionDrive::close(&*member);
+}
+
+/// A group whose endpoint names none, and one the program's transport joins no group for (it names
+/// no interface), are left out of a session that goes on without them, each told in the log by its
+/// text and why, once, and joined at no later turn; the group beside them stands. Turned red by a
+/// group passed over untold, one tried again behind the open, or a session ended for one.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "listen-in-background",
+    feature = "push"
+))]
+#[test]
+fn a_group_no_try_joins_is_told_once_and_left_out() {
+    use super::warnings;
+    use wz_session_core::link_life::OpenRetry;
+    use wz_session_core::policy::{ListenInBackground, SessionPolicy};
+
+    let (none, unnamed) = ("udp/10.7.7.7:7449#iface=lan7", "udp/239.7.7.7:7450");
+    let mut config = member_config(1, GROUP);
+    for endpoint in [none, unnamed] {
+        let mut other = config.groups[0].clone();
+        other.endpoint = endpoint.to_owned();
+        config.groups.push(other);
+    }
+    config.persistence.listen_required = false;
+    config.persistence.listen = OpenRetry::Endless;
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_listen_in_background(ListenInBackground::On)
+        .expect("a build carrying listen-in-background admits it");
+    let told_of_groups = || {
+        let mut told = warnings::take();
+        told.retain(|line| line.starts_with("group "));
+        told
+    };
+    warnings::keep();
+    drop(warnings::take());
+    let network = Arc::new(Network::default());
+    let turns = Turns::new(0x5eed_9208);
+    let member = turns
+        .open_under(&network, 1, config, policy)
+        .expect("the session goes on without them");
+    let line = |endpoint: &str, why: &str| {
+        format!("group {endpoint}: the session does not join it: {why}; not tried again")
+    };
+    let mut told = told_of_groups();
+    told.sort();
+    assert_eq!(
+        told,
+        [line(none, "not_a_group"), line(unnamed, "link_unsupported")]
+    );
+    turns.for_ms(10_000);
+    assert_eq!(told_of_groups(), Vec::<String>::new(), "told once");
+    assert_eq!(network.joins_of(1), 1, "the group beside them stands");
+    #[cfg(feature = "call-cause")]
+    for (row, tries, up) in [(0, 1, true), (1, 1, false), (2, 1, false)] {
+        use wz_capi_port::SessionApi;
+        use wz_session_core::link::LinkCauseKind;
+        let slot = wz_session_core::link_restriction::LinkSlot::group(row).expect("a slot");
+        let facts = member
+            .endpoint_facts(slot)
+            .expect("the session is open")
+            .expect("a group of the config's");
+        assert_eq!((facts.tries, facts.up), (tries, up), "group {row}");
+        if !up {
+            assert_eq!(facts.cause.kind, LinkCauseKind::Endpoint, "group {row}");
+        }
+    }
     SessionDrive::close(&*member);
 }
 

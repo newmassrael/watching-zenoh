@@ -1076,7 +1076,7 @@ fn holds(heard: &Heard, payload: &[u8]) -> bool {
 /// Test 3 of the session-groups design over the host's sockets: a session in two groups on ONE
 /// port, beside a member of each, exchanges with each and carries nothing between them, each of
 /// its links keeping its own group's datagrams by the address they were sent to. The open admits
-/// the two groups because these links tell them apart (`HostGroups::tells_groups_apart`). Red
+/// the two groups because these links tell them apart (`HostGroups::groups_apart`). Red
 /// when a link reads the other group's datagrams, which the host hands it (Linux), or when the open
 /// refuses links that tell groups apart. Its CONTROL is the next test.
 #[cfg(all(feature = "threads", feature = "group-shared-port"))]
@@ -1215,6 +1215,7 @@ fn each_group_of_a_session_is_sent_and_heard_on_its_own_interface_alone() {
         return;
     }
     groups_keep_to_their_interfaces(["239.255.77.61", "239.255.77.62"], ["lo", "wzhost0"]);
+    one_group_is_heard_on_each_of_two_interfaces("239.255.77.64", ["lo", "wzhost0"]);
 
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
@@ -1256,19 +1257,125 @@ fn each_ipv6_group_of_a_session_is_heard_on_its_own_interface_alone() {
         ["[ff05::7a:7761]", "[ff05::7a:7762]"],
         ["wzhost0", "wzbare0"],
     );
+    one_group_is_heard_on_each_of_two_interfaces("[ff05::7a:7764]", ["wzhost0", "wzbare0"]);
+}
+
+/// Ports no other group of this host is on.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn free_ports<const N: usize>() -> [u16; N] {
+    [(); N]
+        .map(|()| UdpSocket::bind("0.0.0.0:0").expect("a free port"))
+        .map(|probe| probe.local_addr().expect("its address").port())
+}
+
+/// A session of `member` in each of `endpoints`, its read task running, whose sockets loop back.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn member_of_each(member: u8, endpoints: &[String]) -> EngineHold<Engine> {
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let [first, others @ ..] = endpoints else {
+        panic!("a session of no group");
+    };
+    let engine = open_member_with(member, first, policy, |config| {
+        for (after, endpoint) in others.iter().enumerate() {
+            let join = GroupJoin {
+                endpoint: endpoint.clone(),
+                slot: wz_session_core::link_restriction::LinkSlot::group(after + 1),
+                ..config.groups[0].clone()
+            };
+            config.groups.push(join);
+        }
+    });
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    engine
+}
+
+/// One session joins `group` on one port on each of `devices`, and a member stands on each device
+/// alone: the session lists each member in one of its groups and hears each one's put once, and
+/// neither member lists the other. The puts are read past a second of each, behind the first on the
+/// same sockets.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn one_group_is_heard_on_each_of_two_interfaces(group: &str, devices: [&str; 2]) {
+    let [port] = free_ports();
+    let on = devices.map(|device| format!("udp/{group}:{port}#iface={device}"));
+    let both = member_of_each(1, &on);
+    let alone = [member_of_each(2, &on[..1]), member_of_each(3, &on[1..])];
+    let sorted = |engine: &Engine| {
+        let mut zids = engine.group_member_zids();
+        zids.sort();
+        zids
+    };
+    until("the session to list the member on each device", || {
+        sorted(&both) == [vec![2u8; 4], vec![3u8; 4]]
+            && alone.iter().all(|member| sorted(member) == [vec![1u8; 4]])
+    });
+    for member in [2u8, 3] {
+        assert_eq!(both.groups_holding(&[member; 4]), 1, "member {member}");
+    }
+    let heard = subscribe_on_groups(&both);
+    for (member, payloads) in alone.iter().zip([[b"on-0", b"at-0"], [b"on-1", b"at-1"]]) {
+        for payload in payloads {
+            put_on_groups(member, payload);
+        }
+        until("the member's second put", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|heard| heard == payloads[1])
+        });
+        let heard = heard.lock().unwrap();
+        for payload in payloads {
+            assert_eq!(
+                heard.iter().filter(|heard| *heard == payload).count(),
+                1,
+                "a put heard by the group of another interface: {heard:?}"
+            );
+        }
+    }
+    for engine in alone.iter().chain([&both]) {
+        SessionDrive::close(&**engine);
+    }
 }
 
 /// Two pairs of sessions in the two `groups`, one pair on `devices` in their order and one on them
-/// the other way round: each hears its own pair alone, on both groups.
+/// the other way round: each hears its own pair alone, on both groups, the two groups on a port
+/// each and then on one they share.
 #[cfg(all(
     feature = "threads",
     feature = "multicast-beside-unicast",
     target_os = "linux"
 ))]
 fn groups_keep_to_their_interfaces(groups: [&str; 2], devices: [&str; 2]) {
-    let [first_port, second_port] = [(); 2]
-        .map(|()| UdpSocket::bind("0.0.0.0:0").expect("a free port"))
-        .map(|probe| probe.local_addr().expect("its address").port());
+    let [first_port, second_port, shared] = free_ports();
+    for ports in [[first_port, second_port], [shared; 2]] {
+        groups_on_ports_keep_to_their_interfaces(groups, ports, devices);
+    }
+}
+
+/// [`groups_keep_to_their_interfaces`], each group on its port of `ports`.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn groups_on_ports_keep_to_their_interfaces(
+    groups: [&str; 2],
+    [first_port, second_port]: [u16; 2],
+    devices: [&str; 2],
+) {
     let on = |first: &str, second: &str| {
         [
             format!("udp/{}:{first_port}#iface={first}", groups[0]),
@@ -1276,25 +1383,11 @@ fn groups_keep_to_their_interfaces(groups: [&str; 2], devices: [&str; 2]) {
         ]
     };
     let (straight, crossed) = (on(devices[0], devices[1]), on(devices[1], devices[0]));
-    let mut policy = SessionPolicy::defaults();
-    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
-    let joining = |member: u8, [first, second]: &[String; 2]| {
-        let engine = open_member_with(member, first, policy, |config| {
-            let second = GroupJoin {
-                endpoint: second.clone(),
-                slot: wz_session_core::link_restriction::LinkSlot::group(1),
-                ..config.groups[0].clone()
-            };
-            config.groups.push(second);
-        });
-        SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        engine
-    };
     let sessions = [
-        joining(1, &straight),
-        joining(2, &straight),
-        joining(3, &crossed),
-        joining(4, &crossed),
+        member_of_each(1, &straight),
+        member_of_each(2, &straight),
+        member_of_each(3, &crossed),
+        member_of_each(4, &crossed),
     ];
     let [straight_put, straight_hears, crossed_put, crossed_hears] = &sessions;
     let listed = |engine: &Engine, member: u8| {

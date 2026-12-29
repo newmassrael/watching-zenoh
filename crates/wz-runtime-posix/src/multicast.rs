@@ -229,6 +229,17 @@ pub enum PlanError {
     Holder(Ipv6Addr, IfaceResolveError),
 }
 
+impl PlanError {
+    /// Whether the locator is refused so whatever the host becomes: by what its keys state alone,
+    /// where the other refusals are of an interface or an address, which may come.
+    pub const fn lasts(&self) -> bool {
+        matches!(
+            self,
+            Self::IfaceFamily | Self::Join | Self::Bind | Self::Ttl(_) | Self::NoInterfaceChosen
+        )
+    }
+}
+
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -948,9 +959,11 @@ impl Keeping {
 
 /// Whether a group link of this build judges what its socket `S` reads by each datagram's
 /// arrival: every link with `group-destinations`, and without it an IPv6 one on a host that hands
-/// a socket its group whichever interface brought it ([`MulticastSocket::OWN_GROUPS_BY_ARRIVAL`]).
+/// a socket its group whichever interface brought it ([`MulticastSocket::OWN_GROUPS_BY_ARRIVAL`]),
+/// which hands an IPv4 one its own alone. So where it holds, a link of either family is told the
+/// datagrams of its group on its interface from those of any other group on its port.
 #[cfg(feature = "host-multicast")]
-const fn links_read_arrivals<S: MulticastSocket>() -> bool {
+pub const fn links_read_arrivals<S: MulticastSocket>() -> bool {
     (cfg!(feature = "group-destinations") && S::GIVES_DESTINATION) || S::OWN_GROUPS_BY_ARRIVAL
 }
 
@@ -2964,6 +2977,32 @@ mod tests {
         assert_eq!(hop_limit(&ttl(Some(256))), Err(PlanError::Ttl(256)));
         assert_eq!(hop_limit(&ttl(Some(4))), Ok(Some(4)));
         assert_eq!(hop_limit(&ttl(None)), Ok(None));
+    }
+
+    /// A plan refused for what its keys state is refused for good, and one refused for an interface
+    /// or an address the host has not is not: the host may have it later. Turned red by a refusal of
+    /// the other kind.
+    #[test]
+    fn a_plan_is_refused_for_good_by_its_keys_alone() {
+        let absent = IfaceResolveError::NotFound;
+        for lasts in [
+            PlanError::IfaceFamily,
+            PlanError::Join,
+            PlanError::Bind,
+            PlanError::Ttl(256),
+            PlanError::NoInterfaceChosen,
+        ] {
+            assert!(lasts.lasts(), "{lasts}");
+        }
+        for passes in [
+            PlanError::Iface(absent),
+            PlanError::IfaceHoldsNoAddress,
+            PlanError::IfaceHolders(2),
+            PlanError::NoHolder(GROUP_V6),
+            PlanError::Holder(GROUP_V6, absent),
+        ] {
+            assert!(!passes.lasts(), "{passes}");
+        }
     }
 
     /// The host's answer to a link's plan: the interface `address` lies on, of index `index`, asked
