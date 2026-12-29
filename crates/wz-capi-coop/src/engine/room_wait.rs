@@ -1016,7 +1016,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.answered.lacks_dial();
             }
             #[cfg(feature = "link-facts")]
-            self.count_refused(&no_room);
+            self.count_refused(wait, &no_room);
             return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
         // No other thread makes an answer go on while this one waits, so a chain kept of one would hold
@@ -1137,12 +1137,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Count lost once, on each link of `refused`, a message that found no room there and that no
     /// send settles: its sender waits for none and is refused it. Not one its sender comes back
     /// with, nor one of a session its program drives, which is refused its message until the link
-    /// has room and keeps it. A group counts its own.
+    /// has room and keeps it, nor one whose links' own sends say what became of it
+    /// (`SendWait::says_no_leg`). A group counts its own.
     #[cfg(all(feature = "link-facts", wz_send_waits, not(wz_one_link)))]
     #[cold]
     #[inline(never)]
-    fn count_refused(&self, refused: &DroppedOn) {
-        if self.keeps_refused() {
+    fn count_refused(&self, wait: &SendWait, refused: &DroppedOn) {
+        #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
+        let said = wait.says_none;
+        #[cfg(not(all(wz_waits_find_lost, not(wz_dial_alone))))]
+        let said = {
+            let _ = wait;
+            false
+        };
+        if said || self.keeps_refused() {
             return;
         }
         let Some(core) = self.live() else {
@@ -1170,7 +1178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn set_refused(&self, wait: &SendWait, no_room: &DroppedOn) {
         #[cfg(all(feature = "link-facts", feature = "publish-targets", wz_promises))]
         if wait.whole.get() && !wait.to_end.get() {
-            self.count_refused(no_room);
+            self.count_refused(wait, no_room);
         }
         #[cfg(not(all(feature = "link-facts", feature = "publish-targets", wz_promises)))]
         let _ = (wait, no_room);
