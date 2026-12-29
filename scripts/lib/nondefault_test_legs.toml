@@ -1189,18 +1189,18 @@
 
 # The same table beside threads (`threads`, `listen`), each link's own node in it: a run that has
 # the turn while another thread ends an answer, every schedule of the two searched (`model`).
-"wz-capi-coop:engine::answered:::c0b3dbc2" = "wz-capi-coop|hook|engine::answered::|"
-"wz-capi-coop:engine::answered:::c0b3dbc2 -default" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 key-matching-listener" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 listen" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 model" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 push" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 query" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 queryable" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 reader-never-waits" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 replay-cache" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 std" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 threads" = ""
+"wz-capi-coop:engine::answered:::8d5263cb" = "wz-capi-coop|hook|engine::answered::|"
+"wz-capi-coop:engine::answered:::8d5263cb -default" = ""
+"wz-capi-coop:engine::answered:::8d5263cb key-matching-listener" = ""
+"wz-capi-coop:engine::answered:::8d5263cb listen" = ""
+"wz-capi-coop:engine::answered:::8d5263cb model" = ""
+"wz-capi-coop:engine::answered:::8d5263cb push" = ""
+"wz-capi-coop:engine::answered:::8d5263cb query" = ""
+"wz-capi-coop:engine::answered:::8d5263cb queryable" = ""
+"wz-capi-coop:engine::answered:::8d5263cb reader-never-waits" = ""
+"wz-capi-coop:engine::answered:::8d5263cb replay-cache" = ""
+"wz-capi-coop:engine::answered:::8d5263cb std" = ""
+"wz-capi-coop:engine::answered:::8d5263cb threads" = ""
 
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
@@ -4484,17 +4484,17 @@
 "wz-capi-coop:tests::own_lease:::95ce875f query" = ""
 "wz-capi-coop:tests::own_lease:::95ce875f queryable" = ""
 "wz-capi-coop:tests::own_lease:::95ce875f time-base" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c" = "wz-capi-coop|hook|tests::own_lease::|"
-"wz-capi-coop:tests::own_lease:::b1dce04c declare" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c keep-alive-after-send" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c lease-beside-read" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c listen" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c model" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c push" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c query" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c queryable" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c read-team" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c time-base" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::d8eb237e declare" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e keep-alive-after-send" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e listen" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e model" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e push" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e query" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e queryable" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e read-team" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e time-base" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
@@ -5524,18 +5524,18 @@
 
 # The same values where several threads read the session (`concurrent-reads`), so that a callback
 # of the one way may run beside the other's.
-"wz-capi-coop:tests::two_ways:::b3c07d15" = "wz-capi-coop|hook|tests::two_ways::|"
-"wz-capi-coop:tests::two_ways:::b3c07d15 app-transport" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 concurrent-reads" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 declare" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 face-send-places" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 group" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 group-link-once" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 link-sets" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 listen" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 push" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 query" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 queryable" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb" = "wz-capi-coop|hook|tests::two_ways::|"
+"wz-capi-coop:tests::two_ways:::54cf85bb app-transport" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb concurrent-reads" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb declare" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb face-send-places" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb group" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb group-link-once" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb link-sets" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb listen" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb push" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb query" = ""
+"wz-capi-coop:tests::two_ways:::54cf85bb queryable" = ""
 
 # A value a session says both on a link and through a group (`group-link-once`), handed once by the
 # policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
@@ -6274,6 +6274,15 @@
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
 "wz-capi-pico:--test=log_sink:16d8302e time-base" = ""
 
+# The same file in the library of one thread, whose full fifo says once that it drops.
+"wz-capi-pico:--test=log_sink:7256a6bc" = "wz-capi-pico|lane|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:7256a6bc -default" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc link-tcp" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc link-udp" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc log-sink" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc os-host" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc single-thread" = ""
+
 # The same file with a transfer endpoint bound over a multicast group, whose samples it passes over
 # and tells the sink of once.
 "wz-capi-pico:--test=log_sink:795fef9f" = "wz-capi-pico|hook|--test=log_sink|"
@@ -6294,15 +6303,6 @@
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 tls-mbedtls" = ""
-
-# The same file in the library of one thread, whose full fifo says once that it drops.
-"wz-capi-pico:--test=log_sink:e8c120fd" = "wz-capi-pico|lane|--test=log_sink|"
-"wz-capi-pico:--test=log_sink:e8c120fd -default" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd link-tcp" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd link-udp" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd log-sink" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd os-host" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd single-thread" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
