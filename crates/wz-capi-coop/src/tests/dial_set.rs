@@ -598,6 +598,7 @@ fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
             Some(OpenError::Listen(EndpointRefusal {
                 endpoint: EndpointAt::Listen(0),
                 why: Refusal::Link(_),
+                ..
             }))
         ),
         "CONTROL: the port is held"

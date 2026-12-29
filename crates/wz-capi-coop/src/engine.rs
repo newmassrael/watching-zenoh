@@ -14258,6 +14258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
             why,
+            ..
         }) = &refused
         else {
             return self.judge_ports(refused, false);
