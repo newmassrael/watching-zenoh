@@ -130,6 +130,7 @@ impl World {
     }
 
     /// Put once: how long the caller was held.
+    #[cfg(wz_behind_waiters)]
     fn held_us(&self) -> u64 {
         self.held_us_of(PUT)
     }
