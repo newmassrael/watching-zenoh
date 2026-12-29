@@ -1303,15 +1303,17 @@ impl Default for ZidDerivation {
 /// had: nothing a peer sends extends an establishment. The message the step awaits, refused
 /// for what it carries (that OpenSyn, an InitAck past what the InitSyn offered, or an Init
 /// whose stated batch size no Open fits in), ends the attempt under `ignore` too over a
-/// link that brings each message once (a stream), where its peer sends no other. Under
-/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
-/// not counted as a sign of the peer's life for the lease, nor does it change anything the
-/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
-/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
-/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
-/// cookie is the one already issued. A build whose domain allows this value holds one
-/// answer per establishment in flight, released when the establishment ends; an answer
-/// longer than the hold is not sent again.
+/// link that brings each message once (a stream), where its peer sends no other. An Init
+/// the step before took, brought again byte for byte by a link that may bring a message
+/// twice, says nothing new: `fail` drops it too. Under `ignore` an Init or Open that
+/// reaches an established session is dropped as well, and is not counted as a sign of the
+/// peer's life for the lease, nor does it change anything the session negotiated.
+/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
+/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
+/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
+/// already issued. A build whose domain allows this value holds one answer per
+/// establishment in flight, released when the establishment ends; an answer longer than the
+/// hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it

@@ -8,7 +8,10 @@
 //! allocator is needed, so an engine without one keeps the same rows as one with a heap. Where
 //! a row's answer goes is the engine's (the query plane, `query_plane`, where it has one).
 
-use crate::bounded::{BoundedVec, SeqsGrow, Static, Storage};
+use core::mem::MaybeUninit;
+use core::ptr::{addr_of_mut, NonNull};
+
+use crate::bounded::{BoundedVec, Lent, SeqsGrow, Static, Storage};
 use crate::caps;
 use crate::limits::MaxPendingFinalsHeld;
 use crate::reply_acceptance::ReplyKeyExpr;
@@ -417,6 +420,40 @@ pub type HeldFinals<P> = BoundedVec<FinalHold, { caps::MAX_PENDING_FINALS }, P>;
 /// Where the replies refused of the queries answered lie, of the policy `P`: as many as the queries, so
 /// each may be refused some.
 pub type RefusedRows<P> = BoundedVec<RefusedReplies, { caps::MAX_PENDING_FINALS }, P>;
+
+/// Room for the rows of both tables of a session's queries, each at the build's bound, which an owner
+/// that lays its session's region out reserves there: none of it is written as the tables are made.
+#[repr(C)]
+pub struct FinalRoom {
+    holds: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
+    refused_replies: [MaybeUninit<RefusedReplies>; caps::MAX_PENDING_FINALS],
+}
+
+impl FinalRoom {
+    /// The two tables over the room at `at`, each of `queries` rows, at most the build's bound, as
+    /// [`FinalHolds::over`] takes them.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for reads and writes, holds no value, and is reached by nothing but
+    /// the two tables for as long as either lives.
+    pub unsafe fn tables(
+        at: NonNull<Self>,
+        queries: usize,
+    ) -> (HeldFinals<Lent>, RefusedRows<Lent>) {
+        let at = at.as_ptr();
+        // SAFETY: the caller's contract, for the two fields apart; a field of a value at a pointer
+        // that is not null is not null either.
+        unsafe {
+            (
+                BoundedVec::placed_over(NonNull::new_unchecked(addr_of_mut!((*at).holds)), queries),
+                BoundedVec::placed_over(
+                    NonNull::new_unchecked(addr_of_mut!((*at).refused_replies)),
+                    queries,
+                ),
+            )
+        }
+    }
+}
 
 impl<P: Storage> FinalHolds<P> {
     /// No query answered, in `holds`, as many rows as the queries it answers at once: rows the

@@ -252,7 +252,7 @@ fn a_get_its_own_queryable_answered_is_not_told_that_no_node_is_linked() {
             });
         }
         assert_eq!(engine.faces_up(), 0, "CONTROL: {at}");
-        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
+        let kept: Arc<wz_host_sync::Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
         declare(
             &engine,
@@ -261,7 +261,7 @@ fn a_get_its_own_queryable_answered_is_not_told_that_no_node_is_linked() {
             move |engine, _query, row| {
                 if keeps {
                     let row = engine.keep_query(row).expect("room to keep the query");
-                    *slot.lock().unwrap() = row;
+                    *slot.lock() = row;
                 } else {
                     say(engine, row, says);
                 }
@@ -269,7 +269,7 @@ fn a_get_its_own_queryable_answered_is_not_told_that_no_node_is_linked() {
         );
         let (issued, leg) = ask(&engine, "demo/lq/a", opts, None);
         assert_eq!(issued, Ok(1), "{at}");
-        let held = kept.lock().unwrap().take();
+        let held = kept.lock().take();
         assert_eq!(held.is_some(), keeps, "{at}");
         if let Some(held) = held {
             {

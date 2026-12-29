@@ -671,9 +671,8 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
 
         let core = Arc::new(CacheCore {
             rings: Mutex::new(HashMap::new()),
-            // A 0 history would retain nothing while reporting success. Upstream
-            // defaults it to 1; a caller who explicitly asks for 0 gets the same
-            // floor the advanced cache applies, for the same reason.
+            // Upstream keeps the last sample of a history of 0: its queue lets go of
+            // the oldest before it takes the new one, which finds none to let go of.
             history: history.max(1),
             resources_limit,
             queryable_suffix: suffix,

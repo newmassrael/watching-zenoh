@@ -2345,7 +2345,71 @@ fn judge_open<'cfg>(
         judged_endpoints(reading.group, reading.open.dial_whatami, reading.endpoints),
         |refused| refused
     );
+    #[cfg(all(unix, feature = "link-udp"))]
+    if left_to_no_interface(cfg, reading) {
+        cold_path();
+        wz_session_core::diag_warn!("z_open: no interface may have the name its endpoint gives");
+        return Err(OpenRefused::Endpoint(
+            crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+        ));
+    }
     Ok(())
+}
+
+/// Whether a link the session cannot do without is to be opened out of an interface (`#iface=`)
+/// whose name none may have ([`wz_session_core::address_text::may_be_an_interface`]): the group it
+/// joins, or every endpoint it dials where it has nothing else to open. zenoh-pico's open fails as
+/// it binds the socket (`vendor/zenoh-pico/src/link/link.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`), and an open that returns before its links would leave
+/// that to the first step. A link the program's transport carries is named one of the program's
+/// interfaces, which have names of its own.
+#[cfg(all(unix, feature = "link-udp"))]
+#[inline(never)]
+fn left_to_no_interface(cfg: &ConfigState, reading: &OpenReading<'_, '_>) -> bool {
+    use wz_session_core::address_text::may_be_an_interface;
+    use wz_session_core::endpoint::Scheme;
+    use wz_session_core::group_locator::IFACE_KEY;
+    use wz_session_core::locator_grammar::{config_value, endpoint_config};
+    let _ = cfg;
+    let on_sockets = |endpoint: &str| {
+        #[cfg(feature = "app-transport")]
+        let programs = cfg.transport.is_some() && rides_transport(cfg, endpoint);
+        #[cfg(not(feature = "app-transport"))]
+        let programs = false;
+        !programs && read_endpoint(endpoint).scheme == Scheme::Udp
+    };
+    let stated = |endpoint| config_value(endpoint_config(endpoint), IFACE_KEY);
+    #[cfg(feature = "multicast-transport")]
+    if let Some(group) = reading.group {
+        use wz_session_core::address_text::read_ip_addr;
+        use wz_session_core::group_locator::read_udp_endpoint;
+        let Ok(read) = read_udp_endpoint(group, PairRule::OF_THE_BUILD) else {
+            return false;
+        };
+        let unnamed = match read.iface() {
+            // A group's interface may be named by an address of its own.
+            Some(name) => {
+                read_ip_addr(name.as_bytes()).is_none() && !may_be_an_interface(name.as_bytes())
+            }
+            // An empty name is none, which refuses a group that must name one.
+            None => stated(group).is_some() && reading.policy.get().multicast_link_requires_iface(),
+        };
+        let needed =
+            reading.persistence.listen_exit_on_failure || reading.endpoints.dials.is_empty();
+        return unnamed && needed && on_sockets(group);
+    }
+    #[cfg(feature = "session-groups")]
+    if crate::session_groups::states_groups(cfg) {
+        return false;
+    }
+    let dials = &reading.endpoints.dials;
+    reading.open.listen.is_none()
+        && !dials.is_empty()
+        && dials.iter().all(|row| {
+            let endpoint = row.written();
+            stated(endpoint).is_some_and(|name| !may_be_an_interface(name.as_bytes()))
+                && on_sockets(endpoint)
+        })
 }
 
 /// The open's reading of `cfg`: everything `z_open` refuses a config for, judged in the order
@@ -12359,6 +12423,8 @@ pub(crate) fn listening_on_loopback_with(
 mod endpoint_refusal_order_tests {
     use super::*;
     use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
+    #[cfg(all(unix, feature = "link-udp", feature = "config-policy"))]
+    use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
     use crate::result::{
         Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -12405,6 +12471,110 @@ mod endpoint_refusal_order_tests {
             let code = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
             z_session_drop(z_session_move(&mut session));
             code
+        }
+    }
+
+    /// A name no interface may have is refused by the open whoever comes to use it: an open that
+    /// leaves its links to the session's first step answers what one that opens them itself does, a
+    /// client's as a peer's, for a dialled endpoint and for a group. No socket is opened out of such
+    /// a name. Turned red by a name left to the dial or the join, which an open that returns before
+    /// it does not hear.
+    #[cfg(all(unix, feature = "link-udp", feature = "config-policy"))]
+    #[test]
+    fn an_interface_no_host_may_have_is_answered_alike_whoever_dials() {
+        let long = "a".repeat(24);
+        let mut apart = Vec::new();
+        for name in [".", "..", "", "a/b", long.as_str()] {
+            let dial = (
+                Z_CONFIG_CONNECT_KEY,
+                format!("udp/127.0.0.1:7447#iface={name}"),
+            );
+            #[cfg(feature = "multicast-transport")]
+            let join = (
+                Z_CONFIG_LISTEN_KEY,
+                format!("udp/224.0.0.224:7447#iface={name}"),
+            );
+            for (role, (key, endpoint)) in [
+                ("client", &dial),
+                ("peer", &dial),
+                #[cfg(feature = "multicast-transport")]
+                ("peer", &join),
+            ] {
+                let entries = [(Z_CONFIG_MODE_KEY, role), (*key, endpoint.as_str())];
+                let under = |value: &core::ffi::CStr| {
+                    answered_by(&entries, |config| {
+                        // SAFETY: the config the open is about to consume, loaned, and C strings.
+                        let told = unsafe {
+                            crate::config_policy::zext_config_set_policy(
+                                config,
+                                c"link-activation".as_ptr(),
+                                value.as_ptr(),
+                            )
+                        };
+                        assert_eq!(told, Z_OK, "a test build's domain holds {value:?}");
+                    })
+                };
+                let answers = [c"at-open", c"dials-at-first-run", c"at-first-run"].map(under);
+                if answers != [Z_ERR_TRANSPORT_OPEN_FAILED; 3] {
+                    apart.push(format!("{role} {endpoint}: {answers:?}"));
+                }
+            }
+        }
+        assert!(apart.is_empty(), "{}", apart.join("\n"));
+    }
+
+    /// The open's reading refuses only what no try could open: a name no interface has now is left
+    /// to the dial and to the join, an address names a group's interface, and a session goes on
+    /// without one endpoint of several, or without a group it was told not to end for. Nothing here
+    /// is opened. Turned red by a name judged where the session has another link, by a length that
+    /// refuses an address, or by a name looked up as the config is read.
+    #[cfg(all(unix, feature = "link-udp"))]
+    #[test]
+    fn a_name_an_interface_may_yet_have_is_left_to_its_link() {
+        const REFUSED: Option<ZResult> = Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
+        const NEVER: &str = "udp/127.0.0.1:7447#iface=.";
+        let read = |entries: &[(u8, &str)]| {
+            let mut cfg = ConfigState::default();
+            for (key, value) in entries {
+                assert_eq!(cfg.insert(*key, value), Z_OK);
+            }
+            let mut stated = crate::config_limits::Stated::OPENING;
+            let mut endpoints = ReadEndpoints::unread();
+            read_open(&cfg, &open_config(&cfg), &mut endpoints, stated.at())
+                .err()
+                .map(OpenRefused::code)
+        };
+        let dial = |endpoint| (Z_CONFIG_CONNECT_KEY, endpoint);
+        assert_eq!(read(&[dial(NEVER)]), REFUSED, "CONTROL");
+        assert_eq!(read(&[dial(NEVER), dial(NEVER)]), REFUSED, "CONTROL: each");
+        assert_eq!(read(&[dial("udp/127.0.0.1:7447#iface=absent0")]), None);
+        assert_eq!(read(&[dial("udp/127.0.0.1:7447")]), None);
+        assert_eq!(read(&[dial(NEVER), dial(TAKEN)]), None, "one of two");
+
+        #[cfg(all(feature = "multicast-transport", feature = "peer"))]
+        {
+            const PEER: (u8, &str) = (Z_CONFIG_MODE_KEY, "peer");
+            let join = |iface: &str| {
+                let endpoint = format!("udp/[ff02::1]:7447#iface={iface}");
+                read(&[PEER, (Z_CONFIG_LISTEN_KEY, &endpoint)])
+            };
+            assert_eq!(join("."), REFUSED, "CONTROL: a group");
+            assert_eq!(join("absent0"), None);
+            assert_eq!(join("fe80::1:2:3:4:5"), None, "an address of 15 bytes");
+            assert_eq!(join("2001:db8:0:1:2:3:4:5"), None, "a longer address");
+            #[cfg(feature = "unstable-api")]
+            if GROUP_HOLDS_LINKS {
+                let beside = |required: &str| {
+                    read(&[
+                        PEER,
+                        (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=."),
+                        dial(TAKEN),
+                        (crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, required),
+                    ])
+                };
+                assert_eq!(beside("true"), REFUSED, "a group the session needs");
+                assert_eq!(beside("false"), None, "one it was told to go on without");
+            }
         }
     }
 

@@ -39,13 +39,13 @@ type Place = crate::OneOf<<Streams as ComposedLinks>::Place, DtlsSockets<SimUdpS
 
 type Links = WithDtls<<Streams as ComposedLinks>::PlacedIn<Place>, SimUdpSocket, SetClock>;
 
-type Engine = Session<Links, SetClock>;
+pub(super) type Engine = Session<Links, SetClock>;
 
 /// What a subscriber heard: each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// The host the listeners are on.
-const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+pub(super) const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 const OTHER_KEY: &[u8] = b"fedcba9876543210fedcba9876543210";
@@ -110,7 +110,7 @@ fn open(
 
 /// A session on [`LISTENER`] that listens on a port of `scheme` the system picks, and the endpoint
 /// it bound.
-fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
+pub(super) fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -131,14 +131,28 @@ fn dialling(
     endpoint: &str,
     own: (&[u8], &[u8]),
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let config = client_config()
+    open(sim, SESSION_HOST, dials(0xc1, endpoint), own)
+}
+
+/// A client of the node `zid` on `host` that dials `endpoint` with the listener's key and name.
+pub(super) fn dialling_as(
+    sim: &Sim,
+    host: IpAddr,
+    zid: u8,
+    endpoint: &str,
+) -> Result<EngineHold<Engine>, OpenError> {
+    open(sim, host, dials(zid, endpoint), (KEY, NAME))
+}
+
+/// The config of a client of the node `zid` that dials `endpoint`.
+fn dials(zid: u8, endpoint: &str) -> super::Stated {
+    client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
+            zid: config_zid(zid),
             lease_ms: 60_000,
             ..config
         })
-        .dial(vec![endpoint.to_owned()]);
-    open(sim, SESSION_HOST, config, own)
+        .dial(vec![endpoint.to_owned()])
 }
 
 /// What a subscriber of `engine` on `pattern` hears.

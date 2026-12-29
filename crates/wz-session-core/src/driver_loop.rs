@@ -224,7 +224,8 @@ pub enum DriverLoopOutcome {
     /// Close(INVALID), as upstream's establishment ends on any message but the one it reads next
     /// and its acceptor on an unknown cookie.
     HandshakeStrayRejected,
-    /// The same message under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
+    /// The Init the link's step took, brought again by a link that may bring a message twice, under
+    /// `fail`, or the message of [`Self::HandshakeStrayRejected`] under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
     /// message that repeats no answered step, or an Init other than the one answered), or an
     /// InitAck wider than the offer, which `fail` answers by its own name: dropped before it is
     /// admitted or merged, and the step goes on waiting for its own message under the deadline it
@@ -232,7 +233,8 @@ pub enum DriverLoopOutcome {
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was
-    /// first sent; the step goes on waiting under the deadline it had.
+    /// first sent; or, under `fail`, an acceptor read the InitSyn it answered again over a link that may
+    /// bring a message twice, and wrote its InitAck again, the same bytes; the step goes on waiting under the deadline it had.
     HandshakeStrayReplayed,
     /// The same repeat, with no answer held to send again (it, or the Init it answers, was longer
     /// than the `HELD_ANSWER_MAX` a `session-slot` build holds, or the link took no slot for it):
