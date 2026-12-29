@@ -1099,7 +1099,7 @@ fn values_heard(
 
 /// A peer that stopped holds a session's callbacks up once, for the session's wait before close and an
 /// eighth of it at most, whichever congestion control its query asked for: the reply that waited is refused,
-/// and each after it at once, those of its next query too. The other link is read meanwhile: what its peer
+/// and each after it at once, those of the next callback too. The other link is read meanwhile: what its peer
 /// put is off the link inside the wait, and heard once the callback returned. The CONTROLS are the wait and
 /// that the value was put in it. Turned red by a wait for each reply, by one as long as a reply made outside
 /// a callback waits (`Session::rest_bound_us`), or by a link left to its stack (`Session::read_on`).
@@ -1124,9 +1124,17 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
                 ..tx_queue
             };
             let (engine, told) = answering_by(&waits, REPLIES, &sim, &[STAND_IN_AT, beside]);
+            // The next callback, of the same query: the peer is read no further once it is owed.
+            let (into, clock) = (told.clone(), sim.clock());
+            declare(&engine, "demo/long/*", move |engine, query, row| {
+                for number in 0..REPLIES {
+                    let came = reply_own(engine, query, row, &[number; LONG]);
+                    into.lock().unwrap().push((came, clock.now_us()));
+                }
+            });
             let heard = values_heard(&engine).0;
-            sim.steps_until(&engine, 0, "the peer to see the queryable", || {
-                stops.seen(|s| s.declares) >= 2
+            sim.steps_until(&engine, 0, "the peer to see each declaration", || {
+                stops.seen(|s| s.declares) >= 3
             });
             sim.rest(&engine);
             sim.withhold_room(STAND_IN_AT);
@@ -1141,12 +1149,10 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
                 });
             });
             let began = sim.clock().now_us();
-            for (asked, rid) in [RID, RID + 1].into_iter().enumerate() {
-                stops.send(Command::QueryOf(rid, "demo/long/a", all(asks)));
-                sim.steps_until(&engine, 0, "the callback to return", || {
-                    told.lock().unwrap().len() == (asked + 1) * usize::from(REPLIES)
-                });
-            }
+            stops.send(Command::QueryOf(RID, "demo/long/a", all(asks)));
+            sim.steps_until(&engine, 0, "each callback to return", || {
+                told.lock().unwrap().len() == 2 * usize::from(REPLIES)
+            });
             assert_eq!(unread.get(), Some((true, 0)), "read in the wait, {of}");
             let told = told.lock().unwrap().clone();
             let refused: Vec<_> = told.iter().filter(|(came, _)| came.is_err()).collect();
@@ -1165,10 +1171,8 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             assert_eq!(*heard.lock().unwrap(), [0], "{of}");
-            for rid in [RID, RID + 1] {
-                let (_, errs, finals) = heard_of(&stops, rid);
-                assert_eq!((errs, finals), (1, 1), "{rid}, {of}");
-            }
+            let (_, errs, finals) = heard_of(&stops, RID);
+            assert_eq!((errs, finals), (1, 1), "{of}");
             assert_eq!(engine.faces_up(), 2, "{of}");
         }
     });
@@ -1703,8 +1707,9 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
 }
 
 /// The replies a program's callback is refused for want of room are counted lost on their link as the
-/// answer ends, each once, whoever drives the session. Turned red by a session its program drives that
-/// counts none of them (`Session::refused_reply_lost`).
+/// answer ends, each once, whoever drives the session, and the answer ends once the link has room. Turned red
+/// by a session its program drives that counts none of them (`Session::refused_reply_lost`), or whose Err
+/// and Final stay behind the chain of a reply it was refused (`Session::reply_lacks_room`).
 #[cfg(all(feature = "app-transport", feature = "link-facts"))]
 #[test]
 fn the_replies_a_step_is_refused_are_counted_whoever_drives_the_session() {

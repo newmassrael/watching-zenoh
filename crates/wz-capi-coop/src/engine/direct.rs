@@ -21332,12 +21332,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn answer_comes_back(&self, row: wz_capi_port::QueryRow) {
-        use wz_session_core::tx_deadline::{answer_sender, refused_answer};
-        let refused = refused_answer(row.rid);
+        let refused = wz_session_core::tx_deadline::refused_answer(row.rid);
         // Given up under no name by a send that waited on the program's one thread
         // (`Self::answers_give_way`).
         let no_ones = |kept| kept == 0 || kept == refused;
-        self.give_chain_on(row.generation, &no_ones, answer_sender(row.rid));
+        self.give_chain_on(row.generation, &no_ones, self.answer_sender(row.rid));
     }
 
     /// The program's run for the room of the query `row` names is over, or it waits for none: a chain
@@ -21362,12 +21361,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             return;
         }
-        use wz_session_core::tx_deadline::{answer_sender, refused_answer};
-        let name = answer_sender(row.rid);
+        let name = self.answer_sender(row.rid);
         self.give_chain_on(
             row.generation,
             &|kept| kept == name,
-            refused_answer(row.rid),
+            wz_session_core::tx_deadline::refused_answer(row.rid),
         );
     }
 
