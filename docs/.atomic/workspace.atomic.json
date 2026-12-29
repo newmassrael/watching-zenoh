@@ -5128,6 +5128,29 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8524": {
+      "decision_summary": "A group's keep-alive paced after its last send, as a link's is\n\nA member that had just joined a multicast group and then said nothing was let go\nby the others although it was alive: under a lease of 1,000 ms and two keep-alives\na lease, its first KeepAlive left 1,002.8 ms after its JOIN and declarations. The\nsession paced its keep-alives after its last send, and only its links did. The\ngroup sent one only at the end of a tick it was silent in, so a send at the start\nof a tick left it silent for nearly two, which with two ticks in a lease is the\nwhole lease.\n\nA group now ends its tick by the rule a link's keep-alive goes by: under\nafter-last-send a KeepAlive leaves an interval after the group's last send, its\nJOIN among them, and the next due is counted from there. A receiver renews a\nmember's lease at its JOIN too, under both join rules, so the two ends count the\nsame sends. Under tick, the default and zenoh-pico's, nothing changes, and a\nbuild without keep-alive-after-send holds none of it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/drive.rs: end_group_tick ends a group's tick through take_keepalive_due, the link's own rule.",
+        "crates/wz-session-core/src/group_step.rs: the step hands its holder the tick's reading, its interval and the next due, which the holder may move.",
+        "crates/wz-capi-coop/src/engine/group.rs: a group's own sends end the tick there; crates/wz-session-mcu keeps its tick.",
+        "Tests: tests/group_pace.rs and one in the core's keep_alive_pace; a leg runs the first, and the core's leg holds session-multicast."
+      ],
+      "verification_bullets": [
+        "Red with the group judged by its mark alone: tests::group_pace silent for 110,000 us with an interval of 100,000 us, a send 0 ms in; the core test's next due is the step's and not the send's.",
+        "Green: wz-capi-coop tests::group_pace:: 1 passed in its leg (app-transport,group), and 1 passed with keep-alive-after-send in the engine features of each of the two release profiles, threads and one thread.",
+        "Green: wz-session-core session_actions::bundle_tests::keep_alive_pace:: 4 passed in its leg.",
+        "cargo check -p wz-capi-pico in the capabilities of host-peer-ext-admin with keep-alive-after-send, and of host-peer-ext-admin-st: rc 0.",
+        "cargo clippy --all-targets -D warnings of wz-session-core, wz-session-mcu and wz-capi-coop: rc 0. land_preflight --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A KeepAlive of a group whose socket has no room is not owed again: the next due finds the group as quiet, an interval later. It was so before.",
+        "Under tick two keep-alives a lease still leave a member silent for nearly the whole lease; refusing that at open is its own item."
+      ]
     }
   },
   "inventory_entries": {
