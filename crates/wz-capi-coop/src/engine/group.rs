@@ -5524,11 +5524,13 @@ impl<
     /// back for it. Nothing is read of a group whose walk stopped inside a datagram, which its receive
     /// lends again first. Whether it read any.
     #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn read_ahead(
         &mut self,
         store: &super::parked::KeptRequests,
         of: (usize, u16),
-        live: impl Fn(usize, u16) -> bool + Copy,
+        live: &dyn Fn(usize, u16) -> bool,
     ) -> bool {
         use super::parked::{source_bytes, SOURCE};
         let batch = usize::from(self.row.slot.run().params.batch_size);

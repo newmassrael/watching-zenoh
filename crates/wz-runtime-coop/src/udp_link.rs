@@ -5319,7 +5319,7 @@ mod tests {
         queue(b"stranger's", SocketAddr::from(([192, 0, 2, 77], 7)));
         queue(&[0x5a; 65], PEER);
         queue(b"second", PEER);
-        assert_eq!(link.read_ahead(ReadBy::Reader(Some(&store))), Some(true));
+        assert_eq!(link.read_ahead(ReadBy::Reader(&store)), Some(true));
         assert!(link.looped().inbound.borrow().is_empty(), "all of it read");
         assert_eq!(store.units.borrow().len(), 2);
         queue(b"later", PEER);
