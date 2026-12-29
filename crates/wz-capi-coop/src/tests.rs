@@ -6820,7 +6820,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self {
             session: own,
@@ -6985,7 +6985,7 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self
     }
@@ -7102,7 +7102,7 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self
     }
@@ -8353,6 +8353,18 @@ mod lease_turn;
 // The timers of a transport row as the wire shows them, for every preset's rule.
 #[cfg(feature = "push")]
 mod row_timers;
+// A group's JOINs and KeepAlives while the callbacks of a read hold its step.
+#[cfg(all(
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    feature = "multicast-beside-unicast"
+))]
+mod group_beside;
 // The keep-alives of every link sent by the session's own lease task.
 #[cfg(all(
     feature = "push",
@@ -8435,6 +8447,15 @@ mod relisten_heap;
 // What the log says of a port the session goes on without.
 #[cfg(all(feature = "push", feature = "listen-in-background"))]
 mod listener_refused;
+// What the log says, at either end, of a link a full listener has no face for.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod link_unplaced;
 // The transport a session's links offer, and the modes a build refuses.
 #[cfg(feature = "push")]
 mod transport_mode;
@@ -8754,6 +8775,25 @@ mod atomic_tx;
 ))]
 #[cfg(feature = "push")]
 mod put_targets;
+// A droppable put beside a send of another thread on the same link, on forms whose sends wait for
+// room with no place held, their orders searched by the model checker.
+#[cfg(all(
+    debug_assertions,
+    wz_place_turns,
+    not(wz_put_marks),
+    wz_face_places,
+    wz_drops_whole,
+    wz_behind_waiters,
+    feature = "listen",
+    feature = "local-queryable",
+    feature = "model",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+mod place_turn;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(

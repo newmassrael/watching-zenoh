@@ -261,10 +261,16 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                ZEXT_ERR_TRANSPORT_TX_FAILED under send-without-link =
  *                refuse (Z_OK under accept), a get Z_OK with its closure
  *                dropped before it returns, and a batch call
- *                ZEXT_ERR_TRANSPORT_NOT_AVAILABLE, as zenoh-pico's client
- *                answers each once the loss of its link cleared its
- *                transport. A session that only joins a group takes writes
- *                from the step that sent the group its first JOIN.
+ *                ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A client is there again
+ *                each time its link is lost, until a dial succeeds, as
+ *                zenoh-pico's client is once the loss cleared its
+ *                transport. A peer is not: from the first link or group
+ *                that comes up it holds its transport until its close, as
+ *                zenoh-pico's peer does, and with no link left its put
+ *                answers Z_OK under either value and reaches no node. So
+ *                does one that listens and dials nothing, from its open. A
+ *                session that only joins a group takes writes from the step
+ *                that sent the group its first JOIN.
  *   closed       every put, delete, get and batch call answers
  *                ZEXT_ERR_SESSION_CLOSED. zenoh-pico's z_close leaves its
  *                transport standing, so upstream still sends a put or a
@@ -776,8 +782,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * @arm-end
  * A session never stepped sends nothing and fails nothing, and the time its
  * config gives its connection is counted from the first step. A put, a
- * declaration and a get are no steps. Before the session holds a
- * transport a declaration is kept and told by the first link; a put or a delete
+ * declaration and a get are no steps. Before the session holds a transport,
+ * which a peer whose links all ended still does ("before the transport",
+ * above), a declaration is kept and told by the first link; a put or a delete
  * is sent nowhere and kept nowhere, answered as send-without-link says; a get
  * is answered by nobody, its closure dropped before it returns; and a batch
  * call answers ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A close lets the dial go. Where

@@ -481,7 +481,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_find_channel(
 
 /// Take `payload`, a sample received at `now_ms` on the key of the channel at `channel`, which
 /// the node `from` put (null: a node the program does not know). An offer the endpoint has room
-/// for is taken; one it has none for is answered busy.
+/// for is taken; one it has none for is answered busy, or not at all while the endpoint keeps as
+/// many such answers for its next puts as it has room for.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null payload with a length;
 /// `Z_EINVAL` for a channel the protocol does not have, or an endpoint bound to a session; `ZEXT_ERR_PAYLOAD_WIRE` for a payload that
@@ -1207,6 +1208,40 @@ mod tests {
         fn loan(&self) -> *const zext_loaned_transfer_endpoint_t {
             // SAFETY: the peer's own endpoint.
             unsafe { zext_transfer_endpoint_loan(&self.this) }
+        }
+    }
+
+    /// Offers that come faster than the program asks for the puts break no transfer that has a place:
+    /// every sample is taken, its message is received whole, and no code tells the program to hold
+    /// one back.
+    #[test]
+    fn a_flood_of_offers_breaks_no_message_being_received() {
+        let from = zid(1);
+        let whole = message(50);
+        // SAFETY: the peer's own endpoint, dropped below, and live locals.
+        unsafe {
+            let mut receiver = Peer::new(2, 0, 1);
+            let hand = |channel: usize, bytes: &[u8]| {
+                let (at, len) = (bytes.as_ptr(), bytes.len());
+                let code =
+                    zext_transfer_endpoint_receive(receiver.loan(), channel, at, len, &from, 0);
+                assert_eq!(code, Z_OK);
+            };
+            let offer = |id: u8| hand(0, &[1, 0, id, 0, 1, 0, 2, 0, 5, 0, 0, 0, 50, 0, 0, 0]);
+            // An id of the protocol has 4 bits; the first is the one taken.
+            offer(1);
+            for (index, chunk) in (0u8..).zip(whole.chunks(10)) {
+                for n in 0..200 {
+                    offer(2 + n % 14);
+                }
+                let head = [0, 1, 0, index, u8::from(index == 4)];
+                hand(1, &[&head[..], chunk].concat());
+            }
+            let mut event = zext_transfer_endpoint_event_t::default();
+            let told = zext_transfer_endpoint_next_event(receiver.loan(), &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_RECEIVED));
+            assert_eq!(bytes_arg(event.whole, event.whole_len), whole);
+            dropped(&mut receiver.this);
         }
     }
 

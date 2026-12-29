@@ -448,6 +448,14 @@ impl DatagramSocket for WindowsUdpSocket {
         Ok(())
     }
 
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), WindowsNetError>> {
+        Some(super::stream::size_buffers(self.socket, buffers))
+    }
+
     #[cfg(feature = "link-socket-place")]
     fn mark_packets(&self, class: u32) -> Option<Result<bool, WindowsNetError>> {
         Some(set_traffic_class(

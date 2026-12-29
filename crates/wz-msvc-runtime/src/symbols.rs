@@ -98,9 +98,11 @@ global_asm!(
     "ret",
 );
 
-// The DLL's entry, which the linker names for a DLL: there is no C runtime to start, so every
-// notice the loader gives (attach, detach) succeeds (`TRUE`). The process's attach (reason 1)
-// first draws the buffer security cookie (`attach`), before any function of the DLL runs.
+// The DLL's entry, which the linker names for a DLL: every notice the loader gives (attach, detach)
+// is `DllMain`'s to answer, as Visual Studio's entry hands it on, and the library's last crate
+// defines it (`wz_cdylib_runtime::c_library_runtime!`). The process's attach (reason 1) first draws
+// the buffer security cookie (`attach`), before any function of the DLL runs; there is no C runtime
+// to start.
 #[cfg(target_arch = "x86_64")]
 global_asm!(
     ".text",
@@ -109,13 +111,19 @@ global_asm!(
     concat!(symbol!("_DllMainCRTStartup"), ":"),
     "cmp edx, 1",
     "jne 2f",
+    // The notice's arguments, kept over the call in the entry's own home area.
+    "mov [rsp + 8], rcx",
+    "mov [rsp + 16], rdx",
+    "mov [rsp + 24], r8",
     // The 32 bytes of the callee's home area and the 8 that align the stack to 16 at the call.
     "sub rsp, 40",
     "call {attach}",
     "add rsp, 40",
+    "mov rcx, [rsp + 8]",
+    "mov rdx, [rsp + 16]",
+    "mov r8, [rsp + 24]",
     "2:",
-    "mov eax, 1",
-    "ret",
+    concat!("jmp ", symbol!("DllMain")),
     attach = sym attach,
 );
 // x86: `stdcall`, three arguments, so the decorated name and `ret 12`; the reason is the second.
@@ -129,8 +137,8 @@ global_asm!(
     "jne 2f",
     "call {attach}",
     "2:",
-    "mov eax, 1",
-    "ret 12",
+    // The arguments lie where the loader pushed them, and `DllMain` pops them.
+    concat!("jmp ", symbol!("DllMain"), "@12"),
     attach = sym attach,
 );
 

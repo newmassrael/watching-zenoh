@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: b03e2ba9dcf13a73014d9092f1c619afeac71638bf9f5788fb8b41aa8222238e
+// source-hash: 1f90966408c5aff4fd617b881b988cb0823e1b0753121170fc630cbf29f3977d
 // source: transport_oam.scxml
 // SCE-MAP: transport_oam.scxml:30 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xb03e2ba9dcf13a73;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x1f90966408c5aff4;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -297,7 +297,7 @@ unsafe impl<S: TransportOamStated> ::sce_forge_runtime::table::TableType for Tra
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xb03e2ba9dcf13a73,
+                document: 0x1f90966408c5aff4,
                 codec: "transport_oam",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -1150,7 +1150,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportOamParts<'a> 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xb03e2ba9dcf13a73,
+                document: 0x1f90966408c5aff4,
                 codec: "transport_oam",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -1164,12 +1164,12 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportOamParts<'a> 
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -1654,7 +1654,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportOamView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xb03e2ba9dcf13a73,
+                document: 0x1f90966408c5aff4,
                 codec: "transport_oam",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

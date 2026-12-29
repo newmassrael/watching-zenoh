@@ -515,9 +515,11 @@ fn a_begun_all_or_none_put_whose_link_is_lost_is_answered_as_one_after() {
 }
 
 /// A put addressed to a set of nodes, whose one node's link is lost as the put waits for its room,
-/// before any promise or with its chain begun, is answered as one decided after the loss: the set
-/// is not reached, whatever the session answers a put no link sent. Turned red by a begun put
-/// answered as sent since every link of the set had promised it room.
+/// before any promise or with its chain begun, is answered the loss by a session that tells an unsent
+/// write, as any put that waited for a link is; one that accepts such a write is told that the set is
+/// not reached, as a put decided after the loss is under either. Turned red by a loss answered as a
+/// set never reached, which its caller reads as no failure, or by a begun put answered as sent since
+/// every link of the set had promised it room.
 #[cfg(all(feature = "publish-targets", wz_promises))]
 #[test]
 fn a_put_to_a_set_whose_link_is_lost_is_answered_as_one_after() {
@@ -526,9 +528,10 @@ fn a_put_to_a_set_whose_link_is_lost_is_answered_as_one_after() {
     let options = blocking().with_target_nodes(set);
     let unreached = Err(wz_capi_port::StatementNotHonoured::NodesUnreached.into());
     let long = super::longer_than_a_ring();
-    for (unsent, _) in ANSWERS {
+    for (unsent, answer) in ANSWERS {
+        let told = answer.and(unreached);
         for payload in [&b"waits"[..], &long] {
-            answered_as_its_link_goes(in_its_wait, (payload, &options), (unsent, unreached));
+            answered_as_its_link_goes(in_its_wait, (payload, &options), (unsent, told));
         }
     }
 }

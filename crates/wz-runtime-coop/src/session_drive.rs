@@ -61,6 +61,7 @@ use wz_session_core::locator_grammar::{
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE_SCHEME};
 use wz_session_core::peer_row::PeerCommon;
+use wz_session_core::session_actions::{ReadClock, Receipt};
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 #[cfg(feature = "dtls")]
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
@@ -423,6 +424,13 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// lease's to judge.
     fn lost(&self) -> Option<LostCause> {
         None
+    }
+
+    /// Whether the last [`Self::next_unit`], which handed none, read more of a unit that is not whole
+    /// yet: the peer speaks, and its lease counts from it, though the session has nothing to read.
+    /// Told once. The provided form answers `false`: a datagram comes whole.
+    fn part_came(&self) -> bool {
+        false
     }
 
     /// Whether the link holds input the next step reads without a wait: a whole batch read
@@ -1369,6 +1377,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).lost()
     }
 
+    fn part_came(&self) -> bool {
+        (**self).part_came()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -1491,6 +1503,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).lost()
     }
 
+    fn part_came(&self) -> bool {
+        (**self).part_came()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -1611,6 +1627,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
+    }
+
+    fn part_came(&self) -> bool {
+        (**self).part_came()
     }
 
     fn holds_input(&self) -> bool {
@@ -5084,6 +5104,12 @@ impl<
         self.record.firsts_wait()
     }
 
+    /// Have the session's next step find due what a send kept out of its last
+    /// ([`LinkSession::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.record.due_as_let_in();
+    }
+
     /// Whether the session is established ([`LinkSession::is_established`]).
     pub fn is_established(&self) -> bool {
         self.record.is_established()
@@ -5269,6 +5295,12 @@ impl<
     /// ([`LinkSession::firsts_wait`]).
     pub fn firsts_wait(&self) -> bool {
         self.session.firsts_wait()
+    }
+
+    /// Have the session's next step find due what a send kept out of its last
+    /// ([`LinkSession::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.session.due_as_let_in();
     }
 
     /// Whether the session is established ([`LinkSession::is_established`]).
@@ -5548,6 +5580,9 @@ impl<
                     core::hint::cold_path();
                     if let Some(cause) = self.link.lost() {
                         turn.lose(&mut self.engine, cause, on_event);
+                    } else if self.link.part_came() {
+                        // At an instant of its own: a callback may have run since the walk's.
+                        ReadClock.stamp(actions);
                     }
                     return TakeEnd::Nothing;
                 };
@@ -5747,7 +5782,7 @@ impl<
                 self.link.unit_over(unit, AfterUnit::Keep);
                 return true;
             }
-            false
+            self.link.part_came()
         });
         // Past the stamp of a peer heard above the lease has time left, and the link is not asked.
         #[cfg(feature = "session-unicast-accept")]
@@ -5778,6 +5813,12 @@ impl<
     #[inline]
     pub fn firsts_wait(&self) -> bool {
         self.actions().firsts_wait()
+    }
+
+    /// Have the session's next step find due what a send kept out of its last, that send having let
+    /// the link go ([`wz_session_core::session_actions::SessionLinkActions::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.actions().due_as_let_in();
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
@@ -6476,6 +6517,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(feature = "dtls")]
     fn sealed(&self) -> Result<bool, LostCause> {
         self.0.sealed()
+    }
+
+    fn part_came(&self) -> bool {
+        self.0.part_came()
     }
 
     fn holds_input(&self) -> bool {
@@ -8585,6 +8630,8 @@ mod wake_budget_tests {
             unit: Vec<u8>,
             /// The units held are handed to no receive now.
             shut: Cell<bool>,
+            /// More of a unit that is not whole came at the last receive.
+            part: Cell<bool>,
             /// How often the link was asked whether it holds input.
             asked: Cell<usize>,
             /// The pool the link reads into has no buffer for it.
@@ -8606,6 +8653,7 @@ mod wake_budget_tests {
                     left: Cell::new(units),
                     unit,
                     shut: Cell::new(false),
+                    part: Cell::new(false),
                     asked: Cell::new(0),
                     #[cfg(feature = "session-unicast-accept")]
                     starved: Cell::new(false),
@@ -8622,6 +8670,10 @@ mod wake_budget_tests {
                 // SAFETY: the bytes are the link's, never written.
                 (self.left.get() != 0 && !self.shut.get())
                     .then(|| unsafe { HeldUnit::at(&self.unit, 0) })
+            }
+
+            fn part_came(&self) -> bool {
+                self.part.take()
             }
 
             fn holds_input(&self) -> bool {
@@ -8889,15 +8941,18 @@ mod wake_budget_tests {
         }
 
         /// A link whose input waits unread as its lease ends stands, the unit its link's still; a
-        /// silent one ends, one whose port has a new source to take as well. CONTROL: the same
-        /// unread unit with nothing heard ends with its lease. Turned red by a
-        /// `LinkSession::hear_unread` that passes over the unit, or that hears a link holding
-        /// nothing or another's source.
+        /// silent one ends, one whose port has a new source to take as well, and one that a part of
+        /// a unit came to stands. CONTROL: the same unread unit with nothing heard ends with its
+        /// lease. Turned red by a `LinkSession::hear_unread` that passes over the unit or the part,
+        /// or that hears a link holding nothing or another's source.
         #[test]
         fn a_lease_ends_no_link_whose_input_waits_unread() {
             let holding = Whole::of(1);
             assert!(stands_past_its_lease(&holding, true));
             assert_eq!(holding.left.get(), 1, "the unit is read later");
+            let parted = Whole::of(0);
+            parted.part.set(true);
+            assert!(stands_past_its_lease(&parted, true), "a part came");
             #[cfg(feature = "session-unicast-accept")]
             {
                 let sourced = Whole::of(0);
