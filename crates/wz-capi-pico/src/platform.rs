@@ -94,7 +94,7 @@ pub unsafe extern "C" fn z_sleep_s(time: usize) -> ZResult {
 /// the export's own arguments where the body reads them, so an export is one load and a jump.
 #[inline(never)]
 fn sleep_for(time: usize, unit: Unit) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         os::sleep(unit, time);
         Z_OK
     })
@@ -242,7 +242,7 @@ pub unsafe extern "C" fn z_clock_advance_s(clock: *mut z_clock_t, duration: c_ul
 /// The shared body of the three `z_clock_advance_*` exports.
 #[inline(never)]
 unsafe fn advance(clock: *mut z_clock_t, duration: c_ulong, unit: Unit) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if clock.is_null() {
             return Z_OK;
         }
@@ -366,7 +366,7 @@ pub unsafe extern "C" fn z_realloc(ptr: *mut c_void, size: usize) -> *mut c_void
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn z_random_fill(buf: *mut c_void, len: usize) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if buf.is_null() || len == 0 {
             return Z_OK;
         }
@@ -436,7 +436,7 @@ pub unsafe extern "C" fn z_bytes_from_buf(
     deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
-    crate::bytes::bytes_from_buf(bytes, data, len, deleter, context)
+    guarded(|| crate::bytes::bytes_from_buf(bytes, data, len, deleter, context))
 }
 
 /// Build a payload from a statically allocated buffer (pico
@@ -449,7 +449,7 @@ pub unsafe extern "C" fn z_bytes_from_static_buf(
     data: *const u8,
     len: usize,
 ) -> ZResult {
-    crate::bytes::bytes_from_static_buf(bytes, data, len)
+    guarded(|| crate::bytes::bytes_from_static_buf(bytes, data, len))
 }
 
 #[cfg(test)]

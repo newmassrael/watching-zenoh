@@ -195,15 +195,17 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     }
     #[cfg(not(feature = "switch-doors"))]
     {
-        crate::door::declare(
-            &TOKEN,
-            TOKEN_MOVES,
-            zs,
-            token.cast(),
-            keyexpr,
-            core::ptr::null_mut(),
-            core::ptr::null(),
-        )
+        crate::ffi::guarded(|| {
+            crate::door::declare(
+                &TOKEN,
+                TOKEN_MOVES,
+                zs,
+                token.cast(),
+                keyexpr,
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        })
     }
 }
 
@@ -322,12 +324,14 @@ pub unsafe extern "C" fn z_liveliness_token_clone(
     dst: *mut z_owned_liveliness_token_t,
     src: *const z_loaned_liveliness_token_t,
 ) -> ZResult {
-    // SAFETY: the caller's; a null block is left alone.
-    unsafe { z_internal_liveliness_token_null(dst) };
-    if dst.is_null() || src.is_null() {
-        return Z_ERR_NULL;
-    }
-    ZEXT_ERR_UNSUPPORTED
+    guarded(|| {
+        // SAFETY: the caller's; a null block is left alone.
+        unsafe { z_internal_liveliness_token_null(dst) };
+        if dst.is_null() || src.is_null() {
+            return Z_ERR_NULL;
+        }
+        ZEXT_ERR_UNSUPPORTED
+    })
 }
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico
@@ -365,15 +369,17 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     }
     #[cfg(not(feature = "switch-doors"))]
     {
-        crate::door::declare(
-            &LIVELINESS_SUBSCRIBER,
-            LIVELINESS_SUBSCRIBER_MOVES,
-            zs,
-            sub.cast(),
-            keyexpr,
-            callback.cast(),
-            options.cast_const().cast(),
-        )
+        crate::ffi::guarded(|| {
+            crate::door::declare(
+                &LIVELINESS_SUBSCRIBER,
+                LIVELINESS_SUBSCRIBER_MOVES,
+                zs,
+                sub.cast(),
+                keyexpr,
+                callback.cast(),
+                options.cast_const().cast(),
+            )
+        })
     }
 }
 

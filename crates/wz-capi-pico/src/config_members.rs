@@ -1483,7 +1483,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     // The list of links is read, of those the config names.
                     #[cfg(feature = "log-sink")]
                     if leaf != Leaf::Guard(Guard::Protocols)
-                        && states(value.clone(), depth, &[]).unwrap_or(true)
+                        && states(value.clone(), depth).unwrap_or(true)
                     {
                         self.rows.passes(place);
                     }

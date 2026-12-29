@@ -139,6 +139,27 @@ impl MemberRows {
         }
     }
 
+    /// The token held under `id`, the member's tag in its high half, where it is marked unheard.
+    #[cold]
+    pub const fn unheard_token(id: u64) -> Self {
+        Self {
+            kind: Some(DeclKind::Token),
+            from: id,
+            start: id,
+            end: id,
+            unheard: true,
+        }
+    }
+
+    /// The tokens of the member tagged `sender` that are marked unheard.
+    #[cold]
+    pub const fn unheard_tokens(sender: u64) -> Self {
+        Self {
+            kind: Some(DeclKind::Token),
+            ..Self::unheard_of(sender)
+        }
+    }
+
     /// The rows of the member tagged `sender` (`MulticastPeerLost::sender`): none for 0, the tag
     /// of a group that keeps no member apart.
     pub const fn of(sender: u64) -> Self {

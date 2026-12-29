@@ -94,7 +94,7 @@ impl EndpointTries {
     // Out of line: told at a dial's begin and at its end, neither on a path a message takes.
     #[inline(never)]
     pub fn note(&mut self, endpoint: EndpointAt, came: Came) {
-        let Some(row) = slot_of(endpoint).and_then(|slot| self.rows.get_mut(at(slot))) else {
+        let Some(row) = endpoint.slot().and_then(|slot| self.rows.get_mut(at(slot))) else {
             return;
         };
         match came {
@@ -128,16 +128,6 @@ impl EndpointTries {
 /// The row of the endpoint `slot` names.
 fn at(slot: LinkSlot) -> usize {
     usize::from(slot.get())
-}
-
-/// The number the links of `endpoint` are named by; none for an endpoint of no row.
-fn slot_of(endpoint: EndpointAt) -> Option<LinkSlot> {
-    match endpoint {
-        EndpointAt::Dial(row) => LinkSlot::dial(row),
-        EndpointAt::Listen(row) => LinkSlot::listener(row),
-        EndpointAt::Group(row) => LinkSlot::group(row),
-        EndpointAt::Unnamed | EndpointAt::Named => None,
-    }
 }
 
 #[cfg(test)]

@@ -527,7 +527,7 @@ impl Kept {
     unsafe fn of(query: *const z_loaned_query_t) -> Option<Self> {
         // All zero is the gravestone.
         let mut kept: z_owned_query_t = core::mem::zeroed();
-        (z_query_clone(&mut kept, query) == Z_OK).then_some(Self(kept))
+        (crate::ffi::aside(|| z_query_clone(&mut kept, query)) == Z_OK).then_some(Self(kept))
     }
 
     /// [`Self::of`], with what the callback `query` was handed to lets go of it for.
@@ -865,7 +865,8 @@ unsafe fn put_left(
         passes_from: 0,
         gives_up: 0,
     };
-    zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast())
+    // The code is one put's of several, which the cache answers for as a whole.
+    crate::ffi::step(|| zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast()))
 }
 
 /// Copy `bytes` into an owned payload, moved into `put`.
@@ -875,7 +876,8 @@ unsafe fn put_left(
 unsafe fn with_payload(bytes: &[u8], put: impl FnOnce(*mut z_moved_bytes_t) -> ZResult) -> ZResult {
     // All zero is the gravestone.
     let mut payload: z_owned_bytes_t = core::mem::zeroed();
-    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+    let copied =
+        crate::ffi::step(|| z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len()));
     if copied != Z_OK {
         return copied;
     }
@@ -1362,7 +1364,7 @@ impl Shared {
         node: *mut zext_after_answer_t,
     ) -> ZResult {
         let share = Arc::into_raw(Arc::clone(self));
-        let code = zext_interface_after_answer(query, node);
+        let code = crate::ffi::aside(|| zext_interface_after_answer(query, node));
         if code != Z_OK {
             // Refused: the share is this one's again.
             drop(Arc::from_raw(share));
@@ -1434,7 +1436,7 @@ impl Shared {
         let keyexpr = z_query_keyexpr(query);
         let reply = |bytes: &[u8]| {
             let sent = with_payload(bytes, |payload| {
-                z_query_reply(query, keyexpr, payload, core::ptr::null())
+                crate::ffi::aside(|| z_query_reply(query, keyexpr, payload, core::ptr::null()))
             });
             if sent != Z_OK {
                 return Err(Stop::Refused(None));
@@ -2099,8 +2101,9 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         // The key is made here, of the caller's key and suffix: a text no view holds is refused
         // before anything else is read.
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        let made =
-            z_view_keyexpr_from_substr(&mut view, served.as_ptr().cast::<c_char>(), served.len());
+        let made = crate::ffi::step(|| {
+            z_view_keyexpr_from_substr(&mut view, served.as_ptr().cast::<c_char>(), served.len())
+        });
         if made != Z_OK {
             return made;
         }
@@ -2160,13 +2163,15 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         // The closure is consumed on every path: a refusal runs its drop, which lets go of the
         // share handed to it above.
         // A history cache's queryable: a row the session's open kept for caches where it kept any.
-        let code = zext_interface_declare_history_queryable(
-            &handle.session,
-            &mut declared,
-            z_view_keyexpr_loan(&view),
-            z_closure_query_move(&mut closure),
-            core::ptr::null(),
-        );
+        let code = crate::ffi::step(|| {
+            zext_interface_declare_history_queryable(
+                &handle.session,
+                &mut declared,
+                z_view_keyexpr_loan(&view),
+                z_closure_query_move(&mut closure),
+                core::ptr::null(),
+            )
+        });
         if code == Z_OK {
             *queryable = Some(declared);
         } else {
@@ -2284,7 +2289,7 @@ pub unsafe extern "C" fn zext_replay_publisher_drop(this_: *mut zext_moved_repla
 unsafe fn free_replay_publisher(handle: *mut c_void) {
     let handle = Box::from_raw(handle.cast::<Handle>());
     if let Some(mut queryable) = locked(&handle.queryable).take() {
-        z_undeclare_queryable(z_queryable_move(&mut queryable));
+        crate::ffi::aside(|| z_undeclare_queryable(z_queryable_move(&mut queryable)));
     }
     // An answer still in progress holds its own share of the state: it finds no cache from
     // here, and the program's storage is no longer referenced.

@@ -2369,6 +2369,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The answer to a put refused for want of a transport (`Answer::Unlinked`): its link lost,
     /// and counted where the program drives the session (`Self::take_writes_not_sent`).
     fn unlinked(&self) -> FilteredPut {
+        #[cfg(feature = "call-cause")]
+        self.note_last_end();
         self.count_unsent_write();
         FilteredPut::Sent(Err(FanoutError::LinkLost))
     }
@@ -4757,7 +4759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
             let Some(core) = self.live() else {
-                self.lost_in_wait(wait);
+                self.lost_in_wait(wait, None);
                 return told.and(Ok(0));
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
@@ -5987,7 +5989,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
             let Some(core) = self.live_to_send() else {
-                self.lost_in_wait(wait);
+                self.lost_in_wait(wait, None);
                 return groups.and(told);
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it

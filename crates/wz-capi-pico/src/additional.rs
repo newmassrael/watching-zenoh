@@ -54,7 +54,7 @@ pub unsafe extern "C" fn zext_additional_interface(out: *mut zext_interface_vers
             minor: 0,
             reserved: 0,
         };
-        let code = zext_interface_version(&mut answered);
+        let code = crate::ffi::step(|| zext_interface_version(&mut answered));
         if code != Z_OK {
             return code;
         }

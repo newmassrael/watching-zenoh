@@ -850,7 +850,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * zext_history_storage_size answers for one sample of no bytes (a
  * subscriber's, zext_advanced_subscriber_storage_size); for n samples of b
  * bytes each, ask the function for (n, b): a publisher's sample counts its
- * payload, encoding schema and attachment, a subscriber's its key too. The
+ * payload, encoding schema and attachment, a subscriber's its key too. Of
+ * more than 2 GiB the first 2 GiB hold the samples, which the log tells. The
  * library zeroes them and owns them from the function's call until it calls
  * release(bytes, release_context), once, on every path once the options
  * were read: before the function returns when it refuses, and during the

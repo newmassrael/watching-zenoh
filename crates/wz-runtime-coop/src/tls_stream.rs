@@ -447,7 +447,10 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         match error {
             TlsStreamError::Transport(below) => S::lost_cause_of(below),
             TlsStreamError::Tls(why) => wz_session_core::link::LostCause::of_channel(why.code()),
-            TlsStreamError::Overlong => wz_session_core::link::LostCause::OsError(0),
+            TlsStreamError::Overlong => wz_session_core::link::LostCause::found(
+                wz_session_core::link::LinkCauseKind::Overread,
+                wz_session_core::link::LostCause::OsError(0),
+            ),
         }
     }
 
@@ -1588,6 +1591,12 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(stream(1).write(b"sealed"), Err(TlsStreamError::Overlong));
         assert_eq!(stream(1).try_read(&mut buf), Err(TlsStreamError::Overlong));
+        // The link that ends for it is told so, in a build that tells why (`call-cause`).
+        use wz_session_core::link::{LinkCauseKind, LostCause};
+        assert_eq!(
+            TlsStream::<OverlongBelow, Passing>::lost_cause_of(&TlsStreamError::Overlong),
+            LostCause::found(LinkCauseKind::Overread, LostCause::OsError(0))
+        );
         assert_eq!(
             stream(0).write(b"sealed"),
             Ok(6),

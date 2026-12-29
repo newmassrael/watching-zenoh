@@ -128,7 +128,6 @@ mod port {
     // which refuses the binding as a session that carries neither.
     pub(super) use crate::e2e::session_facts as facts;
     pub(super) use crate::ffi::catch;
-    pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
     pub(super) use crate::pubsub::{
         z_closure_sample, z_loaned_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t,
     };
@@ -163,6 +162,18 @@ mod port {
     /// whose options state no locality has no word for it.
     pub(super) const HEARS_OTHERS_ALONE: bool = cfg!(feature = "locality-options-sub");
 
+    /// View the `len` bytes at `text` as a key; the binding refuses one that is none itself.
+    ///
+    /// # Safety
+    /// As the export's.
+    pub(super) unsafe fn z_view_keyexpr_from_substr(
+        view: &mut z_view_keyexpr_t,
+        text: *const core::ffi::c_char,
+        len: usize,
+    ) -> ZResult {
+        crate::ffi::aside(|| crate::keyexpr::z_view_keyexpr_from_substr(view, text, len))
+    }
+
     /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
     /// # Safety
@@ -179,13 +190,15 @@ mod port {
         };
         #[cfg(not(feature = "locality-options-sub"))]
         let stated = core::ptr::null();
-        z_declare_subscriber(
-            session,
-            subscriber,
-            z_view_keyexpr_loan(key),
-            z_closure_sample_move(closure),
-            stated,
-        )
+        crate::ffi::step(|| {
+            z_declare_subscriber(
+                session,
+                subscriber,
+                z_view_keyexpr_loan(key),
+                z_closure_sample_move(closure),
+                stated,
+            )
+        })
     }
 
     /// Undeclare `subscriber`, leaving the gravestone, which a second undeclaration takes as done.
@@ -193,7 +206,7 @@ mod port {
     /// # Safety
     /// `subscriber` is one this ABI declared, or the gravestone.
     pub(super) unsafe fn undeclare_subscriber(subscriber: &mut z_owned_subscriber_t) {
-        z_undeclare_subscriber(z_subscriber_move(subscriber));
+        crate::ffi::aside(|| z_undeclare_subscriber(z_subscriber_move(subscriber)));
     }
 
     /// A watch of the session's transports ([`watch_closed`]), which stops as it is let go of.
@@ -204,9 +217,11 @@ mod port {
             // SAFETY: a listener this ABI declared, or the gravestone, which the undeclaration
             // takes as done.
             unsafe {
-                z_undeclare_transport_events_listener(z_transport_events_listener_move(
-                    &mut self.0,
-                ));
+                crate::ffi::aside(|| {
+                    z_undeclare_transport_events_listener(z_transport_events_listener_move(
+                        &mut self.0,
+                    ))
+                });
             }
         }
     }
@@ -230,12 +245,14 @@ mod port {
             Box::into_raw(Box::new(told)).cast::<c_void>(),
         );
         let mut watch = ClosedWatch(core::mem::zeroed());
-        let declared = z_declare_transport_events_listener(
-            session,
-            &mut watch.0,
-            z_closure_transport_event_move(&mut closure),
-            core::ptr::null(),
-        );
+        let declared = crate::ffi::step(|| {
+            z_declare_transport_events_listener(
+                session,
+                &mut watch.0,
+                z_closure_transport_event_move(&mut closure),
+                core::ptr::null(),
+            )
+        });
         if declared == Z_OK {
             Ok(watch)
         } else {
@@ -266,7 +283,7 @@ mod port {
     /// `sample` is a loaned sample of this ABI's.
     pub(super) unsafe fn link_peer(sample: *const z_loaned_sample_t) -> Option<z_id_t> {
         let mut peer = z_id_t { id: [0; 16] };
-        (zext_sample_get_link_peer(sample, &mut peer) == Z_OK).then_some(peer)
+        (crate::ffi::aside(|| zext_sample_get_link_peer(sample, &mut peer)) == Z_OK).then_some(peer)
     }
 
     /// The bytes of `sample`'s payload, lent for the callback.
@@ -276,7 +293,10 @@ mod port {
     pub(super) unsafe fn payload<'a>(sample: *const z_loaned_sample_t) -> Option<&'a [u8]> {
         let mut data = core::ptr::null();
         let mut len = 0usize;
-        if zext_interface_bytes_view(z_sample_payload(sample), &mut data, &mut len) != Z_OK {
+        if crate::ffi::aside(|| {
+            zext_interface_bytes_view(z_sample_payload(sample), &mut data, &mut len)
+        }) != Z_OK
+        {
             return None;
         }
         Some(super::bytes_arg(data, len))
@@ -381,7 +401,9 @@ mod port {
             reserved: [0; 7],
         };
         let mut payload: z_owned_bytes_t = core::mem::zeroed();
-        let copied = crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+        let copied = crate::ffi::aside(|| {
+            crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len())
+        });
         if copied != Z_OK {
             return Outcome::Unreachable;
         }
@@ -415,13 +437,15 @@ mod port {
         #[cfg(not(feature = "locality-options-sub"))]
         let stated = core::ptr::null();
         // What the put answers is the outcome it writes in `report`, a refusal's code said again.
-        let _ = zext_put(
-            session,
-            z_view_keyexpr_loan(key),
-            crate::bytes::z_bytes_move(&mut payload),
-            stated,
-            &ext,
-        );
+        let _ = crate::ffi::aside(|| {
+            zext_put(
+                session,
+                z_view_keyexpr_loan(key),
+                crate::bytes::z_bytes_move(&mut payload),
+                stated,
+                &ext,
+            )
+        });
         // A link past the named ones may be one that had no room: the next drive puts again, and a
         // receiver that takes none for its `stall_ms` is given up.
         if let Some((count, past)) = counts {
