@@ -3517,6 +3517,17 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
 
+# A network that carries each datagram twice costs a `udp/` port no value, read by the test, by reads
+# beside each other and by a team of owners (`read-team`).
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673" = "wz-capi-coop|hook|tests::heard_to_end::a_datagram_that_arrives_twice|"
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 driven-reader" = ""
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 query" = ""
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 queryable" = ""
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 read-team" = ""
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 transport-multilink" = ""
+"wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 udp-listen" = ""
+
 # Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
 # closes it, and the session is marked closing after both, under each schedule the model checker
 # searches (`model`).
