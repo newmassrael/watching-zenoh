@@ -2332,7 +2332,13 @@ impl SiteFacts {
         let entry = entry();
         let plain = match &entry {
             None => true,
-            Some(FaceEntry::Wait { on, .. }) => on.input && !on.room,
+            // Its input alone is named too where it waits for the holder of the face's place, and its
+            // next turn is owed whatever a wait finds.
+            Some(FaceEntry::Wait { on, .. }) => {
+                on.input
+                    && !on.room
+                    && self.read.load(Ordering::Acquire) & READ_WAITS_FOR_PLACE == 0
+            }
             Some(_) => false,
         };
         // A stack's own timer moves with no tell.
@@ -12710,12 +12716,20 @@ mod tests {
     /// A row's one look tells its entry by its count while the link is waited on for its input alone
     /// or gives no entry: each tell of what it waits on moves the count on. A link that holds input,
     /// waits for a buffer or for room or owes a write has its entry read, and one that holds input
-    /// is held input only while the row names a wait. Turned red by a look that tells a count for a
-    /// link its facts say more of, or a tell that leaves the count as it was.
+    /// is held input only while the row names a wait. The walk that reads the entry tells its count
+    /// where the look does. Turned red by a look or a walk that tells a count for a link its facts
+    /// say more of, or a tell that leaves the count as it was.
     #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
     #[test]
     fn a_rows_look_tells_its_entry_while_its_input_alone_is_waited_on() {
         let facts = SiteFacts::new();
+        let walked = |facts: &SiteFacts| {
+            let entry = || {
+                let on = Some(WaitOn::Socket(3));
+                Some(FaceEntry::of(0, look_of(facts, true), on))
+            };
+            facts.read_counted(0, entry).told
+        };
         let none = facts.look_row();
         assert!(!none.holds && !none.established);
         let none = none.told.expect("a row with no link names nothing");
@@ -12753,8 +12767,10 @@ mod tests {
             facts.tell(more);
             let look = facts.look_row();
             assert_eq!((look.told, look.holds), (None, more.holds_input));
+            assert_eq!(walked(&facts), None, "{more:?}");
         }
         facts.tell(ReadFacts::default());
+        assert_eq!(walked(&facts), Some(placed));
         #[cfg(wz_link_owes)]
         {
             facts.wrote(facts.write_mark(), true);

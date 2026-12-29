@@ -847,6 +847,8 @@ pub(crate) unsafe fn give(table: &mut CacheTable, id: NonZeroU32) {
 /// `None`, the place the arena's still, where not even that is to be said of one.
 #[inline(never)]
 pub(crate) fn clear(table: &mut CacheTable, at: NonNull<u8>) -> Option<(NonNull<u8>, NonNull<u8>)> {
+    // No cache may let one go: what finds no room keeps nothing, once.
+    let mut last = false;
     let (from, to) = loop {
         // A sample let go of may have reached into the place, and the bytes free before it with it.
         // SAFETY: the place's blocks, each held for nobody from here.
@@ -861,10 +863,11 @@ pub(crate) fn clear(table: &mut CacheTable, at: NonNull<u8>) -> Option<(NonNull<
         });
         let mut short = stay.saturating_sub(table.free_bytes());
         let mut apart = false;
-        if short == 0 {
-            let moved = move_out(table, (from, to), Some(&mut stay));
-            match moved.and_then(|()| move_puts(table, (from, to), false)) {
+        if last || short == 0 {
+            let moved = move_out(table, (from, to), (!last).then_some(&mut stay));
+            match moved.and_then(|()| move_puts(table, (from, to), last)) {
                 Ok(()) => return Some((from, to)),
+                Err(_) if last => break (from, to),
                 Err(len) => (short, apart) = (len, true),
             }
         } else if table.borrow(0) {
@@ -875,14 +878,8 @@ pub(crate) fn clear(table: &mut CacheTable, at: NonNull<u8>) -> Option<(NonNull<
             continue;
         }
         let Some((queue, past)) = shares.giver else {
-            let moved = move_out(table, (from, to), None);
-            if moved
-                .and_then(|()| move_puts(table, (from, to), true))
-                .is_ok()
-            {
-                return Some((from, to));
-            }
-            break (from, to);
+            last = true;
+            continue;
         };
         let least = table.free_bytes() + short.min(past);
         while table.free_bytes() < least && queue.evict_oldest(table) {
@@ -961,8 +958,7 @@ fn move_out(
             let link = match back_of(area, id) {
                 Some(before) => addr_of_mut!((*at(area, before).as_ptr()).next),
                 None => {
-                    let queue =
-                        RecordQueue::with_end(table, |chain| chain.first == Some(id)).ok_or(len)?;
+                    let queue = RecordQueue::with_end(table, id, false).ok_or(len)?;
                     addr_of_mut!((*queue.at(table)).chain.first).cast()
                 }
             };
@@ -998,13 +994,12 @@ fn move_out(
                 }
             }
             None => {
-                let queue =
-                    RecordQueue::with_end(table, |chain| chain.last == Some(id)).ok_or(len)?;
+                let queue = RecordQueue::with_end(table, id, true).ok_or(len)?;
                 // SAFETY: `RecordQueue::at`'s; written for this line alone.
                 unsafe { (*queue.at(table)).chain.last = Some(to) };
             }
         }
-        RecordQueue::with_end(table, |chain| chain.last == Some(last))
+        RecordQueue::with_end(table, last, true)
             .ok_or(len)?
             .count(table, bytes, len);
     }
@@ -1043,6 +1038,7 @@ fn take_as_long(table: &mut CacheTable, len: usize, any: bool) -> Option<(NonZer
 /// # Safety
 /// The block is a kept sample's or an answer's owed, the arena's one holder's here, and `link` a word of
 /// a block that stays.
+#[cfg_attr(feature = "owed-answers", inline(never))]
 unsafe fn move_block(
     table: &mut CacheTable,
     link: *mut u32,
@@ -1803,11 +1799,16 @@ impl RecordQueue {
         Ok(())
     }
 
-    /// The queue at an end of whose chain a kept sample lies, as `is` says of its chain.
-    fn with_end(table: &CacheTable, is: impl Fn(&Chain) -> bool) -> Option<Self> {
-        Self::all(table)
+    /// The queue whose oldest sample `id` is, or whose newest where `newest`.
+    // Out of line: a sample that moves asks this of both ends of its chain.
+    #[inline(never)]
+    fn with_end(table: &CacheTable, id: NonZeroU32, newest: bool) -> Option<Self> {
+        Self::all(table).find(|queue| {
             // SAFETY: `Self::at`'s; read whole, for this line alone.
-            .find(|queue| is(&unsafe { (*queue.at(table)).chain }))
+            let chain = unsafe { (*queue.at(table)).chain };
+            let end = if newest { chain.last() } else { chain.first() };
+            end == Some(id)
+        })
     }
 
     /// Tell the queue's oldest sample that none is before it.
@@ -1915,7 +1916,7 @@ impl RecordQueue {
             return self.withdraw(table, reserved);
         }
         self.settle(table);
-        while self.len(table) >= self.max_samples as usize && self.evict_oldest(table) {}
+        while self.len(table) >= self.max_samples as usize && self.evict_in_line(table) {}
         // SAFETY: `Self::at`'s; the chain writes the samples' links and its own words alone.
         unsafe {
             let chain = &mut (*self.at(table)).chain;
@@ -1962,7 +1963,15 @@ impl RecordQueue {
     }
 
     /// Let the queue's oldest sample go and give its block back; `false` when it keeps none.
+    // Out of line: whatever lets samples go for room, or with their cache, does so by this one body.
+    #[inline(never)]
     fn evict_oldest(&self, table: &mut CacheTable) -> bool {
+        self.evict_in_line(table)
+    }
+
+    /// [`Self::evict_oldest`] of a put that keeps its sample at its queue's depth, in line there.
+    #[inline(always)]
+    fn evict_in_line(&self, table: &mut CacheTable) -> bool {
         let Some((oldest, _)) = self.pop_oldest(table) else {
             return false;
         };
@@ -1985,7 +1994,10 @@ impl RecordQueue {
 }
 
 /// Let the oldest sample of the cache furthest past its share go, as the shares are without the `stay`
-/// bytes that are to leave the blocks between `from` and `to`: one of those is held for nobody after. `None` where no cache may give one ([`Shares::may_give`]), or `stay` is not said.
+/// bytes that are to leave the blocks between `from` and `to`: one of those is held for nobody after.
+/// `None` where no cache may give one ([`Shares::may_give`]), or `stay` is not said.
+// Out of line where an answer owed that moves asks it too.
+#[cfg_attr(feature = "owed-answers", inline(never))]
 fn let_one_go(
     table: &mut CacheTable,
     (from, to): (NonNull<u8>, NonNull<u8>),

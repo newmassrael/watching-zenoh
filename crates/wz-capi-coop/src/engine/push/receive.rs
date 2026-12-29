@@ -54,15 +54,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
-        long: Option<KeyexprOut<'_>>,
+        long: Option<&mut LongKeyexprRow>,
     ) {
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
         let mut row = KeyexprRow::new_static();
         let again = long.is_some();
-        let key = match long {
-            Some(long) => long,
+        let key: KeyexprOut<'_> = match long {
+            Some(long) => long.into(),
             None => (&mut row).into(),
         };
         let mut came = NOTHING_CAME;
@@ -152,7 +152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         } else if len > KeyexprRow::CAPACITY {
             let mut room = LongKeyexprRow::new_static();
-            self.hand_lent_push_held(held, face, record, Some((&mut room).into()));
+            self.hand_lent_push_held(held, face, record, Some(&mut room));
         }
     }
 

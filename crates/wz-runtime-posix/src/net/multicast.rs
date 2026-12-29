@@ -249,6 +249,22 @@ impl PosixUdpSocket {
         }
     }
 
+    /// Hand this socket the IPv4 groups it joined itself, each on the interface it joined it on,
+    /// and no group another socket of the host joined (`IP_MULTICAST_ALL`, which Linux leaves on).
+    /// Nothing is asked for an IPv6 socket, whose option of that name tells groups apart and not the
+    /// interface one arrived on.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn receive_own_groups(&self) -> Result<(), PosixNetError> {
+        match bound_at(self.fd) {
+            SocketAddr::V4(_) => {
+                let off: c_int = 0;
+                set_option(self.fd, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL, &off)
+                    .map_err(PosixNetError::MulticastOption)
+            }
+            SocketAddr::V6(_) => Ok(()),
+        }
+    }
+
     /// Send multicast datagrams out of `interface`: the interface that holds an IPv4 address
     /// (`IP_MULTICAST_IF`), the interface of an index (`IPV6_MULTICAST_IF`), or, for the routing's
     /// choice, the one the kernel picks, which needs no option.
