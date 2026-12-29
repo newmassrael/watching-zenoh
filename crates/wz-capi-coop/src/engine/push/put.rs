@@ -4398,16 +4398,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A pass after the first offers the put only to a link that admitted it and had no room.
         let ask = core::cell::Cell::new(EgressAsk::Admission);
         let mut offer_on = |at, tx: Result<LinkTxOf<'_, C, L>, bool>| {
-            #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
-            let _ = at;
             let tx = match tx {
                 Ok(tx) => tx,
-                Err(_lost) => {
+                Err(lost) => {
+                    #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
+                    let _ = (at, lost);
                     #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
                     if let Some(report) = leg.report {
                         report.settle(
                             at,
-                            if _lost {
+                            if lost {
                                 link_report::LinkOutcome::Aborted
                             } else {
                                 link_report::LinkOutcome::Dropped
