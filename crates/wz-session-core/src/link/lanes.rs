@@ -34,7 +34,7 @@ use core::sync::atomic::Ordering;
 
 use crate::byte_cells::CellFlag;
 #[cfg(feature = "link-loss-count")]
-use crate::link::Unwritten;
+use crate::link::LostFrames;
 use crate::link::{Carried, QueueAllocation, TxLent, TxQueueShape, TxSlot, TxSlotGrant};
 use crate::qos::Priority;
 use crate::tx_ring::{Clear, Marked, Through, RING_RECORDS};
@@ -126,7 +126,7 @@ struct Book {
     part: Option<(usize, usize)>,
     /// What was dropped unwritten since it was last taken ([`TxLanes::take_unwritten`]).
     #[cfg(feature = "link-loss-count")]
-    unwritten: Unwritten,
+    unwritten: LostFrames,
 }
 
 /// What a lend found: the block's place, and the bytes of the heap it is made of first, if any.
@@ -411,7 +411,7 @@ impl<F: CellFlag> TxLanes<F> {
                 fence: 0,
                 part: None,
                 #[cfg(feature = "link-loss-count")]
-                unwritten: Unwritten::NONE,
+                unwritten: LostFrames::NONE,
             }),
             held: F::new(false),
             reading: F::new(false),
@@ -763,23 +763,24 @@ impl<F: CellFlag> TxLanes<F> {
         self.with_book(|book| book.first().is_some())
     }
 
-    /// Drop every published record the reader can take: the link has ended.
-    pub(super) fn discard(&self) {
-        loop {
-            #[cfg(feature = "link-loss-count")]
-            let carried = self.with_book(|book| {
-                book.first()
-                    .and_then(|at| book.blocks.get(at))
-                    .map(|block| block.carried)
-            });
-            if self.write_first(<[u8]>::len) == 0 {
-                return;
-            }
-            #[cfg(feature = "link-loss-count")]
-            if let Some(carried) = carried {
-                self.with_book(|book| book.unwritten.add(carried));
-            }
+    /// Drop unwritten the record the reader takes next, where one is published to take: how many
+    /// bytes were left of it.
+    pub(super) fn drop_first(&self) -> Option<usize> {
+        #[cfg(feature = "link-loss-count")]
+        let carried = self.with_book(|book| {
+            book.first()
+                .and_then(|at| book.blocks.get(at))
+                .map(|block| block.carried)
+        });
+        let left = self.write_first(<[u8]>::len);
+        if left == 0 {
+            return None;
         }
+        #[cfg(feature = "link-loss-count")]
+        if let Some(carried) = carried {
+            self.with_book(|book| book.unwritten.add(carried));
+        }
+        Some(left)
     }
 
     /// The published record named `slot` carries `carried` from here on
@@ -800,8 +801,8 @@ impl<F: CellFlag> TxLanes<F> {
 
     /// What was dropped unwritten since this was last asked.
     #[cfg(feature = "link-loss-count")]
-    pub(super) fn take_unwritten(&self) -> Unwritten {
-        self.with_book(|book| core::mem::replace(&mut book.unwritten, Unwritten::NONE))
+    pub(super) fn take_unwritten(&self) -> LostFrames {
+        self.with_book(|book| core::mem::replace(&mut book.unwritten, LostFrames::NONE))
     }
 }
 

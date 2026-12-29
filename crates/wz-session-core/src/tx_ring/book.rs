@@ -7,7 +7,7 @@
 
 use crate::link::Carried;
 #[cfg(feature = "link-loss-count")]
-use crate::link::Unwritten;
+use crate::link::LostFrames;
 
 use super::Marked;
 
@@ -75,7 +75,7 @@ pub(super) struct Book<const R: usize> {
     /// What was dropped unwritten of the records handed back, since it was last taken
     /// ([`Self::take_unwritten`]).
     #[cfg(feature = "link-loss-count")]
-    unwritten: Unwritten,
+    unwritten: LostFrames,
 }
 
 impl<const R: usize> Book<R> {
@@ -83,7 +83,7 @@ impl<const R: usize> Book<R> {
     pub(super) const EMPTY: Self = Self {
         records: [Record::NONE; R],
         #[cfg(feature = "link-loss-count")]
-        unwritten: Unwritten::NONE,
+        unwritten: LostFrames::NONE,
     };
 
     /// The records held, each with its place.
@@ -233,12 +233,12 @@ impl<const R: usize> Book<R> {
         self.leave(index, 0, 0);
     }
 
-    /// Drop unwritten every record published from the oldest on, up to the first still reserved or
-    /// being taken ([`Self::drop_unwritten`]).
-    pub(super) fn discard(&mut self) {
-        while let Some((index, _, _)) = self.take() {
-            self.drop_unwritten(index);
-        }
+    /// Drop unwritten the oldest record, where it is published and no reader takes of it
+    /// ([`Self::drop_unwritten`]): the bytes left of it.
+    pub(super) fn drop_first(&mut self) -> Option<(usize, usize)> {
+        let (index, at, end) = self.take()?;
+        self.drop_unwritten(index);
+        Some((at, end))
     }
 
     /// The published record at place `index` carries `carried` from here on: what its writer
@@ -255,8 +255,8 @@ impl<const R: usize> Book<R> {
 
     /// What was dropped unwritten since this was last asked.
     #[cfg(feature = "link-loss-count")]
-    pub(super) fn take_unwritten(&mut self) -> Unwritten {
-        core::mem::replace(&mut self.unwritten, Unwritten::NONE)
+    pub(super) fn take_unwritten(&mut self) -> LostFrames {
+        core::mem::replace(&mut self.unwritten, LostFrames::NONE)
     }
 
     /// [`Self::leave`] of the writer, the record marked as `marked` says: whether the oldest record
@@ -463,13 +463,13 @@ mod tests {
     #[test]
     fn what_a_dropped_record_carried_is_counted_once() {
         use super::super::Marked;
-        use crate::link::{Carried, Unwritten};
+        use crate::link::{Carried, LostFrames};
 
         let mut book = Book::<4>::EMPTY;
-        let lost = |frames, messages| Unwritten {
+        let lost = |frames, messages| LostFrames {
             frames,
             messages,
-            ..Unwritten::NONE
+            ..LostFrames::NONE
         };
         for (index, messages) in [(0, 3), (1, 5), (2, 7)] {
             assert_eq!(book.reserve(16, 4), Some((index, index * 4)));
@@ -479,16 +479,21 @@ mod tests {
         }
         assert_eq!(book.reserve(16, 4), Some((3, 12)));
         book.leave(0, 4, 4);
-        assert_eq!(book.take_unwritten(), Unwritten::NONE, "the first was sent");
+        assert_eq!(
+            book.take_unwritten(),
+            LostFrames::NONE,
+            "the first was sent"
+        );
         book.carries(1, Carried::ANSWERED);
-        book.discard();
+        assert_eq!(book.drop_first(), Some((4, 8)));
+        assert_eq!(book.drop_first(), Some((8, 12)));
+        assert_eq!(book.drop_first(), None, "the last is its writer's still");
         assert_eq!(
             book.take_unwritten(),
             lost(1, 7),
             "the second is answered for"
         );
-        assert_eq!(book.take_unwritten(), Unwritten::NONE, "taken once");
-        assert!(book.any_reserved(), "the last is its writer's still");
+        assert_eq!(book.take_unwritten(), LostFrames::NONE, "taken once");
         book.carries(3, Carried::messages(9));
         book.hand_back(3, 12, 16, Marked::of(0, Carried::messages(1)));
         book.drop_unwritten(3);
@@ -497,7 +502,7 @@ mod tests {
         book.leave(0, 0, 0);
         assert_eq!(
             book.take_unwritten(),
-            Unwritten::NONE,
+            LostFrames::NONE,
             "its writer let it go"
         );
     }

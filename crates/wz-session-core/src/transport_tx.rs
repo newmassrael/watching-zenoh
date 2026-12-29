@@ -1265,7 +1265,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             return;
         };
         let unwritten = crate::link::BoxedLinkDriver::take_unwritten(&*driver);
-        if unwritten == crate::link::Unwritten::NONE {
+        if unwritten == crate::link::LostFrames::NONE {
             return;
         }
         WordCell::fetch_add(&self.lost, u64::from(unwritten.frames), Relaxed);

@@ -3456,7 +3456,7 @@ mod tx_half {
         /// Drop what the ring holds published, unwritten, and take what was dropped so since this
         /// was last asked: of a link that writes nothing more, asked with no hold of the half.
         #[cfg(all(feature = "link-loss-count", not(feature = "keeps-rest")))]
-        pub(super) fn take_unwritten(&self) -> wz_session_core::link::Unwritten {
+        pub(super) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
             self.region.discard();
             self.region.take_unwritten()
         }
@@ -5389,9 +5389,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// it is asked for nothing and its send half is not reached for: one that writes nothing more
     /// drops what it holds first, as its next step would.
     #[cfg(feature = "link-loss-count")]
-    pub(crate) fn take_unwritten(&self) -> wz_session_core::link::Unwritten {
+    pub(crate) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
         if !self.unwritable() {
-            return wz_session_core::link::Unwritten::NONE;
+            return wz_session_core::link::LostFrames::NONE;
         }
         #[cfg(feature = "keeps-rest")]
         {
@@ -13225,7 +13225,7 @@ mod tests {
     #[cfg(feature = "link-loss-count")]
     #[test]
     fn a_link_that_failed_counts_what_it_answered_sent_and_never_wrote() {
-        use wz_session_core::link::Unwritten;
+        use wz_session_core::link::LostFrames;
 
         let link = trying();
         let first = lend(&link, b"first");
@@ -13241,17 +13241,21 @@ mod tests {
             )
         };
         assert_eq!(send(behind, 6, 3), LinkSendOutcome::Sent, "waits its turn");
-        assert_eq!(link.take_unwritten(), Unwritten::NONE, "it may leave still");
+        assert_eq!(
+            link.take_unwritten(),
+            LostFrames::NONE,
+            "it may leave still"
+        );
         link.pipe().fails_behind.set(true);
         assert_eq!(send(first, 5, 5), LinkSendOutcome::Sent, "taken whole");
         assert!(link.error().is_some(), "CONTROL: the link failed");
-        let lost = Unwritten {
+        let lost = LostFrames {
             frames: 1,
             messages: 3,
-            ..Unwritten::NONE
+            ..LostFrames::NONE
         };
         assert_eq!(link.take_unwritten(), lost, "the one behind it");
-        assert_eq!(link.take_unwritten(), Unwritten::NONE, "counted once");
+        assert_eq!(link.take_unwritten(), LostFrames::NONE, "counted once");
 
         let link = trying();
         let refused = lend(&link, b"lost");
@@ -13265,7 +13269,7 @@ mod tests {
             Carried::messages(7),
         );
         assert_eq!(told, LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
-        assert_eq!(link.take_unwritten(), Unwritten::NONE, "its sender's");
+        assert_eq!(link.take_unwritten(), LostFrames::NONE, "its sender's");
     }
 
     /// A frame the stream took whole is answered sent though the frame published behind it fails
