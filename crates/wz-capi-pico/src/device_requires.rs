@@ -152,6 +152,9 @@ fn refused(why: OpenRefused) -> Refused {
              closed key set"
         }
         OpenRefused::UnpinnedGroup => "a group to listen on names no interface (#iface=)",
+        OpenRefused::BesideGroup => {
+            "it names a locator beside the group it joins, and this build opens a group alone"
+        }
         #[cfg(feature = "gossip")]
         OpenRefused::GossipTarget => {
             "the gossip target its document states for its role names \
@@ -185,7 +188,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let open = open_config(cfg);
     let mut endpoints = ReadEndpoints::unread();
     let reading = read_open(cfg, &open, &mut endpoints, stated.at()).map_err(refused)?;
-    // The material is of every endpoint the open reads, those a group leaves unopened among them.
+    // The material is of every endpoint the open reads, a client's alternatives past the group it
+    // joins among them.
     let read_first = ReadEndpoints::of(
         reading.open,
         reading.group,
@@ -196,10 +200,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let dial = Role::Dial {
         reads_addresses: reading.policy.get().dial_address_reader(),
     };
-    // The locator pico opens its one transport on is that transport when it names a group: the
-    // listen locator, or the connect one where the session's policy joins a group it connects to;
-    // a connect locator beside a listened group opens nothing (pico adds a peer to a unicast
-    // transport only).
+    // The group the session joins: the one its listen locator names, or its connect one where the
+    // session's policy joins a group it connects to.
     let group = reading.group;
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
@@ -208,7 +210,6 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     } else {
         Scouting::Off
     };
-    // Beside a group the open binds nothing else and dials nothing: the reading left neither.
     let (listens, dials) = (&reading.endpoints.listens, &reading.endpoints.dials);
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
     // open, as the config tells pico's open; the tokio engine's runtime fails on either.
@@ -453,6 +454,30 @@ mod tests {
             got,
             "{\"requires\": [\"entropy\", \"multicast\", \"sockets-udp\", \"threads\"], \
              \"may_require\": [\"interface-list\"], \"unknown\": []}"
+        );
+    }
+
+    /// A dial beside a listened group is asked for with it, or the door refuses the config as the
+    /// open does. Turned red by a door that describes the group alone.
+    #[cfg(all(feature = "multicast-transport", feature = "link-tcp"))]
+    #[test]
+    fn a_dial_beside_a_listened_group_is_described_or_refused() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        let group = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+        let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let streams = |entries: &[(u8, &str)]| {
+            requirement_of(&config(entries))
+                .map(|asked| asked.contains("\"sockets-tcp\""))
+                .map_err(|(code, _)| code)
+        };
+        assert_eq!(streams(&[group]), Ok(false), "CONTROL");
+        assert_eq!(
+            streams(&[group, dial]),
+            if crate::session::GROUP_HOLDS_LINKS {
+                Ok(true)
+            } else {
+                Err(crate::result::ZEXT_ERR_UNSUPPORTED)
+            }
         );
     }
 

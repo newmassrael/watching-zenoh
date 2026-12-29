@@ -308,7 +308,7 @@ os-host = [
 peer = ["wz-capi-coop?/listen", "wz-capi-coop?/listen-host-names"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
-# that group as the session's one transport, as pico's listen of a UDP endpoint with an
+# that group, as pico's listen of a UDP endpoint with an
 # interface does (`vendor/zenoh-pico/src/link/multicast/udp.c` @
 # `z_result_t _z_endpoint_udp_multicast_valid(`). A build without it refuses that config.
 #
@@ -323,9 +323,10 @@ multicast-transport = [
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (`wz-capi-coop`'s feature of the same name). Off, as zenoh-pico's session holds one
 # transport (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`),
-# the cooperative engine refuses either by name at the open, and the library links none of the
-# group-beside-links form. This door never asks for either: `z_open` joins a group as the
-# session's one transport.
+# the library links none of the group-beside-links form, and `z_open` refuses a config that names
+# a locator to dial or listen on beside the group it joins (`ZEXT_ERR_UNSUPPORTED`). On, in a build
+# whose config lays its sessions out (`config-limits`, `config-document` or `session-groups`), it
+# opens both.
 multicast-beside-unicast = [
     "group-port-kept",
     "wz-capi-coop?/multicast-beside-unicast",
