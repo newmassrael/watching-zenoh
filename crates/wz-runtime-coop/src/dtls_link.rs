@@ -131,6 +131,9 @@ where
 
     const IPV6: bool = S::IPV6;
 
+    // A `dtls/` link sends within its records' MTU, so a stream is the wrapped stack's alone.
+    const STREAMS: bool = S::STREAMS;
+
     // A `dtls/` link is a datagram link over the host's sockets, beside the wrapped stack's own.
     #[cfg(feature = "fragment-pacing")]
     const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD
@@ -357,6 +360,10 @@ where
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<(), LinkOpenError> {
         self.links.group_link_in(sender, holds, place)
+    }
+
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.links.groups_apart()
     }
 }
 

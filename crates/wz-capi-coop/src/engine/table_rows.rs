@@ -239,8 +239,14 @@ fn next_value<T: wz_session_core::bounded::ZeroEmpty>(
 /// The bytes the rows of the queries the session holds unanswered take, a constant of the build:
 /// their table is made over them at once, so they are no [`UnmadeRows`].
 #[cfg(all(feature = "queryable", wz_rows_apart))]
-const HELD_SPAN: usize =
+const HELD_ROWS_SPAN: usize =
     span_of::<super::FinalHold, { wz_session_core::caps::MAX_PENDING_FINALS }>();
+
+/// The bytes of those rows and, after them, of the rows of the replies refused of the queries, which a
+/// session none is refused in leaves unwritten.
+#[cfg(all(feature = "queryable", wz_rows_apart))]
+const HELD_SPAN: usize = HELD_ROWS_SPAN
+    + span_of::<super::RefusedReplies, { wz_session_core::caps::MAX_PENDING_FINALS }>();
 
 impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
@@ -301,15 +307,19 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         }
     }
 
-    /// The table of the queries the session holds unanswered, of `rows` rows of the build's, over the
-    /// rows laid out for it at `at` of `laid`, where [`Self::laid`] lays the others' out after it.
+    /// The tables of the queries the session holds unanswered and of the replies refused of them, each
+    /// of `rows` rows of the build's, over the rows laid out for them at `at` of `laid`, where
+    /// [`Self::laid`] lays the others' out after them.
     #[cfg(all(feature = "queryable", wz_rows_apart))]
     pub(super) fn held_finals(
         laid: &Laid,
         at: At,
         rows: usize,
-    ) -> super::query::HeldFinals<crate::StatePolicy> {
-        laid.table(at, rows)
+    ) -> super::state_places::PlacedTables {
+        super::state_places::PlacedTables {
+            held_finals: laid.table(at, rows),
+            refused_replies: laid.table(at.past(HELD_ROWS_SPAN), rows),
+        }
     }
 
     /// The rows of tables that each hold their own.
@@ -380,8 +390,14 @@ mod tests {
         let spans: &[(usize, usize)] = &[
             #[cfg(feature = "queryable")]
             (
-                held.as_ptr() as usize,
-                held.capacity() * core::mem::size_of::<super::super::FinalHold>(),
+                held.held_finals.as_ptr() as usize,
+                held.held_finals.capacity() * core::mem::size_of::<super::super::FinalHold>(),
+            ),
+            #[cfg(feature = "queryable")]
+            (
+                held.refused_replies.as_ptr() as usize,
+                held.refused_replies.capacity()
+                    * core::mem::size_of::<super::super::RefusedReplies>(),
             ),
             #[cfg(feature = "ticker")]
             span(rows.jobs),

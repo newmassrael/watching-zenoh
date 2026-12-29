@@ -7914,6 +7914,10 @@ mod tests {
         type Listener = Busy;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -7952,6 +7956,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = Empty;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -8016,6 +8024,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = Late;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -8335,6 +8347,10 @@ mod tests {
                 count += 1;
             }
             count
+        }
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
         }
 
         fn waits(&self) -> Self::Waits {
@@ -9066,6 +9082,10 @@ mod tests {
         type Listener = TimedPort;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -9173,6 +9193,10 @@ mod tests {
         type Listener = WakingPort;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -9218,6 +9242,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = WorkingPort;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -9390,6 +9418,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = DormantPort;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -13781,6 +13813,10 @@ mod tests {
         type Listener = crate::session_drive::NoListener<HeapBody>;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -16593,6 +16629,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = AcceptSays;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits

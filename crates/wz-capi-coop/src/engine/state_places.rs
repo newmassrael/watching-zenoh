@@ -30,12 +30,12 @@ use super::decl_watch::DeclWatches;
 #[cfg(feature = "queryable")]
 use super::query;
 use super::registry::FACE_SETS;
-#[cfg(all(feature = "queryable", not(wz_rows_apart)))]
-use super::FinalHold;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
 #[cfg(feature = "connectivity")]
 use super::{told::FACE_SEATS, FacePlane};
+#[cfg(all(feature = "queryable", not(wz_rows_apart)))]
+use super::{FinalHold, RefusedReplies};
 use super::{RoomPlace, RoomPlaces};
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
@@ -54,6 +54,9 @@ use wz_session_core::{face_plane::SeatRoom, limits::SessionLimits};
 pub(super) struct PlacedTables {
     #[cfg(feature = "queryable")]
     pub(super) held_finals: query::HeldFinals<StatePolicy>,
+    /// The replies refused of those queries, as many rows.
+    #[cfg(feature = "queryable")]
+    pub(super) refused_replies: query::RefusedRows<StatePolicy>,
 }
 
 /// The places of a session's region its state's own values are written in: see the module
@@ -84,6 +87,9 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
     /// (`table_rows::HELD_SPAN`), which the open leaves unwritten.
     #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
+    /// The replies refused of those queries, written once one is.
+    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
+    refused_replies: [MaybeUninit<RefusedReplies>; caps::MAX_PENDING_FINALS],
     /// The seats of the queue of the faces' changes held untold, two for each cell of the faces the
     /// build fixes, lent to the plane as it is made.
     #[cfg(feature = "connectivity")]
@@ -142,6 +148,11 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
                 #[cfg(feature = "queryable")]
                 held_finals: BoundedVec::placed_over(
                     NonNull::new_unchecked(addr_of_mut!((*at).held_finals)),
+                    held_queries,
+                ),
+                #[cfg(feature = "queryable")]
+                refused_replies: BoundedVec::placed_over(
+                    NonNull::new_unchecked(addr_of_mut!((*at).refused_replies)),
                     held_queries,
                 ),
             }
@@ -311,6 +322,8 @@ mod tests {
             assert!(held <= caps::MAX_PENDING_FINALS);
             assert_eq!(tables.held_finals.free_slots(), held);
             assert!(within.contains(&(tables.held_finals.as_ptr() as usize)));
+            assert_eq!(tables.refused_replies.free_slots(), held);
+            assert!(within.contains(&(tables.refused_replies.as_ptr() as usize)));
         }
         drop(tables);
     }

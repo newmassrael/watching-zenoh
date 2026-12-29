@@ -255,6 +255,10 @@ mod tests {
         type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
         type Waits = NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> NoWaits {
             NoWaits
         }
