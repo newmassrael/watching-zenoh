@@ -701,13 +701,19 @@ struct NetState {
     /// ([`Sim::datagrams_sent`]).
     #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
     datagrams: (usize, usize),
+    /// Every datagram sent since the test asked for them, as it was sent ([`Sim::keep_datagrams`]).
+    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    kept_datagrams: Option<Vec<KeptDatagram>>,
     /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
-    #[cfg(all(
-        feature = "push",
-        feature = "udp-listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "connectivity"
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
     ))]
     doubles: bool,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
@@ -753,6 +759,15 @@ struct NetState {
         feature = "connectivity"
     ))]
     tapped: Option<StreamTap>,
+}
+
+/// A datagram the network was given ([`Sim::keep_datagrams`]).
+#[cfg(all(feature = "link-dtls", feature = "push"))]
+#[derive(Clone)]
+pub(super) struct KeptDatagram {
+    pub(super) from: SocketAddr,
+    pub(super) to: SocketAddr,
+    pub(super) bytes: Vec<u8>,
 }
 
 /// What befalls one datagram on its way, as UDP may deliver it (`Sim::fault_fragment`).
@@ -1761,6 +1776,14 @@ impl Net {
                 timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
             }
         }
+        #[cfg(all(feature = "link-dtls", feature = "push"))]
+        if let Some(kept) = state.kept_datagrams.as_mut() {
+            kept.push(KeptDatagram {
+                from,
+                to,
+                bytes: bytes.to_vec(),
+            });
+        }
         let (lost, ahead) = match state.disorder.as_mut() {
             Some(draws) => (
                 splitmix(draws).is_multiple_of(LOSS_IN),
@@ -1788,12 +1811,15 @@ impl Net {
             return;
         }
         state.arrive(from, to, bytes, ahead);
-        #[cfg(all(
-            feature = "push",
-            feature = "udp-listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "connectivity"
+        #[cfg(any(
+            all(feature = "link-dtls", feature = "push"),
+            all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity"
+            )
         ))]
         if state.doubles {
             state.arrive(from, to, bytes, 0);
@@ -6249,6 +6275,35 @@ impl Sim {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
     }
 
+    /// From now on keep every datagram the network is given ([`Self::kept_datagrams`]).
+    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    pub(super) fn keep_datagrams(&self) {
+        self.net.state().kept_datagrams = Some(Vec::new());
+    }
+
+    /// The datagrams the network was given since [`Self::keep_datagrams`], in the order they were
+    /// sent, those it lost among them.
+    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    pub(super) fn kept_datagrams(&self) -> Vec<KeptDatagram> {
+        self.net.state().kept_datagrams.clone().unwrap_or_default()
+    }
+
+    /// A copy of `datagram` arrives now, as one the network kept or another host sent again does.
+    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    pub(super) fn arrive_again(&self, datagram: &KeptDatagram) {
+        let mut net = self.net.state();
+        net.moves += 1;
+        net.arrive(datagram.from, datagram.to, &datagram.bytes, 0);
+    }
+
+    /// From now on every datagram arrives once, in the order it was sent.
+    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    pub(super) fn settle_datagrams(&self) {
+        let mut net = self.net.state();
+        net.disorder = None;
+        net.doubles = false;
+    }
+
     /// From now on hold in flight the datagrams sent to the end bound at `at`, as a network whose path
     /// there is slower than the others: what [`Self::hold_input_at`] does to a stream. They arrive
     /// in the order they were sent once carried ([`Self::carry_datagrams`]).
@@ -6291,12 +6346,15 @@ impl Sim {
 
     /// From now on every datagram arrives twice, the second right after the first, as a network that
     /// carries it on two paths delivers it.
-    #[cfg(all(
-        feature = "push",
-        feature = "udp-listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "connectivity"
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
     ))]
     pub(super) fn double_datagrams(&self) {
         self.net.state().doubles = true;
