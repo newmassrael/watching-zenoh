@@ -1399,7 +1399,10 @@ app-link-lend = ["app-link", "wz-own/threads-let-go"]
 # that ended inside a frame, a program's transport that said more bytes than it was given, what the
 # peer answered the handshake with refused, and this side's own record of a link found broken
 # (`link::LostCause::found`, `link::LostCause::inside`). Without it each is told as before: the peer's
-# close, or a failure with no number.
+# close, or a failure with no number. With it, too, why an endpoint came to no link is kept with the
+# number its stack gave, a row for each endpoint of the session (`endpoint_tries`): a dial's refusal
+# holds the host's number, a secure channel's failure its own, and a peer's Close its reason. A build
+# that asks for none keeps no byte of it.
 call-cause = []
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
@@ -2110,12 +2113,6 @@ row-said-at = []
 # snapshot of the standing face says. Off by default, as a watcher of rows reads none of them:
 # named by the engine whose watchers are told snapshots.
 told-link-facts = []
-
-# `call-cause`: why an endpoint came to no link is kept with the number its stack gave, a row for each
-# endpoint of the session (`endpoint_tries`), and carried there whole: a dial's refusal holds the
-# host's number, a secure channel's failure its own, and a peer's Close its reason. Off by default:
-# a build that asks for none keeps no byte of it.
-call-cause = []
 
 # `told-rows`: the rows of the session's tables keep which faces their peers were told each
 # declaration, in bytes their other fields leave, and a row that went stays in its slot until every

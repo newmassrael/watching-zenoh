@@ -1707,7 +1707,8 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/f
 link-event-cause = ["connectivity"]
 # `call-cause`: why a call failed, told apart where zenoh-pico's result code is one for several
 # reasons: the kinds of a call's cause (`ZEXT_CAUSE_*`, `src/link_cause.rs`) beside those of a link,
-# and a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature).
+# a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature), and what
+# came of each endpoint of a session (`zext_session_get_endpoint`), which the engine keeps.
 # Off by default, as zenoh-pico answers its code alone, which each call answers whatever this says.
 call-cause = [
     "unstable-api",
