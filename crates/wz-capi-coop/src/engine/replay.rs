@@ -2838,10 +2838,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let place = self.faces.face(at)?;
         let replay = &place.replay;
-        // A face whose session is over, its link draining its Close, is owed nothing: it is told
-        // nothing more, and a change made now is the next link's to tell.
+        // A face whose session is over, its link draining its Close, is owed nothing, nor is one
+        // whose link was told its end: it is told nothing more, and a change made now is the next
+        // link's to tell.
         (place.life.phase() == LinkPhase::Up
-            && super::FaceRec::facts(place).is_some()
+            && super::FaceRec::sent_to(place).is_some()
             && place.link.wire().is_some()
             && replay.admits_changes())
         .then(|| !replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
@@ -2915,9 +2916,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn told_every_link(&self) -> bool {
         // A face that no longer stands, its session over while its link drains, is owed nothing:
         // no change is told to it, and a replay its Close cut short begins again on the next link.
-        self.faces
-            .faces()
-            .all(|face| face.facts.standing().is_none() || face.replay.finished())
+        // Nor is one whose link was told its end.
+        self.faces.faces().all(|face| {
+            face.facts.standing().is_none()
+                || face.replay.finished()
+                || wz_runtime_coop::faces::told_end(face)
+        })
     }
 
     // The id is not asked: a key named by no declaration goes whole either way.
@@ -5767,6 +5771,7 @@ mod tests {
                 mapping: 3,
                 suffix: "/x",
             },
+            complete: true,
         };
         let retracted = told_of(
             plan,
@@ -5818,16 +5823,7 @@ mod tests {
                     Some((3, "/x")),
                     "the key the links' retraction names"
                 );
-                assert_eq!(
-                    (
-                        group.origin,
-                        group.key,
-                        group.wire.mapping,
-                        group.wire.suffix
-                    ),
-                    (gone.origin, gone.key, gone.wire.mapping, gone.wire.suffix),
-                    "what the group is told the entity by"
-                );
+                assert_eq!(group, gone, "what the group is told the entity by");
             }
             _ => panic!("a retraction reads back with what the groups are told"),
         }

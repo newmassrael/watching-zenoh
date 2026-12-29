@@ -9009,6 +9009,15 @@ mod quiet_read;
 // A multicast group of the simulated world, joined over its datagram sockets.
 #[cfg(feature = "group")]
 mod world_group;
+// A value one node says both on a link and through a group, handed once.
+#[cfg(all(
+    feature = "group-link-once",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+mod two_ways;
 // The listener entries of a session's listen list, each counting its handshakes against its own
 // budget or the session's.
 #[cfg(all(

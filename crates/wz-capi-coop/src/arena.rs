@@ -2502,7 +2502,7 @@ impl PlacesWait {
                 at = at.past_cells(bytes, count);
             } else {
                 if matches!(row.per, PlacesPer::SessionCache) {
-                    let first = wz_session_core::cache_arena::first_bytes(bytes);
+                    let first = wz_session_core::cache_arena::first_bytes_borrowing();
                     let kept = row.layout.size().saturating_add(first);
                     // A page past those is one that can wait.
                     if kept.saturating_add(wz_heap::late_commit::PAGE) < bytes {
