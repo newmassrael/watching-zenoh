@@ -4077,9 +4077,8 @@ pub(crate) struct Takes {
     /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     #[cfg(any(feature = "push", all(feature = "listen", wz_face_places)))]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
-    /// The rows a publish's passes read to send a face its leg (`Session::walk_face_legs`) or to
-    /// judge a face past the first under `every-face` (`Session::held_past_first`): one a face
-    /// the set names, so a set of one face is read once.
+    /// The rows a publish's passes read to send a face its leg (`Session::walk_face_legs`): one a
+    /// face the set names, so a set of one face is read once.
     #[cfg(wz_face_writes)]
     pub(crate) rows_walked: core::sync::atomic::AtomicUsize,
     /// The reads of what a link kept of a send's chain before a pass sent to it again
@@ -4171,9 +4170,9 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
     /// The droppable publishes that tried a face's or a group's row's send place and found it
-    /// held, each counted before it is answered by the place's holder
-    /// (`direct::Session::behind_held_place`).
-    #[cfg(all(feature = "push", wz_put_marks))]
+    /// held, each counted before it waits for its turn there or is answered by the place's holder
+    /// (`direct::Session::place_in_turn`, `direct::Session::behind_held_place`).
+    #[cfg(wz_place_turns)]
     pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
@@ -6804,13 +6803,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// pico's try of that transport's transmit lock finds it taken; zenoh's asks that face alone
     /// for room within `wait_us`; and a build without the held-conduit wait (`tx-held-wait`)
     /// answers either profile as pico's, with no face asked. Asked where a face's send place is
-    /// held apart from the session's lock: a build whose faces share that lock as their one place
-    /// (`wz_one_send_place`) finds none held, the one-lock form (`wz_one_lock`) sends under the
-    /// session's lock, and one thread on one link (`wz_one_link`) finds no other send's hold.
-    #[cfg(all(
-        feature = "push",
-        not(any(wz_one_send_place, wz_one_lock, wz_one_link))
-    ))]
+    /// held apart from the session's lock by a send that may wait there for its link's room
+    /// (`wz_put_marks`): elsewhere a leg waits for its turn on the place
+    /// (`direct::Session::place_in_turn`).
+    #[cfg(wz_put_marks)]
     pub(crate) fn for_held_place(&self, held_drop: HeldDrop, at: usize, wait_us: u64) -> Room {
         self.for_held(
             held_drop,
@@ -13702,6 +13698,21 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
+    /// Ask the members of the group at place `at`, through `push`, for all they declared, as one of
+    /// them that was let go of at its lease was met again (`GroupFace::ask_returned`). Nothing on a
+    /// group the session asks nothing of (`GroupDeclarations::asks_for_liveliness`), whose
+    /// upstream answers no member's Interest there. The id it was asked by, turned to the
+    /// session's own on the group (`names`): `None` where nothing was.
+    #[cfg(feature = "group")]
+    fn ask_returned(
+        &mut self,
+        at: usize,
+        names: wz_session_core::wire_id::RequestNames,
+        push: &group::GroupTx<SinkOf<L>, C>,
+    ) -> Option<wz_session_core::wire_id::InterestId>
+    where
+        C: Clone;
+
     /// Ask `group`, through `push`, for the tokens of each of the session's liveliness subscribers
     /// whose links reach it, each read off its row as a link is told it (`SessionTables::declared_as`)
     /// and told in the group's own words (`GroupFace::tell`): what a group that came up is asked. A
@@ -13928,6 +13939,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         #[cfg(feature = "liveliness")]
         self.ask_liveliness_of(group, push);
+    }
+
+    #[cfg(feature = "group")]
+    fn ask_returned(
+        &mut self,
+        at: usize,
+        names: wz_session_core::wire_id::RequestNames,
+        push: &group::GroupTx<SinkOf<L>, C>,
+    ) -> Option<wz_session_core::wire_id::InterestId>
+    where
+        C: Clone,
+    {
+        // Every member of a group is told in one dialect, the session's.
+        let group =
+            group_at(&self.faces, at).filter(|group| group.declarations().asks_for_liveliness())?;
+        let id = names.turned(tables_mut(&mut self.app).take_entity_id()?);
+        group.ask_returned(push, u64::from(id)).then_some(id)
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
