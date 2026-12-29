@@ -905,14 +905,26 @@ fn answers(
 
 /// A reply the program makes from inside its own transport's send, whose link is out on that send,
 /// is refused to it: written there, it waits for good on what the send it is made inside of holds.
-/// CONTROL: the same reply made once the send returned is taken, and is the one the get is handed.
-/// Turned red by `Session::reply_query` asking nothing of the call it is made inside of.
+/// The get is told that its answer was cut unless the program makes the same reply again once the
+/// send returned, as one refused for want of room anywhere else. CONTROL: that reply is taken then,
+/// and is all the get is handed. Turned red by `Session::send_reply` asking nothing of the call it is
+/// made inside of, or by a refusal there that the query's row is told nothing of.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reply_made_inside_the_transports_own_send_is_refused() {
     use wz_session_core::query_sink::ReplyError;
 
-    for (what, write) in WRITES {
+    // The reply made once the send returned, and the first bytes of what the get is handed, in the
+    // order of the alphabet: an Err's are "the answer was cut short".
+    let after: [(Option<&[u8]>, &[u8]); 3] = [
+        (Some(b"inside"), b"i"),
+        (Some(b"after"), b"at"),
+        (None, b"t"),
+    ];
+    for ((what, write), (made, heard)) in WRITES
+        .into_iter()
+        .flat_map(|of| after.map(|made| (of, made)))
+    {
         let (world, row, replies) = asked();
         let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
         let into = Arc::clone(&said);
@@ -927,10 +939,14 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
             Some(Err(ReplyError::NoRoom)),
             "a reply made inside {what}"
         );
-        assert_eq!(answers(&world.subject.engine, row, b"after"), Ok(()));
+        if let Some(made) = made {
+            assert_eq!(answers(&world.subject.engine, row, made), Ok(()));
+        }
         world.subject.engine.release_query(row);
         world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
-        assert_eq!(*replies.lock().unwrap(), b"a", "CONTROL: {what}");
+        let mut told = replies.lock().unwrap().clone();
+        told.sort_unstable();
+        assert_eq!(told, heard, "{what}, then {made:?}");
     }
 }
 
