@@ -506,7 +506,7 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
 #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
 #[test]
 fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
-    use wz_capi_port::OpeningNode;
+    use wz_capi_port::NextNode;
     each_seed(|seed| {
         for by_steps in [false, true] {
             let sim = Sim::new(seed);
@@ -532,26 +532,29 @@ fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
             } else {
                 sim.open_begun(config)
             };
-            let come = |after: u32| match SessionApi::opening_node_after(&*engine, after) {
-                OpeningNode::Came { count, .. } => Some(count),
+            let come = |after: u32| match SessionApi::node_after(&*engine, after, false) {
+                NextNode::Came { count, .. } => Some(count),
                 _ => None,
             };
-            let told = |after: u32| SessionApi::opening_node_after(&*engine, after);
-            assert_eq!(told(0), OpeningNode::Awaited, "seed {seed:#x}: {by_steps}");
+            let told = |after: u32| SessionApi::node_after(&*engine, after, false);
+            assert_eq!(told(0), NextNode::Awaited, "seed {seed:#x}: {by_steps}");
             sim.reads_until(&engine, "the first link", || {
                 !engine.peer_identities().is_empty()
             });
             assert_eq!(come(0), Some(1), "seed {seed:#x}: {by_steps}");
-            assert_eq!(told(1), OpeningNode::Awaited, "seed {seed:#x}: {by_steps}");
+            assert_eq!(told(1), NextNode::Awaited, "seed {seed:#x}: {by_steps}");
             for _ in 0..200 {
                 SessionDrive::step_once(&*engine, 0).expect("the session goes on");
                 sim.turn();
                 sim.advance_ms(10);
             }
-            assert_eq!(told(1), OpeningNode::Over, "seed {seed:#x}: {by_steps}");
+            assert_eq!(told(1), NextNode::Over, "seed {seed:#x}: {by_steps}");
             assert_eq!(come(0), Some(1), "seed {seed:#x}: {by_steps}");
+            // One that comes later is waited for whether or not the opening is over.
+            let later = SessionApi::node_after(&*engine, 1, true);
+            assert_eq!(later, NextNode::Awaited, "seed {seed:#x}: {by_steps}");
             SessionDrive::close(&*engine);
-            assert_eq!(told(0), OpeningNode::Over, "seed {seed:#x}: closed");
+            assert_eq!(told(0), NextNode::Over, "seed {seed:#x}: closed");
         }
     });
 }
