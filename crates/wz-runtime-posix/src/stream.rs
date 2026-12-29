@@ -1014,6 +1014,31 @@ mod tests {
         );
     }
 
+    /// A dial the kernel refuses is told by the kernel's own number, a network with no way to the
+    /// address apart from a node that takes no connection there, as it began and as a later ask of it
+    /// found. A build whose session core keeps no cause (`call-cause`) tells each as refused. Turned
+    /// red by a dial that answers the refusal's word alone.
+    #[test]
+    fn a_refused_dial_is_told_by_the_kernels_number() {
+        use wz_session_core::link::LinkCauseKind;
+        for (errno, kind) in [
+            (libc::ECONNREFUSED, LinkCauseKind::Refused),
+            (libc::ENETUNREACH, LinkCauseKind::Unreachable),
+            (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
+            (libc::ETIMEDOUT, LinkCauseKind::Timeout),
+        ] {
+            let error = PosixNetError::Connect(errno);
+            let told = LinkOpenError::Refused.told_by(|| LinkCause::new(kind, errno));
+            assert_eq!(dial_refused(error), told);
+            assert_eq!(PosixTcpSocket::open_refused(error), told);
+        }
+        assert_eq!(
+            dial_refused(PosixNetError::Socket(libc::EMFILE)),
+            LinkOpenError::Exhausted
+                .told_by(|| LinkCause::new(LinkCauseKind::NoSocket, libc::EMFILE))
+        );
+    }
+
     /// A failed accept answers by its errno as the accept(2) groups them: every number that leaves
     /// nothing to take is `Nothing`, every one of no room is `NoRoom`, and any other, a negative
     /// one and one past the sets' words among them, is `Gone`. Turned red by a number left
