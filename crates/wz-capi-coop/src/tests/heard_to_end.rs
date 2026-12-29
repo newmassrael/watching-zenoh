@@ -789,7 +789,8 @@ fn a_silent_peers_link_ends_beside_one_whose_values_outrun_the_program() {
 /// the order it was sent, and keeps both links: a number that comes again moves nothing, so it costs
 /// no other value. The peers send in turn and more lies on the socket than the port has room for, so
 /// each link's read sorts the other's datagrams too and the two copies of one may be taken by two
-/// reads. CONTROL: that many datagrams waited.
+/// reads. CONTROL: that many datagrams waited. Turned red by a gate that counts a number that comes
+/// again as the next one (`RxSnWords::admit_judged`).
 #[cfg(feature = "udp-listen")]
 #[test]
 fn a_datagram_that_arrives_twice_costs_no_other_value() {
