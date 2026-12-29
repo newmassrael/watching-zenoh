@@ -123,20 +123,21 @@ pub enum JudgedKey<'a> {
         /// Whether the id names the sender's space.
         senders: bool,
     },
-    /// The `ext_keyexpr` of a retraction: an id of the sender's and a suffix (empty for none).
+    /// The `ext_keyexpr` of a retraction: an id and a suffix (empty for none).
     #[cfg(feature = "codec-declare")]
     Retracted {
         /// The id, 0 for a literal.
         id: ExprId,
         /// The suffix.
         suffix: &'a str,
+        /// Whether the id names the sender's space.
+        senders: bool,
     },
 }
 
 impl JudgedKey<'_> {
     /// The literal key these parts name in `spaces`, or `None` when an id is one the space it
-    /// names does not hold, by the rule of the form that carried them
-    /// ([`crate::wireexpr_resolve::resolve_parts_in`], `crate::wireexpr_resolve::resolve_ext_parts_in`).
+    /// names does not hold ([`crate::wireexpr_resolve::resolve_parts_in`]).
     pub fn resolve_in<P: Storage, O: Storage>(
         &self,
         spaces: MappingSpaces<'_, P, O>,
@@ -148,9 +149,11 @@ impl JudgedKey<'_> {
                 senders,
             } => crate::wireexpr_resolve::resolve_parts_in(senders, id, suffix, spaces),
             #[cfg(feature = "codec-declare")]
-            Self::Retracted { id, suffix } => {
-                crate::wireexpr_resolve::resolve_ext_parts_in(id, suffix, spaces)
-            }
+            Self::Retracted {
+                id,
+                suffix,
+                senders,
+            } => crate::wireexpr_resolve::resolve_parts_in(senders, id, Some(suffix), spaces),
         }
     }
 }
@@ -704,8 +707,12 @@ fn viewed_key<'f>(body: &wz_codecs::wireexpr::WireexprViewVariant<'f>) -> Judged
 /// The key an owned retraction names in its `ext_keyexpr`.
 #[cfg(feature = "codec-declare")]
 fn retracted<E: crate::ext_view::ExtEntryView>(exts: Option<&[E]>) -> Option<JudgedKey<'_>> {
-    let (id, suffix) = crate::declare_ext_keyexpr::ExtKeyexpr::of_chain(exts)?.parts()?;
-    Some(JudgedKey::Retracted { id, suffix })
+    let (senders, id, suffix) = crate::declare_ext_keyexpr::ExtKeyexpr::of_chain(exts)?.parts()?;
+    Some(JudgedKey::Retracted {
+        id,
+        suffix,
+        senders,
+    })
 }
 
 /// The key a retraction read where its frame lies names in its `ext_keyexpr`: `ext`, the
@@ -714,8 +721,12 @@ fn retracted<E: crate::ext_view::ExtEntryView>(exts: Option<&[E]>) -> Option<Jud
 fn retracted_view<'f>(
     ext: Option<&wz_codecs::wire_expr_ext::WireExprExtView<'f>>,
 ) -> Option<JudgedKey<'f>> {
-    let (id, suffix) = crate::declare_ext_keyexpr::ExtKeyexpr::kept(ext?).parts()?;
-    Some(JudgedKey::Retracted { id, suffix })
+    let (senders, id, suffix) = crate::declare_ext_keyexpr::ExtKeyexpr::kept(ext?).parts()?;
+    Some(JudgedKey::Retracted {
+        id,
+        suffix,
+        senders,
+    })
 }
 
 /// The attachment bytes of an owned Put, read off its chain without the shared-memory marker.

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{recording_actions, RecordingLinkDriver, SessionLinkActions};
 use super::*;
+use wz_session_core::driver_loop::DictionaryRead;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::parse_frame_payload;
 use wz_session_core::policy::KeyWireForm;
@@ -777,7 +778,8 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
 }
 
 /// A face under `shared` whose peer announced no dictionary is read by it until the peer declares
-/// another key under an id of it: from there on its undeclared ids name no key. It is sent every key
+/// another key under an id of it: from there on its undeclared ids name no key, but for those of the
+/// router's own space. It is sent every key
 /// whole throughout. The CONTROLs are the dictionary's own key declared under its id, a key
 /// declared under an id outside it, and a peer that announced the same dictionary. Turned red by a
 /// face that does not weigh its peer's declarations (`FaceKeyForm::hear_key_declared`), or by one
@@ -814,7 +816,11 @@ fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
         let on = fwd.on_tables();
         let face = &on.tables.faces.held(FaceId(0)).runtime;
         assert_eq!(face.key_form.names_by_ids(), announced.is_some(), "{what}");
-        assert_eq!(face.key_table_reading().reads_dictionary(), held, "{what}");
+        let read = match held {
+            true => DictionaryRead::Every,
+            false => DictionaryRead::Ours,
+        };
+        assert_eq!(face.key_table_reading().dictionary(), read, "{what}");
     }
 }
 
