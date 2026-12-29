@@ -903,11 +903,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * the session did not put on the wire in the link's current life, for any
  * cause on its own side and whatever the calls that sent them answered: every
  * message of a frame the link did not write or of a batch given up, one
- * dropped for want of room, one sent in fragments once, and each piece of a
- * message put in pieces, a network message of its own. A link that comes
- * back is a new link and starts at 0, and messages_lost_every_life goes on
- * across the links one dial brought up; a group's member reports its group's
- * link. */
+ * dropped for want of room or for another send that waits for that room first,
+ * one sent in fragments once, and each piece of a message put in pieces, a
+ * network message of its own. A put that may be dropped and that another link
+ * took answers as sent: this count alone tells of the link that did not take
+ * it. A link that comes back is a new link and starts at 0, and
+ * messages_lost_every_life goes on across the links one dial brought up; a
+ * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
