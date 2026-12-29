@@ -892,6 +892,12 @@ impl JoinDebt {
     const NOW: u8 = 1;
     /// It leaves at [`Self::from_ms`].
     const LATER: u8 = 2;
+    /// Beside either: the host is yet to be told of it ([`MulticastDispatcher::tells_owed_join`]).
+    const UNTOLD: u8 = 4;
+
+    fn is(&self, when: u8) -> bool {
+        self.owes.load(Ordering::Relaxed) & !Self::UNTOLD == when
+    }
 
     fn none() -> Self {
         Self {
@@ -916,13 +922,13 @@ impl JoinDebt {
     /// to its own it would drop what this session sends until its next beacon. A member already known
     /// is owed nothing, so two that answer each other end at one JOIN each.
     fn owe(&mut self, now_ms: u64) {
-        let owes = self.owes.get_mut();
-        if *owes == Self::NOW {
+        if self.is(Self::NOW) {
             return;
         }
-        *owes = Self::LATER;
+        let owes = self.owes.get_mut();
+        *owes = Self::LATER | Self::UNTOLD;
         if now_ms >= self.from_ms {
-            *owes = Self::NOW;
+            *owes = Self::NOW | Self::UNTOLD;
             self.from_ms = now_ms.saturating_add(JOIN_APART_MS);
         }
     }
@@ -3064,21 +3070,35 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
     /// member was met, and no JOIN left within [`JOIN_APART_MS`] before it.
     pub fn take_owed_join(&self) -> bool {
-        let owes = &self.owes_join.owes;
-        let owed = owes.load(Ordering::Relaxed) == JoinDebt::NOW;
+        let owed = self.owes_join.is(JoinDebt::NOW);
         if owed {
+            let owes = &self.owes_join.owes;
             owes.store(JoinDebt::NONE, Ordering::Relaxed);
         }
         owed
     }
 
+    /// Whether a member was met since the last such ask that drops what this session sends until a
+    /// JOIN of it: what a holder that takes one ahead of its own sends marks.
+    pub fn tells_owed_join(&self) -> bool {
+        let owes = &self.owes_join.owes;
+        let held = owes.load(Ordering::Relaxed);
+        if held & JoinDebt::UNTOLD != 0 {
+            owes.store(held & !JoinDebt::UNTOLD, Ordering::Relaxed);
+        }
+        held & JoinDebt::UNTOLD != 0
+    }
+
     /// When the JOIN the session owes the group leaves, on its step's clock: 0 at once, `u64::MAX`
     /// where it owes none.
     pub fn join_due_ms(&self) -> u64 {
-        match self.owes_join.owes.load(Ordering::Relaxed) {
-            JoinDebt::NONE => u64::MAX,
-            JoinDebt::NOW => 0,
-            _ => self.owes_join.from_ms,
+        let debt = &self.owes_join;
+        if debt.is(JoinDebt::NONE) {
+            u64::MAX
+        } else if debt.is(JoinDebt::NOW) {
+            0
+        } else {
+            debt.from_ms
         }
     }
 

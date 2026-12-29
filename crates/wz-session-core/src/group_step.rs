@@ -126,6 +126,8 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     /// ([`crate::multicast_dispatch::JOIN_APART_MS`]) takes one ahead of it: a member met since the
     /// last drops all else. Under a holder that does not, the JOIN leaves at the next step.
     const JOINS_AHEAD: bool = false;
+    /// A member met in the step's reads drops all the holder sends until a JOIN leaves.
+    fn join_awaited(&mut self) {}
     /// Whether a JOIN left between two steps, ahead of a send of the holder's: whether to every
     /// member met by now, or one was met since. Asked once for each, before the step's own sends.
     fn joined_beside(&mut self) -> Option<bool> {
@@ -1221,7 +1223,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
         // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`): once the
         // last is old enough, under a holder whose own sends do not lose what they say by it.
-        self.answer_due_ms = match table.get(events.hold()).join_due_ms() {
+        let members = table.get(events.hold());
+        if members.tells_owed_join() {
+            parts.host.join_awaited();
+        }
+        self.answer_due_ms = match members.join_due_ms() {
             u64::MAX => u64::MAX,
             due_ms if H::JOINS_AHEAD => due_ms,
             _ => 0,
