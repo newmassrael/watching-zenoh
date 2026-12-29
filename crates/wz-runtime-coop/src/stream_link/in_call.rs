@@ -425,13 +425,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     answer.room = LinkRoom::Congested;
                     break;
                 }
-                Err(fault) => {
-                    self.fail(&self.tx.hold(), fault);
-                    self.tx.note_ended_a_wait();
-                }
+                Err(fault) => self.fail_waiting(fault),
             }
         }
         answer
+    }
+
+    /// The link failed with `fault` in a wait for the stream's room.
+    #[cold]
+    #[inline(never)]
+    fn fail_waiting(&self, fault: SocketFault) {
+        self.fail(&self.tx.hold(), fault);
+        self.tx.note_ended_a_wait();
     }
 
     /// Room for a frame in `lane`, lent with `lend`. The stream is asked only where the last frame
@@ -471,10 +476,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     answer.room = LinkRoom::Congested;
                     return (answer, None);
                 }
-                Err(fault) => {
-                    self.fail(&self.tx.hold(), fault);
-                    self.tx.note_ended_a_wait();
-                }
+                Err(fault) => self.fail_waiting(fault),
             }
         }
         if !lend && !cfg!(wz_room_promises) {
