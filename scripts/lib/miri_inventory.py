@@ -256,6 +256,7 @@ SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     ("wz-capi-coop", "wz_owes_answers"): ("all", [("feature", "queryable"), ("feature", "reader-never-waits")]),
     # crates/wz-capi-coop/build.rs asks for a host of pages beside it, which the lane's host is.
     ("wz-capi-coop", "wz_open_ahead"): ("feature", "host-pages"),
+    ("wz-capi-coop", "wz_path_tasks"): ("any", [("feature", "link-tasks"), ("feature", "lease-beside-read")]),
 }
 
 #: The members whose units run under permissive provenance, each with the library it links that

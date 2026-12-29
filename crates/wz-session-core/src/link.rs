@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether a link brings its peer each message once, and its end when it is closed with
+    /// nothing written on it: a stream, told by the length its batches are written behind
+    /// (`prefixed`), or a `kind` that delivers reliably, whose protocol closes with its peer. A
+    /// datagram may be lost or come again and has no end to read, nor has a serial line, and a
+    /// driver that says neither is taken for one of them: its peer learns that the link is gone
+    /// from a Close alone.
+    pub fn brings_each_once(prefixed: bool, kind: Option<Self>) -> bool {
+        prefixed || kind.is_some_and(|kind| kind.is_reliable())
+    }
+
     /// Whether the link `scheme` names delivers reliably where its locator states no class: the
     /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
     /// by does.
@@ -707,6 +717,13 @@ pub enum LinkDropCause {
     /// Not terminal: the link takes the next frame once it has room, so closing
     /// the F2 gate on it would turn one full buffer into a dead session.
     NoRoom,
+    /// The host refused the frame's one datagram for a reason of its own (a
+    /// filter, a route that is not there now), and the link keeps none of it.
+    /// Apart from [`Self::NoRoom`], as no wait for room answers it: a link that
+    /// keeps what its socket has no room for loses it.
+    ///
+    /// Not terminal: the next datagram may meet no such refusal.
+    Refused,
 }
 
 /// R2921 — what [`BoxedLinkDriver::wait_for_room`] found.
@@ -1415,13 +1432,14 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
-    /// The lease the link's established session adopted, in milliseconds: the longest a link that
-    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
-    /// as upstream's link ends once its lease runs out
+    /// The lease the link's established session adopted, the one its peer said, in milliseconds: the
+    /// longest a link that waits for its stream to take what it owes may see none of it taken before
+    /// it ends as lost, as upstream's link ends once its lease runs out
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
-    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
-    /// must forward this.
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), and
+    /// all a peer says of how long it is silent, which a close listens for ([`CloseWait::PeerEnd`]).
+    /// A driver that waits for neither has nothing to bound. A driver that WRAPS another must
+    /// forward this.
     fn set_lease(&self, lease_ms: u64) {
         let _ = lease_ms;
     }
@@ -1941,6 +1959,14 @@ pub trait BoxedLinkDriver {
     /// window asks, and sends that batch. The default has no such order.
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
+        false
+    }
+
+    /// Whether the link ended as a send waited in it for room, or for what that send had begun,
+    /// asked by that send's owner once the send failed and forgotten as it is answered: such a send
+    /// is one its link failed, where one made as the link had ended is one more made after its
+    /// end. The default is a link no send waits in.
+    fn ended_a_wait(&self) -> bool {
         false
     }
 
@@ -3921,8 +3947,8 @@ pub enum CloseWait {
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,
-    /// The room as [`Self::Room`], then the peer's end of its stream or its having every byte,
-    /// within the link's linger.
+    /// The room as [`Self::Room`], then the peer's end of its stream, or its silence for the lease it
+    /// said with every byte in its stack, within the link's linger.
     PeerEnd,
 }
 

@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The table an advanced subscriber's sources lie in, of both kinds: a row for each source, as
-//! many as the build states ([`caps::MAX_ADVANCED_SOURCES`]), kept with the subscriber, so
-//! meeting a new source takes no memory.
+//! The table an advanced subscriber's sources lie in, of both kinds: a row for each source it met,
+//! up to as many as the build states ([`caps::MAX_ADVANCED_SOURCES`]). The first rows lie in the
+//! subscriber's own part; where the build orders more, the rest lie in blocks of the memory the
+//! subscriber holds samples back in, each taken as the first source past the ones before it is met
+//! and as long as all of those together, so a subscriber of few publishers pays for few.
 //!
-//! A source met while every row is taken takes the row of the one met longest ago, among those
-//! the caller lets go, as upstream's timestamped table lets its least recently used entry go. A
-//! row the caller keeps (one with samples held or a get in flight) is never taken, so when every
-//! row is kept the new source has none and is not ordered.
+//! A source keeps its row for as long as the subscriber stands, or until the sweep of the sources
+//! that went away (`advanced-retention`) lets it go. One met with no row left has none and is not
+//! ordered: no other source loses its place in its order for it.
 
 use core::mem::MaybeUninit;
+use core::ptr::NonNull;
 
 use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::caps;
+use wz_session_core::diag::Doublings;
+
+#[cfg(feature = "engine-host")]
+use crate::advanced_subscriber::host::SourceJob;
 
 /// A row's generation, which a get's tag carries ([`SourceTag`]). The sweep
 /// (`advanced-retention`) lets a source go whatever it waits on, so there it is a count moved on
@@ -21,39 +27,49 @@ use wz_session_core::caps;
 #[cfg(feature = "advanced-retention")]
 type Generation = u32;
 
-/// A row's generation where no sweep runs: a source keeps its row while a get of it is in flight
-/// (it is not idle), so the slot alone names it and the generation is nothing.
+/// A row's generation where no sweep runs: a source keeps its row while the subscriber stands, so
+/// the slot alone names it and the generation is nothing.
 #[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Generation;
 
-/// The generation of each row of a table.
-#[cfg(feature = "advanced-retention")]
-struct Generations([Generation; caps::MAX_ADVANCED_SOURCES]);
+/// The rows that lie in the subscriber's own part: every one of a build that orders few sources.
+pub(crate) const OWN_ROWS: usize = if caps::MAX_ADVANCED_SOURCES < 16 {
+    caps::MAX_ADVANCED_SOURCES
+} else {
+    16
+};
 
-#[cfg(feature = "advanced-retention")]
-impl Generations {
-    fn of(&self, slot: usize) -> Generation {
-        self.0.get(slot).copied().unwrap_or_default()
+/// The most blocks the rows past [`OWN_ROWS`] lie in: none in a build that orders no more.
+pub(crate) const BLOCKS: usize = {
+    let (mut rows, mut blocks) = (OWN_ROWS, 0);
+    while rows < caps::MAX_ADVANCED_SOURCES {
+        rows = rows.saturating_mul(2);
+        blocks += 1;
     }
+    blocks
+};
 
-    /// The row in `slot` was let go of: a tag made before names it no more.
-    fn let_go(&mut self, slot: usize) {
-        if let Some(generation) = self.0.get_mut(slot) {
-            *generation = generation.wrapping_add(1);
-        }
+/// The slot of the first row of `block`: as many rows lie before it.
+const fn first_of(block: usize) -> usize {
+    OWN_ROWS << block
+}
+
+/// How many rows `block` holds: as many as lie before it, up to the build's most.
+pub(crate) const fn rows_of(block: usize) -> usize {
+    let first = first_of(block);
+    let left = caps::MAX_ADVANCED_SOURCES.saturating_sub(first);
+    if left < first {
+        left
+    } else {
+        first
     }
 }
 
-/// The generations of a table where no sweep runs: nothing.
-#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
-struct Generations;
-
-#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
-impl Generations {
-    fn of(&self, _slot: usize) -> Generation {
-        Generation
-    }
+/// The block the row in `slot`, past [`OWN_ROWS`], lies in and its place there.
+pub(crate) fn place_of(slot: usize) -> (usize, usize) {
+    let block = (slot / OWN_ROWS.max(1)).checked_ilog2().unwrap_or(0) as usize;
+    (block, slot.saturating_sub(first_of(block)))
 }
 
 /// The row of the source a get was asked for, by which the get's end reaches the row again with no
@@ -68,14 +84,6 @@ pub struct SourceTag {
 
 #[cfg(feature = "advanced-recovery")]
 impl SourceTag {
-    /// The tag of the row in `slot` of a table whose generations are `generations`.
-    fn at(generations: &Generations, slot: usize) -> Self {
-        Self {
-            slot,
-            generation: generations.of(slot),
-        }
-    }
-
     /// The slot of the row, which a host keeps a source's periodic job in and a test compares two
     /// tags by.
     pub fn slot(self) -> usize {
@@ -138,20 +146,23 @@ fn generation_of_word(_word: u64) -> Generation {
     Generation
 }
 
-/// A row of the table: when its source was last met, in the table's own count, which starts at
-/// one, and the source's key and state; free while that is zero, as a zeroed row is.
+/// A row of the table: the source it holds, by its key and its state, and none while `held` is not
+/// set, as in a zeroed row.
 struct Row<K, V> {
-    met: u64,
+    held: bool,
+    /// The generation a tag names the row by, moved on as its source is let go of.
+    #[cfg(feature = "advanced-recovery")]
+    generation: Generation,
     source: MaybeUninit<(K, V)>,
 }
 
 impl<K, V> Row<K, V> {
     /// The source the row holds.
     fn source(&self) -> Option<(&K, &V)> {
-        if self.met == 0 {
+        if !self.held {
             return None;
         }
-        // SAFETY: `Self::put` writes the source before it counts the row met, and `Self::let_go`
+        // SAFETY: `Self::put` writes the source before it counts the row held, and `Self::let_go`
         // counts it free before the source is read out.
         let (key, value) = unsafe { self.source.assume_init_ref() };
         Some((key, value))
@@ -159,7 +170,7 @@ impl<K, V> Row<K, V> {
 
     /// The source the row holds, its state to change.
     fn source_mut(&mut self) -> Option<(&K, &mut V)> {
-        if self.met == 0 {
+        if !self.held {
             return None;
         }
         // SAFETY: as `Self::source`'s.
@@ -167,62 +178,180 @@ impl<K, V> Row<K, V> {
         Some((key, value))
     }
 
-    /// Hold the source `key` of state `value`, met at `met`, not zero: the one held before goes.
-    fn put(&mut self, met: u64, key: K, value: V) {
+    /// Hold the source `key` of state `value`, the one held before, if any, let go of.
+    fn put(&mut self, key: K, value: V) {
         self.let_go();
         self.source.write((key, value));
-        self.met = met;
+        self.held = true;
     }
 
     /// Let the source the row holds go: the row is free.
     fn let_go(&mut self) {
-        if core::mem::take(&mut self.met) != 0 {
+        if core::mem::take(&mut self.held) {
             // SAFETY: as `Self::source`'s; the row is counted free, so the source goes once.
             unsafe { self.source.assume_init_drop() };
         }
     }
 }
 
-impl<K, V> Drop for Row<K, V> {
-    fn drop(&mut self) {
-        // A source that holds nothing leaves nothing to walk the table for as it goes.
-        if core::mem::needs_drop::<(K, V)>() {
-            self.let_go();
-        }
-    }
-}
-
 wz_session_core::thin_fn_mut! {
-    /// Whether the row of a source in a slot may go to make room for a source met for the first
-    /// time.
-    struct MayGo<V>: FnMut(slot: usize, state: &V) -> bool;
+    /// What a table takes a block of its rows of: `bytes` bytes on [`ROWS_ALIGN`] that stay where
+    /// they are and are the table's alone while it stands, or none.
+    pub(super) struct Room: FnMut(bytes: usize) -> Option<NonNull<u8>>;
 }
 
-/// A row [`Sources::entry_met`] answers: its tag, whether it was made for the call, and its state.
-#[cfg(feature = "advanced-recovery")]
-pub(super) struct Met<'a, V> {
-    pub(super) tag: SourceTag,
-    pub(super) made: bool,
-    pub(super) value: &'a mut V,
-}
+/// What the first byte of a block of rows lies on.
+pub(super) const ROWS_ALIGN: usize = 8;
 
 /// The sources a subscriber orders at once.
 pub(super) struct Sources<K, V> {
-    rows: [Row<K, V>; caps::MAX_ADVANCED_SOURCES],
-    /// The generation of each row, which a get's tag names it by.
-    #[cfg(feature = "advanced-recovery")]
-    generations: Generations,
-    /// How many rows, from the first, have held a source: every row past them is free, so a scan
-    /// stops there. A bound the compiler cannot see keeps each scan one loop, where the table's
-    /// constant length had it copied out once for each row.
+    /// The rows of the subscriber's own part, the first slots.
+    own: [Row<K, V>; OWN_ROWS],
+    /// The blocks of the slots past them, each taken of a [`Room`] as the first of its slots is.
+    more: [Option<NonNull<Row<K, V>>>; BLOCKS],
+    /// How many slots, from the first, have held a source: every row past them is free, or not made
+    /// yet, so a scan stops there. A bound the compiler cannot see keeps each scan one loop, where
+    /// the table's constant length had it copied out once for each row.
     used: usize,
-    /// How many times a source was met, which orders the rows by when each was last met.
-    met: u64,
+    /// The samples that went on unordered for want of a row for their source.
+    unordered: Doublings,
 }
 
-// SAFETY: zeroes are counts of nothing and rows met never, each free, whose source is bytes no one
-// reads.
+// SAFETY: zeroes are counts of nothing, blocks of none and rows that hold none, whose source is
+// bytes no one reads.
 unsafe impl<K, V> ZeroEmpty for Sources<K, V> {}
+
+impl<K, V> Sources<K, V> {
+    /// How many rows of `block` have held a source, of a table `used` slots of which have.
+    fn used_in(block: usize, used: usize) -> usize {
+        used.saturating_sub(first_of(block)).min(rows_of(block))
+    }
+
+    /// The rows that have held a source, in the order of their slots.
+    fn rows(&self) -> impl Iterator<Item = &Row<K, V>> + '_ {
+        let used = self.used;
+        let more = self.more.iter().enumerate();
+        self.own
+            .iter()
+            .take(used)
+            .chain(more.flat_map(move |(block, at)| {
+                let rows = Self::used_in(block, used);
+                // SAFETY: a block's rows were made whole as it was taken (`take_block`), and are the
+                // table's while it stands.
+                at.map_or(&[][..], |at| unsafe {
+                    core::slice::from_raw_parts(at.as_ptr(), rows)
+                })
+            }))
+    }
+
+    /// [`Self::rows`], to change.
+    fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row<K, V>> + '_ {
+        let used = self.used;
+        let more = self.more.iter_mut().enumerate();
+        self.own
+            .iter_mut()
+            .take(used)
+            .chain(more.flat_map(move |(block, at)| {
+                let rows = Self::used_in(block, used);
+                // SAFETY: as `Self::rows`'s, the table borrowed for this alone.
+                at.map_or(&mut [][..], |at| unsafe {
+                    core::slice::from_raw_parts_mut(at.as_ptr(), rows)
+                })
+            }))
+    }
+
+    /// The row in `slot`, whose block was taken: none past the table's.
+    fn row_mut(&mut self, slot: usize) -> Option<&mut Row<K, V>> {
+        if slot < OWN_ROWS {
+            return self.own.get_mut(slot);
+        }
+        let (block, place) = place_of(slot);
+        let at = (*self.more.get(block)?)?;
+        if place >= rows_of(block) {
+            return None;
+        }
+        // SAFETY: as `Self::rows`'s, the table borrowed for this alone.
+        Some(unsafe { at.add(place).as_mut() })
+    }
+
+    /// The bytes of `block`: its rows, and after them, where a host starts jobs, the place of each
+    /// one's ([`Self::jobs_of`]).
+    fn block_bytes(block: usize) -> usize {
+        let row = core::mem::size_of::<Row<K, V>>();
+        #[cfg(feature = "engine-host")]
+        let row = row + core::mem::size_of::<SourceJob>();
+        rows_of(block) * row
+    }
+
+    /// Whether the row in `slot`, never held, has its place, the block it starts taken of `room`.
+    fn has_room(&mut self, slot: usize, room: Room<'_>) -> bool {
+        const {
+            assert!(
+                core::mem::align_of::<Row<K, V>>() <= ROWS_ALIGN,
+                "a block's rows lie on its first byte"
+            );
+        }
+        if !(OWN_ROWS..caps::MAX_ADVANCED_SOURCES).contains(&slot) {
+            return slot < OWN_ROWS;
+        }
+        let (block, _) = place_of(slot);
+        self.more
+            .get_mut(block)
+            .is_some_and(|at| at.is_some() || take_block(at, Self::block_bytes(block), room))
+    }
+
+    /// The block `slot` starts and the places of the jobs of its rows, each running none as the
+    /// block is taken: none for a slot that starts no block.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn jobs_of(&self, slot: usize) -> Option<(usize, NonNull<SourceJob>)> {
+        let (block, place) = place_of(slot);
+        if slot < OWN_ROWS || place != 0 {
+            return None;
+        }
+        let at = (*self.more.get(block)?)?;
+        // SAFETY: the jobs' places follow the block's rows, inside it (`Self::block_bytes`).
+        Some((block, unsafe { at.add(rows_of(block)) }.cast()))
+    }
+
+    /// Count a sample that went on unordered for want of a row for its source, and answer how many
+    /// did where the log is to be told ([`Doublings::count`]).
+    pub(super) fn count_unordered(&mut self) -> Option<u32> {
+        self.unordered.count()
+    }
+}
+
+/// Take `bytes` bytes of `room` for the block `at` names, its rows holding none: whether it had
+/// them.
+// Out of line: only the first source of a block comes here.
+#[cold]
+#[inline(never)]
+fn take_block<R>(at: &mut Option<NonNull<R>>, bytes: usize, mut room: Room<'_>) -> bool {
+    let Some(block) = room.call(bytes) else {
+        return false;
+    };
+    // SAFETY: `Room`'s: so many bytes, the table's alone.
+    unsafe { block.write_bytes(0, bytes) };
+    *at = Some(block.cast());
+    true
+}
+
+impl<K, V> Drop for Sources<K, V> {
+    fn drop(&mut self) {
+        // A source that holds nothing leaves nothing to walk the table for as it goes, and the
+        // memory its blocks lie in may have gone back before it.
+        if core::mem::needs_drop::<(K, V)>() {
+            self.rows_mut().for_each(Row::let_go);
+        }
+        #[cfg(not(feature = "advanced-recovery"))]
+        for (block, at) in self.more.iter().enumerate() {
+            let laid = core::alloc::Layout::from_size_align(Self::block_bytes(block), ROWS_ALIGN);
+            if let (Some(at), Ok(laid)) = (at, laid) {
+                // SAFETY: `heap_room` allocated the block of this layout, and it goes once, here.
+                unsafe { alloc::alloc::dealloc(at.as_ptr().cast(), laid) };
+            }
+        }
+    }
+}
 
 impl<K: PartialEq + Clone, V> Sources<K, V> {
     /// A table with no source.
@@ -232,14 +361,8 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         unsafe { MaybeUninit::zeroed().assume_init() }
     }
 
-    /// The rows that have held a source; the rest are free.
-    fn used_rows(&self) -> &[Row<K, V>] {
-        self.rows.get(..self.used).unwrap_or(&[])
-    }
-
     fn slot_of(&self, key: &K) -> Option<usize> {
-        self.used_rows()
-            .iter()
+        self.rows()
             .position(|row| row.source().is_some_and(|(held, _)| held == key))
     }
 
@@ -258,7 +381,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         self.find(key).is_some()
     }
 
-    /// The row of `key` and its slot, if it has one, not counted as met: the liveliness token's
+    /// The row of `key` and its slot, if it has one: the liveliness token's
     /// word on a timestamped source, which names it by its key alone.
     #[cfg(any(
         all(test, feature = "advanced-recovery"),
@@ -266,95 +389,82 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     ))]
     pub(super) fn get_mut(&mut self, key: &K) -> Option<(usize, &mut V)> {
         let slot = self.find(key)?;
-        let (_, value) = self.rows.get_mut(slot)?.source_mut()?;
+        let (_, value) = self.row_mut(slot)?.source_mut()?;
         Some((slot, value))
     }
 
-    /// The row of `key` and its slot, met now: made with `make` when `key` has none, in a free
-    /// row or else in the one met longest ago of those `may_go(slot, state)` lets go. `None`
-    /// when every row is taken and none may go.
+    /// The row of `key` and its slot: made with `make` when `key` has none, in a row let go or in
+    /// the next one never held, its block taken of `room` where it starts one. `None` when no row
+    /// is left: the sources that have one keep theirs.
+    #[cfg(any(test, not(feature = "advanced-recovery")))]
     pub(super) fn entry(
         &mut self,
         key: &K,
         make: impl FnOnce() -> V,
-        mut may_go: impl FnMut(usize, &V) -> bool,
+        room: Room<'_>,
     ) -> Option<(usize, &mut V)> {
-        let (slot, fresh) = self.meet(key, MayGo::new(&mut may_go))?;
+        let (slot, fresh) = self.meet(key, room)?;
         if fresh {
             self.put(slot, key, make());
         }
-        let (_, value) = self.rows.get_mut(slot)?.source_mut()?;
+        let (_, value) = self.row_mut(slot)?.source_mut()?;
         Some((slot, value))
     }
 
-    /// The slot of `key`'s row, met now, and whether its row is yet to be made: for a key of none,
-    /// a free row or else the one met longest ago of those `may_go(slot, state)` lets go. `None`
-    /// when every row is taken and none may go.
+    /// The slot of `key`'s row, and whether its row is yet to be made ([`Self::entry`]).
     // Out of line: a sample's, a beacon's and a token's meeting of their source find its row
     // through this one body; only the value a new source's row holds is made by the caller.
     #[inline(never)]
-    fn meet(&mut self, key: &K, may_go: MayGo<'_, V>) -> Option<(usize, bool)> {
-        self.met = self.met.wrapping_add(1);
+    fn meet(&mut self, key: &K, room: Room<'_>) -> Option<(usize, bool)> {
         if let Some(slot) = self.slot_of(key) {
-            self.rows.get_mut(slot)?.met = self.met;
             return Some((slot, false));
         }
-        let slot = self.vacant_slot(may_go)?;
-        self.used = self.used.max(slot.saturating_add(1));
+        if let Some(slot) = self.rows().position(|row| !row.held) {
+            return Some((slot, true));
+        }
+        let slot = self.used;
+        if !self.has_room(slot, room) {
+            return None;
+        }
+        self.used = slot.saturating_add(1);
         Some((slot, true))
     }
 
-    /// Make the row of `key` in `slot` of `value`, met now: the row let go there, if any, goes.
-    // Out of line: every new source's row is written, and the one it takes over dropped, through
-    // this one body.
+    /// Make the row of `key` in `slot` of `value`.
+    // Out of line: every new source's row is written through this one body.
     #[inline(never)]
     fn put(&mut self, slot: usize, key: &K, value: V) {
-        let met = self.met;
-        if let Some(row) = self.rows.get_mut(slot) {
-            row.put(met, key.clone(), value);
+        if let Some(row) = self.row_mut(slot) {
+            row.put(key.clone(), value);
         }
     }
 
-    /// The slot a source met for the first time takes: a row let go, a row never held, or else the
-    /// row met longest ago of those `may_go(slot, state)` lets go; `None` when none may go. The
-    /// search is [`vacant_among`], one body for the tables of both kinds of source, over the
-    /// caller's test as an object; only a new source runs it.
-    fn vacant_slot(&self, mut may_go: MayGo<'_, V>) -> Option<usize> {
-        let rows = self.used_rows();
-        vacant_among(rows.len(), self.rows.len(), &mut |slot| {
-            let row = rows.get(slot)?;
-            let (_, value) = row.source()?;
-            Some((row.met, may_go.call(slot, value)))
-        })
-    }
-
-    /// [`Self::entry`], with the tag of the row it answers and whether `make` made it: what a
-    /// source first met asks for by its row.
+    /// [`Self::entry`] by the tag of the row, and whether `make` made it: what a source first met
+    /// asks for by its row.
     #[cfg(feature = "advanced-recovery")]
-    pub(super) fn entry_met(
+    pub(super) fn entry_tag(
         &mut self,
         key: &K,
         make: impl FnOnce() -> V,
-        may_go: impl FnMut(usize, &V) -> bool,
-    ) -> Option<Met<'_, V>> {
-        let mut made = false;
-        let (slot, _) = self.entry(
-            key,
-            || {
-                made = true;
-                make()
-            },
-            may_go,
-        )?;
-        let tag = SourceTag::at(&self.generations, slot);
-        let (_, value) = self.rows.get_mut(slot)?.source_mut()?;
-        Some(Met { tag, made, value })
+        room: Room<'_>,
+    ) -> Option<(SourceTag, bool)> {
+        let (slot, fresh) = self.meet(key, room)?;
+        if fresh {
+            self.put(slot, key, make());
+        }
+        let generation = self.row_mut(slot)?.generation;
+        Some((SourceTag { slot, generation }, fresh))
     }
 
     /// The tag of the row in `slot`.
     #[cfg(all(test, feature = "advanced-recovery"))]
-    pub(super) fn tag(&self, slot: usize) -> SourceTag {
-        SourceTag::at(&self.generations, slot)
+    pub(super) fn tag(&mut self, slot: usize) -> SourceTag {
+        SourceTag {
+            slot,
+            generation: self
+                .row_mut(slot)
+                .map_or_else(Default::default, |row| row.generation),
+        }
     }
 
     /// The row in `slot`, among the rows that have held a source, with its tag: `None` past them,
@@ -365,18 +475,21 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         if slot >= self.used {
             return None;
         }
-        let tag = SourceTag::at(&self.generations, slot);
-        Some((tag, self.rows.get_mut(slot)?.source_mut()))
+        let row = self.row_mut(slot)?;
+        let tag = SourceTag {
+            slot,
+            generation: row.generation,
+        };
+        Some((tag, row.source_mut()))
     }
 
     /// The row `tag` names, while it holds the source the tag was made for: none once that source
     /// was let go of, when another generation is in the slot, or when the slot holds none.
     #[cfg(feature = "advanced-recovery")]
     pub(super) fn tagged_mut(&mut self, tag: SourceTag) -> Option<(&K, &mut V)> {
-        if self.generations.of(tag.slot) != tag.generation {
-            return None;
-        }
-        self.rows.get_mut(tag.slot)?.source_mut()
+        self.row_mut(tag.slot)
+            .filter(|row| row.generation == tag.generation)?
+            .source_mut()
     }
 
     /// Every row, with its tag and key, in the order of the slots.
@@ -386,16 +499,11 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         any(test, feature = "engine-host", feature = "advanced-history")
     ))]
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (SourceTag, &K, &mut V)> + '_ {
-        let used = self.used;
-        let generations = &self.generations;
-        self.rows
-            .iter_mut()
-            .take(used)
-            .enumerate()
-            .filter_map(move |(slot, row)| {
-                row.source_mut()
-                    .map(|(key, value)| (SourceTag::at(generations, slot), key, value))
-            })
+        self.rows_mut().enumerate().filter_map(|(slot, row)| {
+            let generation = row.generation;
+            let (key, value) = row.source_mut()?;
+            Some((SourceTag { slot, generation }, key, value))
+        })
     }
 
     /// Keep the rows `keep(tag, key, state)` says to and let the others go, each named by its tag
@@ -403,58 +511,41 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     #[cfg(feature = "advanced-retention")]
     pub(super) fn retain(&mut self, mut keep: impl FnMut(SourceTag, &K, &mut V) -> bool) -> usize {
         let mut gone = 0;
-        let used = self.used;
-        for (slot, row) in self.rows.iter_mut().take(used).enumerate() {
+        for (slot, row) in self.rows_mut().enumerate() {
+            let generation = row.generation;
             let goes = match row.source_mut() {
-                Some((key, value)) => !keep(SourceTag::at(&self.generations, slot), key, value),
+                Some((key, value)) => !keep(SourceTag { slot, generation }, key, value),
                 None => false,
             };
             if goes {
                 row.let_go();
-                self.generations.let_go(slot);
+                // A tag made before names the row no more.
+                row.generation = generation.wrapping_add(1);
                 gone += 1;
             }
         }
         gone
     }
 
-    /// Put `value` in the row of `key`, or in a free row; a test's way to set a table up.
+    /// Put `value` in the row of `key`, made for it when it has none; a test's way to set a table up.
     #[cfg(all(test, feature = "advanced-recovery"))]
     pub(super) fn insert(&mut self, key: K, value: V) {
-        let slot = self
-            .slot_of(&key)
-            .or_else(|| self.rows.iter().position(|row| row.met == 0))
+        let (slot, _) = self
+            .meet(&key, Room::new(&mut heap_room))
             .expect("a test fills no more rows than the table has");
-        self.met = self.met.wrapping_add(1);
-        self.rows[slot].put(self.met, key, value);
-        self.used = self.used.max(slot + 1);
+        self.put(slot, &key, value);
     }
 }
 
-/// The slot a source met for the first time takes among `used` rows that have held a source of a
-/// table of `capacity`, `row(slot)` answering, for a row that holds one, when it was met and
-/// whether it may go: the first row let go, else the first never held, else the one met longest ago
-/// of those that may go. One body for every kind of source, whatever its key and its state.
-#[inline(never)]
-fn vacant_among(
-    used: usize,
-    capacity: usize,
-    row: &mut dyn FnMut(usize) -> Option<(u64, bool)>,
-) -> Option<usize> {
-    let mut oldest: Option<(u64, usize)> = None;
-    for slot in 0..used {
-        match row(slot) {
-            None => return Some(slot),
-            Some((met, true)) if oldest.is_none_or(|(at, _)| met < at) => {
-                oldest = Some((met, slot));
-            }
-            Some(_) => {}
-        }
+/// A block of the heap, which a table of a build that holds no samples back frees as it goes.
+#[cfg(any(test, not(feature = "advanced-recovery")))]
+pub(super) fn heap_room(bytes: usize) -> Option<NonNull<u8>> {
+    let laid = core::alloc::Layout::from_size_align(bytes, ROWS_ALIGN).ok()?;
+    if bytes == 0 {
+        return None;
     }
-    if used < capacity {
-        return Some(used);
-    }
-    oldest.map(|(_, slot)| slot)
+    // SAFETY: the layout is not of no bytes.
+    NonNull::new(unsafe { alloc::alloc::alloc(laid) })
 }
 
 #[cfg(all(test, feature = "advanced-recovery"))]
@@ -462,8 +553,10 @@ impl<K: PartialEq + Clone, V> core::ops::Index<&K> for Sources<K, V> {
     type Output = V;
 
     fn index(&self, key: &K) -> &V {
-        let slot = self.slot_of(key).expect("the source has a row");
-        self.rows[slot].source().expect("a row's slot holds it").1
+        self.rows()
+            .find_map(|row| row.source().filter(|(held, _)| *held == key))
+            .expect("the source has a row")
+            .1
     }
 }
 
@@ -471,9 +564,11 @@ impl<K: PartialEq + Clone, V> core::ops::Index<&K> for Sources<K, V> {
 mod tests {
     use super::*;
 
-    /// The slot `key` is met in, with every row free to go.
+    /// The slot `key` is met in, a block taken of the heap.
     fn meet(table: &mut Sources<usize, usize>, key: usize) -> Option<usize> {
-        table.entry(&key, || key, |_, _| true).map(|(slot, _)| slot)
+        table
+            .entry(&key, || key, Room::new(&mut heap_room))
+            .map(|(slot, _)| slot)
     }
 
     #[test]
@@ -490,64 +585,75 @@ mod tests {
         );
     }
 
-    /// A row lets its source go once, as another takes it over and as the table goes, and a row
-    /// never met has none to let go of. Turned red by a row that counts itself free without
-    /// dropping what it held, or drops it again as the table goes.
+    /// The blocks past a subscriber's own rows hold every slot of the build's once, each as many as
+    /// lie before it. Turned red by a slot two blocks hold, or one past its block's rows.
+    #[test]
+    fn each_slot_past_the_own_rows_lies_in_one_block() {
+        let mut next = OWN_ROWS;
+        for block in 0..BLOCKS {
+            for place in 0..rows_of(block) {
+                assert_eq!(place_of(next), (block, place));
+                next += 1;
+            }
+        }
+        assert_eq!(next, caps::MAX_ADVANCED_SOURCES);
+    }
+
+    /// A row lets its source go once, as the table goes, whichever block it lies in, and a row never
+    /// held has none to let go of. Turned red by a row that counts itself free without dropping what
+    /// it held, or drops it again as the table goes.
     #[test]
     fn a_rows_source_is_let_go_of_once() {
         let state = std::rc::Rc::new(());
         let mut table = Sources::new();
+        let hold = |table: &mut Sources<usize, std::rc::Rc<()>>, key: usize| {
+            let mut room = heap_room;
+            table
+                .entry(&key, || std::rc::Rc::clone(&state), Room::new(&mut room))
+                .is_some()
+        };
         for key in 0..caps::MAX_ADVANCED_SOURCES {
-            let _ = table.entry(&key, || std::rc::Rc::clone(&state), |_, _| false);
+            assert!(hold(&mut table, key));
         }
         let held = std::rc::Rc::strong_count(&state);
         assert_eq!(held, caps::MAX_ADVANCED_SOURCES + 1);
-        let _ = table.entry(&usize::MAX, || std::rc::Rc::clone(&state), |_, _| true);
-        assert_eq!(std::rc::Rc::strong_count(&state), held, "one for another");
+        assert!(!hold(&mut table, usize::MAX), "no row is left for it");
+        assert_eq!(std::rc::Rc::strong_count(&state), held);
         drop(table);
         assert_eq!(std::rc::Rc::strong_count(&state), 1);
         drop(Sources::<usize, std::rc::Rc<()>>::new());
     }
 
+    /// A source met with every row taken has none, and every source that has one keeps it. Turned
+    /// red by a new source that takes another's row.
     #[test]
-    fn a_full_table_gives_the_row_met_longest_ago_of_those_that_may_go() {
+    fn a_full_table_keeps_the_sources_it_holds() {
         let rows = caps::MAX_ADVANCED_SOURCES;
-        assert!(rows >= 4, "the case needs four rows");
         let mut table = Sources::new();
         for key in 0..rows {
             meet(&mut table, key);
         }
-        meet(&mut table, 0);
-        // Source 1 is the one met longest ago now.
-        assert_eq!(meet(&mut table, rows), Some(1));
-        // Source 2 is next, but its row may not go: source 3's goes instead.
-        let slot = table
-            .entry(&(rows + 1), || 0, |slot, _| slot != 2)
-            .map(|(slot, _)| slot);
-        assert_eq!(slot, Some(3));
-        // No row may go: the new source has none.
-        assert!(table.entry(&(rows + 2), || 0, |_, _| false).is_none());
+        assert_eq!(meet(&mut table, rows), None);
+        for key in 0..rows {
+            assert_eq!(meet(&mut table, key), Some(key));
+        }
     }
 
-    /// A new source takes the first row never held while there is one, and in a full table the
-    /// row met longest ago of those that may go, or none. Turned red by a search that skips the
-    /// test it is handed (`vacant_slot`) or orders the rows by anything but when each was met.
+    /// A source whose block finds no room has no row, and has one once there is room. Turned red by
+    /// a slot counted held whose block was not taken.
     #[test]
-    fn a_new_source_takes_a_row_never_held_then_the_oldest_that_may_go() {
-        let rows = caps::MAX_ADVANCED_SOURCES;
-        assert!(rows >= 3, "the case needs three rows");
-        let mut table: Sources<usize, usize> = Sources::new();
-        assert_eq!(table.vacant_slot(MayGo::new(&mut |_, _| false)), Some(0));
-        for key in 0..rows {
+    fn a_block_with_no_room_leaves_its_source_without_a_row() {
+        if BLOCKS == 0 {
+            return;
+        }
+        let mut table = Sources::new();
+        for key in 0..OWN_ROWS {
             meet(&mut table, key);
         }
-        assert_eq!(table.vacant_slot(MayGo::new(&mut |_, _| false)), None);
-        meet(&mut table, 0);
-        assert_eq!(table.vacant_slot(MayGo::new(&mut |_, _| true)), Some(1));
-        assert_eq!(
-            table.vacant_slot(MayGo::new(&mut |slot, _| slot != 1)),
-            Some(2)
-        );
+        let refused = table.entry(&OWN_ROWS, || 0, Room::new(&mut |_| None));
+        assert!(refused.is_none());
+        assert_eq!(meet(&mut table, 0), Some(0));
+        assert_eq!(meet(&mut table, OWN_ROWS), Some(OWN_ROWS));
     }
 
     /// The lookup off a sample's path finds the row a meeting made, and no row for a key never
@@ -585,11 +691,10 @@ mod tests {
             table.tagged_mut(tag).map(|(key, value)| (*key, *value)),
             Some((1, 1))
         );
-        let never_held = table.tag(caps::MAX_ADVANCED_SOURCES - 1);
-        assert!(
-            table.tagged_mut(never_held).is_none(),
-            "a slot that holds no source"
-        );
+        for never_held in [3, caps::MAX_ADVANCED_SOURCES - 1] {
+            let tag = table.tag(never_held);
+            assert!(table.tagged_mut(tag).is_none(), "it holds no source");
+        }
         let walked: Vec<SourceTag> = table.iter_mut().map(|(tag, _, _)| tag).collect();
         assert_eq!(walked, [table.tag(0), table.tag(1), table.tag(2)]);
     }
@@ -607,7 +712,7 @@ mod tests {
         #[cfg(feature = "advanced-retention")]
         {
             assert_eq!(table.retain(|tag, _, _| tag.slot() != 1), 1);
-            meet(&mut table, 99);
+            meet(&mut table, usize::MAX);
         }
         for slot in 0..caps::MAX_ADVANCED_SOURCES {
             let tag = table.tag(slot);

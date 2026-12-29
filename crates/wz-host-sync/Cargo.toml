@@ -59,13 +59,18 @@ one-thread = []
 # thread of a role is one `spawn_fn` starts, so it carries what that needs.
 thread-names = ["alloc"]
 
+# `thread-stacks`: a thread of a role on a stack of the bytes the library states (`spawn_sized_as`),
+# for one whose work is known to be small; a stack is the host's default elsewhere. It is one
+# `spawn_fn` starts, so it carries what that needs.
+thread-stacks = ["alloc"]
+
 # `thread-attributes`: a thread started with the attributes a program states of it (`attributes`):
 # the bytes of its stack, the CPUs it may run on, its priority and its name, each the host's
 # default where it is not stated, and a refusal of one the host has no form of or does not take,
 # never one left unset; a name is given by the host's own call that names a thread, where it has
 # one, which `thread-names` brings too. The C ABIs' capability `task-attributes` (deploy/wz-config.toml) turns it on through
 # `wz-platform`'s. A thread with attributes is one `spawn_fn` starts, so it carries what that needs.
-thread-attributes = ["alloc"]
+thread-attributes = ["alloc", "thread-stacks"]
 
 # `thread-deadlines`: a deadline of a thread's start and of its join (`spawn_attributed_by`,
 # `Thread::join_by`): a start that gives up past it withdraws the thread, which runs nothing, and a
@@ -150,6 +155,10 @@ required-features = ["model"]
 name = "model_atomics"
 path = "tests/model_atomics.rs"
 required-features = ["model"]
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+thread-stacks = "use: A program with many sessions gives each session's lease thread the few stack bytes it touches in place of the host's default for a thread."
 
 [lints]
 workspace = true

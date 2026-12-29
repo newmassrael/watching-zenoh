@@ -34,12 +34,13 @@ fn main() {
     // the one library.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_library)");
     println!("cargo:rustc-cfg=wz_additional_library");
-    // The core's features the binding's tests run under (`transfer_endpoint/binding.rs`), over the
-    // core's simulated world: the doors' tests are the core crate's to run, so this library offers
-    // none of them, and names them here so the shared file's `cfg` reads as off. So with the
-    // segment sender, a door of the core's own that `refusal_slot.rs` names.
+    // The core's features the doors' tests over its simulated world run under
+    // (`transfer_endpoint/binding.rs`, `transfer_sender/piece_put_world.rs`): those tests are the
+    // core crate's to run, so this library offers none of the features, and names them here so the
+    // shared files' `cfg`s read as off. The segment sender is also a door of the core's own that
+    // `refusal_slot.rs` names.
     println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\", \"segment-sender\"))"
+        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\", \"segment-sender\", \"link-facts\"))"
     );
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.

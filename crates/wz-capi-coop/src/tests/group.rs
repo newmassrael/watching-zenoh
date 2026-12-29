@@ -124,6 +124,65 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
     });
 }
 
+/// A member heard behind a callback longer than its lease is a member still: the datagrams a step
+/// reads behind the callback are stamped when they are read, so the step after, with nothing of the
+/// member to read, finds its lease running from then. The member itself is not stepped meanwhile.
+/// CONTROL: it is let go of a lease later. Turned red by a step that stamps each of its datagrams
+/// with the time it began at (`GroupWalk::read_one`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_member_heard_behind_a_long_callback_stays_a_member() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |member| member_config(member, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let past_ms = profile().lease_ms + 2_000;
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (into, clock) = (Arc::clone(&heard), turns.clock());
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if into.fetch_add(1, Ordering::SeqCst) == 0 {
+                            clock.advance_ms(past_ms);
+                        }
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        turns.for_ms(100);
+        for value in [b"one", b"two"] {
+            world_put(&first, "demo/group/a", value);
+        }
+        let step = || SessionDrive::step_once(&*second, 0).expect("an open session steps");
+        while heard.load(Ordering::SeqCst) < 2 {
+            step();
+        }
+        for _ in 0..3 {
+            step();
+        }
+        assert_eq!(
+            second.group_member_zids(),
+            [vec![1u8; 4]],
+            "the member was heard after the callback (seed {seed:#x})"
+        );
+        turns.clock().advance_ms(past_ms);
+        for _ in 0..3 {
+            step();
+        }
+        assert!(
+            second.group_member_zids().is_empty(),
+            "CONTROL: the silent member is let go of"
+        );
+    });
+}
+
 /// Two members learn each other from their JOINs alone, each by its zid, as a member of the group
 /// and not a peer of a link; a put crosses the group; a close tells the group the member leaves,
 /// which the other hears before any lease runs out, and lets its stack leave the group. CONTROL:
@@ -504,9 +563,8 @@ fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
     SessionDrive::close(&*member);
 }
 
-/// [`GROUP`] with a key every rule reads after it, `len` bytes in all: the text a group keeps
-/// is what its reading read (`parse_group_locator`), so a key the build's rule stops at would
-/// leave the kept text short. A group's socket is opened with no `tout`.
+/// [`GROUP`] with a key every rule reads after it, `len` bytes in all. A group's socket is opened
+/// with no `tout`.
 fn padded(len: usize) -> String {
     format!("{GROUP};tout={}", "1".repeat(len - GROUP.len() - 6))
 }
@@ -5175,10 +5233,10 @@ mod alive {
 
     /// Subscribe to the tokens on `keyexpr` of `engine`, with `history`.
     pub(super) fn subscribe<
-        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        L: crate::CoopLinks + 'static,
         C: wz_runtime_coop::ClockSource + Clone + 'static,
     >(
-        engine: &crate::Session<crate::tests::AppLinks<E>, C>,
+        engine: &crate::Session<L, C>,
         keyexpr: &str,
         history: bool,
     ) -> (EntityRow, Heard) {
@@ -5315,6 +5373,55 @@ mod alive {
         });
     }
 
+    /// The startup history of a subscriber on a group no member of which came yet is asked for as
+    /// the first is met, however late, and once. The CONTROL is the time it stands alone. Turned
+    /// red by a member's coming that tells no column (`EngineHalf::node_came`), or by a group of
+    /// this session alone read as a node to ask (`Session::awaits_node`).
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_history_asked_of_no_member_is_asked_of_the_first_that_comes() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the subscriber's node joins");
+            let options = AdvancedSubscriberOptions::default().with_history(HistoryConfig::new());
+            let _subscriber = EngineSubscriber::declare(&second, "demo/data", options, |_| {})
+                .expect("the subscriber declares on the cooperative engine");
+            turns.for_ms(5_000);
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the publisher's node joins");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            first
+                .declare_entity_on_wire(
+                    "demo/data/@adv/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        wz_session_core::locality::Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&first, move |_query, _out| {
+                            count.fetch_add(1, SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            turns.until("the history to be asked for", || asked.load(SeqCst) == 1);
+            turns.for_ms(1_000);
+            assert_eq!(asked.load(SeqCst), 1, "asked once");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
     /// one datagram of the member's leaves at its declaration, its Interest, and one at its
     /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once
@@ -5389,6 +5496,207 @@ mod alive {
                 assert!(told.is_empty(), "and no other token, nor the one twice");
             }
             SessionDrive::close(&*session);
+        });
+    }
+
+    /// The key every node of the tests below says a token on, beside a key of its own.
+    const SHARED: &str = "demo/alive/shared";
+
+    /// Member `member`'s beacon, its lease `lease_ms`, with its tokens on [`SHARED`] and on
+    /// `own` behind it, the ids and the frame numbers of every member alike.
+    fn says_two(member: u8, lease_ms: u64, own: &str) -> Vec<u8> {
+        use wz_session_core::multicast_params::MulticastParams;
+        use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+        let params = MulticastParams {
+            lease_ms,
+            ..crate::tests::group_said::params(member)
+        };
+        let mut datagram = wz_session_core::multicast_join::encode_join(
+            &params,
+            &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
+        );
+        for (number, id, key) in [(0, 4, SHARED), (1, 5, own)] {
+            let token = fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
+            datagram.extend_from_slice(&encode_frame_with_declare(number, token, true));
+        }
+        datagram
+    }
+
+    /// What `heard` holds, taken, each kind with its key.
+    fn taken(heard: &Heard) -> Vec<(LivelinessSampleKind, String)> {
+        core::mem::take(&mut *heard.lock().unwrap())
+    }
+
+    /// The key every node says is told gone once, as the last node of the group that says it is
+    /// lost: the first to go, at its lease or by its Close, takes its own key alone, though the
+    /// one that stays is another node, as a program started again is. A group whose link goes
+    /// takes both nodes at once, and the key is told gone once too. The CONTROLs are the four
+    /// tokens told alive and each lost node's own key, which its retraction hands after the
+    /// shared one. Turned red by a member's retraction told without a look at the other members'
+    /// rows (`DirectSink::said_beside`), or by a lost face whose own rows left are passed over
+    /// (`still_said`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_key_two_members_say_is_told_gone_once_as_the_last_of_them_is_lost() {
+        use LivelinessSampleKind::Delete;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Lost {
+            AtTheLease,
+            ByTheClose,
+            WithTheLink,
+        }
+        const FIRST: &str = "demo/alive/first";
+        const SECOND: &str = "demo/alive/second";
+        // The lease of the second is past the first's by more than either is found late by.
+        const MEMBERS: [(u8, u64, &str); 2] = [(9, 600, FIRST), (8, 5_000, SECOND)];
+        let gone = |keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (Delete, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for lost in [Lost::AtTheLease, Lost::ByTheClose, Lost::WithTheLink] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                for (member, lease_ms, own) in MEMBERS {
+                    hand_in(&network, 1, member, &says_two(member, lease_ms, own));
+                }
+                turns.until("CONTROL: each member's tokens to be told alive", || {
+                    heard.lock().unwrap().len() == 4
+                });
+                taken(&heard);
+                let told_of = |own: &str| {
+                    turns.until("the lost member's own key to go", || {
+                        heard.lock().unwrap().iter().any(|(_, key)| key == own)
+                    });
+                    taken(&heard)
+                };
+                if lost == Lost::WithTheLink {
+                    network.cut_off(1);
+                    assert_eq!(told_of(SECOND), gone(&[FIRST, SHARED, SECOND]), "{lost:?}");
+                } else {
+                    let mut close = [0u8; 8];
+                    let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+                    let expected = [gone(&[FIRST]), gone(&[SHARED, SECOND])];
+                    for ((member, _, own), expected) in MEMBERS.into_iter().zip(expected) {
+                        if lost == Lost::ByTheClose {
+                            hand_in(&network, 1, member, &close[..len]);
+                        }
+                        assert_eq!(told_of(own), expected, "{lost:?}: member {member}");
+                    }
+                }
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A token a member takes back itself is told gone though another member says its key, as
+    /// zenoh-pico tells each retraction it reads. The CONTROL is the tokens told alive. Turned red
+    /// by a retraction the member said judged as its loss is (`GroupHold::left`). Run under each
+    /// seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_takes_back_is_told_gone_beside_another_members() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            for (member, own) in [(9, "demo/alive/first"), (8, "demo/alive/second")] {
+                hand_in(&network, 1, member, &says_two(member, 10_000, own));
+            }
+            turns.until("CONTROL: each member's tokens to be told alive", || {
+                heard.lock().unwrap().len() == 4
+            });
+            taken(&heard);
+            let retraction = fx::stamped(fx::declare(fx::undecl_token(4)));
+            hand_in(
+                &network,
+                1,
+                9,
+                &encode_frame_with_declare(2, retraction, true),
+            );
+            turns.until("the retraction", || !heard.lock().unwrap().is_empty());
+            assert_eq!(
+                taken(&heard),
+                [(LivelinessSampleKind::Delete, SHARED.to_owned())]
+            );
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// A key a member of the group says and a router at the end of a link says is told gone once,
+    /// as the last of the two ends, whichever goes first: the first takes its own key alone. The
+    /// CONTROLs are both nodes' own keys, alive before and gone with each. Turned red by a
+    /// member's loss that asks the group's rows alone, or a link's that asks no group's
+    /// (`still_said`). Run under each seed of `SEEDS`, the clock standing still.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn a_key_a_member_and_a_link_say_is_told_gone_once_as_the_last_of_them_ends() {
+        use crate::tests::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{CatchAll, Command};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::Delete;
+        const OF_LINK: &str = "demo/alive/link";
+        const OF_MEMBER: &str = "demo/alive/member";
+        let gone = |keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (Delete, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let router = sim.stand_in(CatchAll::None);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                    |_| {},
+                );
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let member = open_member_under(&sim, at, 0xc5, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                for key in [SHARED, OF_MEMBER] {
+                    member
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::token(()),
+                        )
+                        .expect("the engine has liveliness");
+                }
+                router.send(Command::DeclareToken(4, SHARED));
+                router.send(Command::DeclareToken(5, OF_LINK));
+                let has = |own: &str| heard.lock().unwrap().iter().any(|(_, key)| key == own);
+                sim.turns_until("CONTROL: both nodes' tokens", || {
+                    has(OF_LINK) && has(OF_MEMBER)
+                });
+                sim.turns_to_rest();
+                taken(&heard);
+                let ends = |of_link: bool| {
+                    let own = if of_link {
+                        router.send(Command::Close);
+                        OF_LINK
+                    } else {
+                        SessionDrive::close(&*member);
+                        OF_MEMBER
+                    };
+                    sim.turns_until("the ended node's own key to go", || has(own));
+                    sim.turns_to_rest();
+                    (own, taken(&heard))
+                };
+                let (own, told) = ends(link_first);
+                assert_eq!(told, gone(&[own]), "link first: {link_first}");
+                let (own, told) = ends(!link_first);
+                assert_eq!(told, gone(&[SHARED, own]), "link first: {link_first}");
+                SessionDrive::close(&*session);
+            }
         });
     }
 
@@ -6434,8 +6742,9 @@ mod cut {
 
     /// A reply a member's queryable makes while its group's socket is full and the group's link has
     /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
-    /// a link's is, and the query's Final still leaves once the socket takes datagrams again: the
-    /// get hears every reply answered `Ok`, which the link kept, and none refused. The CONTROL is
+    /// a link's is, and the query's Final still leaves once the socket takes datagrams again, behind
+    /// an Err that says the answer was cut: the get hears every reply answered `Ok`, which the link
+    /// kept, and none refused. The CONTROL is
     /// a reply made with room, answered `Ok` and heard. Turned red by a group's reply answered
     /// `Ok` though it was dropped (`GroupPush::reply`).
     #[cfg(all(feature = "query", feature = "queryable"))]
@@ -6544,11 +6853,13 @@ mod cut {
         until("the get to end by its Final", || {
             Arc::strong_count(&heard) == 1
         });
-        let kept: Vec<Vec<u8>> = (0..went.len()).map(|at| [at as u8; 512].to_vec()).collect();
+        let kept = (0..went.len()).map(|at| [at as u8; 512].to_vec());
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
+        // The get hands out an Err as it comes, and holds the replies it consolidates to its end.
         assert_eq!(
             *heard.lock().unwrap(),
-            kept,
-            "every reply answered Ok, and none refused, was heard"
+            [cut].into_iter().chain(kept).collect::<Vec<_>>(),
+            "every reply answered Ok, none refused, and the Err of a cut answer were heard"
         );
         SessionDrive::close(&*second.engine);
         SessionDrive::close(&*first);
@@ -9004,6 +9315,44 @@ mod member_keyexprs {
         });
     }
 
+    /// A member that names a hundred keys by an id each is heard by every one of them, whether its
+    /// session keeps the members' keyexprs apart or not, as zenoh-pico, which lists what a member
+    /// declares, hears it. Turned red by a bound of a member's keyexprs below what it declares.
+    #[cfg(not(target_os = "none"))]
+    #[test]
+    fn a_member_is_heard_by_each_of_a_hundred_ids() {
+        use wz_capi_port::group::GroupDeclarations;
+        const KEYS: u16 = 100;
+        for told in [GroupDeclarations::Mapped, GroupDeclarations::Entities] {
+            let turns = Turns::new(7);
+            let network = Arc::new(Network::default());
+            let mut config = member_config(1, GROUP);
+            for join in &mut config.groups {
+                join.declarations = told;
+            }
+            let session = turns.open(&network, 1, config).expect("the member joins");
+            let heard = subscribe(&session, "demo/many/**");
+            let member = MEMBERS[0].0;
+            hand_in(&network, 1, member, &beacon(member));
+            for (sn, id) in (0u64..).zip(1..=KEYS) {
+                let declare = fx::declare(fx::decl_kexpr(id.into(), &format!("demo/many/{id}")));
+                let frame = encode_frame_with_declare(sn, fx::stamped(declare), true);
+                hand_in(&network, 1, member, &frame);
+                turns.for_ms(20);
+            }
+            for (sn, id) in (u64::from(KEYS)..).zip(1..=KEYS) {
+                let put = build_push_aliased(id, None, &id.to_be_bytes()).expect("a put by the id");
+                hand_in(&network, 1, member, &encode_frame_with_push(sn, put, true));
+                turns.for_ms(20);
+            }
+            let every: Vec<Vec<u8>> = (1..=KEYS).map(|id| id.to_be_bytes().to_vec()).collect();
+            let heard = heard.lock().unwrap().clone();
+            assert_eq!(heard.len(), every.len(), "{told:?}: ids heard by");
+            assert_eq!(heard, every, "{told:?}");
+            SessionDrive::close(&*session);
+        }
+    }
+
     /// The first member declares as many keyexprs as the session lets one peer, then the second declares one
     /// and puts by it. A session that keeps its members' keyexprs (`GroupDeclarations::Mapped`)
     /// holds the second member's too and the put arrives; one of zenoh-pico's default
@@ -9021,8 +9370,8 @@ mod member_keyexprs {
             use wz_session_core::limit_binding::Quota;
             use wz_session_core::push_build::build_push_literal;
 
-            // No more than one member may declare, so one fills the face of one peer's bound.
-            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::MAX_MEMBER_KEYEXPRS);
+            // As few as one member's share of a face, so one fills the face of one peer's bound.
+            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::KEPT_MEMBER_KEYEXPRS);
             let most = u16::try_from(bound).expect("the bound fits an id");
             let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
                 fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))

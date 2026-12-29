@@ -4316,9 +4316,9 @@ pub struct Sample {
 /// no application traffic prints. That is the fourth arrival of one shape in
 /// this crate — R311y668 (`--flows`), R311y678 (the field layer), R311y699
 /// (payload formats), here — and the rule it earns is stated on
-/// [`render_sink_row`].
+/// `render_sink_row`.
 ///
-/// The datagram half is walked the way [`datagram_field_rows`] walks it: a
+/// The datagram half is walked the way `datagram_field_rows` walks it: a
 /// second read of the caller's own bytes, because a datagram frame's offset IS
 /// its packet index and the payload is not retained anywhere. What that read
 /// cannot reach is COUNTED rather than skipped ([`Samples::unreachable`]) — a

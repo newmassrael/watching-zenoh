@@ -5,7 +5,7 @@
 //! program's thread: the other thread is what the test is about, so it runs apart from the parent
 //! file's tests, which run on one thread. The sessions are the simulated world's, as there.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_pico::replay_publisher::{
     zext_replay_publisher_get_phase, zext_replay_publisher_loan, zext_replay_publisher_put,
@@ -17,12 +17,11 @@ use super::{config_under, frame, messages_in, replays, told, Listener, Peer, Tol
 use crate::streams::Streams;
 use crate::world::World;
 
-/// Under `replay-serve-holds-sends = on` what another thread puts while the cache answers is held,
-/// and is on the link after the answer's final: a peer that has the final has the whole answer,
-/// and what comes after it is live. The put is made inside the send of the answer's first reply,
-/// so the answer is under way whatever the threads do. The CONTROL is what the put was told, that
-/// it is held. Turned red by a cache that sends what it held as its queryable's callback returns,
-/// which is before the query's final.
+/// Under `replay-serve-holds-sends = on` what another thread puts while the cache answers is held
+/// for the link of the answer, and is on it after the answer's final: a peer that has the final has the
+/// whole answer, and what comes after it is live. The link takes nothing from the answer's first reply
+/// on until the put is through, so the answer is under way whatever the threads do. The CONTROL is what
+/// the put was told, that it is held. Turned red by a cache that sends beside the answer what it held.
 #[test]
 fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
     use wz_session_core::network_message::NetworkMessage;
@@ -32,8 +31,7 @@ fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
     let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
-    // SAFETY: as the test above; the cache outlives the thread that puts on it, which the send
-    // joins.
+    // SAFETY: as the test above; the cache outlives the thread that puts on it, which is joined.
     unsafe {
         let held = config_under(&[(c"replay-serve-holds-sends", c"on")]);
         if !ReplayServeHoldsSends::DOMAIN.contains(ReplayServeHoldsSends::On) {
@@ -45,6 +43,7 @@ fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
         }
         let mut cfg = held.expect("the build's domain holds the value");
         let listener = Listener::listen(&world, &streams);
+        let answers = streams.next_session();
         streams.record_next();
         let session = streams.open_dialling(&world, &mut cfg);
         world.until("the dialler's link to come up", || {
@@ -54,46 +53,43 @@ fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
         for counter in 1..=3 {
             peer.record(counter, counter * 10);
         }
-        let dispatched = Arc::new(Mutex::new(Vec::new()));
-        let cache = core::ptr::from_ref(&peer.cache) as usize;
-        let noted = Arc::clone(&dispatched);
+        let mut stops = Some(Arc::downgrade(&streams));
         streams.before_each_send(move |bytes| {
             let replies = |message: &NetworkMessage| matches!(message, NetworkMessage::Response(_));
-            if !noted.lock().unwrap().is_empty() || !messages_in(bytes).iter().any(replies) {
-                return;
-            }
-            let noted = Arc::clone(&noted);
-            std::thread::spawn(move || {
-                for counter in 4..=5u64 {
-                    let bytes = frame(counter);
-                    let mut dispatch = u8::MAX;
-                    assert_eq!(
-                        zext_replay_publisher_put(
-                            zext_replay_publisher_loan(cache as *const _),
-                            0,
-                            counter * 10,
-                            bytes.as_ptr(),
-                            bytes.len(),
-                            ZEXT_REPLAY_SEND_EVENT,
-                            &mut dispatch,
-                        ),
-                        Z_OK
-                    );
-                    noted.lock().unwrap().push(dispatch);
+            if messages_in(bytes).iter().any(replies) {
+                if let Some(streams) = stops.take().and_then(|streams| streams.upgrade()) {
+                    streams.give_room(answers, Some(0));
                 }
-            })
-            .join()
-            .expect("the thread puts");
+            }
         });
         peer.serve();
-        let got = listener.wait(&world, "the answer and what was held", |got| got.len() >= 5);
+        world.until("the answer to find no room", || {
+            streams.refused_for_room() > 0
+        });
+        let cache = core::ptr::from_ref(&peer.cache) as usize;
+        let puts = std::thread::spawn(move || {
+            let bytes = frame(4);
+            let mut dispatch = u8::MAX;
+            let put = zext_replay_publisher_put(
+                zext_replay_publisher_loan(cache as *const _),
+                0,
+                40,
+                bytes.as_ptr(),
+                bytes.len(),
+                ZEXT_REPLAY_SEND_EVENT,
+                &mut dispatch,
+            );
+            (put, dispatch)
+        });
         assert_eq!(
-            *dispatched.lock().unwrap(),
-            [ZEXT_REPLAY_DEFERRED, ZEXT_REPLAY_DEFERRED],
+            puts.join().expect("it puts"),
+            (Z_OK, ZEXT_REPLAY_DEFERRED),
             "CONTROL: the answer was under way"
         );
+        streams.give_room(answers, None);
+        let got = listener.wait(&world, "the answer and what was held", |got| got.len() >= 4);
         let counters: Vec<u64> = got.iter().map(|g| g.counter).collect();
-        assert_eq!(counters, [1, 2, 3, 4, 5]);
+        assert_eq!(counters, [1, 2, 3, 4]);
         assert_eq!(replays(&got), [1, 2, 3]);
         assert_eq!(
             zext_replay_publisher_get_phase(zext_replay_publisher_loan(&peer.cache)),

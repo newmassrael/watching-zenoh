@@ -3384,7 +3384,7 @@ mod routed_tokens {
     #[test]
     fn the_routing_sessions_liveliness_get_is_answered_by_the_router() {
         use wz_capi_port::ReplyCallback;
-        use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+        use wz_session_core::reply_sink::ReplyRef;
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (hub, hub_at) = hub(&sim);
@@ -3411,7 +3411,7 @@ mod routed_tokens {
                     &wz_capi_port::GetOrder::plain(
                         pattern,
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(60_000, DeadlineTold::Reply),
+                        wz_capi_port::GetOf::tokens(60_000),
                     ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -6001,7 +6001,7 @@ mod node_interest_timeout {
     use std::time::Duration;
 
     use wz_capi_port::{GetOf, ReplyCallback};
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     use super::*;
     use crate::tests::{CatchAll, Command};
@@ -6035,7 +6035,7 @@ mod node_interest_timeout {
                 &wz_capi_port::GetOrder::plain(
                     "demo/**",
                     &WireKey::literal(),
-                    GetOf::tokens(60_000, DeadlineTold::Reply),
+                    GetOf::tokens(60_000),
                 ),
                 None,
                 ReplyCallback::shared(move |_: &ReplyRef<'_>| {

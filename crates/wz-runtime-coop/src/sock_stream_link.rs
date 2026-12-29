@@ -214,6 +214,12 @@ impl<T: FamilySocket> StreamSocket for SockStream<T> {
         self.family.holds_sent()
     }
 
+    // What the family's stack holds nothing of lies in the peer's own queue.
+    #[cfg(feature = "unixsock-stream")]
+    fn end_spares_unread(&self) -> bool {
+        !self.family.holds_sent()
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.socket.input_wait()
     }

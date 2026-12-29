@@ -10411,7 +10411,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Subscriber {
@@ -10514,7 +10514,7 @@ impl<
                         info,
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Queryable {
@@ -10589,7 +10589,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Token {
@@ -18297,6 +18297,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.takes_another()
     }
 
+    fn goes_on(&mut self, now_ms: Option<u64>) {
+        self.host.goes_on(now_ms);
+    }
+
     // Nor does the router read a Request the engine leaves where it lies.
     fn leaves_request(&mut self) -> bool {
         self.host.leaves_request()
@@ -18304,6 +18308,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
 
     fn leaves_long_request(&mut self, wire: usize) -> bool {
         self.host.leaves_long_request(wire)
+    }
+
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        self.host.leaves_answer(head, wire)
     }
 
     fn reads_on(&self) -> bool {
@@ -23004,9 +23012,8 @@ mod tests {
     fn an_answer_that_waits_for_the_gateway_is_asked_for_once() {
         use wz_session_core::interest_build::build_interest_final;
         use wz_session_core::policy::RepeatedCurrentInterest;
-        let Some(fwd) = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce) else {
-            return;
-        };
+        let fwd = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce)
+            .expect("a test build's domain holds answer-once");
         let (gateway, sink_gateway) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
         fwd.register(FaceId(0), &gateway);

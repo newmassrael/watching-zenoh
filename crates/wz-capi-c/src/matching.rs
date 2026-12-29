@@ -596,7 +596,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
 ///
 /// Declares into a LOCAL owned handle and discards it, the same construction the
 /// background declares elsewhere use — so the listener is retired when the
-/// publisher is, through [`MatchingHold`]'s `Drop`, and nothing can undeclare it
+/// publisher is, through `MatchingHold`'s `Drop`, and nothing can undeclare it
 /// sooner.
 ///
 /// # Safety

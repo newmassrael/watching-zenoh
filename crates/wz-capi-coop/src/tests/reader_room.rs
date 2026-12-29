@@ -162,7 +162,9 @@ fn assert_refused(answers: &Answers, told: FanoutError, arrived: &[Vec<u8>], who
 /// stand-in, whose link then takes nothing more, and is handed [`COUNT`] samples in one frame,
 /// each answered by its callback with a put under `congestion`: the session is kept and its reader
 /// waits for nothing. Once the peer reads again the session rests, and what reached the peer is
-/// exactly the puts answered as sent, every other told as `told`.
+/// exactly the puts answered as sent, every other told as `told`. Each droppable put with no room
+/// is lost on the link once, a callback's as the program's own put after them, and a refused one is
+/// its caller's still.
 fn callbacks_on_a_full_link(
     seed: u64,
     keeps: bool,
@@ -202,6 +204,25 @@ fn callbacks_on_a_full_link(
         took_us < CLOSE_WAIT_US,
         "the reader waited {took_us} us for room (keeps {keeps})"
     );
+    #[cfg(feature = "link-facts")]
+    {
+        let lost =
+            || wz_capi_port::SessionApi::session_link_counts(&*publisher).messages_lost_this_life;
+        let drops = congestion == CongestionControl::Drop;
+        let dropped = answers.lock().unwrap().refused.len() as u64;
+        let by_callbacks = if drops { dropped } else { 0 };
+        assert_eq!(lost(), by_callbacks, "each callback's put dropped, once");
+        if drops {
+            let own = publisher.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                &[0],
+                &put(congestion),
+            );
+            assert_eq!(own, Err(told), "CONTROL: the program's own put finds none");
+            assert_eq!(lost(), by_callbacks + 1, "the program's own put, once");
+        }
+    }
     sim.give_room(STAND_IN_AT);
     sim.rest(&publisher);
     let arrived: Vec<Vec<u8>> = peer.seen(|seen| {
@@ -237,7 +258,7 @@ fn a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_k
 
 /// A callback's droppable put that finds its link with no room is dropped at once and its caller
 /// told, as pico's queue tells of a drop, and every put answered as sent arrives. Turned red by a
-/// drop on the session's reader answered as sent.
+/// drop on the session's reader answered as sent, or by one its link does not count lost.
 #[test]
 fn a_callbacks_droppable_put_on_a_full_link_is_dropped_and_told_at_once() {
     each_seed(|seed| {

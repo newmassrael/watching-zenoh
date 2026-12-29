@@ -583,6 +583,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-tls-material-at-link",
             "carries-tls-empty-roots-refused",
             "carries-concurrent-reads",
+            "carries-lease-beside-read",
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",

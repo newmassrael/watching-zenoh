@@ -35,7 +35,7 @@ wz_runtime_coop::with_heap_link_seams! {
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::stream_link::WriteWake;
-use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
+use wz_runtime_coop::udp_link::{DatagramSocket, ReceiveRoom, Received, SERVICE_WAIT_MS};
 use wz_runtime_coop::ClockSource;
 
 // A unicast socket's calls as a group's member, and as a scouting window's.
@@ -1502,7 +1502,9 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn lost_datagram(error: &PosixNetError) -> Option<DatagramLoss> {
         match *error {
-            PosixNetError::Send(_, code) => crate::datagram_loss::lost_datagram(code),
+            PosixNetError::Send(isize::MIN..=-1, code) => crate::datagram_loss::lost_datagram(code),
+            // Sent short, which left no `errno` and says nothing of the next.
+            PosixNetError::Send(..) => Some(DatagramLoss::Refused),
             _ => None,
         }
     }
@@ -1515,6 +1517,10 @@ impl DatagramSocket for PosixUdpSocket {
         matches!(error, PosixNetError::Bind(libc::EADDRINUSE))
     }
 
+    fn error_code(error: &PosixNetError) -> Option<i32> {
+        error.errno()
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = PosixWaits;
 
@@ -1524,8 +1530,40 @@ impl DatagramSocket for PosixUdpSocket {
 
     }
 
-    fn lost_cause_of(_: &PosixNetError) -> Option<wz_session_core::link::LostCause> {
-        None
+    fn lost_cause_of(error: &PosixNetError) -> Option<wz_session_core::link::LostCause> {
+        match *error {
+            PosixNetError::Send(isize::MIN..=-1, code) => crate::datagram_loss::ended_by(code),
+            _ => None,
+        }
+    }
+
+    // A Linux host answers the bound it charges each datagram's packet records to beside its bytes:
+    // 576 at least, those of the packet (`struct sk_buff`, `struct skb_shared_info`) and none of the
+    // headers. Another host charges the bytes and the source's address.
+    fn receive_room(&self) -> ReceiveRoom {
+        let mut bytes: c_int = 0;
+        let mut len = size_of::<c_int>() as libc::socklen_t;
+        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
+        let rc = unsafe {
+            libc::getsockopt(
+                self.fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&mut bytes as *mut c_int).cast(),
+                &mut len,
+            )
+        };
+        match u32::try_from(bytes) {
+            Ok(bytes) if rc == 0 && bytes > 0 => ReceiveRoom {
+                bytes,
+                beside: if cfg!(any(target_os = "linux", target_os = "android")) {
+                    576
+                } else {
+                    1
+                },
+            },
+            _ => ReceiveRoom::UNTOLD,
+        }
     }
 
     fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
@@ -1829,6 +1867,38 @@ mod tests {
             socket.set_multicast_interface(GroupInterface::Routing),
             Ok(())
         );
+    }
+
+    /// A socket says the receive buffer it has, raised past the one it opened with as well. Turned red
+    /// by one that answers a buffer it was not asked for (`PosixUdpSocket::receive_room`).
+    #[test]
+    fn a_socket_says_what_its_receive_buffer_holds() {
+        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+        let opened = DatagramSocket::receive_room(&socket);
+        assert_ne!(opened, ReceiveRoom::UNTOLD, "the host says it");
+        for asked in [16_384, 32_768] {
+            let value: c_int = asked;
+            // SAFETY: `value` is live, and the length handed is its size.
+            let rc = unsafe {
+                libc::setsockopt(
+                    socket.fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVBUF,
+                    (&value as *const c_int).cast(),
+                    size_of::<c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0);
+            // A Linux host doubles what it is asked for, for the records it charges.
+            let held = if cfg!(any(target_os = "linux", target_os = "android")) {
+                2 * asked
+            } else {
+                asked
+            };
+            let room = DatagramSocket::receive_room(&socket);
+            assert_eq!(i64::from(room.bytes), i64::from(held));
+            assert!(room.beside > 0, "an empty datagram counts");
+        }
     }
 
     /// A flag is switched on and read back as on; a descriptor that is not one is the kernel's

@@ -179,7 +179,11 @@ impl<D: RawEthDevice + Send + Sync + 'static> DatagramSocket for RawEthSocket<D>
 
     fn lost_datagram(error: &GroupSend) -> Option<DatagramLoss> {
         // A frame the host refused is lost alone: pico's link goes on, and its next send may leave.
-        (*error != GroupSend::Lost).then_some(DatagramLoss::NoRoom)
+        match error {
+            GroupSend::Full => Some(DatagramLoss::NoRoom),
+            GroupSend::Lost => None,
+            GroupSend::Sent | GroupSend::Failed => Some(DatagramLoss::Refused),
+        }
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), GroupSend> {

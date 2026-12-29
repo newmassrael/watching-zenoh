@@ -25,9 +25,9 @@
 //!
 //! # Near and far blocks
 //!
-//! Those are the near blocks, the first [`NEAR_KEY_BYTES`](far::NEAR_KEY_BYTES) of an arena, whose
+//! Those are the near blocks, the first `far::NEAR_KEY_BYTES` of an arena, whose
 //! every step is a walk. An arena of more, which a host's session may reserve the addresses of, keeps a
-//! key no near block holds among its far blocks ([`far`]), whose steps do not grow with what it holds.
+//! key no near block holds among its far blocks (`far`), whose steps do not grow with what it holds.
 //!
 //! # Sharing
 //!
@@ -191,6 +191,16 @@ impl FarArea {
         })
     }
 }
+
+/// The share of an arena, one part of so many, that bytes which are no key's leave to the keys
+/// ([`KeySpace::apart`]).
+#[cfg(feature = "storage-profile")]
+const KEYS_SHARE: usize = 4;
+
+/// Whether an arena of the build may have far blocks, where bytes that are no key's lie
+/// ([`KeySpace::apart`]).
+#[cfg(feature = "storage-profile")]
+pub(crate) const KEEPS_APART: bool = FAR;
 
 /// The mark that says the far area's state is laid, above every class's count.
 const LAID: u32 = 1 << 31;
@@ -586,6 +596,45 @@ impl KeySpace {
         self.store().longest.get().admits(len)
     }
 
+    /// `len` bytes of the arena for bytes that are no key's, unwritten and the caller's until it gives
+    /// them back ([`Self::give_apart`]); `None` where the arena has none to spare. They lie in the far
+    /// blocks alone, so no walk of the near ones passes them, and a quarter of the arena is left to
+    /// the keys whatever is asked here, so none of such bytes keeps out a key that quarter holds.
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn apart(&self, len: usize) -> Option<NonNull<u8>> {
+        if !FAR || len > MAX_KEY_LEN {
+            return None;
+        }
+        let store = self.store();
+        store.assert_owner_lock();
+        let counts = self.counts();
+        let most = counts.bytes.saturating_sub(counts.bytes / KEYS_SHARE);
+        if counts.used.saturating_add(block_bytes(len)?) > most {
+            return None;
+        }
+        let (at, size) = store.take_far(len as u32, BlockKind::BYTES)?;
+        // As in `Self::block_of`: the bytes of held blocks lie inside a `u32`.
+        let used = store.used.get().wrapping_add(size);
+        store.used.set(used);
+        store.peak.set(store.peak.get().max(used));
+        // SAFETY: the block at `at` holds its header and at least `len` bytes after it.
+        Some(unsafe { store.blocks.add(at as usize).add(BLOCK_HEADER) })
+    }
+
+    /// Give back bytes [`Self::apart`] handed out.
+    ///
+    /// # Safety
+    /// `at` is what `apart` of this arena handed out, given back once, and read no more.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) unsafe fn give_apart(&self, at: NonNull<u8>) {
+        let store = self.store();
+        store.assert_owner_lock();
+        let into = (at.as_ptr() as usize).wrapping_sub(store.blocks.as_ptr() as usize);
+        store.release(into.wrapping_sub(BLOCK_HEADER) as u32);
+    }
+
     /// The arena's state.
     fn store(&self) -> &KeyStore {
         // SAFETY: `over`'s contract: the state lives for as long as this handle does.
@@ -891,7 +940,7 @@ impl<'a> KeysLocked<'a> {
 /// The state of a key space whose blocks lie apart from it: the field a region of the build's shape
 /// keeps among the fields its open writes, the space's blocks a row of the session's arena past
 /// every row the open writes, so the keys' bytes are written as keys are made and the open writes
-/// none of them ([`KeySpace::over`]).
+/// none of them (`KeySpace::over`).
 ///
 /// All zero bytes are a space not yet opened ([`ZeroEmpty`]): its state is written once, by
 /// [`Self::space_at`], when the session that holds it opens, and every key is made after.
@@ -1107,6 +1156,19 @@ impl KeyMaker<KeyRef> for LentKeys {
     fn room(&self, len: usize) -> Result<ArenaBytes, KeyUnkept> {
         let keys = self.0.as_ref().ok_or(KeyUnkept::NoRoom)?;
         keys.room(len).map_err(|_| KeyUnkept::NoRoom)
+    }
+
+    #[cfg(feature = "storage-profile")]
+    fn apart(&self, len: usize) -> Option<NonNull<u8>> {
+        self.0.as_ref()?.apart(len)
+    }
+
+    #[cfg(feature = "storage-profile")]
+    unsafe fn give_apart(&self, at: NonNull<u8>) {
+        if let Some(keys) = &self.0 {
+            // SAFETY: the caller's contract.
+            unsafe { keys.give_apart(at) };
+        }
     }
 
     /// The arena's one block for `text` ([`KeySpace::key`]), under the bound the arena was lent

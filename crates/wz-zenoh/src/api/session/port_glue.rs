@@ -727,6 +727,12 @@ pub(super) fn publish_error(
             publication.key
         )
         .into(),
+        FanoutError::TookInPart => zerror!(
+            "the publication on {} was not taken by a link it waited for, which had no room for it \
+             or was lost: the peers of the others were sent it",
+            publication.key
+        )
+        .into(),
         FanoutError::NoPush => zerror!(
             "the publication on {} was not sent: the engine was built without the Push",
             publication.key

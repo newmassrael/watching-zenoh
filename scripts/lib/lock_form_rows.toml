@@ -128,6 +128,7 @@
 "class negotiated-axes" = "none"
 "class node-clock" = "none"
 "class open-plan" = "none"
+"class paced-window" = "lock"
 "class peer-cert-names" = "none"
 "class peer-close-final" = "none"
 "class prepared-group-puts" = "wire"

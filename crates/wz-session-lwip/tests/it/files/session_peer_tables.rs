@@ -152,7 +152,7 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
     // Session A's peer floods its interests and its queries.
     {
         let mut peers = a.peers().borrow_mut();
-        for id in 1..=(caps::MAX_INBOUND_SUB_INTERESTS as u64 + 5) {
+        for id in 1..=(caps::INLINE_SUB_INTERESTS as u64 + 5) {
             interest(&mut subscribers, &mut peers, id);
         }
         let finals = wz_session_core::wire_id::RequestId::try_from(caps::MAX_PENDING_FINALS)
@@ -209,7 +209,7 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
             b_peers.finals.refused(),
             b_peers.finals.len(),
         ),
-        (caps::MAX_INBOUND_SUB_INTERESTS, 5, 1, 1, 0, 0, 1),
+        (caps::INLINE_SUB_INTERESTS, 5, 1, 1, 0, 0, 1),
         "(A rows, A refused interests, A refused requests, B rows, B refused interests, B refused requests, B finals owed)"
     );
 }

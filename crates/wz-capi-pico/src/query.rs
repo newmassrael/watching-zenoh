@@ -1580,8 +1580,9 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 ///
 /// Inside the callback, on the thread that reads the session's links, a reply its link has no
 /// room for is held for that link, the query's Final after it, and the queries the link sends
-/// until it left are read and kept, each handed once the link owes nothing. The session holds at most `MAX_PENDING_REPLIES` such replies, together the
-/// bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
+/// until it left are read and kept, each handed once the link owes nothing. The session holds at
+/// most eight such replies, or `MAX_PENDING_REPLIES` where that is fewer, together the bytes of
+/// one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
 /// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
 /// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
 ///
@@ -3696,12 +3697,13 @@ mod kept_query_tests {
     }
 
     /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
-    /// holds its Final, hands the one reply it held and then ends, told of its deadline by no reply:
-    /// zenoh-pico lets go of what it held unread. The CONTROL is a get of the same kind ended by
-    /// its Final, which hands its reply, and the reply of the timed-out get sent while it stood.
+    /// holds its Final, hands the one reply it held, then says its deadline by one error reply, and
+    /// ends: zenoh-pico lets go of what it held unread and says nothing. The CONTROL is a get of the
+    /// same kind ended by its Final, which hands its reply, and the reply of the timed-out get sent
+    /// while it stood.
     /// Turned red by an engine that lets go of what a get held at its deadline
-    /// (`SessionTables::take_get`), one that ends the get before it handed that, or by one that
-    /// keeps no reply of a get its Final ends.
+    /// (`SessionTables::take_get`), one that ends the get before it handed that, one that ends it with
+    /// no word of the deadline, or by one that keeps no reply of a get its Final ends.
     #[test]
     fn a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends() {
         let seen = Seen::default();
@@ -3842,8 +3844,8 @@ mod kept_query_tests {
             let heard = [&asked[get].replies, &asked[get].errors, &asked[get].late];
             assert_eq!(
                 heard.map(|count| count.load(Ordering::SeqCst)),
-                [1, 0, 0],
-                "the reply it held before its end, no error, and nothing after its end"
+                [1, 1, 0],
+                "the reply it held, the one error that says its deadline, and nothing after its end"
             );
             z_query_drop(z_query_move(&mut timed));
 

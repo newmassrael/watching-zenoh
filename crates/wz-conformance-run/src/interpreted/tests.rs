@@ -48,6 +48,8 @@ macro_rules! faults {
 }
 
 faults! {
+    /// It adds one to the distance of a queryable it declares for another face.
+    AddsHop,
     /// It answers an Interest with what it matches of the kinds it does not ask for, too.
     AnswersEveryKind,
     /// It answers an Interest with the first of the kinds it asks for alone.
@@ -65,6 +67,9 @@ faults! {
     /// It asks once in each of its own leases whether something came since it last asked, and ends the
     /// link where nothing did, whatever lease its peer stated.
     AsksEachOwnLease,
+    /// It asks once in each lease its peer stated whether something came since it last asked, and ends
+    /// the link where nothing did.
+    AsksEachStatedLease,
     /// It says of a put to drop that it blocks.
     BlocksDropped,
     /// It writes a key expression its user gave otherwise in canon form.
@@ -89,6 +94,8 @@ faults! {
     CutsFragments,
     /// It reads the low 32 bits of a length that does not fit in them.
     CutsLengths,
+    /// It declares each of several queryables on one key expression to a face apart.
+    DeclaresEach,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
     DeclaresTwice,
     /// It declares every entity to a peer that did not ask, which it may.
@@ -279,6 +286,8 @@ faults! {
     LeavesComplete,
     /// It sends a get with no consolidation, whatever its user gave.
     LeavesConsolidation,
+    /// It says of a queryable it declares for another face that it is at no distance.
+    LeavesDistance,
     /// It sends a put with no encoding, whatever its user gave.
     LeavesEncoding,
     /// It leaves its group at a Join it refuses, and joins it anew a while after.
@@ -514,6 +523,8 @@ faults! {
     TakesLateReply,
     /// It steps over a mandatory extension it does not know.
     TakesMandatory,
+    /// It says of several queryables the smallest distance of any of them, complete or not.
+    TakesNearestPartial,
     /// It takes an OpenSyn of another cookie than its InitAck's.
     TakesOtherCookie,
     /// It answers an InitSyn of another version as one of its own.
@@ -552,6 +563,8 @@ faults! {
     UndeclaresOther,
     /// It undeclares an entity with the key expression of another.
     UndeclaresOtherKey,
+    /// It sends a peer the undeclaration of what it declared to it for an Interest that is over.
+    UndeclaresToPeer,
     /// It undeclares an entity and does not say so.
     UndeclaresUnsaid,
     /// It undeclares an entity it had not declared to its peer.
@@ -649,6 +662,8 @@ struct Implementation {
 struct Idle {
     /// The lease its peer stated.
     lease: Instant,
+    /// When the session opened.
+    since: Instant,
     /// When it last took a batch of its peer.
     heard: Instant,
     /// When it last sent one.
@@ -765,7 +780,15 @@ impl Implementation {
             Fault::KeepsNothing => LEASE * NEVER,
             _ => LEASE / KEEPS_PER_LEASE,
         };
-        Some((idle.heard + lease, idle.spoke + kept))
+        let ends = match self.fault {
+            // The first turn it asks in that begins after the last batch.
+            Fault::AsksEachStatedLease => {
+                let turns = (idle.heard - idle.since + lease - 1) / lease;
+                idle.since + (turns + 1) * lease
+            }
+            _ => idle.heard + lease,
+        };
+        Some((ends, idle.spoke + kept))
     }
 
     /// Ends the link whose lease has passed by `now`, or keeps it where it was idle.
@@ -2316,6 +2339,7 @@ impl Implementation {
                 if rest[2..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
                     self.idle = Some(Idle {
                         lease,
+                        since: now,
                         heard: now,
                         spoke: now,
                     });
@@ -2657,6 +2681,7 @@ impl Implementation {
                 let (lease, rest) = self.lease_stated(message);
                 self.idle = Some(Idle {
                     lease,
+                    since: now,
                     heard: now,
                     spoke: now,
                 });
@@ -3286,7 +3311,9 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
-        "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
+        "CF-ROUTER-TWO" | "CF-ROUTER-THREE" | "CF-ROUTER-PEER" => {
+            Box::new(Router::above(implementation))
+        }
         "CF-UC-TWO-DIAL" => Box::new(Pair::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => {

@@ -135,8 +135,8 @@ static memory, claimed by one window at a time, 10,840 B on the default limits
 (`docs/design/scouting-one-window.md`, 3.3). That memory was never the program's: a static image
 that scouted once carried it for its whole life.
 
-**The mechanism.** The window runs over a table and a buffer it is lent for one scout, and the
-static table and buffer are removed: lent memory is the only way a scout gets its memory, so no
+**The mechanism.** The window runs over a buffer it is lent for one scout, and the static table
+and buffer are removed: lent memory is the only way a scout gets its memory, so no
 image carries the scout's memory past a scout. A new door lets the program lend it, behind a new
 capability, `scout-storage` (Kconfig `WZ_CAP_SCOUT_STORAGE`, header macro
 `ZEXT_FEATURE_SCOUT_STORAGE`), off by default and in every preset:
@@ -147,7 +147,7 @@ z_result_t zext_scout_in(z_moved_config_t *config, z_moved_closure_hello_t *call
                          const z_scout_options_t *options, void *storage, size_t len);
 ```
 
-`zext_scout_in` is `z_scout` with the window's table and buffer laid in `storage` (16-byte
+`zext_scout_in` is `z_scout` with the window's buffer laid in `storage` (16-byte
 aligned, at least what `zext_scout_storage_size` answers for that config's limits): when it
 returns, nothing of the scout is held and the storage is the program's again. `z_scout` keeps its
 signature and lends the same window storage from its own frame, for the call alone
@@ -220,8 +220,9 @@ across a reconnect, read for unicast links only: a group's member reads
 **The mechanism.** One member appended to `zext_link_facts_t` and six to
 `zext_session_links_t`:
 
-- `messages_lost_this_life` (both): the network messages the session accepted for the link and
-  did not put on the wire during the link's current life, for any cause on its own side: a frame
+- `messages_lost_this_life` (both): the network messages sent for the link that the session
+  did not put on the wire during the link's current life, for any cause on its own side and whatever
+  the calls that sent them answered: a frame
   the link did not write counts every message it held, a batch the send place gave up counts every
   message in it, a message dropped for want of room before it entered a frame counts one, and a
   message sent in fragments counts once, at the first of its fragments lost. The summary sums it
