@@ -12,11 +12,12 @@
 //! these scans, and the no-heap readers (the MCU's config-write decoder in
 //! `admin_connect`) walk with them directly.
 //!
-//! What is here is exactly what `json5` accepted before the split: `//` and
-//! `/* */` comments, unquoted identifier member names, single- and
-//! double-quoted strings with the JSON5 escapes (including `\uXXXX` surrogate
-//! pairs and line continuations), numbers kept as their source text, and the
-//! three keywords.
+//! What is here is the grammar of <https://spec.json5.org>: its white space, `//`
+//! and `/* */` comments, bare member names, single- and double-quoted strings
+//! with their escapes (`\uXXXX` surrogate pairs and line continuations among
+//! them), numbers kept as their source text, `Infinity` and `NaN` among them, and
+//! the three keywords. Every document the grammar holds is read. A bare name is
+//! read wider than it: [`Lexer::member_name`] says where.
 
 /// Why a document could not be read, with the byte offset it failed at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,13 +250,46 @@ fn past(mut text: &[u8], is_of: impl Fn(&u8) -> bool) -> &[u8] {
     text
 }
 
+/// `text` from the end of the line it begins in, which is where a `//` comment ends.
+fn past_line(mut text: &[u8]) -> &[u8] {
+    while let [_, rest @ ..] = text {
+        // The last two bytes of the second are U+2028's and U+2029's.
+        if matches!(text, [b'\n' | b'\r', ..] | [0xe2, 0x80, 0xa8 | 0xa9, ..]) {
+            break;
+        }
+        text = rest;
+    }
+    text
+}
+
+/// Whether `c`, a character past ASCII, is white space of JSON5: the no-break space, the byte
+/// order mark, the two line terminators and Unicode's space separators.
+fn is_wide_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
 /// How many bytes the number `text` begins with is written in, or what it lacks.
 fn number_len(text: &[u8]) -> Result<usize, &'static str> {
     let unsigned = match text {
         [b'-' | b'+', rest @ ..] => rest,
         _ => text,
     };
-    let after = if let [b'0', b'x' | b'X', hex @ ..] = unsigned {
+    let word = unsigned
+        .strip_prefix(b"Infinity")
+        .or_else(|| unsigned.strip_prefix(b"NaN"));
+    let after = if let Some(after) = word {
+        after
+    } else if let [b'0', b'x' | b'X', hex @ ..] = unsigned {
         let after = past(hex, u8::is_ascii_hexdigit);
         if after.len() == hex.len() {
             return Err("hex digits after 0x");
@@ -405,7 +439,7 @@ impl<'a> Lexer<'a> {
             self.skip_space();
             let ahead = self.rest.as_bytes();
             let after = match ahead {
-                [b'/', b'/', line @ ..] => past(line, |byte| *byte != b'\n'),
+                [b'/', b'/', line @ ..] => past_line(line),
                 [b'/', b'*', body @ ..] => {
                     let mut body = body;
                     loop {
@@ -425,8 +459,28 @@ impl<'a> Lexer<'a> {
     /// Past the whitespace ahead.
     #[inline]
     fn skip_space(&mut self) {
-        while let Some(b' ' | b'\t' | b'\r' | b'\n') = self.peek() {
-            self.bump();
+        loop {
+            match self.peek() {
+                // Tab, line feed, vertical tab, form feed and carriage return.
+                Some(b' ' | b'\t'..=b'\r') => self.bump(),
+                Some(0x80..) => match self.wide(true) {
+                    0 => return,
+                    space => self.advance(space),
+                },
+                _ => return,
+            }
+        }
+    }
+
+    /// How many bytes the character ahead is written in where it lies past ASCII and is white
+    /// space or not, as `space` asks; 0 where it is no such character.
+    // Out of line: few documents hold one between two tokens.
+    #[cold]
+    #[inline(never)]
+    fn wide(&self, space: bool) -> usize {
+        match self.rest.chars().next() {
+            Some(c) if !c.is_ascii() && is_wide_space(c) == space => c.len_utf8(),
+            _ => 0,
         }
     }
 
@@ -453,7 +507,11 @@ impl<'a> Lexer<'a> {
 
     /// Whether the next byte starts a number.
     pub fn at_number(&self) -> bool {
-        matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() || c == b'.')
+        // `Infinity` and `NaN` are numbers, and no other value begins with their letters.
+        matches!(
+            self.peek(),
+            Some(b'-' | b'+' | b'.' | b'0'..=b'9' | b'I' | b'N')
+        )
     }
 
     /// Whether the next byte starts a quoted string.
@@ -461,8 +519,7 @@ impl<'a> Lexer<'a> {
         matches!(self.peek(), Some(b'"' | b'\''))
     }
 
-    /// A keyword. NaN / Infinity are JSON5 numbers, and a config has no
-    /// business carrying either; refusing them here is deliberate.
+    /// A keyword.
     // One body for every walk that reads a value.
     #[inline(never)]
     pub fn keyword(&mut self) -> Result<Json5Keyword, Json5Error> {
@@ -499,27 +556,56 @@ impl<'a> Lexer<'a> {
         Ok(Some(name))
     }
 
-    /// A quoted string or a bare ECMAScript-identifier key. The identifier set
-    /// is the ASCII one the reference config actually uses; a key needing more
-    /// than that must be quoted, which JSON5 always allows.
+    /// A quoted string or a bare name, which begins with no digit.
+    ///
+    /// JSON5 takes the letters, digits, marks and connectors of Unicode into a bare name, and
+    /// `\uXXXX` for one of them. Every character past ASCII but its white space is taken here, and
+    /// every `\uXXXX`: which of them is a letter is a table of Unicode's in the image, and a reader
+    /// that knows its names by their text refuses one it does not know whatever it is made of.
     // Within the one walk of a member, whose cursor it moves, rather than a call of its own.
     #[inline]
     pub fn member_name(&mut self) -> Result<Json5Str<'a>, Json5Error> {
         if self.at_string() {
             return self.string();
         }
+        let start = self.clone();
         let bytes = self.rest.as_bytes();
-        let len = run_len(bytes, outside_bare_name);
-        if len == 0 || bytes.first().is_some_and(u8::is_ascii_digit) {
+        if !bytes.first().is_some_and(u8::is_ascii_digit) {
+            self.advance(run_len(bytes, outside_bare_name));
+        }
+        let escaped = matches!(self.peek(), Some(b'\\' | 0x80..)) && self.name_past_ascii()?;
+        let raw = self.since(&start);
+        if raw.is_empty() {
             return Err(self.err("a member name"));
         }
-        let at = self.pos();
         Ok(Json5Str {
-            raw: self.take(len),
-            at,
+            raw,
+            at: start.pos(),
             quoted: false,
-            escaped: false,
+            escaped,
         })
+    }
+
+    /// The rest of a bare name from its first character past ASCII or its first escape, and whether
+    /// it holds an escape.
+    #[cold]
+    #[inline(never)]
+    fn name_past_ascii(&mut self) -> Result<bool, Json5Error> {
+        let mut escaped = false;
+        loop {
+            self.advance(run_len(self.rest.as_bytes(), outside_bare_name));
+            if self.peek() == Some(b'\\') {
+                self.advance(1);
+                self.consume(b'u', "\\u in a bare name")?;
+                self.unicode_escape()?;
+                escaped = true;
+                continue;
+            }
+            match self.wide(false) {
+                0 => return Ok(escaped),
+                letter => self.advance(letter),
+            }
+        }
     }
 
     /// A quoted string, its escapes checked, returned undecoded. The lexer must
@@ -592,40 +678,40 @@ impl<'a> Lexer<'a> {
             self.advance(1);
             match c {
                 b'\\' => {
-                    let Some(esc) = self.peek() else {
+                    let Some(esc) = self.rest.chars().next() else {
                         return Err(self.err("an escape after backslash"));
                     };
-                    let piece = match esc {
-                        b'"' => "\"",
-                        b'\'' => "'",
-                        b'\\' => "\\",
-                        b'/' => "/",
-                        b'b' => "\u{8}",
-                        b'f' => "\u{c}",
-                        b'n' => "\n",
-                        b'r' => "\r",
-                        b't' => "\t",
-                        b'0' => "\0",
-                        // A backslash-newline is a JSON5 line continuation:
-                        // it contributes nothing to the value.
-                        b'\n' => "",
-                        b'\r' => {
-                            if self.peek_at(1) == Some(b'\n') {
+                    // JSON5 has no octal escape: a digit is one alone as `\0`.
+                    let before_digit = self.peek_at(1).is_some_and(|next| next.is_ascii_digit());
+                    if esc.is_ascii_digit() && (esc != '0' || before_digit) {
+                        return Err(self.err("a known escape"));
+                    }
+                    let itself = self.take(esc.len_utf8());
+                    let mut room = [0u8; 4];
+                    let piece: &str = match esc {
+                        'b' => "\u{8}",
+                        'f' => "\u{c}",
+                        'n' => "\n",
+                        'r' => "\r",
+                        't' => "\t",
+                        'v' => "\u{b}",
+                        '0' => "\0",
+                        // A backslash before a line's end continues the line: neither is of the
+                        // value.
+                        '\r' => {
+                            if self.peek() == Some(b'\n') {
                                 self.advance(1);
                             }
                             ""
                         }
-                        b'u' => {
-                            self.advance(1);
-                            let ch = self.unicode_escape()?;
-                            let mut buf = [0u8; 4];
-                            let s = ch.encode_utf8(&mut buf);
-                            emit(self, s)?;
-                            continue;
-                        }
-                        _ => return Err(self.err("a known escape")),
+                        '\n' | '\u{2028}' | '\u{2029}' => "",
+                        // Two digits name a character each: none is past the last.
+                        'x' => char::from_u32(self.hex(2, "two hex digits")?)
+                            .unwrap_or_default()
+                            .encode_utf8(&mut room),
+                        'u' => self.unicode_escape()?.encode_utf8(&mut room),
+                        _ => itself,
                     };
-                    self.advance(1);
                     emit(self, piece)?;
                 }
                 _ => return Ok(()),
@@ -637,13 +723,13 @@ impl<'a> Lexer<'a> {
     /// character in a path is unlikely but a lone unpaired surrogate must not
     /// become a silent replacement character.
     fn unicode_escape(&mut self) -> Result<char, Json5Error> {
-        let hi = self.hex4()?;
+        let hi = self.hex(4, "four hex digits")?;
         if (0xD800..0xDC00).contains(&hi) {
             if self.peek() != Some(b'\\') || self.peek_at(1) != Some(b'u') {
                 return Err(self.err("a low surrogate escape"));
             }
             self.advance(2);
-            let lo = self.hex4()?;
+            let lo = self.hex(4, "four hex digits")?;
             if !(0xDC00..0xE000).contains(&lo) {
                 return Err(self.err("a low surrogate escape"));
             }
@@ -655,18 +741,17 @@ impl<'a> Lexer<'a> {
         char::from_u32(hi).ok_or_else(|| self.err("a Unicode scalar"))
     }
 
-    fn hex4(&mut self) -> Result<u32, Json5Error> {
-        let Some(digits) = self.rest.as_bytes().get(..4) else {
-            return Err(self.err("four hex digits"));
+    /// The next `count` hexadecimal digits, at most eight, or a refusal that names `lacks`.
+    fn hex(&mut self, count: usize, lacks: &'static str) -> Result<u32, Json5Error> {
+        let Some(digits) = self.rest.as_bytes().get(..count) else {
+            return Err(self.err(lacks));
         };
         let mut v = 0u32;
         for &b in digits {
-            let d = char::from(b)
-                .to_digit(16)
-                .ok_or_else(|| self.err("four hex digits"))?;
+            let d = char::from(b).to_digit(16).ok_or_else(|| self.err(lacks))?;
             v = (v << 4) | d;
         }
-        self.advance(4);
+        self.advance(count);
         Ok(v)
     }
 
@@ -855,8 +940,11 @@ mod tests {
             ("/* \u{e9} * / */1", "1"),
             ("/**//*/ */ // x\n/***/1", "1"),
             (" // to the end", ""),
+            ("\u{b}\u{c}\u{a0}\u{feff}\u{2028}\u{2029}\u{3000}1", "1"),
+            ("// \u{e9}\r\u{a0}// \u{20ac}\u{2029}\u{e9}", "\u{e9}"),
             ("/ 1", "/ 1"),
             ("\u{e9}", "\u{e9}"),
+            ("\u{85}", "\u{85}"),
             ("", ""),
         ] {
             let mut lex = Lexer::new(doc);
@@ -896,6 +984,9 @@ mod tests {
             ("-0x1fG", "-0x1f"),
             ("0X9\u{e9}", "0X9"),
             ("10x4", "10"),
+            ("Infinity,", "Infinity"),
+            ("-Infinity]", "-Infinity"),
+            ("+NaN ", "+NaN"),
         ] {
             let mut lex = Lexer::new(doc);
             assert_eq!(lex.number().unwrap(), number, "{doc}");
@@ -910,6 +1001,8 @@ mod tests {
             ("-0xg", "hex digits after 0x"),
             ("1e", "exponent digits"),
             ("1.5e+z", "exponent digits"),
+            ("Inf", "a number"),
+            ("-Nan", "a number"),
         ] {
             let mut lex = Lexer::new(doc);
             let refused = lex.number().unwrap_err();
@@ -951,6 +1044,8 @@ mod tests {
             "0X1F",
             "5x",
             "a",
+            "Infinity",
+            "NaN",
             "18446744073709551616",
             "\u{e9}",
         ] {
@@ -1022,6 +1117,7 @@ mod tests {
             ),
             ("'a\u{e9}\\'\u{20ac}'", None, "a\u{e9}'\u{20ac}"),
             ("'ab\\\ncd'", None, "abcd"),
+            ("'\\x41\\v\\q\\\u{20ac}\\0'", None, "A\u{b}q\u{20ac}\0"),
             ("''", Some(""), ""),
         ] {
             let s = Lexer::new(doc).string().unwrap();
@@ -1103,16 +1199,18 @@ mod tests {
         }
     }
 
-    /// A bare name is the letters, digits, `_` and `$` up to the first byte that is none, at the
-    /// end of the text too; one of no such byte or that a digit begins is refused with nothing
-    /// read. Turned red by a byte of another kind taken into a name, or a cursor moved by a
-    /// refusal.
+    /// A bare name is the letters, digits, `_` and `$`, and the characters past ASCII that are no
+    /// white space, up to the first that is none, at the end of the text too; one of no such
+    /// character or that a digit begins is refused with nothing read. Turned red by a character of
+    /// another kind taken into a name, or a cursor moved by a refusal.
     #[test]
     fn a_bare_name_ends_at_the_first_byte_that_is_none_of_its_own() {
         for (doc, name) in [
             ("MAX_9$z:1", "MAX_9$z"),
             ("a-b", "a"),
-            ("a\u{e9}", "a"),
+            ("a\u{e9}", "a\u{e9}"),
+            ("\u{e9}a\u{20ac}9:", "\u{e9}a\u{20ac}9"),
+            ("\u{e9}\u{a0}a", "\u{e9}"),
             ("_", "_"),
             ("zZaA09 ", "zZaA09"),
         ] {
@@ -1122,11 +1220,37 @@ mod tests {
             assert!(read.is_identifier(), "{doc}");
             assert_eq!(lex.pos(), name.len(), "{doc}");
         }
-        for doc in ["", "9a", ":a", "\u{e9}a", "-"] {
+        for doc in ["", "9a", "9\u{e9}", ":a", "\u{a0}a", "-"] {
             let mut lex = Lexer::new(doc);
             let refused = lex.member_name().unwrap_err();
             assert_eq!((refused.offset, refused.expected), (0, "a member name"));
             assert_eq!(lex.pos(), 0, "{doc}");
+        }
+    }
+
+    /// A bare name written with an escape is the text it decodes to, matched and decoded as a
+    /// string's is, and one whose escape is none a name takes is refused at it. Turned red by an
+    /// escaped name handed out as its own text, or by a string's other escapes taken into one.
+    #[test]
+    fn an_escaped_bare_name_is_the_text_it_decodes_to() {
+        let mut lex = Lexer::new("m\\u006fd\\u0065\u{e9}:1");
+        let name = lex.member_name().unwrap();
+        assert_eq!((name.plain(), name.is_identifier()), (None, true));
+        assert!(name.eq_str("mode\u{e9}"));
+        assert!(!name.eq_str("mode"));
+        assert_eq!(name.text_in(&mut TextRoom::<8>::new()), Some("mode\u{e9}"));
+        assert_eq!(lex.ahead(), ":1");
+        for (doc, offset, expected) in [
+            ("a\\x62", 2, "\\u in a bare name"),
+            ("a\\", 2, "\\u in a bare name"),
+            ("\u{e9}\\u00", 4, "four hex digits"),
+        ] {
+            let refused = Lexer::new(doc).member_name().unwrap_err();
+            assert_eq!(
+                (refused.offset, refused.expected),
+                (offset, expected),
+                "{doc}"
+            );
         }
     }
 
@@ -1174,8 +1298,11 @@ mod tests {
     #[test]
     fn a_string_is_refused_at_the_escape_or_the_end_it_stops_at() {
         for (doc, offset, expected) in [
-            ("'a\u{e9}\\q'", 5, "a known escape"),
+            ("'a\u{e9}\\1'", 5, "a known escape"),
+            ("'\\00'", 2, "a known escape"),
             ("'a\\u12'", 4, "four hex digits"),
+            ("'a\\x1'", 4, "two hex digits"),
+            ("'a\\", 3, "an escape after backslash"),
             ("'ab", 3, "a closing quote"),
             ("'ab\"", 4, "a closing quote"),
             ("1ab1", 0, "a quoted string"),
