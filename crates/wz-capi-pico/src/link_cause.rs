@@ -15,7 +15,9 @@
 
 #[cfg(feature = "link-event-cause")]
 use core::ffi::c_void;
-use wz_session_core::link::{LinkCause, LinkCauseKind};
+#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+use wz_session_core::link::LinkCause;
+use wz_session_core::link::LinkCauseKind;
 
 #[cfg(feature = "link-event-cause")]
 use crate::closures::zext_loaned_link_event_with_cause_t;
