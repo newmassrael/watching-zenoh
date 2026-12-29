@@ -214,9 +214,6 @@ mod port {
         crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
     }
 
-    /// Whether a put to a node the endpoint chose itself asks no policy ([`put`]).
-    pub(super) const ALONE_ASKS_NO_POLICY: bool = true;
-
     /// The links the last put was made for, as the engine reports each. Made once, when the binding
     /// is.
     pub(super) struct PutLinks(ThreadsMutex<Noted>);
