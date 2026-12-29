@@ -11,6 +11,11 @@
 //! RED reproduction: with the `dtls/` links left out of the session's links, a
 //! `dtls/` endpoint is the host stack's `Unsupported` and the listener's `z_open` fails.
 
+#[cfg(feature = "connectivity")]
+use std::ffi::c_void;
+#[cfg(feature = "connectivity")]
+use std::sync::Mutex;
+
 use wz_capi_pico::{ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
 use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::socket_place::{datagram_port_at, own_address};
@@ -64,6 +69,82 @@ fn a_dial_of_the_listeners_key_opens_a_session_that_carries_a_put_each_way() {
     let client_hears = Subscriber::of(&client, c"demo/from/listener");
     a_put_reaches(&client, c"demo/from/client", &[&listener_hears]);
     a_put_reaches(&listener, c"demo/from/listener", &[&client_hears]);
+}
+
+/// The two ends of one link, as `z_link_src` and `z_link_dst` name them.
+#[cfg(feature = "connectivity")]
+type Ends = (String, String);
+
+#[cfg(feature = "connectivity")]
+unsafe extern "C" fn read_ends(
+    link: *mut wz_capi_pico::connectivity::z_loaned_link_t,
+    context: *mut c_void,
+) {
+    use wz_capi_pico::connectivity::{z_link_dst, z_link_src};
+    use wz_capi_pico::{
+        z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
+        Z_OK,
+    };
+    let [src, dst] = [z_link_src, z_link_dst].map(|end| {
+        let mut out: z_owned_string_t = std::mem::zeroed();
+        assert_eq!(end(link, &mut out), Z_OK);
+        let string = z_string_loan(&out);
+        let (data, len) = (z_string_data(string), z_string_len(string));
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
+        z_string_drop(z_string_move(&mut out));
+        String::from_utf8(bytes).expect("a locator of UTF-8")
+    });
+    let read = &*context.cast::<Mutex<Vec<Ends>>>();
+    read.lock().unwrap().push((src, dst));
+}
+
+/// The ends of the one link of `session`, once it holds it.
+#[cfg(feature = "connectivity")]
+fn ends_of(session: &Opened) -> Ends {
+    use wz_capi_pico::connectivity::{
+        z_closure_link, z_closure_link_move, z_info_links, z_owned_closure_link_t,
+    };
+    use wz_capi_pico::Z_OK;
+    wz_host_test_support::stall::until("a link to come up", || {
+        let read: Mutex<Vec<Ends>> = Mutex::new(Vec::new());
+        // SAFETY: a local closure whose context outlives the walk, which consumes it.
+        unsafe {
+            let mut closure: z_owned_closure_link_t = std::mem::zeroed();
+            let context = std::ptr::from_ref(&read).cast_mut().cast();
+            assert_eq!(
+                z_closure_link(&mut closure, Some(read_ends), None, context),
+                Z_OK
+            );
+            assert_eq!(
+                z_info_links(
+                    session.loan(),
+                    z_closure_link_move(&mut closure),
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+        }
+        read.into_inner().unwrap().pop()
+    })
+}
+
+/// A dialled `dtls/` link names its own end by the address its datagrams leave from, though the
+/// program stated none: the locator the listener names its peer by. Turned red by a dial that
+/// leaves its socket on every address, whose end reads `0.0.0.0`.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_dialled_link_names_the_address_it_sends_from() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (listener, at) = listening(&time);
+    let client = opened(
+        open(&time, &[(Z_CONFIG_CONNECT_KEY, &keyed(&at, KEY))]),
+        "the dial over dtls/",
+    );
+    let (own, dialled) = ends_of(&client);
+    let (_, seen) = ends_of(&listener);
+    assert_eq!(dialled, format!("dtls/{at}"), "CONTROL: the end it dialled");
+    assert_eq!(own, seen, "one end, one name");
 }
 
 /// A record sealed by another key says nothing to its reader, so the dial ends when its budget

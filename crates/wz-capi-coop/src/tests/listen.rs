@@ -48,6 +48,7 @@ use super::get::{ask, Leg};
 use super::sim::{
     each_seed, HandedSession, IpEngine, SetClock, Sim, SimStream, SimTcpDial, SESSION_HOST,
 };
+pub(super) use super::sim::{host, world_listener_under};
 #[cfg(all(
     feature = "push",
     any(
@@ -74,31 +75,6 @@ pub(super) fn world_listener_on(
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (EngineHold<IpEngine>, String) {
     world_listener_under(sim, at, tune, crate::engine::resolve_policy)
-}
-
-/// [`world_listener_on`] under the policies `policy` makes of its config.
-pub(super) fn world_listener_under(
-    sim: &Sim,
-    at: IpAddr,
-    tune: impl FnOnce(&mut crate::tests::Stated),
-    policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
-) -> (EngineHold<IpEngine>, String) {
-    let mut config = client_config()
-        .with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            ..config
-        })
-        .listen(vec![format!("tcp/{at}:0")]);
-    tune(&mut config);
-    let policy = policy(&config);
-    let engine = sim
-        .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
-        .expect("the session opens");
-    let endpoint = crate::tests::listened(&engine)
-        .pop()
-        .expect("one port is bound");
-    (engine, endpoint)
 }
 
 /// [`world_listening`] under the policies that deliver the session's own get to its own
@@ -187,11 +163,6 @@ pub(super) fn counting<L: CoopLinks + 'static>(
         )
         .expect("the session declares the subscriber");
     heard
-}
-
-/// The host `10.0.0.{last}` of the world, beside the session's.
-pub(super) fn host(last: u8) -> IpAddr {
-    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
 /// A client session on the host `10.0.0.{last}` that dials `endpoint`, handed to the world: its
