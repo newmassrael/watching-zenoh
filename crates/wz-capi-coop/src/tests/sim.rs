@@ -2246,6 +2246,22 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
+/// How many bytes the streams' ends whose peer is bound at `peer` hold unread on this thread's world,
+/// where no borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`), whether the sender that waits there reads its other links.
+#[cfg(all(
+    wz_replies_wait,
+    wz_runtime_link_owes,
+    feature = "listen",
+    feature = "push"
+))]
+pub(super) fn unread_from(peer: SocketAddr) -> usize {
+    let net = WORLD.with(World::net);
+    let net = net.state();
+    let ends = net.streams.values().filter(|end| end.peer == peer);
+    ends.map(|end| end.inbox.len()).sum()
+}
+
 /// What each stream of the host [`Sim::record_writes_from`] names carried away from it, as
 /// [`Sim::recorded_writes`] reads it, where no borrow of the simulation reaches: inside what a
 /// test set beside a wait (`Sim::beside_withheld_room`) or a write
@@ -8112,19 +8128,22 @@ impl StandIn {
     /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
     /// is at its peer's end before any session reads again, whatever the schedule of the world's
     /// next turn draws.
-    #[cfg(all(
-        feature = "push",
-        any(
-            wz_one_lock,
-            all(feature = "connectivity", feature = "listen"),
-            all(
-                feature = "udp-listen",
-                feature = "query",
-                feature = "queryable",
-                feature = "threads",
-                not(wz_owners)
+    #[cfg(any(
+        all(
+            feature = "push",
+            any(
+                wz_one_lock,
+                all(feature = "connectivity", feature = "listen"),
+                all(
+                    feature = "udp-listen",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "threads",
+                    not(wz_owners)
+                )
             )
-        )
+        ),
+        all(wz_replies_wait, wz_runtime_link_owes, feature = "listen")
     ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();

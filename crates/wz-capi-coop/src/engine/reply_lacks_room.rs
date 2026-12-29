@@ -5,11 +5,12 @@
 //! made, or refused to its maker (docs/design/reader-stops-for-room.md, section 6, "A reply longer than
 //! the store").
 //!
-//! A callback of a query runs on the session's reader, which waits for no room: two sessions whose
-//! readers wait on each other's would both stand. A reply made there waits all the same where another
-//! thread reads every other link meanwhile, or the session has no other: the link it waits on is the
-//! asker's own, whose peer reads the answer it asked for. Nothing of the session or of a face is held
-//! while it waits, and a chain of it goes on from the fragment that found no room.
+//! A callback of a query runs on the session's reader, whose links would go unread while it waits, and
+//! two sessions whose readers wait on each other's would both stand. So a reply made there reads while it
+//! waits: the asker's own link always, and every other link no thread is left to read. What it reads it
+//! hands to nobody, as a callback is the program's and the program is inside one: it lies in each link's
+//! buffer, in its order, for the turn that comes once the callback returned. Nothing of the session or
+//! of a face is held while it waits, and a chain of it goes on from the fragment that found no room.
 //!
 //! A reply the program makes outside a callback waits as every send of that thread does. In a form that
 //! writes no plan it is offered to its link in the take that decided it, so its wait is made here too.
@@ -28,7 +29,7 @@ use super::{
 use super::{CoopLinks, QueryPlace, Session};
 
 /// What a reply that waits holds: the mark of the owner whose turn its callback runs in, so another
-/// reads its other links meanwhile; none where the session has no other link, or its maker reads none.
+/// takes its other links meanwhile; none where no owner's turn runs it.
 #[cfg(wz_replies_wait)]
 struct LeavesReads {
     #[cfg(wz_owners)]
@@ -100,12 +101,12 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::past_the_store(at),
+                &SendWait::past_the_store(at, alone),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
             );
-            // No other thread read the link meanwhile, a read its peer may have waited for as long.
+            // What the link owes was judged by no turn of its face meanwhile.
             if alone {
                 self.owed_waits_anew(at);
             }
@@ -130,8 +131,8 @@ where
 
     /// Whether the maker of a reply of `answer` waits for its link's room: a thread of the program's
     /// outside every callback, as each send of its own waits, and the session's reader in the callback
-    /// of the query, on a link its peer still takes bytes from, where the wait leaves every other link
-    /// read. The reader does not where a node of the program stands for the link, whose run comes back
+    /// of the query, on a link its peer still takes bytes from, where every link is read meanwhile
+    /// (`Self::leaves_reads`). The reader does not where a node of the program stands for the link, whose run comes back
     /// with what it was refused.
     #[cfg(wz_replies_wait)]
     fn reply_waits(&self, answer: &Answer) -> Option<LeavesReads> {
@@ -163,30 +164,51 @@ where
         self.leaves_reads()
     }
 
-    /// Have the calling thread, the session's reader in a callback, wait with no link of the session
-    /// unread but the one the callback answers: `None` where the wait would leave another so.
+    /// Have the calling thread, the session's reader in a callback, wait with every link read meanwhile:
+    /// by another owner, which takes the links of the one whose turn this is, or by the wait itself
+    /// (`SendWait::reads_on`). `None` where neither would: the wait would hold the last of the receive
+    /// buffers the session's links share, so no other link could read; or a joined group, which no wait
+    /// reads, would go unread beside it.
     #[cfg(wz_replies_wait)]
     fn leaves_reads(&self) -> Option<LeavesReads> {
+        /// Whether a link is read into its buffer with nothing of it handed over.
+        const READS_ON: bool = cfg!(wz_runtime_link_owes);
         #[cfg(wz_owners)]
-        {
+        let (mark, alone) = {
             use super::owners::Marking;
-            match self.pool().mark_here() {
-                Marking::Marked(mark) => return Some(LeavesReads { _mark: Some(mark) }),
-                Marking::MarkedAlready => return Some(LeavesReads { _mark: None }),
+            match self.pool().mark_here(READS_ON) {
+                Marking::Marked(mark) => (Some(mark), self.none_left_to_read()),
+                Marking::MarkedAlready => (None, self.none_left_to_read()),
                 Marking::LastOwner | Marking::LastBuffer => return None,
-                Marking::NoOwner => {}
+                Marking::NoOwner => (None, true),
+            }
+        };
+        #[cfg(not(wz_owners))]
+        let alone = true;
+        if alone {
+            let core = self.live()?;
+            let placed = wz_runtime_coop::faces::FacePlaces::placed(&core.0.faces);
+            let wired = placed
+                .filter(|(_, place)| wz_runtime_coop::faces::LinkWire::wire(&place.link).is_some());
+            let links = wired.count();
+            #[cfg(feature = "group")]
+            let groups = super::groups_up(&core.0.faces);
+            #[cfg(not(feature = "group"))]
+            let groups = 0;
+            let unread = if READS_ON { groups != 0 } else { true };
+            if unread && links.saturating_add(groups) != 1 {
+                return None;
             }
         }
-        let core = self.live()?;
-        let placed = wz_runtime_coop::faces::FacePlaces::placed(&core.0.faces);
-        let wired = placed
-            .filter(|(_, place)| wz_runtime_coop::faces::LinkWire::wire(&place.link).is_some());
-        let links = wired.count();
-        #[cfg(feature = "group")]
-        let links = links.saturating_add(super::groups_up(&core.0.faces));
-        (links == 1).then_some(LeavesReads {
+        Some(LeavesReads {
             #[cfg(wz_owners)]
-            _mark: None,
+            _mark: mark,
         })
+    }
+
+    /// Whether no owner of the pool is left to take the links of the one that waits.
+    #[cfg(all(wz_replies_wait, wz_owners))]
+    fn none_left_to_read(&self) -> bool {
+        self.pool().none_left_to_read()
     }
 }

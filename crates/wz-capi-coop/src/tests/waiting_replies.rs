@@ -3,8 +3,8 @@
 
 //! A reply its link has no room for, and the session no place to hold: it waits where it is made for the
 //! room (`Session::reply_lacks_room`), as long as the link's peer goes on taking what it was sent, and is
-//! refused once that stood still for a whole wait. One made in the callback of its query is refused at
-//! once where the wait would leave a link of the session with no one to read it.
+//! refused once that stood still for a whole wait. One made in the callback of its query, on the thread
+//! that reads the session's links, reads them on meanwhile and hands over nothing of what it reads.
 
 use std::sync::{Arc, Mutex};
 
@@ -185,34 +185,44 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
 }
 
 /// Where the session has another link and no thread but the one in the callback to read it, a reply
-/// waits for nothing: it is refused at once, and the other link's peer is answered in the same turns.
-/// The CONTROL is that the other link is up. Turned red by a wait that leaves a link with no one to
-/// read it (`Session::leaves_reads`).
-#[cfg(feature = "listen")]
+/// waits all the same and reads that link meanwhile: every reply is told sent, and what the other peer
+/// asked during the wait is answered once the callback returned, never inside it. The CONTROLS are that
+/// the other link is up and that a wait was made. Turned red by a reply refused at once beside another
+/// link (`Session::leaves_reads`), or by a query of the other link's handed over inside the callback.
+#[cfg(all(feature = "listen", wz_runtime_link_owes))]
 #[test]
-fn a_reply_waits_for_nothing_where_another_link_would_go_unread() {
+fn a_reply_waits_beside_another_link_and_reads_it() {
     let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
+        let other = std::rc::Rc::new(sim.tcp_stand_in(beside, 0xc9, CatchAll::None));
         let (engine, told) = answering(&sim, &[STAND_IN_AT, beside]);
         assert_eq!(engine.faces_up(), 2, "CONTROL");
-        let began = asked(&sim, &engine, &router, &told);
-        let refused = told
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(came, _)| came.is_err())
-            .count();
-        assert!(refused > 0, "past what the session holds, seed {seed:#x}");
-        assert_eq!(sim.clock().now_us(), began, "no wait was made");
-        other.send(Command::Query(RID, "demo/long/b"));
-        sim.steps_until(&engine, 0, "the other's answer", || {
-            heard_of(&other, RID).2 == 1
+        let asks = other.clone();
+        let made = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (waits, by_then) = (made.clone(), told.clone());
+        sim.beside_withheld_room(move || {
+            asks.send(Command::Query(RID, "demo/long/b"));
+            asks.turn_alone();
+            beside_the_next_withheld_room(move || {
+                waits.set(Some(by_then.lock().unwrap().len()));
+                room_again(STAND_IN_AT);
+            });
         });
-        assert_eq!(heard_of(&other, RID), (usize::from(REPLIES), 0, 1));
-        assert_eq!(sim.clock().now_us(), began);
+        asked(&sim, &engine, &router, &told);
+        let inside = made.get().expect("CONTROL: a wait was made");
+        assert!(inside < usize::from(REPLIES), "{inside}, seed {seed:#x}");
+        let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
+        assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
+        sim.give_room(STAND_IN_AT);
+        sim.steps_until(&engine, 0, "the other's answer", || {
+            heard_of(&other, RID).2 == 1 && heard_of(&router, RID).2 == 1
+        });
+        for peer in [&router, &*other] {
+            assert_eq!(heard_of(peer, RID), (usize::from(REPLIES), 0, 1));
+        }
+        assert_eq!(engine.faces_up(), 2, "both links stay");
     });
 }
 

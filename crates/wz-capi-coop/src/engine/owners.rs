@@ -1279,7 +1279,7 @@ pub(crate) enum Marking {
     MarkedAlready,
     /// No owner in a turn.
     NoOwner,
-    /// The last owner not marked, which reads what is left.
+    /// The last owner not marked, which reads what is left and would read nothing as it waits.
     LastOwner,
     /// An owner that would hold the last of the receive buffers its session's links share.
     LastBuffer,
@@ -1661,8 +1661,12 @@ impl OwnerPool {
     /// is refused to the last owner not marked, and to the wait that would hold the last of the
     /// receive buffers the links of the turn's session share, since every buffer of theirs a
     /// waiting callback was read into stays held through its wait.
+    ///
+    /// `reads_on`: whether the caller reads the links on itself while it waits where no other owner
+    /// is left to (`Self::none_left_to_read`), so the last owner not marked is marked too: an owner
+    /// whose turn ends meanwhile takes its faces as it takes any blocked owner's.
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
-    pub(crate) fn mark_here(&'static self) -> Marking {
+    pub(crate) fn mark_here(&'static self, reads_on: bool) -> Marking {
         let here = os::current_word();
         let places = self.places();
         let turned = places.iter().enumerate().find_map(|(member, place)| {
@@ -1681,7 +1685,7 @@ impl OwnerPool {
         }
         let another = (0..places.len())
             .any(|member| member != me && self.alive(member) && !self.blocked(member));
-        if !another {
+        if !another && !reads_on {
             return Marking::LastOwner;
         }
         if let Some(buffers) = shared_by(&state, session) {
@@ -1701,10 +1705,17 @@ impl OwnerPool {
         Marking::Marked(self.marked(me))
     }
 
+    /// Whether every owner whose thread runs waits marked blocked, or none runs: what one of them reads
+    /// on no other takes.
+    #[cfg(wz_replies_wait)]
+    pub(crate) fn none_left_to_read(&'static self) -> bool {
+        (0..self.places().len()).all(|member| !self.alive(member) || self.blocked(member))
+    }
+
     /// [`Self::mark_here`] for a callback of the program's, a refusal named with how many may wait.
     #[cfg(any(test, feature = "callback-waits"))]
     pub(crate) fn block_here(&'static self) -> CallbackWait {
-        let refused = match self.mark_here() {
+        let refused = match self.mark_here(false) {
             Marking::Marked(held) => return CallbackWait::Marked(BlockedOwner { _held: held }),
             Marking::MarkedAlready => return CallbackWait::MarkedAlready,
             Marking::NoOwner => return CallbackWait::NoOwner,
