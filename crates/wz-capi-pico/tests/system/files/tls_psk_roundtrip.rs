@@ -72,6 +72,8 @@ fn a_dial_of_the_listeners_key_and_name_alone_opens_a_session() {
 fn a_tls_endpoint_of_a_key_that_cannot_be_used_refuses_the_open() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
+    // A dial of port 0 is refused for its port, before its key is read.
+    let port = KeptPort::take();
     let long = KEY.repeat(3);
     for role in [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY] {
         for stated in [
@@ -84,7 +86,12 @@ fn a_tls_endpoint_of_a_key_that_cannot_be_used_refuses_the_open() {
             String::from("min_tls_version=1.3"),
         ] {
             assert_eq!(
-                open(&time, role, &format!("tls/127.0.0.1:0#{stated}")).err(),
+                open(
+                    &time,
+                    role,
+                    &format!("tls/127.0.0.1:{}#{stated}", port.port())
+                )
+                .err(),
                 Some(wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE),
                 "{role}: {stated}"
             );
