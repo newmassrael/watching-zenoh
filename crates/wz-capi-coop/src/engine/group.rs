@@ -2420,8 +2420,7 @@ impl<
     /// Ask the group for the tokens its members hold now on `keyexpr`, named to the peers as `wire`,
     /// by the Interest `id`, as zenoh-pico asks a liveliness get over whatever transport it holds, a
     /// group included (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `ret = _z_send_declare(zn, &n_msg);`). `false` when nothing was queued: the egress rules
-    /// refuse the Interest, or it cannot be written.
+    /// `ret = _z_send_declare(zn, &n_msg);`).
     #[cfg(feature = "liveliness-get")]
     pub(super) fn ask_tokens(
         &self,
@@ -2429,7 +2428,7 @@ impl<
         id: wz_session_core::wire_id::InterestId,
         keyexpr: &str,
         wire: &WireKey,
-    ) -> bool {
+    ) -> GroupAsked {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -2440,11 +2439,11 @@ impl<
             },
             Some(keyexpr),
         ) {
-            return false;
+            return GroupAsked::Denied;
         }
         let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
         let asked = |message: &OutboundMessage<'_>| push.push(message);
-        ask(
+        let written = ask(
             asked,
             u64::from(id),
             InterestKinds::TOKENS,
@@ -2452,7 +2451,8 @@ impl<
             false,
             key,
         )
-        .is_some_and(|sent| !unwritable(sent))
+        .is_some_and(|sent| !unwritable(sent));
+        GroupAsked::written_if(written)
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -2461,8 +2461,7 @@ impl<
     /// (`GroupDeclarations::names`). Written straight into the group's stage by the writer a link's
     /// query is written by, and sent reliably on the group, as zenoh-pico sends one on its
     /// multicast transport, its timestamp stack included. One asked from inside another push's wait is kept by the
-    /// stage and framed after it. `false` when nothing was queued: the key names none, or the
-    /// query cannot be written. A query whose value lies in the buffer of shared memory `shm` is
+    /// stage and framed after it. A query whose value lies in the buffer of shared memory `shm` is
     /// sent, on a group of shared memory, with the buffer's descriptor for its value
     /// (`Self::ask_shm`).
     #[cfg(feature = "query")]
@@ -2474,7 +2473,7 @@ impl<
         wire: &WireKey,
         query: &QueryParts<'_>,
         #[cfg(feature = "transport-shm")] shm: super::InShm<'_>,
-    ) -> bool {
+    ) -> GroupAsked {
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let overwritten;
         // A query the egress rules of a governed group refuse is not written, and is refused as a
@@ -2494,7 +2493,7 @@ impl<
                 ),
             );
             match verdict {
-                EgressVerdict::Refuse => return false,
+                EgressVerdict::Refuse => return GroupAsked::Denied,
                 #[cfg(feature = "access-qos-overwrite")]
                 EgressVerdict::AdmitWith(qos) => {
                     overwritten = QueryParts { qos, ..*query };
@@ -2506,16 +2505,16 @@ impl<
         let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
-            return false;
+            return GroupAsked::Unwritten;
         };
         let parts = GetParts { rid, key, query };
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm.filter(|_| push.is_shm()) {
-            return Self::ask_shm(push, parts, self.query_form(), buffer);
+            return GroupAsked::written_if(Self::ask_shm(push, parts, self.query_form(), buffer));
         }
         let writer = RequestWriter::new(parts, self.query_form());
         let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message));
-        !unwritable(sent)
+        GroupAsked::written_if(!unwritable(sent))
     }
 
     /// The form the group's session writes the Request of a query in: its parameters'
@@ -5286,6 +5285,33 @@ wz_session_core::thin_fn_mut! {
     /// not a second copy behind a vtable's `call_once`.
     pub(super) struct LendTx<K, C>: FnMut(tx: &GroupTx<K, C>)
     where [K: ?Sized + DynSink, C: ClockSource];
+}
+
+/// What came of a get asked of a group ([`GroupFace::ask`], [`GroupFace::ask_tokens`]). One it was
+/// not asked owes the get nothing; why it was not is told apart, since a rule's denial is no fault
+/// of the group's.
+#[cfg(feature = "query")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GroupAsked {
+    /// Handed to the group.
+    Written,
+    /// The egress rules of a governed group deny it.
+    #[cfg(feature = "access-acl-multicast")]
+    Denied,
+    /// Nothing was queued: its key names none, or it cannot be written.
+    Unwritten,
+}
+
+#[cfg(feature = "query")]
+impl GroupAsked {
+    /// [`Self::Written`] where `written`, [`Self::Unwritten`] otherwise.
+    fn written_if(written: bool) -> Self {
+        if written {
+            Self::Written
+        } else {
+            Self::Unwritten
+        }
+    }
 }
 
 /// How the send place of a group's row is taken ([`GroupRowPlace`]).
