@@ -6588,6 +6588,17 @@
 "wz-capi-pico:cache_answer_world:::effc4708 time-base" = ""
 "wz-capi-pico:cache_answer_world:::effc4708 unstable-api" = ""
 
+# Why a call of a session of the simulated world failed (`call_cause_world::`): a declaration past
+# its kind's limit, on a closed session, and a put whose link was reset.
+"wz-capi-pico:call_cause_world:::57e7480d" = "wz-capi-pico|hook|call_cause_world::|"
+"wz-capi-pico:call_cause_world:::57e7480d app-transport" = ""
+"wz-capi-pico:call_cause_world:::57e7480d call-cause" = ""
+"wz-capi-pico:call_cause_world:::57e7480d config-drive" = ""
+"wz-capi-pico:call_cause_world:::57e7480d config-limits" = ""
+"wz-capi-pico:call_cause_world:::57e7480d connectivity" = ""
+"wz-capi-pico:call_cause_world:::57e7480d session-step" = ""
+"wz-capi-pico:call_cause_world:::57e7480d time-base" = ""
+
 # The gets of a build of one thread cancelled inside the library's own calls
 # (`cancel_inside_world::`), where a cancel that waits waits for the thread it is made on and
 # nothing ends it; the snapshot that reads the session's own tokens is one of them. The arm of
@@ -7702,6 +7713,11 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d peer" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
+
+# That every exported function that answers a code tells the thread's record of its failure, read
+# off the crate's sources.
+"wz-capi-pico:files::told_doors:::e7f3f7d3" = "wz-capi-pico|hook|files::told_doors::|"
+"wz-capi-pico:files::told_doors:::e7f3f7d3 call-cause" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a

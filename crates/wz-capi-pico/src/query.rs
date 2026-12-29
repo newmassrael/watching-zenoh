@@ -1454,15 +1454,17 @@ pub unsafe extern "C" fn z_declare_queryable(
     }
     #[cfg(not(feature = "switch-doors"))]
     {
-        crate::door::declare(
-            &QUERYABLE,
-            QUERYABLE_MOVES,
-            zs,
-            queryable.cast(),
-            keyexpr,
-            callback.cast(),
-            options.cast(),
-        )
+        crate::ffi::guarded(|| {
+            crate::door::declare(
+                &QUERYABLE,
+                QUERYABLE_MOVES,
+                zs,
+                queryable.cast(),
+                keyexpr,
+                callback.cast(),
+                options.cast(),
+            )
+        })
     }
 }
 
@@ -1771,17 +1773,19 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    let code = crate::abi::element_copy_into(
-        dst.cast(),
-        this_.cast(),
-        <z_owned_query_t>::facts(),
-        <z_owned_query_t>::KEEP_COPY,
-    );
-    // SAFETY: a copy answered `Z_OK` wrote the block at `dst`.
-    if code == Z_OK && !unsafe { z_internal_query_check(dst) } {
-        return Z_EINVAL;
-    }
-    code
+    guarded(|| {
+        let code = crate::abi::element_copy_into(
+            dst.cast(),
+            this_.cast(),
+            <z_owned_query_t>::facts(),
+            <z_owned_query_t>::KEEP_COPY,
+        );
+        // SAFETY: a copy answered `Z_OK` wrote the block at `dst`.
+        if code == Z_OK && !unsafe { z_internal_query_check(dst) } {
+            return Z_EINVAL;
+        }
+        code
+    })
 }
 
 #[cfg(test)]

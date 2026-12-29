@@ -1729,8 +1729,10 @@ macro_rules! value_family {
         /// Copy a loaned value into an owned one.
         #[no_mangle]
         pub unsafe extern "C" fn $clone(obj: *mut $owned, src: *const $loaned) -> ZResult {
+guarded(|| {
             value_clone(obj.cast(), src.cast(), &$facts)
-        }
+})
+}
 
         /// Release a moved value.
         #[no_mangle]
@@ -1850,10 +1852,12 @@ pub unsafe extern "C" fn z_link_src(
     link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) -> ZResult {
-    let Some(link) = link.as_ref() else {
-        return crate::bytes::refuse_owned(str_out.cast());
-    };
-    copy_text(&link.src, str_out)
+    guarded(|| {
+        let Some(link) = link.as_ref() else {
+            return crate::bytes::refuse_owned(str_out.cast());
+        };
+        copy_text(&link.src, str_out)
+    })
 }
 
 /// The peer end's locator (pico `z_link_dst`).
@@ -1862,10 +1866,12 @@ pub unsafe extern "C" fn z_link_dst(
     link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) -> ZResult {
-    let Some(link) = link.as_ref() else {
-        return crate::bytes::refuse_owned(str_out.cast());
-    };
-    copy_text(&link.dst, str_out)
+    guarded(|| {
+        let Some(link) = link.as_ref() else {
+            return crate::bytes::refuse_owned(str_out.cast());
+        };
+        copy_text(&link.dst, str_out)
+    })
 }
 
 /// The link's MTU (pico `z_link_mtu`).
@@ -2457,15 +2463,17 @@ pub unsafe extern "C" fn z_declare_transport_events_listener(
     callback: *mut z_moved_closure_transport_event_t,
     options: *const z_transport_events_listener_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &TRANSPORT_LISTENER,
-        crate::door::Moves::Written(declare_transport_listener_row),
-        zs,
-        listener.cast(),
-        core::ptr::null(),
-        callback.cast(),
-        options.cast(),
-    )
+    guarded(|| {
+        crate::door::declare(
+            &TRANSPORT_LISTENER,
+            crate::door::Moves::Written(declare_transport_listener_row),
+            zs,
+            listener.cast(),
+            core::ptr::null(),
+            callback.cast(),
+            options.cast(),
+        )
+    })
 }
 
 /// Declare a transport listener with no handle (pico
@@ -2477,15 +2485,17 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
     callback: *mut z_moved_closure_transport_event_t,
     options: *const z_transport_events_listener_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &BACKGROUND_TRANSPORT_LISTENER,
-        crate::door::Moves::Written(declare_transport_listener_row),
-        zs,
-        core::ptr::null_mut(),
-        core::ptr::null(),
-        callback.cast(),
-        options.cast(),
-    )
+    guarded(|| {
+        crate::door::declare(
+            &BACKGROUND_TRANSPORT_LISTENER,
+            crate::door::Moves::Written(declare_transport_listener_row),
+            zs,
+            core::ptr::null_mut(),
+            core::ptr::null(),
+            callback.cast(),
+            options.cast(),
+        )
+    })
 }
 
 /// What every link listener door answers: its row's declaration, after which the transport moved in
@@ -2501,17 +2511,19 @@ unsafe fn declare_link_door(
     callback: *mut c_void,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
-    let answer = crate::door::declare(
-        row,
-        crate::door::Moves::Written(kind),
-        zs,
-        out,
-        core::ptr::null(),
-        callback,
-        options.cast_const().cast(),
-    );
-    let _ = take_filter(link_listener_asks(options).1);
-    answer
+    guarded(|| {
+        let answer = crate::door::declare(
+            row,
+            crate::door::Moves::Written(kind),
+            zs,
+            out,
+            core::ptr::null(),
+            callback,
+            options.cast_const().cast(),
+        );
+        let _ = take_filter(link_listener_asks(options).1);
+        answer
+    })
 }
 
 /// Declare a link listener (pico `z_declare_link_events_listener`): a row of the one declaration

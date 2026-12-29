@@ -15,6 +15,7 @@
 
 use wz_platform::os::ThreadWords;
 use wz_session_core::link::LinkCauseKind;
+use wz_session_core::transport_refusal::EndpointRefusal;
 use wz_session_core::write_failure::{self, WriteFailure};
 
 use crate::link_cause::zext_cause_kind_t;
@@ -66,6 +67,21 @@ impl Why {
             native: failed.cause.native,
             links_lost: failed.links as u32,
             slot: failed.slot,
+        }
+    }
+
+    /// Why `refused`'s endpoint came to no link, which it names by the slot its links would have: an
+    /// open refused for an endpoint counts no link lost.
+    pub(crate) const fn of_endpoint(refused: &EndpointRefusal) -> Self {
+        let slot = match refused.endpoint.slot() {
+            Some(slot) => Some(slot.get()),
+            None => None,
+        };
+        Self {
+            kind: refused.cause.kind,
+            native: refused.cause.native,
+            links_lost: 0,
+            slot,
         }
     }
 
@@ -251,6 +267,53 @@ pub(crate) fn because(code: ZResult, why: Why) -> ZResult {
     code
 }
 
+/// What `call`, an export this library calls for a program's call, answers: its failure is not one
+/// of the thread's, and the reason it was refused for is told of the program's call if that answers
+/// the same code. While no call of the process has failed nothing is read of the thread.
+#[inline(always)]
+pub(crate) fn step(call: impl FnOnce() -> ZResult) -> ZResult {
+    let before = before_a_step();
+    let code = call();
+    if code < 0 {
+        step_failed(code, before);
+    }
+    code
+}
+
+/// What `call`, an export this library calls for itself, answers: its failure is not one of the
+/// thread's, and its reason no other's.
+#[inline(always)]
+pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
+    let before = before_a_step();
+    let code = call();
+    if code < 0 {
+        set_record(before);
+    }
+    code
+}
+
+/// The thread's record as an export is called for another call.
+#[inline(always)]
+fn before_a_step() -> [usize; WORDS] {
+    if write_failure::any_noted() {
+        LAST.read()
+    } else {
+        [0; WORDS]
+    }
+}
+
+/// A step answered `code`, on a thread whose record was `before`: a reason that says more than its
+/// code does is kept for the call the step is of.
+#[cold]
+#[inline(never)]
+fn step_failed(code: ZResult, before: [usize; WORDS]) {
+    let why = last().why;
+    set_record(before);
+    if why != Why::of(kind_of(code)) {
+        because(code, why);
+    }
+}
+
 /// An export answers `code`: the thread's next failure, for the reason noted with the code, or the
 /// one the code has by itself.
 #[cold]
@@ -372,6 +435,44 @@ mod tests {
     use crate::ffi::{guarded, InCallback};
     use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use crate::sized::a_short_struct_is_refused_untouched;
+
+    /// An export called for another call is no failure of the thread's: refused as a step, its reason
+    /// is told of the call that answers its code, once and of no other code, and refused aside it is
+    /// told of none. One that is answered well leaves the record. Turned red by a step counted as a
+    /// call, by its reason lost, or by the reason of one whose refusal nobody answers kept.
+    #[test]
+    fn an_export_called_for_another_is_counted_with_it() {
+        use crate::ffi::{aside, step};
+        in_callback(|| {
+            let why = Why {
+                kind: LinkCauseKind::SendRoom,
+                native: 11,
+                links_lost: 1,
+                slot: Some(2),
+            };
+            let refused = || guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
+            let serial = |result| {
+                let last = last();
+                assert_eq!(last.result, result);
+                last.serial
+            };
+            assert_eq!(guarded(|| step(refused)), Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!((serial(Z_ERR_TRANSPORT_TX_FAILED), last().why), (1, why));
+            assert_eq!(guarded(|| step(|| guarded(|| Z_OK))), Z_OK);
+            assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 1);
+            guarded(|| {
+                step(refused);
+                Z_EINVAL
+            });
+            assert_eq!(serial(Z_EINVAL), 2);
+            assert_eq!(last().why, Why::of(LinkCauseKind::Unstated));
+            assert_eq!(aside(refused), Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(serial(Z_EINVAL), 2);
+            guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 3);
+            assert_eq!(last().why, Why::of(LinkCauseKind::Other));
+        });
+    }
 
     // Each test's record starts as none, and is put back after, by what a callback's does
     // (`in_callback`), so it needs no thread of its own.

@@ -201,7 +201,7 @@ pub(crate) unsafe fn keyexpr_text<'a>(
     use crate::keyexpr::{z_keyexpr_as_view_string, z_view_string_loan};
 
     let mut view: crate::abi::z_view_string_t = core::mem::zeroed();
-    if z_keyexpr_as_view_string(keyexpr, &mut view) != crate::result::Z_OK {
+    if crate::ffi::aside(|| z_keyexpr_as_view_string(keyexpr, &mut view)) != crate::result::Z_OK {
         return None;
     }
     let text = z_view_string_loan(&view);
@@ -234,7 +234,7 @@ pub(crate) unsafe fn session_facts(
 
     let mut facts: zext_session_facts_t = core::mem::zeroed();
     facts.struct_size = core::mem::size_of::<zext_session_facts_t>();
-    match zext_interface_session_facts(session, &mut facts) {
+    match crate::ffi::step(|| zext_interface_session_facts(session, &mut facts)) {
         crate::result::Z_OK => Ok(facts),
         code => Err(code),
     }
