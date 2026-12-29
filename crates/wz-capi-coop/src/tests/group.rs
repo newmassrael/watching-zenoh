@@ -5631,7 +5631,7 @@ mod alive {
     /// as the last of the two ends, whichever goes first: the first takes its own key alone. The
     /// CONTROLs are both nodes' own keys, alive before and gone with each. Turned red by a
     /// member's loss that asks the group's rows alone, or a link's that asks no group's
-    /// (`still_said`). Run under each seed of `SEEDS`, the clock standing still.
+    /// (`still_said`), in a build whose links and groups are numbered apart (`link-sets`) too. Run under each seed of `SEEDS`, the clock standing still.
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn a_key_a_member_and_a_link_say_is_told_gone_once_as_the_last_of_them_ends() {
