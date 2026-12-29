@@ -2651,7 +2651,7 @@ fn declarations_final(faces: &impl FaceSets, face: HeldFace) -> bool {
 }
 
 impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, Held> {
-    /// The next record's dispatch is of a link whose peer's zid `peer` reads: what
+    /// The next record's dispatch is of the link of `face`, whose peer's zid `peer` reads: what
     /// the watches are told of it is held as that peer's events (`DeclWatches::hear_link`). A
     /// group's dispatch says nothing, and what it tells is held for no one.
     #[cfg(any(
@@ -2660,10 +2660,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     ))]
     pub(super) fn hear_decl_link(
         &self,
+        face: HeldFace,
         peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
     ) {
         // SAFETY: the dispatch holds the session's state, which its lock guards.
-        unsafe { self.state.decl_watches.hear_link(peer) };
+        unsafe { self.state.decl_watches.hear_link(face, peer) };
     }
 
     /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
@@ -5061,10 +5062,12 @@ mod tests {
     #[cfg(feature = "remote-declaration-watch")]
     #[test]
     fn a_dispatch_tells_the_watches_held_beside_the_registry() {
+        const FACE: HeldFace = HeldFace::new(0, DIAL_FACE);
         let mut held = held(1);
         put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
-        Dispatch::over(&mut held.state)
-            .hear_decl_link(|| panic!("CONTROL: no watch is held, so no peer is read"));
+        Dispatch::over(&mut held.state).hear_decl_link(FACE, || {
+            panic!("CONTROL: no watch is held, so no peer is read")
+        });
         let sink = wz_capi_port::DeclWatchSink::shared(
             |_: wz_session_core::decl_watch::DeclWatchEvent<'_>| {},
         );
@@ -5080,7 +5083,7 @@ mod tests {
             .map_err(|(refused, _)| refused)
             .expect("the session's watches have room for one");
         let read = core::cell::Cell::new(false);
-        Dispatch::over(&mut held.state).hear_decl_link(|| {
+        Dispatch::over(&mut held.state).hear_decl_link(FACE, || {
             read.set(true);
             None
         });
