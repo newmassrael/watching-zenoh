@@ -5588,7 +5588,7 @@ mod alive {
         each_seed, member_config, members_know_each_other, open_member, Network, Turns,
         WorldMember, GROUP,
     };
-    use crate::tests::group_wire::{beacon, hand_in, hand_in_from, walk_datagram};
+    use crate::tests::group_wire::{beacon, beacon_at, hand_in, hand_in_from, walk_datagram};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
@@ -6213,24 +6213,6 @@ mod alive {
     /// (`MulticastDispatcher::asks_returned`): an eighth of the lease of [`member_config`].
     const BEAT_MS: u64 = 1_300;
 
-    /// The beacon of `member`, whose JOIN says that the next number of either of its channels is
-    /// `next`: its last two bytes, or the two ahead of the patch level a build that reassembles
-    /// ends it with.
-    fn beacon_at(member: u8, next: u8) -> Vec<u8> {
-        let mut join = beacon(member);
-        // The header of the extension that carries the level, and the level.
-        let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
-        let patch = if join.ends_with(&level) {
-            level.len()
-        } else {
-            0
-        };
-        let at = join.len() - patch - 2;
-        assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
-        join[at..at + 2].fill(next);
-        join
-    }
-
     /// Hand the first member what `member` answers its Interest `id` with, a frame each from the
     /// number `next` on: `tokens`, and the end of the answer. The ask for tokens made right ahead of
     /// it, where there is one, is answered first, and with them. The number of the frame after.
@@ -6558,8 +6540,8 @@ mod alive {
     /// a new address each time and says its tokens again from its first number on: it is one member,
     /// and each token is told once and never gone, for longer than its lease. The CONTROL is another
     /// member's token on the same key, told for itself. Turned red by a member met at another
-    /// address read as a second one (`MulticastDispatcher::meet_join_seated`), or by its tokens
-    /// asked for as it moves (`Return::owes_tokens`), which would have it open anew again where two
+    /// address whose token is told for itself (`pinned::said_by_node`), or by its tokens
+    /// asked for as it is met (`Return::new`), which would have it open anew again where two
     /// others' tokens have one id. Run under each seed of `SEEDS`.
     #[test]
     fn a_member_that_opens_its_transport_anew_has_its_tokens_told_once() {
@@ -6587,19 +6569,21 @@ mod alive {
         });
     }
 
-    /// What a member did not say again as it opened its transport anew is told gone, and nothing
-    /// else of it: as its whole answer ends, once its tokens are asked for as an answer left one
-    /// unsaid, or, of a member that answers none, a lease later. The CONTROLs are nothing told gone
-    /// before either. Turned red by a member's
-    /// rows taken over with no mark (`DirectSink::doubt_member`), by a mark written again at the
-    /// later asks, or by one never looked at (`MulticastDispatcher::takes_unsaid`). Run under each
-    /// seed of `SEEDS`.
+    /// What a member did not say again as it opened its transport anew is told gone with the address
+    /// it said it at, and nothing else of it: no later than a lease after that address's own, whether
+    /// the member answers what it is asked or not, and one of its tokens that this node did not hear
+    /// it say again is asked for and stands. The CONTROL is nothing told gone while the address it
+    /// left is within its lease. Turned red by what a member declared taken for said at each of its
+    /// addresses (`registry::leaves_unsaid`), or by an address that lapses before the member had time
+    /// to answer (`MulticastDispatcher::waits_for_beside`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_does_not_say_again_as_it_opens_anew_is_told_gone() {
         use LivelinessSampleKind::{Delete, Put};
         const MEMBER: u8 = 9;
+        /// Four JOINs in the lease the member states.
+        const JOIN_MS: u64 = 2_500;
         each_seed(|seed| {
-            for answers in [false, true] {
+            for (answers, lost) in [(false, false), (true, false), (true, true)] {
                 let turns = Turns::new(seed);
                 let network = Arc::new(Network::default());
                 let session = turns
@@ -6608,7 +6592,7 @@ mod alive {
                 let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
                 turns.for_ms(50);
                 opens_anew(&network, MEMBER, 0, &[(4, SHARED), (5, OF_TWO)]);
-                turns.for_ms(2_500);
+                turns.for_ms(JOIN_MS);
                 assert_eq!(
                     taken(&heard),
                     [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())]
@@ -6619,62 +6603,58 @@ mod alive {
                     asks_of(&network, 1, true).len() > before
                 });
                 turns.for_ms(BEAT_MS);
-                assert_eq!(taken(&heard), [], "CONTROL: in doubt, and told of to none");
+                let asked = token_asks_of(&network, 1);
+                assert_eq!(asked, [], "its tokens: it may say them");
+                assert_eq!(taken(&heard), [], "CONTROL: within its lease, {answers}");
                 let from = moved_to(MEMBER, 1);
-                assert_eq!(
-                    token_asks_of(&network, 1),
-                    [],
-                    "its tokens: it may say them"
-                );
+                let mut next = 1;
                 if answers {
                     let asks = || asks_of(&network, 1, true);
                     let end = fx::declare_envelope_decl_final_with_interest;
-                    let says = |frame, said| {
-                        let datagram = encode_frame_with_declare(frame, fx::stamped(said), true);
+                    let mut says = |said| {
+                        let said = fx::stamped(said);
+                        let datagram = encode_frame_with_declare(next.into(), said, true);
                         hand_in_from(&network, 1, &from, &datagram);
+                        next += 1;
                     };
-                    says(1, end(asks()[before]));
+                    says(end(asks()[before]));
                     while asks().len() == before + 1 {
                         turns.for_ms(BEAT_MS);
                         hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 2));
                     }
-                    assert_eq!(taken(&heard), [], "CONTROL: its tokens are asked for");
                     let ask = asks()[before + 1];
                     assert_eq!(token_asks_of(&network, 1), [ask - 1]);
-                    let again = fx::declare_envelope_decl_token_with_interest(
-                        fx::decl_token(4, 0, Some(SHARED)),
-                        ask - 1,
-                    );
-                    for (frame, said) in (2..).zip([again, end(ask - 1), end(ask)]) {
-                        says(frame, said);
+                    for (id, key) in [(4, SHARED), (5, OF_TWO)] {
+                        if id == 4 || lost {
+                            let token = fx::decl_token(id, 0, Some(key));
+                            says(fx::declare_envelope_decl_token_with_interest(
+                                token,
+                                ask - 1,
+                            ));
+                        }
                     }
-                    turns.for_ms(50);
-                } else {
-                    for beat in 0..4 {
-                        assert_eq!(taken(&heard), [], "CONTROL: within its lease, {beat}");
-                        turns.for_ms(2_500);
-                        hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 1));
-                    }
-                    turns.for_ms(50);
+                    says(end(ask - 1));
+                    says(end(ask));
                 }
-                assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "{answers}");
                 for _ in 0..8 {
-                    turns.for_ms(2_500);
-                    let next = if answers { 5 } else { 1 };
                     hand_in_from(&network, 1, &from, &beacon_at(MEMBER, next));
+                    turns.for_ms(JOIN_MS);
                 }
-                assert_eq!(taken(&heard), [], "the other stands, {answers}");
+                let gone = [(Delete, OF_TWO.to_owned())];
+                let gone = if lost { &gone[..0] } else { &gone[..] };
+                assert_eq!(taken(&heard), gone, "{answers}, {lost}");
                 SessionDrive::close(&*session);
             }
         });
     }
 
     /// A node that starts anew at a new address under the zid it had gives its first ids to other
-    /// keys: the token the id named is told gone and the one it names now is told alive. The CONTROL
-    /// is the id said on its own key, told of to nobody. Turned red by an id in doubt kept on the key
-    /// it had (`DirectSink::rebind_token`). Run under each seed of `SEEDS`.
+    /// keys: the token an id names now is told alive at once, and the one it named is told gone with
+    /// the address it was said at, within a lease of its own past it. The CONTROL is the id said on
+    /// its own key, told of to nobody. Turned red by an id taken for its token at another address
+    /// whatever its key (`pinned::said_by_node`). Run under each seed of `SEEDS`.
     #[test]
-    fn a_token_id_in_doubt_that_names_another_key_is_told_gone_and_alive() {
+    fn a_token_id_that_names_another_key_at_a_new_address_is_a_token_of_its_own() {
         use LivelinessSampleKind::{Delete, Put};
         const MEMBER: u8 = 9;
         each_seed(|seed| {
@@ -6690,52 +6670,13 @@ mod alive {
             drop(taken(&heard));
             opens_anew(&network, MEMBER, 1, &[(4, OF_THREE), (5, OF_TWO)]);
             turns.for_ms(50);
-            assert_eq!(
-                taken(&heard),
-                [(Delete, SHARED.to_owned()), (Put, OF_THREE.to_owned())]
-            );
-            SessionDrive::close(&*session);
-        });
-    }
-
-    /// A node heard from two addresses at once is two members of the table once the first is heard
-    /// again, so nothing it sends from either is dropped for the other. The CONTROL is what it
-    /// sends from the first before, which is dropped as it moved. Turned red by a node moved back and forth between its addresses
-    /// (`PeerSlot::left`). Run under each seed of `SEEDS`.
-    #[test]
-    fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
-        use LivelinessSampleKind::Put;
-        const MEMBER: u8 = 9;
-        each_seed(|seed| {
-            let turns = Turns::new(seed);
-            let network = Arc::new(Network::default());
-            let session = turns
-                .open(&network, 1, member_config(1, GROUP))
-                .expect("the member joins");
-            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
-            // The key of the token, declared from the address in its frame.
-            let says = |nth: usize, frame: u64| {
-                let id = 10 * u64::try_from(nth).unwrap() + frame + 1;
-                let key = format!("demo/alive/{id}");
-                let token = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(&key)));
-                let datagram = encode_frame_with_declare(frame, fx::stamped(token), true);
-                hand_in_from(&network, 1, &moved_to(MEMBER, nth), &datagram);
-                turns.for_ms(50);
-                (Put, key)
-            };
-            let joins = |nth: usize| {
-                hand_in_from(&network, 1, &moved_to(MEMBER, nth), &beacon(MEMBER));
-                turns.for_ms(50);
-            };
-            joins(0);
-            joins(1);
-            drop(says(0, 0));
-            assert_eq!(taken(&heard), [], "CONTROL: it moved");
-            joins(0);
-            for frame in 0..4 {
-                let said = [says(0, frame), says(1, frame)];
-                assert_eq!(taken(&heard), said, "frame {frame}");
+            assert_eq!(taken(&heard), [(Put, OF_THREE.to_owned())]);
+            for _ in 0..8 {
+                turns.for_ms(2_500);
+                let from = moved_to(MEMBER, 1);
+                hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 2));
             }
+            assert_eq!(taken(&heard), [(Delete, SHARED.to_owned())]);
             SessionDrive::close(&*session);
         });
     }
