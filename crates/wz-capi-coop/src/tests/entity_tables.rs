@@ -2255,6 +2255,9 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
                             (Lost::Declaration, Refusal::ExceedsCapacity),
                             "{told:?}: seed {seed:#x}"
                         );
+                        // The link's writer is gone, and the call tells it.
+                        #[cfg(feature = "call-cause")]
+                        assert_eq!(noted(), Some(WRITER_GONE), "{told:?}: seed {seed:#x}");
                         continue;
                     }
                 };
@@ -2278,10 +2281,27 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
                     lost == Lost::Undeclaration,
                     "{told:?}: {lost:?}: seed {seed:#x}"
                 );
+                #[cfg(feature = "call-cause")]
+                if unsent {
+                    engine.note_refusing_links();
+                    assert_eq!(noted(), Some(WRITER_GONE), "{told:?}: seed {seed:#x}");
+                }
             }
         }
     });
 }
+
+/// How many links are noted for the calling thread's refused call, and why the first took nothing.
+#[cfg(feature = "call-cause")]
+pub(super) fn noted() -> Option<(u16, wz_session_core::link::LinkCauseKind)> {
+    wz_session_core::write_failure::take().map(|noted| (noted.links, noted.cause.kind))
+}
+
+/// The one link of a session whose writer the world took (`Sim::lose_writes_to`), as [`noted`]
+/// tells it.
+#[cfg(feature = "call-cause")]
+pub(super) const WRITER_GONE: (u16, wz_session_core::link::LinkCauseKind) =
+    (1, wz_session_core::link::LinkCauseKind::Reset);
 
 /// What a client's session declares, or undeclares, behind a key its link was still owed for want of
 /// room, as the link's writer is lost: the owed key is written ahead of it and takes the failure,
