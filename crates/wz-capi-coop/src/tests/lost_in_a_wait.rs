@@ -433,7 +433,7 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
 /// The key the peer sends the session's own subscriber.
 const IN: &str = "demo/in";
 
-/// How many samples the peer sends in one wait of a call, in as many looks of it.
+/// How many samples the peer sends while a call waits.
 const SAMPLES: usize = 12;
 
 /// The samples the peer sends: small ones, and ones no receive buffer holds together.
@@ -451,17 +451,18 @@ const fn numbered<const N: usize>() -> [[u8; N]; SAMPLES] {
     made
 }
 
-/// Inside a wait of a call for room, the peer sends the first of `left`, and the rest inside the
-/// next waits of the same call; the room is given back once they are sent.
-fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]]) {
-    match left {
-        [first, rest @ ..] => {
-            router.send(Command::Push(IN, first));
-            turn_beside();
-            beside_the_next_withheld_room(move || send_beside(router, rest));
-        }
-        [] => room_again(STAND_IN_AT),
+/// Inside a wait of a call for room, the peer sends the first `each` of `left`, and the rest so
+/// inside the next waits of the same call; the room is given back in the wait after the last.
+fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]], each: usize) {
+    if left.is_empty() {
+        return room_again(STAND_IN_AT);
     }
+    let (now, rest) = left.split_at(each.min(left.len()));
+    for one in now {
+        router.send(Command::Push(IN, one));
+    }
+    turn_beside();
+    beside_the_next_withheld_room(move || send_beside(router, rest, each));
 }
 
 /// What the peer sends while a call waits for its link's room is the program's after the call:
@@ -472,8 +473,11 @@ fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]]) {
 fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order() {
     let small: Vec<&'static [u8]> = SMALL.iter().map(|one| one.as_slice()).collect();
     let large: Vec<&'static [u8]> = LARGE.iter().map(|one| one.as_slice()).collect();
-    let bursts: [&'static [&'static [u8]]; 2] = [small.leak(), large.leak()];
-    for sent in bursts {
+    // The first of the large ones fills what the link holds, after which the call waits for room
+    // alone and none of the peer's further messages ends a wait: it sends them all in one.
+    let bursts: [(&'static [&'static [u8]], usize); 2] =
+        [(small.leak(), 1), (large.leak(), SAMPLES)];
+    for (sent, each) in bursts {
         for call in [Call::Blocking, Call::Droppable] {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
@@ -500,7 +504,7 @@ fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order(
                 let (mark, beside) = (Rc::clone(&begun), Rc::clone(&router));
                 sim.beside_withheld_room(move || {
                     mark.set(true);
-                    send_beside(beside, sent);
+                    send_beside(beside, sent, each);
                 });
                 let (told, _) = (0..FILL)
                     .map(|_| call.make(&engine))
