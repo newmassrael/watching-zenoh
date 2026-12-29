@@ -12340,12 +12340,14 @@ mod tests {
         /// that writes over what the link holds.
         #[test]
         fn a_link_read_ahead_is_waited_on_for_input_until_its_buffer_is_full() {
+            // Led by a byte that is no Close's header.
+            let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
             let link = trying();
-            let mut sent = 0u32;
+            let mut sent = 0u8;
             while link.read_ahead() == Some(true) {
                 assert!(link.pipe().pieces.borrow().is_empty(), "all of it read");
-                assert!(sent < 10_000, "the buffer fills");
-                queue(&link, &batch(&sent.to_le_bytes()));
+                assert!(sent < u8::MAX, "the buffer fills");
+                queue(&link, &batch(&numbered(sent)));
                 sent += 1;
             }
             assert!(sent > 1, "CONTROL: the buffer holds a batch and more");
@@ -12353,7 +12355,7 @@ mod tests {
             for one in 0..sent {
                 assert_eq!(
                     received(&link).as_deref(),
-                    Some(&one.to_le_bytes()[..]),
+                    Some(&numbered(one)[..]),
                     "batch {one} of {sent}"
                 );
             }
