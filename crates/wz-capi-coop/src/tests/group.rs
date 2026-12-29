@@ -6467,6 +6467,98 @@ mod alive {
         });
     }
 
+    /// A token a member says again with each of its JOINs is told once, whether the repeat answers no
+    /// Interest, the initial one, this session's ask or its subscriber's, and one another member
+    /// says on the same key, under the same id or its own, is told for that member. The same id said
+    /// on another key is told to no subscriber and once to the log. The CONTROL is that key said
+    /// under an id of its own. Turned red by a repeat of an id bound anew
+    /// (`RemoteTokens::told_declared`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_says_again_with_each_join_is_told_once() {
+        use crate::tests::warnings;
+        use LivelinessSampleKind::Put;
+        const MEMBER: u8 = 9;
+        const NEXT: u8 = 10;
+        const OTHER: &str = "demo/alive/other";
+        /// The Interest a repeat answers.
+        #[derive(Clone, Copy, Debug)]
+        enum Answers {
+            None,
+            Initial,
+            Ask,
+            Subscriber,
+        }
+        each_seed(|seed| {
+            warnings::keep();
+            for (at, answers) in [
+                Answers::None,
+                Answers::Initial,
+                Answers::Ask,
+                Answers::Subscriber,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                turns.until("the ask as the session joins", || {
+                    !asks_of(&network, 1, true).is_empty()
+                });
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
+                turns.for_ms(50);
+                let asks = asks_of(&network, 1, true);
+                let interest = match answers {
+                    Answers::None => None,
+                    Answers::Initial => Some(0),
+                    Answers::Ask => asks.first().copied(),
+                    Answers::Subscriber => asks.get(1).copied(),
+                };
+                assert_eq!(
+                    interest.is_some(),
+                    at != 0,
+                    "CONTROL: {answers:?} was asked"
+                );
+                let says = |member: u8, frame: u64, id: u64, key: &str| {
+                    let token = fx::decl_token(id, 0, Some(key));
+                    let said = match interest {
+                        Some(ask) => fx::declare_envelope_decl_token_with_interest(token, ask),
+                        None => fx::declare_envelope_decl_token(token),
+                    };
+                    let datagram = encode_frame_with_declare(frame, fx::stamped(said), true);
+                    hand_in(&network, 1, member, &datagram);
+                };
+                let shared = (Put, SHARED.to_owned());
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                for frame in 0..6u8 {
+                    says(MEMBER, frame.into(), 4, SHARED);
+                    turns.for_ms(BEAT_MS);
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, frame + 1));
+                    turns.for_ms(BEAT_MS);
+                }
+                assert_eq!(taken(&heard), [shared.clone()], "{answers:?}");
+                hand_in(&network, 1, NEXT, &beacon(NEXT));
+                says(NEXT, 0, 4, SHARED);
+                says(NEXT, 1, 5, SHARED);
+                turns.for_ms(50);
+                assert_eq!(taken(&heard), [shared.clone(), shared], "{answers:?}");
+                drop(warnings::take());
+                says(MEMBER, 6, 4, OTHER);
+                turns.for_ms(50);
+                assert_eq!(taken(&heard), [], "another key under the id, {answers:?}");
+                let mut told = warnings::take();
+                told.retain(|line| line.contains("again on another key"));
+                assert_eq!(told.len(), 1, "{told:?}");
+                says(MEMBER, 7, 6, OTHER);
+                turns.for_ms(50);
+                assert_eq!(taken(&heard), [(Put, OTHER.to_owned())], "CONTROL");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// A member that answers no ask, as one of zenoh's rules answers none, is asked six times, at
     /// JOINs of its own further apart each time up to a lease of them, and then no more while it
     /// stands: the ask is ended, and one line of the log says so. The CONTROL is the log with no
