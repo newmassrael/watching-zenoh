@@ -21451,6 +21451,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether the session's link brings each message its peer sends once
+    /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)): what makes a
+    /// declaration that did not arrive one the peer did not make.
+    #[cfg(feature = "codec-frame")]
+    pub fn brings_each_once(&self) -> bool {
+        self.link.brings_each_once()
+    }
+
     /// Whether this node accepted the link, as the establishment it ran says
     /// (`note_link_role`); `false` for a dialled link and before an establishment.
     #[cfg(feature = "alloc")]
