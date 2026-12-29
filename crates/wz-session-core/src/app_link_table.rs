@@ -4683,6 +4683,62 @@ mod tests {
         );
     }
 
+    /// A link with a call of the program's out on it takes no send of another thread's, so it has no
+    /// room for one until that call's end is heard, which wakes the task that waits: by the poll
+    /// ([`HeldTable::poll_writable`]) and by the wait over a link's sides
+    /// ([`HeldTable::wait_link`]) alike. A link that ended answers at once, a call out on it or not.
+    /// The CONTROL is a call nobody waited behind, whose end wakes none. Turned red by a link that
+    /// answers room its send is then refused (`Link::is_writable`), at which the waiter looks again
+    /// and again without sleeping, or by a call whose end wakes no one (`Link::call_ended`).
+    #[test]
+    fn a_link_with_a_call_out_has_room_once_that_call_ends() {
+        let room = LinkInterest {
+            input: false,
+            room: true,
+        };
+        for by_poll in [true, false] {
+            let mut alone = Alone::new();
+            let mut table = alone.held();
+            let handle = open_stream(&mut table);
+            let (count, waker) = counter();
+            let asks = |table: &mut HeldTable<'_>| {
+                if by_poll {
+                    table.poll_writable(handle, Some(&waker))
+                } else {
+                    table.wait_link(handle, room, Some(&waker))
+                }
+            };
+            let woken = || count.0.load(Ordering::SeqCst);
+            let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+                panic!("an open link takes a send");
+            };
+            assert_eq!(table.begin_send(handle, None), SendGate::Busy);
+            assert!(!asks(&mut table), "a send is out ({by_poll})");
+            assert_eq!(woken(), 0, "the call is out yet");
+            assert_eq!(
+                wakes(&mut table, |table| {
+                    let (step, effects) = table.send_answered(ticket, 1, ProgramSend::Wrote(1));
+                    assert_eq!(step, SendStep::Wrote(1));
+                    effects
+                }),
+                HANDED
+            );
+            assert_eq!(woken(), 1, "the call's end wakes the waiter ({by_poll})");
+            assert!(asks(&mut table), "the call ended");
+            let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+                panic!("the poll began no send");
+            };
+            let (step, _) = table.send_answered(ticket, 1, ProgramSend::Wrote(1));
+            assert_eq!(step, SendStep::Wrote(1));
+            assert_eq!(woken(), 1, "CONTROL: nobody waited behind this call");
+            let SendGate::Go(_ticket) = table.begin_send(handle, None) else {
+                panic!("an open link takes a send");
+            };
+            let _ = table.event(handle, ProgramEvent::Closed).expect("closed");
+            assert!(asks(&mut table), "the send that follows meets the end");
+        }
+    }
+
     #[test]
     fn nothing_written_of_something_offered_is_a_would_block() {
         let mut alone = Alone::new();
