@@ -35,6 +35,11 @@ const _: () = assert!(
     "HELD_LARGE_PAYLOAD_BLOCKS is retired: the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
 );
 
+const _: () = assert!(
+    option_env!("WZ_LIMIT_CALLBACK_THREADS").is_none(),
+    "CALLBACK_THREADS is retired: each thread marks its own callbacks, so no count bounds the threads inside them"
+);
+
 /// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):
 /// `zenoh` in a session core built with `limits-zenoh`, else the declared `own`.
 const fn zenoh_or(zenoh: usize, own: usize) -> usize {
@@ -148,7 +153,6 @@ pub(super) const MAX_DECLARED_KEYEXPRS: usize = limit(
     no_os_or(332, 4096),
 );
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
-pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
 pub(super) const HELD_COMMITTED_SLOTS: usize =
     limit(option_env!("WZ_LIMIT_HELD_COMMITTED_SLOTS"), 4294967295);

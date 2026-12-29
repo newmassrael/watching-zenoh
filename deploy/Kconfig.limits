@@ -334,18 +334,6 @@ config WZ_LIMIT_HELD_SESSIONS
 	  the pool of sessions the library reserves at its first object when the
 	  program reserved none (object-pool). One more is refused at its open.
 
-config WZ_LIMIT_CALLBACK_THREADS
-	int "CALLBACK_THREADS"
-	default 8
-	help
-	  How many threads may answer queries from inside the program's callbacks at
-	  once in a library built without std and with threads: the rows of the table
-	  that holds each such thread's answer in flight, since the library has no
-	  thread-local storage. A thread delivers as a session's read task, or as a
-	  program thread whose call delivers in place. A thread past it answers with
-	  no answer of its own. The single-threaded arm takes one row whatever this
-	  says, as one thread calls the library at a time.
-
 config WZ_LIMIT_ENGINE_ROWS
 	int "ENGINE_ROWS"
 	default 256
