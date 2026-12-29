@@ -2394,23 +2394,238 @@ fn an_answer_before_the_first_handed_on_is_told_missed() {
     assert_eq!(*misses.lock().unwrap(), told, "7 to 9, then 5 and 6");
 }
 
-/// What a full hold-back lets go of a publisher nothing of which went on leaves the history that
-/// comes after it told missed. Turned red as the test above.
+/// Live samples that fill the hold-back while their publisher's history is out leave that history
+/// whole: the newest but the last go for the room, brought back where the answer holds them and told by
+/// their numbers where it does not, whether it came whole, was cut short, or never came, recovery on or
+/// off. Turned red by the oldest live one handed on for the room, which drops the history behind it.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_history_a_full_hold_back_did_not_wait_for_is_told_missed() {
-    full_of(2, &sequenced(0, 0), |state, delivered, misses| {
-        state.global_pending_queries = 1;
-        for sn in 10..13 {
-            let _ = state.ingest(sequenced(sn, 0), true, NOW);
+fn a_history_is_handed_on_whole_though_live_samples_fill_the_hold_back() {
+    let cases: [(core::ops::Range<u32>, &[u32], &[u32]); 4] = [
+        (7..16, &[7, 8, 9, 10, 11, 12, 13, 14, 15], &[]),
+        (7..13, &[7, 8, 9, 10, 11, 12, 15], &[2]),
+        (7..9, &[7, 8, 10, 11, 15], &[1, 3]),
+        (0..0, &[10, 11, 15], &[3]),
+    ];
+    for (answered, handed, missed) in cases {
+        for recovers in [false, true] {
+            full_of(3, &sequenced(0, 0), |state, delivered, misses| {
+                state.global_pending_queries = 1;
+                state.retransmission = recovers;
+                let mut asked = None;
+                for sn in 10..16 {
+                    asked = asked.or(state.ingest(sequenced(sn, 0), true, NOW));
+                }
+                assert!(delivered.lock().unwrap().is_empty(), "{answered:?}");
+                for sn in answered.clone() {
+                    let _ = state.ingest(sequenced(sn, 0), false, NOW);
+                }
+                state.finish_history();
+                end_each(state, asked);
+                assert_eq!(*delivered.lock().unwrap(), handed, "{answered:?}");
+                let told: Vec<u32> = misses.lock().unwrap().iter().map(Miss::nb).collect();
+                assert_eq!(told, missed, "{answered:?}, recovers {recovers}");
+            });
         }
-        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    }
+}
+
+/// What a full hold-back let go of while a history was out is asked for by the number of the first as
+/// that history ends, where the subscriber recovers, and none of it is told missed once it comes. Turned
+/// red by a hole the history's end tells.
+#[cfg(feature = "engine-host")]
+#[test]
+fn what_went_for_room_while_a_history_was_out_is_recovered() {
+    full_of(3, &sequenced(0, 0), |state, delivered, misses| {
+        state.global_pending_queries = 1;
+        let asked = (10..16).fold(None, |asked, sn| {
+            asked.or(state.ingest(sequenced(sn, 0), true, NOW))
+        });
         for sn in 7..13 {
             let _ = state.ingest(sequenced(sn, 0), false, NOW);
         }
-        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
-        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 3)]);
+        state.finish_history();
+        let request = state
+            .finish_recovery(asked.expect("a held sample's source is asked for").tag)
+            .expect("the hole is asked for");
+        assert_eq!(request.from_sn, Some(13));
+        for sn in 13..15 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), (7..16).collect::<Vec<_>>());
+        assert!(misses.lock().unwrap().is_empty());
     });
+}
+
+/// What a machine hands on from here on, each by its publisher's entity and its number, or by none and
+/// its time.
+#[cfg(feature = "engine-host")]
+fn heard_of(state: &mut State) -> Told<(u32, u64)> {
+    let heard = Told::default();
+    let into = Arc::clone(&heard);
+    state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
+        let at = match (&s.source_info, &s.timestamp) {
+            (Some(info), _) => (info.source_id().eid(), u64::from(info.sn())),
+            (None, stamp) => (0, stamp.as_ref().expect("a timestamped sample").time),
+        };
+        into.lock().unwrap().push(at);
+    })));
+    heard
+}
+
+/// The numbers `heard` holds of the publisher `eid`, in the order they were handed on.
+#[cfg(feature = "engine-host")]
+fn heard_from(heard: &Told<(u32, u64)>, eid: u32) -> Vec<u64> {
+    let heard = heard.lock().unwrap();
+    heard
+        .iter()
+        .filter(|at| at.0 == eid)
+        .map(|at| at.1)
+        .collect()
+}
+
+/// Of four publishers whose histories are out, one of whose samples is long, each is handed on from its
+/// history's first sample to its last live one, in order, all that lie between counted once, handed on or
+/// told missed; and the long one takes no more of the hold-back than the others leave it. Turned red by
+/// one publisher let go of for the others' room, or by the room taken by how many each holds.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_publisher_of_long_samples_takes_no_others_history() {
+    const PUT: u32 = 60;
+    let of = |eid, sn| from_publisher(eid, sn, vec![0; if eid == 10 { 600 } else { 1 }]);
+    full_of(48, &of(7, 0), |state, _, misses| {
+        state.global_pending_queries = 1;
+        state.retransmission = false;
+        let heard = heard_of(state);
+        for sn in 10..PUT {
+            for eid in 7..=10 {
+                let _ = state.ingest(of(eid, sn), true, NOW);
+            }
+        }
+        assert!(heard.lock().unwrap().is_empty(), "each waits");
+        let holds = |state: &State, eid| seq(state, &src(&[0x02], eid)).held.len();
+        assert!(holds(state, 10) >= 2, "its first and its last");
+        for eid in 7..10 {
+            assert!(holds(state, eid) > 2 * holds(state, 10), "{eid}");
+        }
+        for eid in 7..=10 {
+            for sn in 0..30 {
+                let _ = state.ingest(of(eid, sn), false, NOW);
+            }
+        }
+        state.finish_history();
+        for eid in 7..=10 {
+            let handed = heard_from(&heard, eid);
+            assert!(handed.is_sorted_by(|one, next| one < next), "{eid}");
+            assert_eq!(handed[..30], (0..30).collect::<Vec<_>>(), "{eid}");
+            assert_eq!(handed.last(), Some(&u64::from(PUT - 1)), "{eid}");
+            let misses = misses.lock().unwrap();
+            let of_it = misses.iter().filter(|miss| miss.source().eid() == eid);
+            let missed: u32 = of_it.map(Miss::nb).sum();
+            assert_eq!(handed.len() as u32 + missed, PUT, "{eid}");
+        }
+    });
+}
+
+/// A sample longer than the whole hold-back, the last of its publisher while its history is out, and the
+/// samples of more publishers than the hold-back has records for, go on at once, and what the history
+/// then brings of before them is told missed: each put is handed on or told. Turned red by one dropped
+/// with no word.
+#[cfg(feature = "engine-host")]
+#[test]
+fn what_no_room_can_be_made_for_goes_on_and_its_history_is_told() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    let long = bytes_of_records(4, &of(7, 0).record());
+    for publishers in [1, 7] {
+        full_of(4, &of(7, 0), |state, _, misses| {
+            state.global_pending_queries = 1;
+            state.retransmission = false;
+            let heard = heard_of(state);
+            let eids = 7..7 + publishers;
+            for sn in 5..8 {
+                for eid in eids.clone() {
+                    let _ = state.ingest(of(eid, sn), true, NOW);
+                }
+            }
+            for eid in eids.clone() {
+                let _ = state.ingest(from_publisher(eid, 8, vec![0; long]), true, NOW);
+            }
+            for eid in eids.clone() {
+                for sn in 3..9 {
+                    let _ = state.ingest(of(eid, sn), false, NOW);
+                }
+            }
+            state.finish_history();
+            for eid in eids {
+                let handed = heard_from(&heard, eid);
+                assert!(handed.is_sorted_by(|one, next| one < next), "{eid}");
+                assert_eq!(handed.last(), Some(&8), "{eid}");
+                let misses = misses.lock().unwrap();
+                let of_it = misses.iter().filter(|miss| miss.source().eid() == eid);
+                let missed: u32 = of_it.map(Miss::nb).sum();
+                assert_eq!(handed.len() as u32 + missed, 6, "{eid} of {publishers}");
+            }
+        });
+    }
+}
+
+/// Samples of no number that go for the room while their history is out are counted lost as it ends, but
+/// for those it brought back. Turned red by the oldest handed on for the room, which drops the history
+/// behind it with no word, by a count of all that went, or by none.
+#[cfg(feature = "engine-host")]
+#[test]
+fn samples_of_no_number_that_went_for_room_are_counted_but_those_brought_back() {
+    full_of(2, &timestamped(0, 0), |state, _, _| {
+        state.global_pending_queries = 1;
+        let heard = heard_of(state);
+        for time in [100, 200, 300, 400, 500, 600] {
+            let _ = state.ingest(timestamped(time, 0), true, NOW);
+        }
+        assert!(heard.lock().unwrap().is_empty(), "each waits");
+        for time in [50, 100, 200, 300] {
+            let _ = state.ingest(timestamped(time, 0), false, NOW);
+        }
+        assert_eq!(state.unattributed_losses(), 0, "an answer may bring more");
+        state.finish_history();
+        assert_eq!(heard_from(&heard, 0), [50, 100, 200, 300, 600]);
+        assert_eq!(state.unattributed_losses(), 2, "400 and 500");
+    });
+}
+
+/// A sample put from inside the callback a history's end hands one publisher's samples on to waits for
+/// what another publisher holds still, of either order. Turned red by it handed on at once, which drops
+/// those it overtook with no word.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_put_from_a_callback_waits_for_what_its_publisher_holds() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    for recovers in [false, true] {
+        full_of(16, &of(7, 0), |state, _, misses| {
+            state.global_pending_queries = 1;
+            state.retransmission = recovers;
+            let heard = heard_of(state);
+            for sn in 1..3 {
+                for eid in [7, 8] {
+                    let _ = state.ingest(of(eid, sn), false, NOW);
+                }
+                let _ = state.ingest(timestamped(u64::from(sn) * 100, 0), false, NOW);
+            }
+            state.close_global_history_slot();
+            let mut drain = state.every_source_goes_on().then().expect("each goes on");
+            let out = state.next_out(&mut drain).expect("the first one's first");
+            // The first publisher's callback, from inside which the others put.
+            let _ = state.ingest(of(8, 3), true, NOW);
+            let _ = state.ingest(timestamped(300, 0), true, NOW);
+            assert!(heard.lock().unwrap().is_empty(), "recovers {recovers}");
+            state.held.expect("a hold-back").let_go(out.kept);
+            state.drain_here(&mut drain);
+            assert_eq!(heard_from(&heard, 7), [2]);
+            assert_eq!(heard_from(&heard, 8), [1, 2, 3]);
+            assert_eq!(heard_from(&heard, 0), [100, 200, 300]);
+            assert!(misses.lock().unwrap().is_empty());
+        });
+    }
 }
 
 /// End the get `asked` with nothing more answered, and each one asked for what it left.
