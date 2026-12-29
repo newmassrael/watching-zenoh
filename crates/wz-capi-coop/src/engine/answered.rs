@@ -253,8 +253,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
     /// made its count of puts, which `ask` is told, as its link's room brings no such look, and which
     /// whoever looks runs, not this call. One that came again and did not make that put has `leave` let go
-    /// of what the links keep of it. `call` calls the program with each. A node that stands for a link runs as `link` says, asked for and left by the
-    /// same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
+    /// of what the links keep of it. `call` calls the program with each. A node that stands for a link
+    /// runs as `link` says, asked for and left by the same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
     /// the last of a node whose link went: whoever calls this is stepping a link or in a put of the
     /// program's, and other threads make nodes due meanwhile. Those that are due still then have `ask`
     /// bring a look at the link of each, which goes on from there. Called with nothing of the session held.
