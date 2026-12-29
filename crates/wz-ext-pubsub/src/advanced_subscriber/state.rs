@@ -686,9 +686,8 @@ struct SourceState {
     last_delivered: Option<u64>,
     /// In-flight gets of this source (zenoh `pending_queries`): a sequenced source's recovery
     /// and late-publisher gets, a timestamped one's history gets. A sample, a beacon or a period
-    /// asks only when this is 0, a late publisher's every token asks whatever it is, as does
-    /// zenoh-pico's beacon for a source nothing of which was delivered, and the held samples go
-    /// on when it returns to 0. Upstream counts in a `u64`; a get in flight holds a row of the
+    /// asks only when this is 0, a late publisher's every token asks whatever it is, and the held
+    /// samples go on when it returns to 0. Upstream counts in a `u64`; a get in flight holds a row of the
     /// engine's table of gets, far fewer than a `u32` counts.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u32,
@@ -2711,8 +2710,8 @@ impl State {
     ///
     /// Two rules are the contract's ([`Self::with_contract`]): whether a beacon
     /// from a source not met while a history get is out makes the source's row,
-    /// and whether a source nothing of which was delivered waits for its GET in
-    /// flight.
+    /// and whether one from a source met and nothing of which was delivered asks
+    /// while that get is out.
     pub fn handle_heartbeat(
         &mut self,
         zid: &[u8],
@@ -2775,20 +2774,19 @@ impl State {
         if made && global_pull_in_flight {
             return None;
         }
-        // A source nothing of which was delivered: zenoh asks only with no GET
-        // of it in flight
-        // (`zenoh-ext/src/advanced_subscriber.rs` @
-        // `|| state.last_delivered.is_some_and(|sn| heartbeat_sn > sn))`),
-        // zenoh-pico whatever is in flight, every beacon one more GET
-        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // A source nothing of which was delivered is asked only with no GET of it in flight, as
+        // zenoh asks it (`zenoh-ext/src/advanced_subscriber.rs` @
+        // `|| state.last_delivered.is_some_and(|sn| heartbeat_sn > sn))`). zenoh-pico asks one more
+        // on every beacon (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
         // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`),
-        // but for one whose first sample waits for the get in flight, which each more would put off.
+        // and the source's first samples wait for the end of each: its contract is not followed
+        // there, and asks nothing under the history get either, which brings the same.
         let asks = match state.last_sn() {
             Some(last) => sn_follows(last, hb_sn) && state.pending_queries == 0,
-            None => match contract {
-                AdvancedContract::Zenoh => state.pending_queries == 0,
-                AdvancedContract::ZenohPico => !state.first_waits(global_pull_in_flight),
-            },
+            None => {
+                state.pending_queries == 0
+                    && !(global_pull_in_flight && contract == AdvancedContract::ZenohPico)
+            }
         };
         if !asks {
             return None;
