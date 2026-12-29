@@ -22,7 +22,7 @@ use super::world::{
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkEvent, LinkSendOutcome, RxFrame};
-use wz_session_core::policy::HandshakeStrayMessage;
+use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
@@ -50,7 +50,15 @@ fn session_over(
     value: HandshakeStrayMessage,
     outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
-    let mut params = fixture_session_init_params();
+    session_of(fixture_session_init_params(), value, outbound)
+}
+
+/// [`session_over`], of `params`.
+fn session_of(
+    mut params: SessionInitParams,
+    value: HandshakeStrayMessage,
+    outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
+) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
     params.policy.select_handshake_stray_message(value).ok()?;
     let actions =
         new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
@@ -184,65 +192,141 @@ fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
     }
 }
 
-/// An initiator that sent its OpenSyn and is given the InitAck again (a peer whose first answer
-/// it already took): `fail` ends the attempt INVALID, `ignore` keeps waiting and the OpenAck that
-/// follows still completes the establishment.
+/// An initiator that sent its OpenSyn and is given an InitAck again. The one it answered, byte for byte,
+/// over a link that may bring a message twice is dropped under every value, and the OpenAck behind it
+/// completes the establishment: the network repeated it, and its peer said nothing new. Another
+/// InitAck, and any over a stream, which brings each once, is judged by the policy: `fail` ends the
+/// attempt INVALID, `ignore` goes on waiting. Turned red by a step that refuses the message the
+/// network repeated, or one that takes every repeat for that (`drive::step_verdict`).
 #[test]
-fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
-    for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
-        let Some((actions, mut engine)) = session_under(value) else {
+fn an_init_ack_after_the_open_syn_is_dropped_where_the_network_repeated_it() {
+    let cells = [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore]
+        .into_iter()
+        .flat_map(|value| [true, false].map(|same| (value, same)))
+        .flat_map(|(value, same)| [false, true].map(|stream| (value, same, stream)));
+    for (value, same, over_a_stream) in cells {
+        let case = format!("{value:?}, the same {same}, over a stream {over_a_stream}");
+        let Some((actions, mut engine)) = session_over(value, link_of(over_a_stream)) else {
             continue;
         };
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
         assert_eq!(engine.get_current_state(), S::SentInitSyn);
         let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
-        assert_eq!(engine.get_current_state(), S::GotInitAck, "{value:?}");
+        assert_eq!(engine.get_current_state(), S::GotInitAck, "{case}");
 
-        let outcome = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
-        match value {
-            HandshakeStrayMessage::Fail => {
-                assert!(
-                    matches!(outcome, DriverLoopOutcome::HandshakeStrayRejected),
-                    "fail: {outcome:?}"
-                );
-                assert_eq!(
-                    engine.get_current_state(),
-                    S::Closing,
-                    "fail: the attempt ends, as upstream's establishment does"
-                );
-                assert_eq!(
-                    actions.handshake_loss(),
-                    Some(HandshakeLoss::MessageRefused),
-                    "fail: told as the message refused"
-                );
-            }
-            HandshakeStrayMessage::Ignore => {
-                assert!(
-                    matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
-                    "ignore: {outcome:?}"
-                );
-                assert_eq!(
-                    actions.handshake_loss(),
-                    None,
-                    "ignore: a dropped message ends nothing"
-                );
-                assert_eq!(
-                    engine.get_current_state(),
-                    S::GotInitAck,
-                    "ignore: still waiting"
-                );
-                let _ = deliver(&actions, &mut engine, craft_openack_wire(0));
-                assert_eq!(
-                    engine.get_current_state(),
-                    S::Established,
-                    "ignore: the awaited OpenAck completes the establishment"
-                );
-            }
-            HandshakeStrayMessage::IgnoreAndReplay => {
-                unreachable!("the replay of this repeat has its own test")
-            }
+        let again = craft_initack_wire(&[if same { 0x11 } else { 0x22 }; 8]);
+        let outcome = deliver(&actions, &mut engine, again);
+        if value == HandshakeStrayMessage::Fail && (over_a_stream || !same) {
+            assert!(
+                matches!(outcome, DriverLoopOutcome::HandshakeStrayRejected),
+                "{case}: {outcome:?}"
+            );
+            assert_eq!(
+                engine.get_current_state(),
+                S::Closing,
+                "{case}: the attempt ends, as upstream's establishment does"
+            );
+            assert_eq!(
+                actions.handshake_loss(),
+                Some(HandshakeLoss::MessageRefused),
+                "{case}: told as the message refused"
+            );
+            continue;
         }
+        assert!(
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(
+            actions.handshake_loss(),
+            None,
+            "{case}: a dropped message ends nothing"
+        );
+        assert_eq!(
+            engine.get_current_state(),
+            S::GotInitAck,
+            "{case}: still waiting"
+        );
+        let _ = deliver(&actions, &mut engine, craft_openack_wire(0));
+        assert_eq!(
+            engine.get_current_state(),
+            S::Established,
+            "{case}: the awaited OpenAck completes the establishment"
+        );
+    }
+}
+
+/// A link over a stream, or one that says nothing of how it brings what its peer sends.
+fn link_of(stream: bool) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
+    if stream {
+        Arc::new(Stream)
+    } else {
+        Arc::new(LifecycleRecordingDriver::default())
+    }
+}
+
+/// An acceptor that answered an InitSyn and is given one again where its OpenSyn is due answers the one
+/// it answered, byte for byte, by the InitAck it sent, byte for byte, under `fail` too over a link that
+/// may bring a message twice, and goes on; it ends the attempt on another, as on any over a stream. One
+/// that holds nothing of the accept, its cookie carrying it, drops the repeat and goes on.
+#[test]
+fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
+    use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
+    if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
+        return;
+    }
+    let (first, other) = (craft_initsyn_wire(), craft_initsyn_wire_with_patch(1));
+    assert_ne!(first, other, "CONTROL");
+    let cases = [
+        (&first, false, true),
+        (&other, false, false),
+        (&first, true, false),
+    ];
+    let cookies = [
+        HandshakeCookie::Stateless,
+        HandshakeCookie::Fixed,
+        HandshakeCookie::Unchecked,
+        HandshakeCookie::Drawn,
+    ];
+    for (cookie, (again, over_a_stream, answered)) in cookies
+        .into_iter()
+        .flat_map(|cookie| cases.map(|case| (cookie, case)))
+    {
+        let mut params = fixture_session_init_params();
+        if params.policy.select_handshake_cookie(cookie).is_err() {
+            continue;
+        }
+        let case = format!("{cookie:?}, over a stream {over_a_stream}, answered {answered}");
+        let recorder = Arc::new(LifecycleRecordingDriver::default());
+        let link: Arc<dyn BoxedLinkDriver + Send + Sync> = if over_a_stream {
+            Arc::new(Stream)
+        } else {
+            recorder.clone()
+        };
+        let (actions, mut engine) = session_of(params, HandshakeStrayMessage::Fail, link)
+            .expect("the build's domain holds the value");
+        engine.process_event(E::InboundStart);
+        let _ = deliver(&actions, &mut engine, first.clone());
+        assert_eq!(engine.get_current_state(), S::SentInitAck, "CONTROL");
+        for sent in 2..4 {
+            let _ = deliver(&actions, &mut engine, again.clone());
+            if !answered {
+                break;
+            }
+            let sends = recorder.snapshot().sends;
+            assert_eq!(
+                sends.len(),
+                if actions.fixed_cookie() { sent } else { 1 },
+                "{case}"
+            );
+            assert_eq!(sends.last(), sends.first(), "{case}");
+        }
+        assert_eq!(
+            engine.get_current_state(),
+            if answered { S::SentInitAck } else { S::Closing },
+            "{case}"
+        );
     }
 }
 
@@ -259,7 +343,7 @@ fn a_standing_sessions_message_where_the_open_ack_is_due_tells_the_open_ack_was_
         return;
     }
     let standing = [vec![0x04], vec![0x25, 0x00], vec![0x26, 0x00]];
-    let handshake = [craft_initsyn_wire(), craft_initack_wire(&[0x11; 8])];
+    let handshake = [craft_initsyn_wire(), craft_initack_wire(&[0x22; 8])];
     let cases = standing
         .iter()
         .map(|wire| (wire, true, false, HandshakeLoss::OpenAckLost))
