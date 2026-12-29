@@ -732,6 +732,21 @@ impl DatagramSocket for WindowsUdpSocket {
             let _ = self.receive_destination();
         }
     }
+
+    #[cfg(feature = "host-multicast")]
+    fn send_from(&self, own: IpAddr, to: SocketAddr, bytes: &[u8]) -> Result<(), WindowsNetError> {
+        let dest = RawAddr::of(to);
+        // SAFETY: `dest` is live for the call and of the length it gives, and a link's two ends are
+        // of its socket's family.
+        let sent = unsafe {
+            wz_dgram_dest::send_from(self.socket, own, dest.as_ptr(), dest.size(), bytes)
+        };
+        match sent {
+            Ok(sent) if sent == bytes.len() => Ok(()),
+            Ok(_) => Err(WindowsNetError::Send(ws::SOCKET_ERROR, last_error())),
+            Err(code) => Err(WindowsNetError::Send(ws::SOCKET_ERROR, code)),
+        }
+    }
 }
 
 wz_runtime_coop::with_heap_link_seams! {
