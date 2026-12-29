@@ -297,6 +297,13 @@ impl<K, V> Sources<K, V> {
         Some((block, unsafe { at.add(rows_of(block)) }.cast()))
     }
 
+    /// Where the rows past the subscriber's own lie: every block taken of a [`Room`], for as long as
+    /// the table stands.
+    #[cfg(feature = "advanced-recovery")]
+    pub(super) fn blocks(&self) -> impl Iterator<Item = NonNull<u8>> + Clone + '_ {
+        self.more.iter().flatten().map(|at| at.cast())
+    }
+
     /// Count a sample that went on unordered for want of a row for its source, and answer how many
     /// did where the log is to be told ([`Doublings::count`]).
     pub(super) fn count_unordered(&mut self) -> Option<u32> {
