@@ -2594,8 +2594,10 @@ mod routed_queries {
                     l.select_max_reply_payload_bytes(Quota::at_most(2))
                 });
                 let sim = Sim::new(seed);
-                let (hub, hub_at) =
-                    handed_hub(&sim, sim.open_ip_on(hub_host(), hub_config().under(limits)));
+                let (hub, hub_at) = handed_hub(
+                    &sim,
+                    sim.open_ip_on(hub_host(), node_config().under(limits)),
+                );
                 let b = client(&sim, 3, 0xb2, &hub_at);
                 sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
                 assert_eq!(hub.route_faces(), 1, "the router holds the face");
