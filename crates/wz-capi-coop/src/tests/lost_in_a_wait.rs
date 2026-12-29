@@ -44,6 +44,9 @@ const FILL: usize = 64;
 enum Call {
     Blocking,
     Droppable,
+    /// A put to the set of the peer's node alone.
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Nodes(CongestionControl),
     #[cfg(feature = "query")]
     Get,
     #[cfg(all(feature = "query", feature = "liveliness-get"))]
@@ -54,6 +57,10 @@ enum Call {
 const CALLS: &[Call] = &[
     Call::Blocking,
     Call::Droppable,
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Call::Nodes(CongestionControl::Block),
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Call::Nodes(CongestionControl::Drop),
     #[cfg(feature = "query")]
     Call::Get,
     #[cfg(all(feature = "query", feature = "liveliness-get"))]
@@ -79,10 +86,15 @@ type Heard = core::convert::Infallible;
 impl Call {
     /// Whether the call asks, and its callback tells its caller that nobody answers.
     fn asks(self) -> bool {
-        #[cfg(feature = "query")]
-        return !matches!(self, Self::Blocking | Self::Droppable);
-        #[cfg(not(feature = "query"))]
-        false
+        match self {
+            Self::Blocking | Self::Droppable => false,
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Self::Nodes(_) => false,
+            #[cfg(feature = "query")]
+            Self::Get => true,
+            #[cfg(all(feature = "query", feature = "liveliness-get"))]
+            Self::Snapshot => true,
+        }
     }
 
     /// What a get that answered `issued` told.
@@ -98,19 +110,39 @@ impl Call {
 
     /// Make the call on `engine`: what it told, and a get's callback.
     fn make(self, engine: &IpEngine) -> (Told, Option<Heard>) {
-        let put = |congestion| {
-            let options = PublishOptions::put()
+        let options = |congestion| {
+            PublishOptions::put()
                 .with_locality(Locality::Remote)
-                .with_congestion_control(congestion);
-            match engine.publish_on_wire_all(KEY, &WireKey::literal(), b"left", &options) {
-                Ok(_) => Told::Sent,
-                Err(FanoutError::LinkLost) => Told::Unsent,
-                Err(_) => Told::Other,
+                .with_congestion_control(congestion)
+        };
+        let put = |options: &PublishOptions<'_>| match engine.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"left",
+            options,
+        ) {
+            Ok(_) => Told::Sent,
+            Err(FanoutError::LinkLost) => Told::Unsent,
+            // No failure to its caller, as the put a session accepts with no link is none.
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => {
+                Told::Sent
             }
+            Err(_) => Told::Other,
         };
         match self {
-            Self::Blocking => (put(CongestionControl::Block), None),
-            Self::Droppable => (put(CongestionControl::Drop), None),
+            Self::Blocking => (put(&options(CongestionControl::Block)), None),
+            Self::Droppable => (put(&options(CongestionControl::Drop)), None),
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Self::Nodes(congestion) => {
+                let zid = super::config_zid(ROUTER_ZID).expect("the peer's id");
+                let mut node = [0; wz_session_core::peer_target::MAX_PEER_ID_BYTES];
+                node[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+                let nodes = [node];
+                let set = wz_session_core::peer_target::TargetNodes::new(&nodes)
+                    .expect("a set of one node");
+                (put(&options(congestion).with_target_nodes(set)), None)
+            }
             #[cfg(feature = "query")]
             Self::Get => {
                 let options = wz_session_core::query_options::QueryOptions::get();
