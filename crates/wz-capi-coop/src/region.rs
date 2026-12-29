@@ -84,18 +84,24 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 /// engine's record gives it. Each field's value is dropped by its handle, and none by the region.
 /// Laid out as declared (`repr(C)`), the key space's state first: every key the session makes is
 /// taken there, within a short displacement of the region whatever the registry beside it holds. The
-/// registry last: its tables keep places for as many rows as the limits hold, which an open leaves
+/// sets of the rows told next, where they lie apart from the tables: a row told first writes their
+/// first words on the page the open wrote the key space's state on, and those no row reaches part
+/// none of the fields the open writes behind them. The registry last: its tables keep places for as many rows as the limits hold, which an open leaves
 /// unwritten, and ahead of the places an open writes they would put those on a page of their own.
 #[repr(C)]
 pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     keys: KeyHead,
+    /// The sets of the rows told and gone, which the registry's tables reach by a handle.
+    #[cfg(all(wz_rows_apart, not(wz_told_at_once)))]
+    row_sets: wz_session_core::session_tables::told::RowSets,
     /// The values the state owns and its tasks reach by handles: its planes and its declaration
     /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
     places: StatePlaces<Rec, Abi>,
     registry: RegistryRegion<Rec, Abi>,
 }
 
-// SAFETY: the registry's region, the places and the key space's state are `ZeroEmpty`.
+// SAFETY: the registry's region, the places, the rows' sets and the key space's state are
+// `ZeroEmpty`.
 unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
     for StateRegion<Rec, Abi>
 {
@@ -136,8 +142,17 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
         };
         // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches and which
         // neither moves nor is given back while its half stands; the key space stays where it lies
-        // for as long as the tables do; the rows are the caller's, as `open` asks them.
-        unsafe { RegistryRegion::open(Self::registry_at(region), keys, rows) };
+        // for as long as the tables do; the rows are the caller's, as `open` asks them. The rows' sets
+        // are the caller's region's too, a field of their own that the tables alone reach.
+        unsafe {
+            RegistryRegion::open(
+                Self::registry_at(region),
+                keys,
+                #[cfg(all(wz_rows_apart, not(wz_told_at_once)))]
+                NonNull::new_unchecked(addr_of_mut!((*at).row_sets)),
+                rows,
+            )
+        };
         keys
     }
 
