@@ -9083,10 +9083,10 @@ mod cut {
         SessionDrive::close(&*first);
     }
 
-    /// A group's Requests are never kept for room, so where its socket has no room for the Final of
-    /// a Request refused for want of a row, the Final waits in the group's row, and a Request
-    /// refused while the row's places are taken has its Final dropped and counted as a reply the
-    /// group's congestion drops. The CONTROL is the first refused Request,
+    /// Where a group's socket has no room for the Final of a Request refused for want of a row, the
+    /// Final waits in the group's row, and with the wait of its read for a place there spent (none
+    /// here) a Request refused while the row's places are taken has its Final dropped and counted as
+    /// a reply the group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
     /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
     /// or one kept in the place of the first.
@@ -9106,6 +9106,7 @@ mod cut {
             config.limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_finals(Quota::at_most(2))
             });
+            config.tx_queue.wait_before_close_us = 0;
         });
         SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
