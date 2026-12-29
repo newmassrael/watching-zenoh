@@ -742,7 +742,7 @@ impl Return {
     fn join(&self) -> bool {
         match self.at() {
             Self::OWED | Self::HOLED if self.joins() < Self::GIVEN_UP => {
-                let joins = self.joins() + 1;
+                let joins = self.joins().saturating_add(1);
                 self.joins.store(joins, Ordering::Relaxed);
                 joins == Self::GIVEN_UP
             }
