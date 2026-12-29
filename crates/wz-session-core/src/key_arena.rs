@@ -1322,21 +1322,6 @@ impl ArenaBytes {
     }
 }
 
-#[cfg(feature = "storage-profile")]
-impl ArenaBytes {
-    /// How many holders the block has, these bytes among them; as many as there can be for bytes of
-    /// no block, whose holders nothing counts.
-    fn holders(&self) -> u32 {
-        if self.at == NIL {
-            return u32::MAX;
-        }
-        // SAFETY: as `as_bytes`.
-        let store = unsafe { self.store.as_ref() };
-        store.assert_owner_lock();
-        store.word(self.at, LINK)
-    }
-}
-
 impl Clone for ArenaBytes {
     fn clone(&self) -> Self {
         if self.at != NIL {
@@ -1653,14 +1638,6 @@ mod interned {
         fn held_by_none(&self) -> bool {
             !matches!(self, Some(TextFound { kept: Some(_), .. }))
         }
-
-        // The key found is a holder itself.
-        #[cfg(feature = "storage-profile")]
-        fn held_by_at_most(&self, own: u32) -> bool {
-            self.as_ref()
-                .and_then(|found| found.kept.as_ref())
-                .is_none_or(|kept| kept.0.holders() <= own.saturating_add(1))
-        }
     }
 
     impl PartialEq for KeyRef {
@@ -1930,17 +1907,6 @@ mod tests {
         );
         let shared = KeyMaker::key_found(&lent, again).expect("a found block asks no room");
         assert!(shared == a);
-        #[cfg(feature = "storage-profile")]
-        {
-            let twice = KeyMaker::lookup(&lent, "aaaaaaaa");
-            assert!(!twice.held_by_at_most(1) && twice.held_by_at_most(2));
-            let none = KeyMaker::lookup(&lent, "cccccccc");
-            assert!(none.held_by_at_most(0), "a text of no block has no holder");
-            assert!(
-                !KeyMaker::lookup(&lent, "").held_by_at_most(1),
-                "the empty key lies in no block, so nothing counts its holders"
-            );
-        }
         assert_eq!(
             keys.counts().used,
             block,
