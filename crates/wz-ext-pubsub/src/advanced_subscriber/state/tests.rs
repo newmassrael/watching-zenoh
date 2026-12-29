@@ -2413,6 +2413,89 @@ fn a_history_a_full_hold_back_did_not_wait_for_is_told_missed() {
     });
 }
 
+/// A sample held back finds its place without a walk of what its source holds: eight times as many held
+/// cost each no more than twice the records read, whichever order they come in: a history's behind live
+/// ones that came before it, every live one ahead of the last, or all of them mixed. Each goes on once
+/// and in its order. Turned red by a chain walked from its first record to a sample's place.
+#[cfg(feature = "engine-host")]
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "thousands of samples; the tests above read the same bodies"
+)]
+fn a_held_sample_reads_no_more_records_as_its_source_holds_more() {
+    use crate::advanced_cache::records::tests::TOUCHED;
+    const LIVE_EVERY: u32 = 8;
+    let read_by_each = |count: u32, order: &dyn Fn(u32) -> (u32, bool)| {
+        let mut read = 0;
+        full_of(
+            count as usize + 1,
+            &sequenced(0, 0),
+            |state, delivered, misses| {
+                state.global_pending_queries = 1;
+                let before = TOUCHED.get();
+                for at in 0..count {
+                    let (sn, live) = order(at);
+                    let _ = state.ingest(sequenced(sn, 0), live, NOW);
+                }
+                read = TOUCHED.get() - before;
+                assert!(delivered.lock().unwrap().is_empty(), "CONTROL: all held");
+                state.finish_history();
+                assert_eq!(*delivered.lock().unwrap(), (0..count).collect::<Vec<_>>());
+                assert!(misses.lock().unwrap().is_empty());
+            },
+        );
+        read / count as usize
+    };
+    let [few, many] = [512, 4_096];
+    let beside_puts = |count: u32| {
+        let (live, asked) = (count / LIVE_EVERY, count - count / LIVE_EVERY);
+        move |at: u32| match at % LIVE_EVERY {
+            0 => (asked + at / LIVE_EVERY, true),
+            _ => (at - at / LIVE_EVERY - 1, at >= live * LIVE_EVERY),
+        }
+    };
+    let backwards = |count: u32| move |at: u32| (count - 1 - at, true);
+    // An odd number is prime to a power of two, so each number comes once.
+    let mixed = |count: u32| move |at: u32| (at.wrapping_mul(0x9E37_79B1) % count, false);
+    for (named, few, many) in [
+        (
+            "beside puts",
+            read_by_each(few, &beside_puts(few)),
+            read_by_each(many, &beside_puts(many)),
+        ),
+        (
+            "backwards",
+            read_by_each(few, &backwards(few)),
+            read_by_each(many, &backwards(many)),
+        ),
+        (
+            "mixed",
+            read_by_each(few, &mixed(few)),
+            read_by_each(many, &mixed(many)),
+        ),
+    ] {
+        assert!(many <= 2 * few.max(8), "{named}: {few} {many}");
+    }
+}
+
+/// A history cut short hands on what came of it, and what it did not bring before the first live sample
+/// is told missed or asked for, never passed over. Turned red by a hole that goes with neither.
+#[cfg(feature = "engine-host")]
+#[test]
+fn what_a_history_cut_short_did_not_bring_is_not_passed_over() {
+    full_of(16, &sequenced(0, 0), |state, delivered, misses| {
+        state.global_pending_queries = 1;
+        let _ = state.ingest(sequenced(10, 0), true, NOW);
+        for sn in 0..=5 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        state.finish_history();
+        assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 10]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 4)]);
+    });
+}
+
 /// A publisher whose history is on its way has its first samples waited for, and one the span has no
 /// room for that comes before all that waits goes on at once, whatever the span does when full, with
 /// what waits kept and handed on in its turn. Turned red by one refused, or by the later ones handed on
