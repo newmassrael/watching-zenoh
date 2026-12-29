@@ -750,6 +750,9 @@ of its doors.
 only grows, R0) or Experimental (exported but not held so; marked `@since`
 and `Experimental`), and states
 `Requires: <capabilities>`. The prose "part of the unstable surface" goes.
+`zext.h` states both classes to the program, and a door that says neither is
+Stable. A storage the program sizes by a constant and the door is told no size
+of is Stable only with room past what the library writes.
 
 **Precedent.** Vulkan's beta extensions (`VK_ENABLE_BETA_EXTENSIONS`).
 

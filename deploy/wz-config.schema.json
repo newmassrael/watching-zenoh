@@ -1424,7 +1424,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

@@ -619,8 +619,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * as the set admits them: a declaration on a key outside the set answers
  * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
  * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
- * Sized: the whole struct is its base. Part of the unstable surface; the
- * function is in a build with the key-set-closed capability. */
+ * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
+ * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
   zext_entity_kind_t kind;
   uint8_t link_set; /* the number of the entity's set of links
@@ -672,8 +672,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_set(
  * through. told names the links whose peer holds it, told_unnamed a link no
  * slot names; last_error is ZEXT_ERR_TRANSPORT_TX_FAILED while a link that owes
  * it waits to send again a turn it refused, Z_OK otherwise. The reserved
- * members are written zero. Sized: the whole struct is its base. Part of the
- * unstable surface; the function is in a build with the token-state
+ * members are written zero. Sized: the whole struct is its base. Stable; the
+ * function is in a build with the token-state
  * capability, apart from switch-doors: a program reads a token's state without
  * stating any set. */
 typedef struct zext_liveliness_token_state_t {
@@ -705,7 +705,7 @@ zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
  * as a link that has just come up is told, at the pace the session states.
  * Nothing the session holds changes: each entity keeps its id and its route.
  * For a program that holds that a peer lost declarations the session made.
- * Part of the unstable surface.
+ * Requires: redeclare. Stable.
  *
  * The number of links told (0 when none is up), ZEXT_ERR_SESSION_CLOSED for a
  * closed session, ZEXT_ERR_UNSUPPORTED when the library keeps no record of
@@ -743,8 +743,7 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * A subscriber's allowed origin and a queryable's completeness and allowed
  * origin, which zenoh-pico reads once, as it declares the entity, read back
  * and changed in place, in a build with the entity-settings capability. The
- * entity keeps its id, its callback and its key. Part of the unstable
- * surface; off by default. */
+ * entity keeps its id, its callback and its key. Stable; off by default. */
 
 /* The bits of zext_entity_settings_t::stated. */
 #define ZEXT_ENTITY_SETTINGS_COMPLETE ((uint32_t)1u << 0)
@@ -824,8 +823,7 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's
  * for that endpoint, and what is not stated here is the document's.
- * Part of the unstable surface, and present only in a build with the
- * shared-key-ids capability.
+ * Requires: shared-key-ids. Stable.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL array with entries, or a NULL
  * key; Z_EINVAL for a key that is not UTF-8 or not a canonical key
@@ -850,8 +848,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
  * written as the config writes it. A link whose endpoint no statement names
  * takes the session's form; a second statement for one endpoint replaces the
  * first. A link is named by its endpoint because the peer's zid is not known
- * before the handshake. Part of the unstable surface, and present only in a
- * build with the key-wire-forms capability, which shared-key-ids brings. A
+ * before the handshake. Requires: key-wire-forms, which shared-key-ids
+ * brings. Stable. A
  * shared form needs the dictionary: z_open refuses it with Z_EINVAL in a
  * config that states none.
  *

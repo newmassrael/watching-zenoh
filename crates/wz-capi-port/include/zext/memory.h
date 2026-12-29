@@ -38,7 +38,7 @@ extern "C" {
  * them while it runs. The library has the pools in every build, reserved by
  * its first object from the build's limits; these
  * functions, which let a program reserve them with counts of its own and read
- * what they hold, are part of the unstable surface and present only in a
+ * what they hold, are Stable and present only in a
  * build with the object-pool capability; zext_object_pool_place also needs
  * object-pool-region.
  *
@@ -697,9 +697,8 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * reserved by under the limits it opened with: the snapshot its open resolved
  * from the config, the limits of a document handed to
  * zext_config_apply_document included. A program reads it once its session is
- * open, to know what the limits it chose cost before the session runs. Part
- * of the unstable surface, and present only in a build with the
- * session-memory capability.
+ * open, to know what the limits it chose cost before the session runs.
+ * Requires: session-memory. Stable.
  *
  * THE ROWS. First the session's state, then each table it keeps to a limit,
  * its keys, its links' receive buffers, transmit slots and reassembly
@@ -828,8 +827,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * wait for in a span the library keeps for each subscriber
  * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
  * bytes of its own for them instead, sized for that subscriber, with the same
- * choice of what full bytes do with a new sample. Part of the unstable
- * surface, in a library built with the advanced capability; the functions
+ * choice of what full bytes do with a new sample. Stable, in a
+ * library built with the advanced capability; the functions
  * that take lent bytes are present only in a build with the
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
  * such function. Their types stand in every build, so every program compiles

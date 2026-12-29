@@ -6032,6 +6032,7 @@ dependencies = [
  "dunce",
  "log",
  "rcgen",
+ "ring",
  "rustls",
  "wz-capi-coop",
  "wz-capi-port",

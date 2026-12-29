@@ -4281,12 +4281,12 @@ mod tests {
             }
             link.reopen(10 * MS, 1_000 * MS);
             let mut now = 10 * MS;
-            let mut dial = link.input(LinkInput::Ended, now);
+            let dial = link.input(LinkInput::Ended, now);
             #[cfg(feature = "face-departures")]
-            {
+            let dial = {
                 assert!(dial.departs(), "{what}");
-                dial = link.input(LinkInput::DepartureTold, now);
-            }
+                link.input(LinkInput::DepartureTold, now)
+            };
             assert_eq!(dial.dial(), Some(1), "{what}");
             if comes_up {
                 assert!(link.input(LinkInput::DialMade, now).begin_handshake());

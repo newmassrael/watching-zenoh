@@ -167,6 +167,10 @@ pub(crate) struct Script {
     came: AtomicU32,
     /// The instant a column that waits for a node asked last to be told by.
     told_by: AtomicU64,
+    /// How long an answer of the engine says nothing before it is taken for silent, zero where none
+    /// is, and the first instant a column asked to be told by, zero for none.
+    silence: AtomicU32,
+    tells_by: AtomicU64,
     /// Whether the session's opening stands, and the nodes its links came to, each with the count it
     /// came as and its name where the script tells one.
     opens: AtomicBool,
@@ -356,6 +360,12 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().take();
         drop(callback);
+    }
+
+    /// End leg `leg` of get `get`, its last, as its Final does.
+    fn answer_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Answered);
+        self.end_leg(get, leg);
     }
 
     /// End leg `leg` of get `get`, its last, as its link's end does.
@@ -837,6 +847,15 @@ impl wz_capi_port::SessionApi for Script {
 
     fn nodes_came(&self) -> u32 {
         self.came.load(Ordering::SeqCst) + u32::from(!self.lone.load(Ordering::SeqCst))
+    }
+
+    fn silence_ms(&self) -> u32 {
+        self.silence.load(Ordering::SeqCst)
+    }
+
+    fn tells_by(&self, by_ms: u64) {
+        let first = |by| (by == 0 || by_ms < by).then_some(by_ms);
+        let _ = (self.tells_by).try_update(Ordering::SeqCst, Ordering::SeqCst, first);
     }
 
     fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
@@ -3239,11 +3258,15 @@ fn a_gets_end_runs_the_finish_its_tag_names() {
         super::Finish::Source(source),
         super::Finish::Again(source),
     ] {
-        assert_eq!(super::Finish::of_tag(finish.tag()), finish);
+        for need in [0, 1, (1 << super::NEED_BITS) - 1] {
+            let tag = finish.tag(need);
+            assert_eq!(super::Finish::of_tag(tag), finish);
+            assert_eq!(super::Finish::need_of_tag(tag), need);
+        }
     }
     assert_ne!(
-        super::Finish::History.tag(),
-        super::Finish::Source(source).tag(),
+        super::Finish::History.tag(0),
+        super::Finish::Source(source).tag(0),
         "the kind is in the tag"
     );
 }
@@ -3270,7 +3293,7 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<wz_capi_port::PortEngine>>,
             part,
-            super::Finish::History.tag(),
+            super::Finish::History.tag(0),
             super::end_get::<Arc<wz_capi_port::PortEngine>>,
         )
     };
@@ -6892,4 +6915,198 @@ mod link_gates {
             script.events()
         );
     }
+}
+
+/// The silence of the engine the tests below ask over, which a get lasts several of.
+const SILENCE: u64 = 2_500;
+
+/// [`told_of_room`] on a script whose answers fall silent, as a group's do, its history out.
+fn told_of_silence(script: &Arc<Script>) -> Recorded {
+    script.silence.store(SILENCE as u32, Ordering::SeqCst);
+    told_of_room(script)
+}
+
+/// The clock of `script` comes to `now`: the gets whose time that is end, and its column is told
+/// where it asked to be told by then, as an engine tells it.
+fn silence_comes(script: &Script, now: u64) {
+    script.time_comes(now);
+    let due = |by| (by != 0 && by <= now).then_some(0);
+    let told = (script.tells_by).try_update(Ordering::SeqCst, Ordering::SeqCst, due);
+    if told.is_ok() {
+        tell_room(script, false);
+    }
+}
+
+/// The parameters of the gets `script`'s engine took past the first `from`.
+fn asked_past(script: &Script, from: usize) -> Vec<String> {
+    let gets = script.gets.lock().unwrap();
+    (gets.iter().skip(from))
+        .map(|get| format!("{}?{}", get.keyexpr, get.parameters))
+        .collect()
+}
+
+/// A first sample held for its source's history goes on once that is asked again after one silence,
+/// where the end of the first answer is lost, and after two more where the second answer is lost too:
+/// in order and once each, whatever the get of every publisher's history does meanwhile. Where every
+/// answer is lost it goes on as the first get's time is over and nothing is asked then. The CONTROLs
+/// are the instants before. Turned red by a wait for the get's own time (`State::note_asking` that
+/// watches nothing), by a silence counted from the ask alone, or by an end that waits for each get
+/// that asked the same (`Attempt::ended`).
+#[test]
+fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
+    for lost in 0..3 {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        script.callback(0)(&sample(5, 15).record());
+        assert_eq!(script.get_count(), 2, "CONTROL: the source's own get");
+        let own = asked_past(&script, 1);
+        script.time_comes(1_000);
+        for sn in 3..5 {
+            script.reply(1, 0, &reply(sn, 10 + sn as u8));
+        }
+        let mut now = 1_000;
+        for step in 0..=lost {
+            let asked = script.get_count();
+            now += SILENCE << step;
+            if now >= get_timeout() {
+                break;
+            }
+            silence_comes(&script, now - 1);
+            assert_eq!(script.get_count(), asked, "CONTROL: it may answer still");
+            assert!(delivered.lock().unwrap().is_empty());
+            silence_comes(&script, now);
+            let again = asked_past(&script, asked);
+            assert!(
+                again.iter().any(|get| get.contains("/7/")),
+                "asked again after {now}: {again:?}, first {own:?}"
+            );
+            if step == lost {
+                let last = (asked..script.get_count())
+                    .find(|&get| script.gets.lock().unwrap()[get].keyexpr.contains("/7/"))
+                    .expect("the source's own");
+                script.reply(last, 0, &reply(4, 14));
+                script.answer_leg(last, 0);
+                assert_eq!(*delivered.lock().unwrap(), [13, 14, 15], "at {now}");
+            }
+        }
+        if delivered.lock().unwrap().is_empty() {
+            silence_comes(&script, get_timeout() - 1);
+            assert!(delivered.lock().unwrap().is_empty(), "CONTROL: lost {lost}");
+            silence_comes(&script, get_timeout());
+            assert_eq!(*delivered.lock().unwrap(), [13, 14, 15], "lost {lost}");
+        }
+        silence_comes(&script, 2 * get_timeout());
+        assert_eq!(delivered.lock().unwrap().len(), 3, "once each");
+        assert!(misses.lock().unwrap().is_empty());
+        assert_eq!(script.gets_out().count(), 0, "nothing is asked for them");
+    }
+}
+
+/// A source whose own get is answered waits no longer for the get of every publisher's history,
+/// which one idle member's lost end holds out, and that get is asked again after a silence. Turned
+/// red by an answered source that waits for every member (`State::takes_end`), or by a history asked
+/// again by no silence (`State::silent_every`).
+#[test]
+fn an_answered_source_waits_for_no_member_that_is_not_heard_to_the_end() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = told_of_silence(&script);
+    script.callback(0)(&sample(5, 15).record());
+    assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+    script.reply(1, 0, &reply(4, 14));
+    script.answer_leg(1, 0);
+    assert!(!script.get_over(0), "CONTROL: the history is out");
+    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    silence_comes(&script, SILENCE);
+    assert_eq!(keys_asked(&script)[2..], ["demo/data/@adv/**"]);
+    script.answer_leg(2, 0);
+    silence_comes(&script, get_timeout());
+    assert_eq!(script.get_count(), 3, "answered, though the first never is");
+    script.callback(0)(&sample(6, 16).record());
+    assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
+}
+
+/// A hole whose query or answer is lost is asked for again by its number after a silence, and what
+/// an answer brings late, the first or the second, goes on in its turn. One that no answer brings is
+/// told as missed as the first get's time is over, once, and a get that brings it after that hands
+/// nothing on and counts nothing. Turned red by a hole told at a silence, by a late answer dropped
+/// or by one counted again.
+#[test]
+fn a_silent_recovery_is_asked_again_by_number_and_a_late_answer_keeps_its_place() {
+    for late in [Some(1), Some(2), None] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        script.answer_leg(0, 0);
+        script.callback(0)(&sample(0, 10).record());
+        script.callback(0)(&sample(2, 12).record());
+        let first = asked_past(&script, 1);
+        assert_eq!(first.len(), 1, "CONTROL: the hole's get");
+        silence_comes(&script, SILENCE - 1);
+        assert_eq!(script.get_count(), 2, "CONTROL: it may answer still");
+        silence_comes(&script, SILENCE);
+        assert_eq!(asked_past(&script, 2), first, "the same number again");
+        assert_eq!(*delivered.lock().unwrap(), [10], "held behind the hole");
+        if let Some(get) = late {
+            script.reply(get, 0, &reply(1, 11));
+            assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+            assert!(misses.lock().unwrap().is_empty());
+            continue;
+        }
+        // Another source's get, which is out past the first one's time.
+        script.time_comes(SILENCE + 1);
+        for (sn, v) in [(0, 20), (2, 22)] {
+            let mut other = sample(sn, v);
+            other.source_info = Some(SourceInfo::new(&[0x03], 7, sn));
+            script.callback(0)(&other.record());
+        }
+        let other = script.get_count() - 1;
+        silence_comes(&script, get_timeout());
+        assert_eq!(*misses.lock().unwrap(), [1], "told once its time is over");
+        assert_eq!(delivered.lock().unwrap()[1..], [20, 12]);
+        assert!(!script.get_over(other), "CONTROL: a get is out");
+        script.reply(other, 0, &reply(1, 11));
+        assert_eq!(delivered.lock().unwrap().len(), 3, "not handed on");
+        assert_eq!(*misses.lock().unwrap(), [1], "nor counted again");
+    }
+}
+
+/// The late answer of the first get ends the wait of both, and the end of the second, whose need is
+/// over, says nothing of the next hole. Turned red by an end counted whatever its get was asked for
+/// (`State::takes_end`).
+#[test]
+fn a_late_answer_ends_the_wait_and_the_other_gets_end_ends_no_other() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    silence_comes(&script, SILENCE);
+    assert_eq!(script.get_count(), 3, "CONTROL: asked again");
+    script.answer_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 12], "answered: it is gone");
+    assert_eq!(*misses.lock().unwrap(), [1]);
+    script.callback(0)(&sample(4, 14).record());
+    assert_eq!(script.get_count(), 4, "CONTROL: the next hole's get");
+    script.answer_leg(2, 0);
+    assert_eq!(misses.lock().unwrap().len(), 1, "the next hole is open");
+    script.reply(3, 0, &reply(3, 13));
+    script.answer_leg(3, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13, 14]);
+    assert_eq!(misses.lock().unwrap().len(), 1);
+}
+
+/// Where no answer falls silent, as over a link that carries every datagram, a get is waited for its
+/// whole time and the engine is asked to tell of no instant. Turned red by a silence of the machine's
+/// own.
+#[test]
+fn an_engine_whose_answers_never_fall_silent_is_asked_once() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = told_of_room(&script);
+    script.callback(0)(&sample(5, 15).record());
+    silence_comes(&script, get_timeout() - 1);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "the history and the source's own");
+    assert_eq!(script.tells_by.load(Ordering::SeqCst), 0);
+    assert!(delivered.lock().unwrap().is_empty());
+    silence_comes(&script, get_timeout());
+    assert_eq!(*delivered.lock().unwrap(), [15]);
 }
