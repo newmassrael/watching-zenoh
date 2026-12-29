@@ -132,11 +132,22 @@ pub(super) fn listening_under(
     scheme: &str,
     policy: SessionPolicy,
 ) -> (EngineHold<Engine>, String) {
+    listening_for(sim, scheme, policy, client_config().max_faces)
+}
+
+/// [`listening_under`] of a session that holds at most `max_faces` links.
+fn listening_for(
+    sim: &Sim,
+    scheme: &str,
+    policy: SessionPolicy,
+    max_faces: usize,
+) -> (EngineHold<Engine>, String) {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
             lease_ms: 60_000,
+            max_faces,
             ..config
         })
         .listen(vec![format!("{scheme}/{LISTENER}:0")]);
@@ -394,6 +405,58 @@ fn a_dtls_dial_of_an_unknown_name_ends_as_one_of_another_key_does() {
             "{answers:?}"
         );
         assert_eq!(refused_dtls_dial(seed, (KEY, b"wz-nodf")), another_key);
+    });
+}
+
+/// A full `dtls/` listener that refuses a node under `fin` says nothing inside the secure channel:
+/// the channel stands before the listener reads the node's first message, so what is left to say is
+/// the channel's own end (RFC 6347 section 4.1, an alert), which the node reads as its link's, as
+/// over `tls/`. The node's open fails within the time it was given, and one made once there is room
+/// is done. The CONTROL is `close-with-reason`, whose Close goes as a record of data ahead of that
+/// end. Turned red by a `fin` refusal that writes on a datagram link (`close_unplaced`), or a
+/// refused link whose channel ends with nothing said of it.
+#[test]
+fn a_full_dtls_listener_under_fin_says_only_that_the_channel_ends() {
+    use wz_session_core::policy::LinkRefusal;
+
+    const ALERT: u8 = 21;
+    const DATA: u8 = 23;
+    const REFUSED: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9));
+    each_seed(|seed| {
+        for (value, closes) in [
+            (LinkRefusal::Fin, false),
+            (LinkRefusal::CloseWithReason, true),
+        ] {
+            let sim = Sim::new(seed);
+            sim.spend_idle_waits();
+            let policy = super::listen::refusing(&client_config(), value);
+            let (listener, endpoint) = listening_for(&sim, "dtls", policy, 1);
+            let _listens = sim.beside(&listener);
+            let held = dialling(&sim, &endpoint, (KEY, NAME))
+                .unwrap_or_else(|refused| panic!("{value:?}: the first node: {refused:?}"));
+            sim.keep_datagrams();
+            let refused = dialling_as(&sim, REFUSED, 0xc2, &endpoint);
+            assert!(
+                matches!(refused, Err(OpenError::Unreachable(_))),
+                "{value:?}: {:?}",
+                refused.err()
+            );
+            let kept = sim.kept_datagrams();
+            let told: Vec<u8> = kept
+                .iter()
+                .filter(|sent| sent.from.ip() == LISTENER && sent.to.ip() == REFUSED)
+                .map(|sent| sent.bytes[0])
+                .collect();
+            assert!(
+                told.contains(&ALERT),
+                "{value:?}: the end is told: {told:?}"
+            );
+            assert_eq!(told.contains(&DATA), closes, "{value:?}: {told:?}");
+            assert_eq!(listener.faces_up(), 1, "{value:?}: the first node's face");
+            drop(held);
+            let taken = dialling_as(&sim, REFUSED, 0xc2, &endpoint);
+            assert!(taken.is_ok(), "{value:?}: with room: {:?}", taken.err());
+        }
     });
 }
 
