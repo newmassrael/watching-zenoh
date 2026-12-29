@@ -947,6 +947,18 @@ where
         self.links.group_link_in(sender, holds, place)
     }
 
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        self.links.choose_group_interface(
+            group,
+            #[cfg(feature = "link-settings")]
+            carrier,
+        )
+    }
+
     fn groups_apart(&self) -> crate::group_transport::GroupsApart {
         self.links.groups_apart()
     }
@@ -1175,6 +1187,14 @@ mod tests {
             crate::group_transport::GroupsApart::ByNothing
         }
 
+        fn choose_group_interface(
+            &self,
+            group: &mut wz_session_core::group_locator::UdpGroup,
+            #[cfg(feature = "link-settings")] _: wz_session_core::link_settings::LinkCarrier,
+        ) -> bool {
+            crate::session_drive::listen_row_tests::names_beside(group)
+        }
+
         fn waits(&self) -> NoWaits {
             NoWaits
         }
@@ -1222,6 +1242,15 @@ mod tests {
 
     fn links(open: &TestOpen) -> UnixpipeLinks<NoLinks, TestOpen> {
         UnixpipeLinks::new(NoLinks::default(), open.clone())
+    }
+
+    /// An interface a group's endpoint leaves open is named by the stack beside. Turned red by links
+    /// that name none.
+    #[test]
+    fn the_stack_beside_names_a_groups_interface() {
+        crate::session_drive::listen_row_tests::the_stack_beside_names_the_interface(&links(
+            &TestOpen::default(),
+        ));
     }
 
     /// A port of the stack beside is asked for by its endpoint's text and row. Turned red by a stack
