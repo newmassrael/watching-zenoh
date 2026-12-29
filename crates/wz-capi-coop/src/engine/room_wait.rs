@@ -1289,8 +1289,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match owing {
             #[cfg(wz_behind_waiters)]
             Some(owing) => *owing = links.first_owing(&core.0.faces),
+            // The wait is the only reader of the links it waits on, and what it read is told their
+            // rows beside the seat. The next pass answers a link whose peer left, with no wait
+            // before it.
             #[cfg(not(wz_behind_waiters))]
-            Some(owing) => *owing = links.owing_waits(&core.0.faces),
+            Some(owing) => {
+                let waits = links.owing_waits(&core.0.faces);
+                #[cfg(any(feature = "listen", feature = "group"))]
+                self.look_moved();
+                match waits {
+                    Some(waits) => *owing = waits,
+                    None => return Some(0),
+                }
+            }
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
             // answers the failure.
             None => {
@@ -1983,8 +1994,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for room on every link that owes at once: a face whose peer reads again while another's
     /// stays full ends the wait there, and the pass after it gives the send's window back, where a
     /// wait on the first link alone would spend the window to its end and expire the send. Input
-    /// does not end it: no read runs beside the send, so input once there would end each wait at
-    /// once.
+    /// ends it too, while the link has room to read it ahead
+    /// (`LinkSupervisor::owing_waits`): no read runs beside the send, so the peer's leaving is
+    /// found by the wait alone.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     fn look_for_room(&self, waited: &DroppedOn, owing: Owing, left_us: u64) {
         #[cfg(wz_behind_waiters)]

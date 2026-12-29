@@ -61,7 +61,7 @@ use crate::session_drive::PostedRead;
 use crate::session_drive::WaitOn;
 #[cfg(feature = "placed-reads")]
 use crate::stream_link::HeldInput;
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 use crate::stream_link::WriteWake;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -455,9 +455,8 @@ impl SocketFault {
         lost_datagram: None,
     };
 
-    /// The peer of a stream left it while a send waited for its room (`stream_link::in_call`): the
+    /// The peer of a stream left it while a send waited for its room (`stream_link::ahead`): the
     /// link ends for it.
-    #[cfg(not(feature = "keeps-rest"))]
     pub const PEER_LEFT: Self = Self {
         lost: Some(LostCause::PeerClosed),
         lost_datagram: None,
@@ -538,7 +537,7 @@ pub struct SocketOps {
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     wait_to_write: unsafe fn(&SocketPlace, u64, bool) -> (WriteWake, u64),
     set_send_low_water: unsafe fn(&SocketPlace, usize),
     try_read: ReadStream,
@@ -743,7 +742,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(wz_waits_in_call)]
             wait_to_write: stream_wait_to_write::<S>,
             set_send_low_water: stream_set_send_low_water::<S>,
             try_read: stream_try_read::<S>,
@@ -888,7 +887,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 wz_room_promises
             )))]
             wait_writable: no_room,
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(wz_waits_in_call)]
             wait_to_write: no_wait_to_write,
             set_send_low_water: no_low_water,
             try_read: no_read,
@@ -1031,7 +1030,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
-        #[cfg(not(feature = "keeps-rest"))]
+        #[cfg(wz_waits_in_call)]
         wait_to_write: line_wait_to_write::<S>,
         // A line's frame grows with the bytes it stuffs: its link states no mark for it.
         set_send_low_water: no_low_water,
@@ -1518,7 +1517,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Wait up to `timeout_us` for room on the stream, its peer's leaving or, where `input`, its
     /// input (`StreamSocket::wait_to_write`).
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     pub fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.wait_to_write)(self.place(), timeout_us, input) })
@@ -2110,7 +2109,7 @@ unsafe fn stream_wait_writable<S: StreamSocket>(
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
 }
 
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 unsafe fn stream_wait_to_write<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2349,7 +2348,7 @@ unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u
 }
 
 /// A line has no end to tell of: its wait is for room alone.
-#[cfg(all(feature = "serial", not(feature = "keeps-rest")))]
+#[cfg(all(feature = "serial", wz_waits_in_call))]
 unsafe fn line_wait_to_write<S: SerialDevice>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2623,7 +2622,7 @@ unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
 
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 unsafe fn no_wait_to_write(_: &SocketPlace, _: u64, _: bool) -> (WriteWake, u64) {
     (WriteWake::Room, 0)
 }
