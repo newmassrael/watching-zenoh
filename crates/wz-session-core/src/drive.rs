@@ -3049,6 +3049,10 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     deadlines: LeaseDeadlines,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) -> LeaseCheckOutcome {
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // The watch of the peer's initial declarations first: the wake may be its own, and a sync
     // taken as lost ends the link however long the lease still has.
@@ -3080,17 +3084,28 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     if now_ms >= deadlines.expiry {
-        // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
-        let event = failing_event(&actions.params, true, E::LinkLost);
-        step_session(engine, event, sink);
-        LeaseCheckOutcome::Expired
+        end_as_expired(actions, engine, sink)
     } else {
         LeaseCheckOutcome::WithinLease
     }
+}
+
+/// End `actions`' link as one whose lease ran out: the one end a link comes to for a time that
+/// passed on it, once it is established.
+pub(crate) fn end_as_expired<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) -> LeaseCheckOutcome {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    // Told as the lease's end before the event, which a Close owed may follow.
+    actions.note_end_cause(crate::link::LinkCause::new(
+        crate::link::LinkCauseKind::Timeout,
+        0,
+    ));
+    let event = failing_event(&actions.params, true, E::LinkLost);
+    step_session(engine, event, sink);
+    LeaseCheckOutcome::Expired
 }
 
 /// R2678 (`session-close-ingress`) — drain a standing close request and inject
