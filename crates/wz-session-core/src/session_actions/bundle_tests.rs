@@ -18229,9 +18229,14 @@ mod room_ask {
         );
         for keeps in [true, false] {
             for at_once in [false, true] {
+                let ask = if at_once {
+                    RoomAsk::Tries
+                } else {
+                    RoomAsk::Waits
+                };
                 let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
                 assert_eq!(
-                    actions.send_message(&message, at_once),
+                    actions.send_message(&message, ask),
                     PushOutcome::Congested,
                     "keeps: {keeps}, at once: {at_once}"
                 );
@@ -18264,7 +18269,7 @@ mod room_ask {
                     "keeps: {keeps}, at once: {at_once}"
                 );
                 link.untaken.store(false, Ordering::SeqCst);
-                assert_eq!(actions.send_message(&message, at_once), PushOutcome::Pushed);
+                assert_eq!(actions.send_message(&message, ask), PushOutcome::Pushed);
                 let sent = link.sent();
                 assert_eq!(sent.len(), 1, "the message behind it left");
                 // The second byte of a frame is its SN while it is below 128.

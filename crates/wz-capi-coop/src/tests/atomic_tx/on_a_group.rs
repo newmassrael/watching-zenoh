@@ -155,7 +155,7 @@ fn a_begun_all_or_none_put_goes_on_to_its_end_on_a_group() {
 /// A put that finds the group's link keeping the rest of an all-or-none put, whose sender alone may
 /// go on with it, waits for it to end no longer than its own class waits for room, and is told that
 /// its wait was spent, or dropped, only then. The all-or-none put goes on to its end behind it.
-/// Turned red by a put sent behind the kept chain without its wait (`Session::past_whole_puts`),
+/// Turned red by a put sent behind the kept chain without its wait (`Session::groups_until_room`),
 /// which is refused with no time gone.
 #[cfg(all(feature = "multicast-send-hold", wz_face_places, wz_behind_waiters))]
 #[test]
@@ -218,7 +218,7 @@ fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
 /// session's reader's among them. A get, whose query is told once, waits there as a blocking put does,
 /// with the group's place let go of. CONTROL: the put found no room past its first datagram, so both
 /// came behind it. Turned red by a plan's leg that waits at its turn (`Session::write_leg`), or by a
-/// get's query dropped with nothing waited (`Session::asked_past_whole_puts`).
+/// get's query dropped with nothing waited (`Session::rest_for_group`).
 #[cfg(all(
     feature = "multicast-send-hold",
     feature = "query",
@@ -753,10 +753,11 @@ mod searches {
     /// answered alike whether it was sent or dropped (`atomic::unsent`). The put beside waits for the
     /// room that one was promised, and is sent. CONTROL: some schedule sent it whole, and, on a link
     /// that keeps and so is full as the puts begin, some sent none of it. Turned red by a promised
-    /// send the socket is not told to hold (`DatagramSocket::hold_next_send`), under which the
-    /// search meets a schedule that does not end, by a put begun on a group that promised it
+    /// send the socket refused that is not offered again (`Leg::send_under_promise_at`), under which
+    /// a schedule sends a part of it, by a put begun on a group that promised it
     /// nothing (`GroupTx::promise_put`), under which no schedule sends none of it, or by a put that
-    /// does not wait for promised room (`Session::past_whole_puts`), which is told its wait was spent.
+    /// does not wait for promised room (`Session::groups_until_room`), which is told its wait was
+    /// spent.
     #[test]
     fn an_all_or_none_put_beside_another_reaches_the_group_whole_or_not_at_all() {
         const KEEPS: &[bool] = if cfg!(feature = "multicast-send-hold") {

@@ -191,7 +191,7 @@ impl Member {
 /// waits for nothing. Once the stack took a put again, one it has no room for waits its whole wait.
 /// The CONTROLs are the puts the stack takes at once. Turned red by a put that waits for the
 /// stack's room without an end (`Held::send_held`) or with the group's place held, by a wait made
-/// again on a stack that rests (`Session::taken_by_peer`), and by a drop told nobody.
+/// again on a stack that rests (`GroupTx::taken`), and by a drop told nobody.
 #[test]
 fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
     for (congestion, wait_us, told) in CLASSES {
@@ -257,8 +257,10 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
                 let case = format!("{congestion:?}, {bytes} bytes, room for {room}");
                 let member = Member::of(seed);
                 let payload = vec![0x6c; bytes];
+                // Behind what the session tells its group as it joins it.
+                let from = member.stack.took.lock().unwrap().len();
                 assert_eq!(member.put(&payload, congestion).0, Ok(0), "CONTROL: {case}");
-                let whole = member.numbers(0).len();
+                let whole = member.numbers(from).len();
                 assert_eq!(whole > 1, bytes > 1_024, "CONTROL: {case}: {whole}");
                 #[cfg(feature = "link-facts")]
                 let lost = member.lost();
@@ -277,7 +279,7 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
                     (FULL_US..FULL_US + 2 * LOOK_US).contains(&took_us),
                     "{case}: waited {took_us} us"
                 );
-                let numbers = member.numbers(0);
+                let numbers = member.numbers(from);
                 assert_eq!(
                     numbers.len(),
                     2 * whole,

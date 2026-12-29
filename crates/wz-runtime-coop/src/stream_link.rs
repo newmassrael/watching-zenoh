@@ -5518,14 +5518,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // A frame whose room its sender holds a promise of (`Self::try_reserve_rooms_for`) is lent the
-    // room the promise holds, asking it of no one. A datagram's socket is told to hold the send,
-    // since the message it is of cannot be taken back once its other links were sent it.
+    // room the promise holds, asking it of no one. A datagram's socket may refuse it still: its
+    // sender offers it again, as the message it is of cannot be taken back once its other links were
+    // sent it.
     #[cfg(wz_room_promises)]
     #[inline(never)]
     pub(crate) fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
         if self.datagram().is_some() {
-            #[cfg(feature = "app-link")]
-            self.datagram_socket().hold_next_send();
             return self.lend_datagram(want, priority);
         }
         self.lend_in(want, TxLane::of(priority))

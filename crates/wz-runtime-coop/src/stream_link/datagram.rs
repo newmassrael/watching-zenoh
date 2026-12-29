@@ -813,8 +813,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// at once promises the records of its ring and holds them, as a stream's does. Any other
     /// promises that its socket takes a datagram now, for however many frames, with a permit that
     /// holds nothing: the room is the socket's, which another sender may take before the send, and
-    /// the socket then holds the promise's sends until it takes them
-    /// (`DatagramSocket::hold_next_send`).
+    /// the sender then offers what the socket refused of it again until it takes it.
     #[cfg(wz_room_promises)]
     pub(super) fn promise_datagrams(
         &self,

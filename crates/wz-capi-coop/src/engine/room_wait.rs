@@ -1050,6 +1050,19 @@ impl GroupsSent {
         self.outcome.is_err()
     }
 
+    /// Tell `wait`, a pass of which offered one group the put, what the group made of it. One whose
+    /// link carries nothing says nothing, as a link that is gone.
+    #[cfg(all(wz_face_places, wz_send_waits))]
+    pub(super) fn settle(&self, wait: &SendWait) {
+        let fate = if self.took {
+            LegFate::Took
+        } else {
+            LegFate::TookNothing
+        };
+        wait.answered(fate, None, || None);
+        wait.failed_on(self.outcome.err());
+    }
+
     /// What one group's row's send of the put reads as in the put's report of its sends.
     #[cfg(wz_write_reports)]
     pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
@@ -1058,8 +1071,8 @@ impl GroupsSent {
 
     /// A further group's row's send `row`: its failure, where it failed, replaces the one before,
     /// but for a want of room a message every group is owed came to ([`kept_waiting`]).
-    /// Only a put that may reach more than one group adds rows.
-    #[cfg(any(feature = "multicast-beside-unicast", wz_send_lock))]
+    /// Only a put that may reach more than one group, or that waits, adds rows.
+    #[cfg(any(feature = "multicast-beside-unicast", wz_send_lock, wz_face_places))]
     pub(super) fn and_row(&mut self, row: Self) {
         if row.outcome.is_err() && !kept_waiting(&self.outcome) {
             self.outcome = row.outcome;
@@ -1075,6 +1088,20 @@ impl GroupsSent {
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
         folded(self.took, self.outcome)
     }
+}
+
+/// The wait of a get's leg to a group for the group's room, made between the rounds of the get's
+/// issue with nothing held ([`Session::rest_for_group`]).
+#[cfg(all(feature = "group", feature = "query", wz_send_waits, not(wz_one_link)))]
+#[derive(Clone, Copy)]
+pub(super) struct AskWait {
+    /// Whether the get may be dropped for want of room.
+    pub(super) droppable: bool,
+    /// The wait of its class, and the window of it with no progress where one is stated.
+    pub(super) whole_us: u64,
+    pub(super) window_us: Option<u64>,
+    /// When it began, on the session's clock.
+    pub(super) from_us: u64,
 }
 
 /// How long the peer of an answer made outside every callback may rest where its link states no wait:
@@ -2171,6 +2198,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             longest_ms = longest_ms.max(Some(lease_ms.unwrap_or(session_ms)));
         }
         longest_ms.unwrap_or(session_ms)
+    }
+
+    /// Rest a look with nothing held for the room of the group at place `at`, which the leg of a get
+    /// that waits by `wait` found none of: whether the wait is spent. It is spent as a put's on the
+    /// group is: a get that may not be dropped waits for as long as the group's link goes on
+    /// (`Self::progress_left_us`), and one that may be waits once for a link that takes nothing
+    /// (`Self::is_behind`).
+    #[cfg(all(feature = "group", feature = "query", wz_send_waits, not(wz_one_link)))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rest_for_group(&self, at: usize, wait: &AskWait) -> bool {
+        let left_us = self.ask_left_us(at, wait);
+        if left_us == 0 {
+            return true;
+        }
+        #[cfg(wz_behind_waiters)]
+        self.rooms.sleep_a_look(left_us);
+        #[cfg(not(wz_behind_waiters))]
+        super::wait_owed(self.rooms.waits(), None, left_us);
+        let spent = self.ask_left_us(at, wait) == 0;
+        #[cfg(wz_drop_marks)]
+        if spent && wait.droppable {
+            self.falls_behind(at, 0);
+        }
+        spent
+    }
+
+    /// What is left of `wait`, a get's for the room of the group at place `at`.
+    #[cfg(all(feature = "group", feature = "query", wz_send_waits, not(wz_one_link)))]
+    fn ask_left_us(&self, at: usize, wait: &AskWait) -> u64 {
+        let now_us = self.due.now_us();
+        #[cfg(wz_peer_progress)]
+        if !wait.droppable {
+            let limit_us = self.rest_bound_us(at, (wait.whole_us, wait.window_us));
+            return self
+                .progress_left_us(at, limit_us, now_us, (true, false))
+                .unwrap_or(0);
+        }
+        #[cfg(wz_drop_marks)]
+        if wait.droppable && self.is_behind(at, 0) {
+            return 0;
+        }
+        #[cfg(not(wz_peer_progress))]
+        let _ = (at, wait.window_us);
+        wait.whole_us
+            .saturating_sub(now_us.saturating_sub(wait.from_us))
     }
 
     /// Whether the peer of the link at place `at` rested for its whole bound, so a send waits for it
