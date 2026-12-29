@@ -3827,13 +3827,13 @@ layer_c0_test_discipline() {
     # the census two lines down; the hosted lanes run ubuntu-22.04 / python
     # 3.10, so C0 died in `import` on the first hosted run and hid the 29 steps
     # behind it, while staying green on the 3.12 workstation that verified the
-    # round. Two arms: `ast.parse(feature_version=)` for grammar (no table --
-    # CPython's parser knows when each construct arrived) and a short
-    # self-checking table for stdlib modules newer than the floor. The floor is
-    # DERIVED from `runs-on:` rather than written down, so bumping the image
-    # moves it. Enforcement MEASURED on four arms: the y605 import verbatim, a
-    # PEP 695 alias, an unrecorded runner image, and a misspelt table entry.
-    _runci_leg python_floor_lint -- python3 scripts/lib/python_floor_lint.py
+    # round. Its verdict is the floor's own on every interpreter: the floor's
+    # grammar, and the names its stdlib holds as the floor listed them
+    # (scripts/lib/python_floor_names.txt), which a run on the floor, this
+    # lane's hosted one, holds to that python. The floor is DERIVED from
+    # `runs-on:` rather than written down, so bumping the image moves it.
+    _runci_leg python_floor_lint.selftest -- python3 scripts/lib/python_floor_lint.py --selftest
+    _runci_leg python_floor_lint --after python_floor_lint.selftest -- python3 scripts/lib/python_floor_lint.py --check
     # A module of scripts/lib that imports a sibling puts its own directory on sys.path
     # first: `python3 -I` (the hooks' spelling) leaves the script's directory off it, so
     # a module that leaned on it ran when called one way and failed the other. An ast read.
