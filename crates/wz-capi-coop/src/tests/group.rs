@@ -2358,6 +2358,61 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     SessionDrive::close(&*member);
 }
 
+/// A turn of the keep-alives beside the read that finds the group's place held owes no turn before
+/// its tick: the thread that watches the turns is woken as the place is let go of, and that turn
+/// finds it free. So for a group joined before the thread watched, and for one joined again after.
+/// CONTROL: a hold no turn met wakes nobody. Turned red by a turn owed at once for a held place
+/// (`Session::keep_groups_beside`), by a watcher the groups there are not told of
+/// (`Session::groups_ring`), and by a group joined again that is told of none
+/// (`Session::lease_ringer`).
+#[cfg(all(wz_group_rings, feature = "paced-window"))]
+#[test]
+fn a_turn_beside_the_read_that_finds_a_group_held_is_rung_as_it_is_let_go_of() {
+    #[derive(Default)]
+    struct Rung(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Rung {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let config = member_config(1, GROUP).with(|config| CoopConfig {
+            lease_beside_read: Some(crate::LeaseBesideRead),
+            ..config
+        });
+        let tick_us = config.keep_alive.interval_ms(config.lease_ms) * 1_000;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.until("the beacon of the open", || network.beacons_of(1) >= 1);
+        let rung = Arc::<Rung>::default();
+        member.watch_lease(std::task::Waker::from(rung.clone()));
+        for joins in 1..=2 {
+            turns.until("the group to be joined", || network.joins_of(1) == joins);
+            turns.for_ms(100);
+            let before = rung.0.load(Ordering::SeqCst);
+            let rings = || rung.0.load(Ordering::SeqCst) - before;
+            member
+                .holding_the_group_place(|| ())
+                .expect("the group's row holds its send part");
+            assert_eq!(rings(), 0, "CONTROL: no turn met the hold");
+            member
+                .holding_the_group_place(|| {
+                    let turn = member.lease_turn().expect("the session is open");
+                    assert_eq!(turn.next_in_us, tick_us, "join {joins}, seed {seed:#x}");
+                    assert_eq!(rings(), 0, "the place is held still");
+                })
+                .expect("the group's row holds its send part");
+            assert_eq!(rings(), 1, "join {joins}, seed {seed:#x}");
+            if joins == 1 {
+                network.cut(1);
+            }
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
 /// place and is sent once it is let go of: no such hold drops a put. So it is behind another put,
@@ -11038,6 +11093,34 @@ mod member_interest {
                 }
             };
             assert_eq!(answered, [expected], "{value:?}");
+        }
+    }
+
+    /// A member's Interest in a key longer than the group's cells keep one is answered whole, as one in a
+    /// short key is, under either value of `repeated-current-interest`. The CONTROL is the short one
+    /// of the same frame. Turned red by a group that answers with nothing an ask it cannot keep the
+    /// key of (`GroupNotes::answer_unkept` not asked), whose member waits for an end that never comes.
+    #[test]
+    fn a_members_interest_in_a_long_key_is_answered_whole() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const LONG: u64 = 8;
+        const SHORT: u64 = 9;
+        let long = std::format!(
+            "demo/{}",
+            "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
+        );
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/*"],
+                [subscribers_on(LONG, &long), subscribers_on(SHORT, "demo/a")],
+                &[LONG, SHORT],
+            );
+            let whole: &[Said] = &[Said::Subscriber, Said::Final];
+            assert_eq!(answered, [whole, whole], "{value:?}");
         }
     }
 

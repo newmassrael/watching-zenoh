@@ -4578,13 +4578,7 @@ impl<
         // Nothing of an answer outlives this call where the row keeps none: it is written from
         // its first row and stops at the reply the socket refused, with no Final.
         if !KEEPS_ANSWERS {
-            let _ = super::replay::answer_member(
-                tables,
-                ask,
-                &mut AnswerProgress::start(tables),
-                self.slot.row().facts().answering,
-                MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
-            );
+            self.answer_unkept(tx, tables, ask);
             return;
         }
         if self.keep_member_ask(tx, tables, ask, true) {
@@ -4593,9 +4587,10 @@ impl<
     }
 
     /// Keep `ask` owed whole in the row's cells (`RowCells::owed`), the answer owed before gone
-    /// on with first where `go_on` says so: whether it was kept, one that was not counted as a
-    /// dropped reply. The one body of [`Self::answer_member`] and [`Self::put_off_member`],
-    /// inline in each.
+    /// on with first where `go_on` says so: whether it was kept. One an answer still owed left no
+    /// place is counted as a dropped reply, and one whose key is longer than the cells keep is
+    /// answered here (`Self::answer_unkept`). The one body of [`Self::answer_member`] and
+    /// [`Self::put_off_member`], inline in each.
     #[inline(always)]
     fn keep_member_ask(
         &self,
@@ -4612,10 +4607,28 @@ impl<
         // one ends before the next.
         let owed = unsafe { self.owed() };
         if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
-            tx.count_reply_drop();
+            core::hint::cold_path();
+            self.answer_unkept(tx, tables, ask);
             return false;
         }
         true
+    }
+
+    /// Answer `ask` from its first row as it is read, nothing of it kept: up to the reply the socket
+    /// refused, with no Final sent then.
+    fn answer_unkept(
+        &self,
+        tx: &GroupTx<K, C>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+    ) {
+        let _ = super::replay::answer_member(
+            tables,
+            ask,
+            &mut AnswerProgress::start(tables),
+            self.slot.row().facts().answering,
+            MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
+        );
     }
 
     /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end

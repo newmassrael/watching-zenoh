@@ -83,9 +83,10 @@ walk reads on, and the face is waited on for its input or its room.
   replies on each link that stopped: one reply of any size the session allows is held where
   nothing else is, and smaller ones share the same bytes; one let go of moves those after it down.
   The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
-  past the store is refused to the callback with an explicit error and counted (ruling D2); a
-  program that answers more on the reader takes the query and answers it outside the callback,
-  where a send may wait. A query a reply of which was refused for want of room, on the reader or
+  past the store waits for its link's room in the callback where the wait leaves no other link
+  unread (section 6, "A reply longer than the store"), and is refused to it with an explicit error
+  and counted where it may not wait or its wait was spent (ruling D2); a program that answers more
+  there takes the query and answers it outside the callback. A query a reply of which was refused for want of room, on the reader or
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
   an Err that says the answer was cut, so its requester does not take what came for the whole. The
   row cannot tell a reply its program made again from another, so the Err leaves then too; a node
@@ -451,7 +452,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
-| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `UNSENT_ROWS` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `UNSENT_ROWS` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with in its callback where the wait leaves no other link unread, and else, or that wait spent, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
@@ -491,21 +492,38 @@ What makes `R` large is the fragment bound: a Request rejoined from its fragment
 (`WZ_LIMIT_PICO_FRAG_MAX_BYTES`) has `R = 10 + 256 + B`, 2314 bytes, and a store of 4362 bytes,
 with the same two guarantees. The store follows the build's limits and needs no form of its own.
 
-### A reply longer than the store (not built yet)
+### A reply longer than the store
 
 The store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
-session on the heap that states no bound of a reply's payload sends a longer one. Such a reply,
-made on the reader while its link has no room, is refused to its callback (`ReplyError::NoRoom`),
-so "one reply of any size the session allows" in section 4 holds only where the session's bound is
-the build's or less. The answer decided is the originals' (section 2): the reply waits for its
-link's room in the call that makes it, up to `wait_before_close`, and its expiry is settled as
-every other spent wait is; nothing is allocated for it. The wait may stop no other link and no
-keep-alive: it holds neither the session's lock nor the face's send place between its tries, and
-its chain of fragments goes on from the last one the link took, as a waiting sender's does; the
-reader's other faces are read by another reader meanwhile, as they are while a callback waits
-(`callback-waits`), and where no thread would be left to read them, the reply is refused as now;
-the keep-alives due meanwhile are sent by a turn beside the read, or by the wait itself where the
-reader is the one that sends them. A reply the store holds is held, as now, and waits for nothing.
+callback may make a longer reply, or more of them than it holds, while its link has no room. Such a
+reply waits for that room in the call that makes it, as the originals' does (section 2):
+`Session::reply_lacks_room` in `crates/wz-capi-coop/src/engine/reply_lacks_room.rs`. Nothing is
+allocated for it, a reply the store holds is held as before and waits for nothing, and a build with
+one link and one thread, or one whose sends end in their call, has none of this body.
+
+- It holds neither the session's lock nor the face's send place between its tries, and its chain of
+  fragments goes on from the last one the link took.
+- Its bound is the link's want of progress and not the clock: it goes on for as long as the peer
+  acknowledges what it is sent, and ends once none was for `wait_before_close`
+  (`Session::reply_left_us`). On a link whose stack says nothing of its peer (the last row of the
+  table in section 4, lwIP among them) the bytes the link takes are its progress alone, so a peer that
+  leaves it no room for a whole wait is taken as one that stands still, however it reads. The link is
+  then known to stand still, and the replies after it are refused at once until its peer takes
+  something again.
+- A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
+  what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
+  the callback's ends.
+- It leaves no link of the session unread but the one its query came by. An owner of the pool is
+  marked blocked for the wait, so another reads its other links. Where no thread would be left to
+  read them (the last owner of a pool, a session of one thread with two links) the reply is refused at
+  once. So it is on a link a node of the program stands for, whose runs come back for the room, and in
+  a session its program drives, whose own steps make the room.
+
+Two sessions whose callbacks answer each other at once, each more than the link and the store hold,
+read nothing of each other while they wait: neither makes progress, and both waits end at their bound,
+their replies refused and counted. A wait of a link's reader cannot tell that from a peer that is
+slow. zenoh-pico's client stands there with no bound, as its socket blocks and has no send timeout
+(`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`).
 
 ## 7. The build whose sends end where they are made
 

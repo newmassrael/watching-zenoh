@@ -1208,7 +1208,11 @@ struct Seen {
     responses: Vec<Option<Vec<u8>>>,
     /// The request id and the payload of each reply with a value, in the order they arrived
     /// (`tests::held_puts::answers` reads it).
-    #[cfg(all(wz_answers_go_on, feature = "listen"))]
+    #[cfg(all(
+        wz_owes_answers,
+        not(wz_one_link),
+        any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+    ))]
     replies: Vec<(u32, Vec<u8>)>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
@@ -2119,7 +2123,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response.request_id);
-                        #[cfg(all(wz_answers_go_on, feature = "listen"))]
+                        #[cfg(all(
+                            wz_owes_answers,
+                            not(wz_one_link),
+                            any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+                        ))]
                         if let wz_codecs::response::ResponseViewVariant::CodecZenohReply(reply) =
                             &response.body
                         {
@@ -8375,7 +8383,10 @@ mod row_timers;
 // A group's JOINs and KeepAlives while the callbacks of a read hold its step.
 #[cfg(all(
     wz_group_beside,
-    wz_keeps_between,
+    any(
+        wz_keeps_between,
+        all(feature = "lease-beside-read", feature = "model")
+    ),
     feature = "push",
     feature = "listen",
     feature = "query",
@@ -9260,6 +9271,9 @@ mod peer_interests;
     wz_place_waits
 ))]
 mod owed_interests;
+// What a callback answers past its link's room, which waits there.
+#[cfg(all(wz_owes_answers, not(wz_one_link), feature = "push"))]
+mod waiting_replies;
 // What a program held back for an answer and puts behind its Final, which comes back for a link's
 // room.
 #[cfg(all(wz_owes_answers, feature = "replay-cache"))]

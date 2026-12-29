@@ -135,6 +135,10 @@ pub(super) struct Answer {
     /// (`RowAnswer::short`).
     #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
     pub(super) short: bool,
+    /// Whether a call of the query's own runs, the callback the reply is made in where the calling
+    /// thread is the session's reader (`RowAnswer::in_call`).
+    #[cfg(wz_replies_wait)]
+    pub(super) in_call: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
     pub(super) raised: Cell<bool>,
@@ -361,6 +365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at: found.at,
             #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
+            #[cfg(wz_replies_wait)]
+            in_call: found.in_call,
             raised: Cell::new(found.in_call && found.raised),
         };
         let of = AnswerOf {

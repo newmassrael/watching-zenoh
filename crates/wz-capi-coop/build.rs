@@ -240,6 +240,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_between)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_group_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
@@ -592,6 +593,15 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_group_beside");
     }
+    // Where the thread that keeps the groups beside the read may find one's place held by a send,
+    // each face's place a lock of its own: that send rings it as it lets go
+    // (`Session::keep_groups_beside`).
+    if set("CARGO_FEATURE_GROUP")
+        && plans
+        && (set("CARGO_FEATURE_LEASE_BESIDE_READ") || set("CARGO_FEATURE_PACED_WINDOW"))
+    {
+        println!("cargo:rustc-cfg=wz_group_rings");
+    }
     // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
     // send holds that place and lets go of it, and not of the session's lock, for its wait for the
     // link's room.
@@ -753,10 +763,11 @@ fn main() {
     if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
         println!("cargo:rustc-cfg=wz_answers_go_on");
     }
-    // A reply of the program's own thread waits with nothing held for as long as its link's peer
-    // acknowledges what it was sent (`Session::reply_left_us`): where such a write is made after the
-    // take that decided it, on links a stack may leave owing.
-    if owes_answers && plans && stated(LINK_OWES) == Some(true) {
+    // A reply waits with nothing held for as long as its link's peer acknowledges what it was sent
+    // (`Session::reply_left_us`): one its link has no room for and the session no place to hold, made
+    // in its query's callback (`Session::reply_lacks_room`), and, where its write is made after the
+    // take that decided it, one of the program's own thread.
+    if owes_answers && send_waits && !one_link {
         println!("cargo:rustc-cfg=wz_replies_wait");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,

@@ -968,10 +968,22 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
             }
             return None;
         }
-        Verdict::Reject => (
-            DriverLoopOutcome::HandshakeStrayRejected,
-            Some(E::FramingError),
-        ),
+        Verdict::Reject => {
+            // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
+            // of its step: the first told is kept.
+            if step == LinkStep::Awaits(Message::OpenAck)
+                && matches!(got, Message::Data | Message::KeepAlive)
+            {
+                actions.note_end(
+                    crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0),
+                    crate::transport_refusal::HandshakeLoss::OpenAckLost,
+                );
+            }
+            (
+                DriverLoopOutcome::HandshakeStrayRejected,
+                Some(E::FramingError),
+            )
+        }
         Verdict::Drop if step == LinkStep::Shut => (DriverLoopOutcome::SideEffectOnly, None),
         Verdict::Drop => (DriverLoopOutcome::HandshakeStrayIgnored, None),
         Verdict::Replay => (replay_held_answer(unit, actions), None),
@@ -4135,6 +4147,15 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
+    #[cfg(feature = "session-unicast-accept")]
+    if matches!(
+        event,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::OpenSynReceived
+    ) && engine.get_current_state()
+        == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
+    {
+        sink.opens();
+    }
     sink.sends(
         true,
         crate::thin_call::Step::new(&mut || {
