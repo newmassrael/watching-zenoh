@@ -2809,15 +2809,6 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
-# What an endpoint of a session came to where it holds no link, and what an open that came to none
-# tells of them (`call-cause`), over links whose platform answers host names.
-"wz-capi-coop:tests::endpoint_facts:::048598e0" = "wz-capi-coop|hook|tests::endpoint_facts::|"
-"wz-capi-coop:tests::endpoint_facts:::048598e0 call-cause" = ""
-"wz-capi-coop:tests::endpoint_facts:::048598e0 listen-host-names" = ""
-"wz-capi-coop:tests::endpoint_facts:::048598e0 query" = ""
-"wz-capi-coop:tests::endpoint_facts:::048598e0 queryable" = ""
-"wz-capi-coop:tests::endpoint_facts:::048598e0 threads" = ""
-
 # Why an endpoint of a session is no link, asked of the session with no callback (`call-cause`): a
 # name with no address, a node that refuses, answers nothing or is full, and a port held elsewhere.
 "wz-capi-coop:tests::endpoint_facts:::0bb8c25d" = "wz-capi-coop|hook|tests::endpoint_facts::|"
