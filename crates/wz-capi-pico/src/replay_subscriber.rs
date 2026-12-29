@@ -21,7 +21,9 @@
 //! key: addressed to that node when the session's `targeted-query` policy admits it, otherwise
 //! asked of every node that answers the key, whose replies the judge has passed are dropped as
 //! duplicates or stale. One whose link was lost appears again as the link comes back, and is asked
-//! again for what it sent meanwhile. Each link is told the subscriber's own declaration before the
+//! again for what it sent meanwhile. The watch hears no member of a multicast group, so no get is
+//! made for a publisher that only a group reaches; nothing says so here, where a live sample that
+//! names no node may be the session's own. Each link is told the subscriber's own declaration before the
 //! get goes over it ([`zext_interface_tell_subscriber_first`]), whatever pace the session tells
 //! its declarations at: what the publisher sends after it answered comes over a link that knows the
 //! subscriber, so nothing falls between the replies and the live samples. A get asks for every
