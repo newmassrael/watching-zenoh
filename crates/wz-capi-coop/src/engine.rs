@@ -3784,6 +3784,31 @@ pub(crate) mod seams {
     }
 }
 
+/// The links a close leaves owing rather than wait for their room: those to an open session of the
+/// thread, which reads what it is sent only as the program steps it.
+#[cfg(wz_reads_out_beside)]
+struct LeftToSteps<'a>(&'a wz_runtime_coop::reading_out::ReadingOut);
+
+#[cfg(wz_reads_out_beside)]
+impl wz_runtime_coop::faces::LeavesOwing for LeftToSteps<'_> {
+    fn leaves(&self, link: &impl wz_runtime_coop::faces::FaceSession) -> bool {
+        link.node()
+            .is_some_and(|node| self.0.is_open_beside(node.as_slice()))
+    }
+}
+
+/// Every link that owes still once the drain is over: a turn of one that was left so waits for none.
+#[cfg(wz_reads_out_beside)]
+struct LeftStanding;
+
+#[cfg(wz_reads_out_beside)]
+impl wz_runtime_coop::faces::LeavesOwing for LeftStanding {
+    #[inline(always)]
+    fn leaves(&self, _link: &impl wz_runtime_coop::faces::FaceSession) -> bool {
+        true
+    }
+}
+
 /// How far the session's close came, in one word a reader reads whole: open, closed (what the
 /// session reads ends there, by its close or by its links' end), closing (its close is under way
 /// and takes the rows once it released them, waiting for their links meanwhile with nothing of the
@@ -28742,8 +28767,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Drain the closes of the session's links, told their end ([`Ending::end_links`]): each turn
     /// writes what they owe under the session's lock, the last one ending them, and the wait between
-    /// two turns is made with nothing held. How long, in microseconds, the links whose peers are
-    /// still to be read out are given for it.
+    /// two turns is made with nothing held. A full link to another session of the thread is not waited
+    /// for, since that one reads only as the program steps it: it is left owing (`LeftToSteps`), and
+    /// the session stands with it (`direct::Session::let_go_links`). How long, in microseconds, the
+    /// links left owing and those whose peers are still to be read out are given for it.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn drain_links(&self) -> u64 {
         let mut sleep = sleep_us;
@@ -28759,7 +28786,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _send = self.send_held();
                 let held = self.lock_called();
                 let core = &held.0;
-                core.engine.transport.links.close_turn(&core.faces, now, on)
+                core.engine.transport.links.close_turn(
+                    &core.faces,
+                    now,
+                    on,
+                    #[cfg(wz_reads_out_beside)]
+                    &LeftToSteps(&self.reading_out),
+                    #[cfg(not(wz_reads_out_beside))]
+                    &wz_runtime_coop::faces::WaitsForEach,
+                )
             };
             if matches!(turn, wz_runtime_coop::faces::DrainTurn::Owes { .. }) {
                 self.read_out_beside_the_drain(now);

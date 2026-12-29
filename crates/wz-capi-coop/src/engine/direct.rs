@@ -15102,6 +15102,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.reading_out.stand(self.due.now_us());
                     break whole;
                 }
+                // The peer may be one that stands, which ends its stream in its turns alone.
+                #[cfg(wz_reads_out_beside)]
+                if wz_runtime_coop::reading_out::any() {
+                    wz_runtime_coop::reading_out::turn_each(None);
+                }
                 #[cfg(all(test, feature = "std"))]
                 self.takes.read_out_waits.fetch_add(1, Ordering::Relaxed);
                 clock.waited(READ_OUT_TICK_US);
@@ -15120,11 +15125,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The turn of each link the drain left owing (`Session::drain_links`), and of what the session
+    /// keeps behind it, its last the link's end as the drain ends one.
+    #[cfg(wz_reads_out_beside)]
+    fn write_left_owing(&self, now_us: u64) {
+        #[cfg(all(wz_send_lock, wz_in_place))]
+        let _send = self.send_held();
+        let held = self.lock_called();
+        let core = &held.0;
+        let _ = core.engine.transport.links.close_turn(
+            &core.faces,
+            now_us,
+            &mut wz_runtime_coop::faces::OwingWaits::new_static(),
+            &super::LeftStanding,
+        );
+    }
+
     /// Read what the peers of the links that wrote all they held send, at `now_us` of the drain of
     /// the others, waiting for none, unless a reader sits in the seat: the drain takes as long as its
     /// slowest link, and a peer that no one reads meanwhile may be waiting to send before it reads on.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn read_out_beside_the_drain(&self, now_us: u64) {
+        // A peer that stands closed on this thread reads in its turns alone.
+        #[cfg(wz_reads_out_beside)]
+        if wz_runtime_coop::reading_out::any() {
+            wz_runtime_coop::reading_out::turn_each(None);
+        }
         #[cfg(feature = "threads")]
         let seat = self.seat.sit_after_a_mark(self);
         #[cfg(not(feature = "threads"))]
@@ -15140,7 +15166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// One round of `Self::let_go_links` at `now_us` since its first: whether no row was left to a
-    /// close under way, and whether a link still reads its peer. With `waits` it waits a tick, on
+    /// close under way, and whether a link still reads its peer, or was left owing. With `waits` it waits a tick, on
     /// the first link that still reads: the turns of the others follow it.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn read_out_round(
@@ -15150,11 +15176,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &mut HoldersWait,
     ) -> (bool, bool) {
         use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
+        #[cfg(wz_reads_out_beside)]
+        self.write_left_owing(now_us);
         let mut reads = false;
         let whole = self.close_rows(wait, |read| {
             let still = pump_of(read).is_some_and(|pump| {
                 let turn = self.read_out_turn(pump.link(), now_us);
                 let still = matches!(turn, CloseTurn::Reads { .. });
+                #[cfg(wz_reads_out_beside)]
+                let still = still || matches!(turn, CloseTurn::Owes { .. });
                 if still && waits && !reads {
                     pump.link().wait_to_read_out();
                 }

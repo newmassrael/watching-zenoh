@@ -6081,6 +6081,20 @@ impl<
         }
     }
 
+    /// [`Self::finish_end`] but for each link `leaves` names that owes its stack still at `now`.
+    #[inline(always)]
+    fn finish_end_but<P: FacePlaces<K, N>>(&self, faces: &P, now: u64, leaves: &impl LeavesOwing) {
+        for face in faces.faces() {
+            if let Some(wire) = face.link.wire() {
+                if leaves.leaves(&wire) && matches!(wire.close_turn(now), CloseTurn::Owes { .. }) {
+                    continue;
+                }
+                wire.close();
+                wire.abort();
+            }
+        }
+    }
+
     /// One turn of the drain of the closes of the links of `faces` told they end
     /// (`FaceWire::tell_close`), at `now` on the drain's clock, waiting for nothing: every link
     /// writes what it owes as far as its stack takes it now (`FaceWire::close_turn`), and one that
@@ -6093,13 +6107,15 @@ impl<
     /// end holds, and each such link is closed whole by its holder as it lets go
     /// (`FaceSite::close_while`). A link whose stack runs timers of its own (QUIC's) bounds the
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
-    /// every link ([`Self::finish_end`]).
+    /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
+    /// link is left owing, and its session's caller gives it its further turns.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         now: u64,
         on: &mut OwingWaits,
+        leaves: &impl LeavesOwing,
     ) -> DrainTurn {
         // Its one link's own end drains the close.
         if !P::closes_side_by_side() {
@@ -6113,6 +6129,7 @@ impl<
         let mut step_us = None::<u64>;
         for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
             match wire.close_turn(now) {
+                CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
                     first_due = first_due.min(due_us);
                     // A link no wait is made on is looked at again at the next tick.
@@ -6130,7 +6147,7 @@ impl<
             }
         }
         if first_due == u64::MAX {
-            self.finish_end(faces);
+            self.finish_end_but(faces, now, leaves);
             return DrainTurn::Drained {
                 read_us: read_by.saturating_sub(now),
             };
@@ -6142,6 +6159,23 @@ impl<
     }
 }
 
+/// Which links a session's close leaves owing their stack a write rather than wait for its room
+/// ([`LinkSupervisor::close_turn`]): those whose peer can make none while the close waits.
+pub trait LeavesOwing {
+    /// Whether `link` is one of them, asked of a link that owes.
+    fn leaves(&self, link: &impl FaceSession) -> bool;
+}
+
+/// A close that waits for each of its links.
+pub struct WaitsForEach;
+
+impl LeavesOwing for WaitsForEach {
+    #[inline(always)]
+    fn leaves(&self, _link: &impl FaceSession) -> bool {
+        false
+    }
+}
+
 /// What one turn of the drain of a session's closes came to ([`LinkSupervisor::close_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainTurn {
@@ -6150,10 +6184,10 @@ pub enum DrainTurn {
         /// Until the first due of the links that owe.
         left_us: u64,
     },
-    /// Every link wrote what it owed, and is ended.
+    /// Every link wrote what it owed, and is ended, but for those left owing ([`LeavesOwing`]).
     Drained {
-        /// How long, in microseconds, the links whose peers are still to be read to their ends are
-        /// given for it, by whoever holds their read sides; naught where no link is left to read.
+        /// How long, in microseconds, the links left owing and those whose peers are still to be read
+        /// to their ends are given for it, by whoever holds their read sides; naught where none is.
         read_us: u64,
     },
 }
@@ -6910,8 +6944,9 @@ mod tests {
         /// is let go of whatever its life answers the close.
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> u64 {
             self.links.tell_end(&mut self.table);
-            let read_by =
-                drain_closes(drain, |now, on| self.links.close_turn(&self.table, now, on));
+            let read_by = drain_closes(drain, |now, on| {
+                self.links.close_turn(&self.table, now, on, &WaitsForEach)
+            });
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {
                     let _ = face.test_life().input(LinkInput::Close, 0);
