@@ -345,6 +345,9 @@ mod tests {
     use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use crate::sized::a_short_struct_is_refused_untouched;
 
+    // Each test's record starts as none, and is put back after, by what a callback's does
+    // (`in_callback`), so it needs no thread of its own.
+
     /// What the door writes for the calling thread.
     fn told() -> zext_call_cause_t {
         let mut out = zext_call_cause_t::of(Failure::of_words([usize::MAX; WORDS]));
@@ -359,7 +362,7 @@ mod tests {
     /// the record it reads.
     #[test]
     fn the_door_tells_the_threads_last_failure_and_records_none_of_its_own() {
-        std::thread::spawn(|| {
+        in_callback(|| {
             let none = told();
             assert_eq!((none.serial, none.result), (0, 0));
             assert_eq!((none.kind, none.native), (0, 0));
@@ -390,9 +393,7 @@ mod tests {
                 Z_ERR_NULL
             );
             assert_eq!(told(), failed);
-        })
-        .join()
-        .unwrap();
+        });
     }
 
     /// A record keeps every part of a failure in a thread's words, the parts at their ends among
@@ -428,12 +429,13 @@ mod tests {
     }
 
     /// An export that fails writes its code and counts it, one that succeeds or answers a positive
-    /// number leaves the record as it was, and a thread's record is its own. Turned red by a
-    /// success that clears the record, a failure not counted, or a record two threads share.
+    /// number leaves the record as it was. Turned red by a success that clears the record, or a
+    /// failure not counted. That a thread's record is its own is the system tests'
+    /// (`tests/system/files/call_cause.rs`).
     #[test]
-    fn a_failure_is_the_threads_own_and_a_success_leaves_it() {
-        std::thread::spawn(|| {
-            assert_eq!(last().result, 0, "a new thread failed nothing");
+    fn a_failure_is_counted_and_a_success_leaves_it() {
+        in_callback(|| {
+            assert_eq!(last().result, 0, "nothing failed yet");
             assert_eq!(guarded(|| Z_EINVAL), Z_EINVAL);
             let first = last();
             assert_eq!((first.serial, first.result), (1, Z_EINVAL));
@@ -441,23 +443,13 @@ mod tests {
             assert_eq!(guarded(|| Z_OK), Z_OK);
             assert_eq!(guarded(|| 1), 1);
             assert_eq!(last(), first);
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    assert_eq!(last().serial, 0);
-                    guarded(|| Z_ERR_SESSION_CLOSED);
-                    assert_eq!(last().why.kind, LinkCauseKind::WrongState);
-                });
-            });
-            assert_eq!(last(), first);
             guarded(|| Z_EINVAL);
             assert_eq!(
                 last().serial,
                 2,
                 "a second failure of the same code is another"
             );
-        })
-        .join()
-        .unwrap();
+        });
     }
 
     /// What a table says beside a code is told of the export that answers that code, once: another
@@ -465,7 +457,7 @@ mod tests {
     /// reason kept past the export it was given in.
     #[test]
     fn a_reason_is_told_with_its_own_code_and_once() {
-        std::thread::spawn(|| {
+        in_callback(|| {
             let why = Why {
                 kind: LinkCauseKind::SendRoom,
                 native: 11,
@@ -488,9 +480,7 @@ mod tests {
                 Why::of(LinkCauseKind::Other),
                 "not the older reason"
             );
-        })
-        .join()
-        .unwrap();
+        });
     }
 
     /// A callback starts with no failure, reads its own, and leaves the thread what it had before,
@@ -498,7 +488,7 @@ mod tests {
     /// callback that reads the caller's failure, or whose failure outlives it.
     #[test]
     fn a_callback_reads_its_own_failures_and_leaves_the_threads() {
-        std::thread::spawn(|| {
+        in_callback(|| {
             InCallback::run(|| {
                 guarded(|| Z_EINVAL);
                 assert_eq!(last().serial, 1);
@@ -518,8 +508,6 @@ mod tests {
                 assert_eq!(last(), inside);
             });
             assert_eq!(last(), outside);
-        })
-        .join()
-        .unwrap();
+        });
     }
 }

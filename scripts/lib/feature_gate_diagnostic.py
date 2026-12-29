@@ -290,6 +290,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `told-group-faces` counts the groups' places among those of a row's told set
             # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
             "told-group-faces",
+            # A link's own write filter and an endpoint's count of links are members of a link's
+            # statement (`docs/design/link-paths.md`, section 3), switches the engine and the pico
+            # ABI name.
+            "link-capacity", "link-write-filter",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -483,6 +487,14 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
             "gates one variant each of the public `Scheme`, `LinkKind` and `InterceptorLink`, "
             "their elements and their match arms, which the census re-derives every run"
+        ),
+        # `call-cause` tells the ends of a link apart by the variant `link::LostCause::Found` of an
+        # enum every build has, a private field of `link::UnitPart` and the bodies that read them
+        # (`link.rs`, `app_link_table.rs`). A variant is no item with a path of its own.
+        "call-cause": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates one variant of the public `LostCause`, a private field and expressions, which "
+            "the census re-derives every run"
         ),
         # Which link a Close this session writes names. Its one site is a `cfg!` in the private
         # `close_scope_is_session` (`session_actions.rs`).

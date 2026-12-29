@@ -638,6 +638,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/cache_answer_world.rs` | excluded: test | The answers of the library's history caches to a peer of the simulated world that stops reading; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/call_cause.rs` | S7 | |
 | `crates/wz-capi-pico/src/callbacks.rs` | S7 | |
 | `crates/wz-capi-pico/src/cancel_inside_world.rs` | excluded: test | Gets cancelled inside the library's own calls on the thread that steps the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/cancellation.rs` | S7 | |
@@ -776,6 +777,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |
 | `crates/wz-capi-pico/src/session.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_counts.rs` | S7 | |
+| `crates/wz-capi-pico/src/session_endpoint.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_groups.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_ext.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_memory.rs` | S7 | |
@@ -918,6 +920,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-heap/src/tlsf.rs` | S3 | |
+| `crates/wz-heap/src/tlsf/spans/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-heap/src/tlsf/replay.rs` | excluded: test | The measurement of replacement PA's first step, compiled only in the crate's tests (`#[cfg(test)] mod replay;`): zenoh-pico's test programs' allocation patterns replayed through the allocator's shapes and a buddy baseline. |
 | `crates/wz-heap/src/tlsf/spans.rs` | S3 | |
 | `crates/wz-heap/src/tlsf/tests.rs` | excluded: test | Test-only file by its name. |
@@ -944,6 +947,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/raw.rs` | S9 | |
 | `crates/wz-host-sync/src/std_thread.rs` | S9 | |
 | `crates/wz-host-sync/src/takes.rs` | excluded: test | The call each release of a hold of the host's lock makes, which a test that counts the holds an operation costs names; compiled only with the `count-takes` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
+| `crates/wz-host-sync/src/thread_words.rs` | S9 | |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/unix/pairs.rs` | S9 | |
@@ -1724,6 +1728,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/queryable_info.rs` | S2 | |
 | `crates/wz-session-core/src/quota.rs` | S3 | |
 | `crates/wz-session-core/src/raweth_link.rs` | S1 | |
+| `crates/wz-session-core/src/reask.rs` | S1 | |
 | `crates/wz-session-core/src/reassembly_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/reconnect.rs` | S1 | |
 | `crates/wz-session-core/src/region_partition.rs` | S1 | |

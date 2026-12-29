@@ -453,7 +453,7 @@ where
                 at,
                 Some(on),
                 (ask, once),
-                super::owed::OwedWalk::End,
+                super::owed::WalkBy::End,
                 &of_link,
                 &gone,
             ));
