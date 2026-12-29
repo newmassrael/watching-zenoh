@@ -1617,7 +1617,8 @@ mod tests {
     }
 
     /// Every policy defaults to zenoh-pico's own value, or to the one it promises where its value
-    /// breaks its promise, the core's default; zenoh and zenoh-c
+    /// breaks its promise, the core's default, but `keep-alive-pace`, which defaults to zenoh's in a
+    /// build that carries its code (`owner_default` in deploy/wz-config.toml); zenoh and zenoh-c
     /// state theirs in `original_default` and their ABIs open at it. A build whose environment
     /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
     /// a policy only the build decides at that original's value. The TLS refusal is `on` only
@@ -1658,6 +1659,15 @@ mod tests {
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
+        let pace = if cfg!(feature = "carries-keep-alive-after-send") {
+            KeepAlivePace::AfterLastSend
+        } else {
+            KeepAlivePace::Tick
+        };
+        assert!(
+            KeepAlivePace::STATED || KeepAlivePace::DEFAULT == pace,
+            "keep-alive-pace: the build default is an interval after the last send"
+        );
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On
         } else {

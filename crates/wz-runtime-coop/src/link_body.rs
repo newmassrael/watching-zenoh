@@ -662,6 +662,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.read_ahead())
     }
 
+    fn loses_untold(&self) -> bool {
+        on_flow!(self, flow => flow.loses_untold())
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         on_flow!(self, flow => flow.close_turn(now_us))
     }

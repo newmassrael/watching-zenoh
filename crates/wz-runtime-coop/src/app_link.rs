@@ -3687,8 +3687,10 @@ mod tests {
 
     /// The program answers a datagram that it would block: the link keeps it, answers its sender
     /// that it was sent, has no room for the next, and calls the program for nothing until it says
-    /// it is writable; told the time then, it sends the same bytes, once. Turned red by a link that
-    /// loses what the program refuses (`Opening::holding`).
+    /// it is writable; told the time then, it sends the same bytes, once. Meanwhile it says it owes
+    /// its stack a write, so its reader waits for its room, and asks for no time. Turned red by a
+    /// link that loses what the program refuses (`Opening::holding`), that asks for the tick
+    /// (`paced_due_us`), or that says nothing of what it keeps (`TxHold::note_for_room`).
     #[test]
     fn a_datagram_link_sends_the_same_bytes_once_the_program_has_room() {
         use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};
@@ -3700,6 +3702,11 @@ mod tests {
             .expect("a datagram link");
         let handle = port_of(&script, AppLinkKind::Datagram);
         let link = &**udp.sink();
+        let owes = || {
+            use crate::session_drive::SessionDatagramLink as _;
+            let pump = udp.pump();
+            (pump.owes_write(), pump.owes_write_if_free())
+        };
         let sent = || script.sent.lock().unwrap().clone();
         let room = || {
             let wait = RoomWait::Drop { wait_us: 0 };
@@ -3708,12 +3715,14 @@ mod tests {
         };
         link.pace_to(1_000);
         assert_eq!(room(), LinkRoom::Free, "CONTROL: nothing kept yet");
+        assert_eq!(owes(), (false, Some(false)), "CONTROL: nothing owed yet");
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         assert_eq!(
             link.send_blocking(b"kept", Reliability::BestEffort),
             LinkSendOutcome::Sent
         );
-        assert!(link.paced_due_us().is_some(), "the link asks for the time");
+        assert_eq!(link.paced_due_us(), None, "its room is what it waits for");
+        assert_eq!(owes(), (true, Some(true)));
         assert_eq!(room(), LinkRoom::Congested);
         link.pace_to(5_000);
         assert!(sent().is_empty(), "the program did not say it is writable");
@@ -3721,6 +3730,7 @@ mod tests {
         link.pace_to(6_000);
         assert_eq!(sent(), b"kept");
         assert_eq!(link.paced_due_us(), None, "nothing kept");
+        assert_eq!(owes(), (false, Some(false)));
         assert_eq!(room(), LinkRoom::Free);
         link.pace_to(9_000);
         assert_eq!(sent(), b"kept", "once");
