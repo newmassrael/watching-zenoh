@@ -367,6 +367,9 @@ pub struct PeerCounts {
     pub acked: u32,
     /// The bytes that came from the peer, read here or not.
     pub came: u32,
+    /// How many bytes the stack was handed for the peer and the peer has yet to acknowledge: once
+    /// [`Self::acked`] grew by them, the peer has all it was sent until now.
+    pub held: u32,
 }
 
 /// What the drive loop needs from a network stack: advance its input path,

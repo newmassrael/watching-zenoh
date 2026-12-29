@@ -6417,52 +6417,59 @@ const EVERY_FACE_ALLOWED: bool =
 /// nothing of the session held (`LinkRooms::waiting`): each such face is answered as behind a
 /// send that holds it (`LinkRooms::for_held`). Pico's profile drops the send on it at once and
 /// tells the caller, as pico's put fails when the transmit lock a blocking put holds drops it;
-/// zenoh's asks that face for room within the send's `wait_before_drop`, spent once whatever the
-/// number of faces, and within no more than the wait the face's link states for its messages, and
-/// drops it there when none comes, as zenoh's queue drops a droppable message it held behind a
-/// blocking one. The other faces are sent it as ever.
+/// zenoh's asks that face for room within what is left of the send's `wait_before_drop`, spent
+/// once whatever the number of faces and whatever it waits for after (`room_wait::DropWait`), and
+/// within no more than the wait the face's link states for its messages, and drops it there when
+/// none comes, as zenoh's queue drops a droppable message it held behind a blocking one. The other
+/// faces are sent it as ever.
 #[cfg(wz_behind_waiters)]
-struct BehindWaiters {
+struct BehindWaiters<'w> {
     droppable: bool,
-    left_us: u64,
+    /// The send's one wait; `None` for a send that waits nowhere else, whose wait is whole here.
+    wait: Option<&'w room_wait::DropWait>,
     dropped: bool,
     told: bool,
 }
 
 #[cfg(wz_behind_waiters)]
-impl BehindWaiters {
-    /// What a send that may be dropped when `droppable`, out of `wait_us` in all, meets.
-    const fn new(droppable: bool, wait_us: u64) -> Self {
+impl<'w> BehindWaiters<'w> {
+    /// What a send that may be dropped when `droppable`, and whose wait is `wait`, meets.
+    const fn new(droppable: bool, wait: Option<&'w room_wait::DropWait>) -> Self {
         Self {
             droppable,
-            left_us: wait_us,
+            wait,
             dropped: false,
             told: false,
         }
     }
 
-    /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there,
-    /// `at_most` bounding what is left of its wait by what the face's link states
-    /// (`Session::at_most_stated`).
+    /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there, asked
+    /// for room within what `left_us` answers of its wait, asked itself under a profile that waits
+    /// alone. A link so asked in vain is told to `in_vain`, handed how long it was.
     fn drops<W: LinkWaits>(
         &mut self,
         rooms: &LinkRooms<W>,
         held_drop: HeldDrop,
         at: usize,
-        at_most: impl FnOnce(u64) -> u64,
+        left_us: impl FnOnce(Option<&room_wait::DropWait>) -> u64,
+        in_vain: impl FnOnce(u64),
     ) -> bool {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
         let holder = Holder::Sending(wz_session_core::face_send::mark_of_place(at));
-        let asked_us = at_most(self.left_us);
+        let asked_us = if held_drop.waits() {
+            left_us(self.wait)
+        } else {
+            0
+        };
         let dropped = match rooms.for_held(held_drop, holder, asked_us, Some(at)) {
             Room::Held(_) => {
                 self.told = true;
                 true
             }
             Room::Congested(_) => {
-                self.left_us = self.left_us.saturating_sub(asked_us);
+                in_vain(asked_us);
                 self.told |= held_drop.tells();
                 true
             }
@@ -22086,7 +22093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut outcome = Ok(0);
         // Only a put may be dropped, and only behind another sender's wait (`wz_behind_waiters`).
         #[cfg(wz_behind_waiters)]
-        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(fan.droppable, fan.wait.map(SendWait::began));
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
         let mut from = 0;
@@ -22100,9 +22107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = to.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_behind_waiters)]
-            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
-                self.at_most_stated(Some(at), left_us)
-            }) {
+            if self.dropped_behind(&mut behind, at) {
                 continue;
             }
             // Found by its place once, and what it owes its link read off it from here on.
