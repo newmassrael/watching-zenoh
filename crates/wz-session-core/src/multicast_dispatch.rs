@@ -927,9 +927,10 @@ impl JoinDebt {
         }
     }
 
-    /// One left at `now_ms`: every member met by then hears it.
-    fn paid(&mut self, now_ms: u64) {
-        *self.owes.get_mut() = Self::NONE;
+    /// One left by `now_ms`, to every member met by now or, where not `to_all`, to all but one met
+    /// since.
+    fn left(&mut self, now_ms: u64, to_all: bool) {
+        *self.owes.get_mut() = if to_all { Self::NONE } else { Self::LATER };
         self.from_ms = now_ms.saturating_add(JOIN_APART_MS);
         if self.opening_ms == 0 {
             // One that stood waits for the end of its own interval, and its JOIN takes a while more.
@@ -3061,22 +3062,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
-    /// member was met, and no JOIN left within [`JOIN_APART_MS`] before it, or, where `soon`, one
-    /// that would wait.
-    pub fn take_owed_join(&self, soon: bool) -> bool {
-        let owes = self.owes_join.owes.load(Ordering::Relaxed);
-        let owed = owes == JoinDebt::NOW || (soon && owes == JoinDebt::LATER);
+    /// member was met, and no JOIN left within [`JOIN_APART_MS`] before it.
+    pub fn take_owed_join(&self) -> bool {
+        let owes = &self.owes_join.owes;
+        let owed = owes.load(Ordering::Relaxed) == JoinDebt::NOW;
         if owed {
-            let owes = &self.owes_join.owes;
             owes.store(JoinDebt::NONE, Ordering::Relaxed);
         }
         owed
-    }
-
-    /// Whether the session owes a member met a JOIN that is yet to leave: until it does, the member
-    /// takes nothing of what this session sends.
-    pub fn awaits_join(&self) -> bool {
-        self.owes_join.owes.load(Ordering::Relaxed) != JoinDebt::NONE
     }
 
     /// When the JOIN the session owes the group leaves, on its step's clock: 0 at once, `u64::MAX`
@@ -3089,9 +3082,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The session's JOIN leaves at `now_ms`: every member met by now hears it.
-    pub fn note_joined(&mut self, now_ms: u64) {
-        self.owes_join.paid(now_ms);
+    /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
+    /// one was met since that may not have heard it.
+    pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
+        self.owes_join.left(now_ms, to_all);
     }
 
     /// The link had no room for the JOIN [`Self::take_owed_join`] owed: it is owed still, to the

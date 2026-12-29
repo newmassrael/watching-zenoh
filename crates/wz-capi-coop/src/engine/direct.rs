@@ -2112,10 +2112,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
     /// have joined after the last one left, and drops what a node it does not know sends, so what
-    /// the program sends from here on reaches it, unless one left within
-    /// `multicast_dispatch::JOIN_APART_MS`, whose end the group's step sends one at for every member
-    /// met by then (`MulticastDispatcher::take_owed_join`). Under the
-    /// group row's send place, waited for while another thread holds it, with the session's lock
+    /// the program sends from here on reaches it. Where one left within
+    /// `multicast_dispatch::JOIN_APART_MS` none goes yet: the group's step sends one at its end, for
+    /// every member met by then, or the program's next message takes it ahead
+    /// (`GroupTx::join_if_awaited`). Under the group row's send place, waited for while another thread holds it, with the session's lock
     /// let go of (`Self::answer_member`). Whether none is owed any more: not where the socket had
     /// no room for it.
     // Out of line: an arrival is never a record's path.
@@ -2125,7 +2125,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !self
             .group
             .as_ref()
-            .is_some_and(|group| group.notes.take_owed_join(false))
+            .is_some_and(|group| group.notes.take_owed_join())
         {
             return true;
         }
@@ -2727,15 +2727,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let asks = record
             .interest()
             .is_some_and(|asked| asked.c() || asked.f());
-        #[cfg(feature = "threads")]
-        self.hold();
-        let joins = asks
-            && self
-                .group
-                .as_ref()
-                .is_some_and(|group| group.notes.take_owed_join(!KEEPS_ASKS));
-        #[cfg(feature = "interest-answer")]
-        let waits = asks && self.group.as_ref().is_some_and(|g| g.notes.awaits_join());
+        let awaits = asks && group.notes.awaits_join();
+        let joins = awaits && !KEEPS_ASKS;
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
@@ -2744,7 +2737,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let notes = &group.notes;
         let face = self.records.face;
         #[cfg(feature = "interest-answer")]
-        if waits {
+        if awaits {
             let mut turn = self.engine.place_turn();
             let (key, mut session) = turn.split();
             notes.hold_row(

@@ -483,6 +483,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
             row: unsafe { InRow::at(core::ptr::NonNull::from(self.row())) },
             steps: RowSteps {
                 wake,
+                answered_ms: Cell::new(None),
                 #[cfg(wz_group_beside)]
                 dues: Cell::new(KeptDues::NONE_YET),
             },
@@ -1064,16 +1065,18 @@ impl<
 pub(crate) const GROUP_TICK_MS: u32 = 50;
 /// The Interests of members met since the last JOIN, kept in the rows of the group's side
 /// (`TableViewMut::owe_member_interest`): what `RowCells::awaits` says waits for the next.
-#[cfg(feature = "interest-answer")]
 pub(super) const AWAITS_ASKS: usize = 1;
 /// This session's own ask of what a member met again declared (`GroupFace::ask_returned`).
 pub(super) const AWAITS_OWN_ASK: usize = 2;
 /// The session's declarations, told again (`GroupTx::owe_declarations`): what a member whose Interest
 /// no row could keep is told in place of its answer.
-#[cfg(feature = "interest-answer")]
 pub(super) const AWAITS_TELLING: usize = 4;
-/// The JOIN left.
+/// The JOIN left, and what waited behind it is to go.
 const JOIN_LEFT: usize = 8;
+/// A member met is yet to hear a JOIN of this session, and drops all else it sends.
+const JOIN_AWAITED: usize = 16;
+/// A JOIN left that the member table is yet to be told of (`GroupHost::joined_beside`).
+const JOIN_UNTOLD: usize = 32;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1119,9 +1122,10 @@ pub(super) struct RowCells {
     /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
-    /// What the group owes behind the JOIN a member met waits for ([`AWAITS_ASKS`],
-    /// [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]), and [`JOIN_LEFT`] once one left. Marked by a holder of
-    /// the row's send place, which one that sends the JOIN is too, and read by the session's steps.
+    /// Whether a member met waits for a JOIN ([`JOIN_AWAITED`]), and what the group owes behind it
+    /// ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]), with the marks one that left leaves
+    /// ([`JOIN_LEFT`], [`JOIN_UNTOLD`]). What is owed is marked by a holder of the row's send place, as
+    /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicUsize,
     /// Whether a message left the group's frame open for the messages after it
     /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
@@ -1347,16 +1351,25 @@ impl RowCells {
         self.awaits.fetch_or(what, Ordering::AcqRel);
     }
 
-    /// A JOIN left: what waited for one goes at the session's next look.
-    fn note_joined(&self) {
-        if self.awaits.load(Ordering::Acquire) != 0 {
-            self.await_join(JOIN_LEFT);
-        }
+    /// Whether any of `what` is marked.
+    #[inline(always)]
+    fn awaits(&self, what: usize) -> bool {
+        self.awaits.load(Ordering::Acquire) & what != 0
     }
 
-    /// Whether what waited for a JOIN may go, one having left.
-    fn joined(&self) -> bool {
-        self.awaits.load(Ordering::Acquire) & JOIN_LEFT != 0
+    /// Unmark `what`: what of it was marked.
+    fn take_awaits(&self, what: usize) -> usize {
+        self.awaits.fetch_and(!what, Ordering::AcqRel) & what
+    }
+
+    /// A JOIN left, `met` where a member met waited for it: what waited behind it goes at the
+    /// session's next look.
+    fn note_joined(&self, met: usize) {
+        let behind = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
+        let left = if self.awaits(behind) { JOIN_LEFT } else { 0 };
+        if met | left != 0 {
+            self.await_join(JOIN_UNTOLD | left);
+        }
     }
 
     /// Owe the session's next step the frame a message left open: whether it was owed none
@@ -3035,6 +3048,8 @@ struct RowSteps {
     /// (`GroupTx::join_now`), as a link's parts are lent their row's due word and the reader's
     /// waker as they are placed.
     wake: super::direct::RowWake,
+    /// When the last JOIN a member met waited for left (`GroupTx::join_met`).
+    answered_ms: Cell<Option<u64>>,
     /// When the group's own sends are due next, as the last of them left it: whichever makes them,
     /// a step of the group or a sender beside it ([`GroupTx::keep_beside`]), reads them here under
     /// the row's send place, so each is made once.
@@ -3160,6 +3175,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn send_on_link(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
         #[cfg(wz_group_beside)]
         self.join_if_let_go();
+        self.join_if_awaited();
         let sent = self.actions.send_message(message, at_once);
         self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
@@ -3191,6 +3207,32 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
         if (kept.next).may_be_let_go(self.row.params(), kept.interval_ms, now_ms) {
             self.keep_beside(now_ms);
+        }
+    }
+
+    /// Send the JOIN a member met waits for ahead of what the session says next, which the member
+    /// would drop.
+    #[inline(always)]
+    fn join_if_awaited(&self) {
+        if self.cells().awaits(JOIN_AWAITED) {
+            self.join_met();
+        }
+    }
+
+    /// [`Self::join_if_awaited`], where one is: not within `JOIN_APART_MS` of the last that answered
+    /// a member, so a program that sends without end beside members that open without end sends one
+    /// an interval. The beacon and the JOIN the session opened with answer none, and hold it back
+    /// from nothing.
+    #[cold]
+    #[inline(never)]
+    fn join_met(&self) {
+        use wz_session_core::multicast_dispatch::JOIN_APART_MS;
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        let answered_ms = self.steps.answered_ms.get();
+        if answered_ms.is_none_or(|last_ms| now_ms >= last_ms.saturating_add(JOIN_APART_MS)) {
+            // The step's own JOIN, due later, is let go of and what waited behind this one goes.
+            self.join_or_owe();
+            self.arm_row();
         }
     }
 
@@ -3518,6 +3560,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         #[cfg(wz_group_beside)]
         self.join_if_let_go();
+        self.join_if_awaited();
         let put = leg.put;
         let (meta, send) = (put.meta.clone(), put.send);
         #[cfg(feature = "access-acl-multicast")]
@@ -3659,14 +3702,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// establishes the link, which a handshake does for a link to one peer, since a member drops
     /// every frame of a node whose JOIN it has not heard.
     fn join_at_once(&self) -> bool {
+        // A member met from here on may join the group behind it, and awaits another.
+        let met = self.cells().take_awaits(JOIN_AWAITED);
         let sent = self.actions.send_join(self.row.params());
-        if sent {
-            if !self.actions.is_established() {
-                self.actions.enter_established();
-            }
-            self.cells().note_joined();
+        if !sent {
+            self.cells().await_join(met);
+            return false;
         }
-        sent
+        if !self.actions.is_established() {
+            self.actions.enter_established();
+        }
+        self.cells().note_joined(met);
+        if met != 0 {
+            let clock = &self.actions.clock;
+            let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(clock);
+            self.steps.answered_ms.set(Some(now_ms));
+        }
+        true
     }
 
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
@@ -4410,6 +4462,14 @@ where
     L: wz_session_core::group_step::GroupLink + ?Sized,
     H: HeldRow,
 {
+    // Every message of the session leaves by the row's send part (`GroupTx::join_if_awaited`).
+    const JOINS_AHEAD: bool = true;
+
+    fn joined_beside(&mut self) -> Option<bool> {
+        (self.shared.awaits(JOIN_UNTOLD) && self.shared.take_awaits(JOIN_UNTOLD) != 0)
+            .then(|| !self.shared.awaits(JOIN_AWAITED))
+    }
+
     // A row's place the step could not reach is another sender's: the beacon waits for a step that
     // reaches it.
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(
@@ -4906,18 +4966,22 @@ impl<
             .is_some_and(|(row, table)| table.returned_at(row))
     }
 
-    /// Whether the group is owed a JOIN for a member met, which the caller sends, one that waits for
-    /// its time among them where `soon` (`MulticastDispatcher::take_owed_join`). Under the session's
-    /// lock.
-    pub(super) fn take_owed_join(&self, soon: bool) -> bool {
-        self.member_table()
-            .is_some_and(|table| table.take_owed_join(soon))
+    /// Whether the group is owed a JOIN for a member met at once, which the caller sends
+    /// (`MulticastDispatcher::take_owed_join`). One owed later is marked, so what the session says
+    /// before it takes it ahead (`GroupTx::join_if_awaited`). Under the session's lock.
+    pub(super) fn take_owed_join(&self) -> bool {
+        let Some(table) = self.member_table() else {
+            return false;
+        };
+        if table.join_due_ms() != u64::MAX {
+            self.cells().await_join(JOIN_AWAITED);
+        }
+        table.take_owed_join()
     }
 
-    /// Whether a member met is still to hear this session's JOIN
-    /// (`MulticastDispatcher::awaits_join`). Under the session's lock.
+    /// Whether a member met is still to hear a JOIN of this session, and drops all else it sends.
     pub(super) fn awaits_join(&self) -> bool {
-        self.member_table().is_some_and(MemberTable::awaits_join)
+        self.cells().awaits(JOIN_AWAITED)
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
@@ -4927,13 +4991,14 @@ impl<
 
     /// Whether what waited for a JOIN may go, one having left ([`Self::take_awaited`]).
     pub(super) fn joined(&self) -> bool {
-        self.cells().joined()
+        self.cells().awaits(JOIN_LEFT)
     }
 
     /// What waited for a JOIN that left, taken: 0 where none left. Under the row's send place.
     pub(super) fn take_awaited(&self) -> usize {
+        let behind = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
         if self.joined() {
-            self.cells().awaits.swap(0, Ordering::AcqRel)
+            self.cells().take_awaits(JOIN_LEFT | behind)
         } else {
             0
         }
