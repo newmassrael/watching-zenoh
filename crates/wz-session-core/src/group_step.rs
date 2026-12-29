@@ -2844,7 +2844,7 @@ mod tests {
         assert_eq!(takes(1, &[]), (1, due), "too soon for another");
         assert_eq!(takes(JOIN_APART_MS, &[]).0, 2, "one for the two");
         assert_eq!(takes(JOIN_APART_MS + 1, &[]).0, 2);
-        assert_eq!(takes(300, &[0x33, 0x44]), (2, Some(0)), "the last is old");
+        assert_eq!(takes(300, &[0x33, 0x44]), (2, None), "the last is old");
         assert_eq!(takes(301, &[]).0, 3, "one for the two, at once");
         assert_eq!(takes(302, &[]).0, 3);
         assert_eq!(dispatcher.active_peers(), 4, "CONTROL: every one admitted");

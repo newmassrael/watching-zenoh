@@ -390,7 +390,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                             "demo/said",
                             &WireKey::literal(),
                             b"said",
-                            &wz_capi_port::PublishOptions::put(),
+                            &wz_session_core::publish_options::PublishOptions::put(),
                         )
                         .expect("a put the group carries");
                 }
