@@ -336,6 +336,68 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
     }
 }
 
+/// A peer's Close as invalid or as expired, read by a dial over a link that may bring a message late,
+/// ends nothing: the step waits on, tells the Close as what the try came to while nothing follows it,
+/// and takes its answer behind it. The CONTROLS end on the Close: over a stream, for a reason that
+/// refuses the link, and at an acceptor.
+#[test]
+fn a_dial_hears_its_peer_past_a_close_of_one_try() {
+    use wz_session_wire_fixtures::craft_initsyn_wire;
+    const REASONS: [u8; 5] = [1, 2, 3, 4, 5];
+    for (reason, dials) in REASONS
+        .into_iter()
+        .flat_map(|reason| [true, false].map(|dials| (reason, dials)))
+    {
+        for (init_came, over_a_stream) in [(false, false), (true, false), (false, true)] {
+            if !dials && !init_came {
+                continue;
+            }
+            let case = format!(
+                "reason {reason}, dials {dials}, an Init came {init_came}, stream {over_a_stream}"
+            );
+            let params = fixture_session_init_params();
+            let stray = params.policy.handshake_stray_message();
+            let (actions, mut engine) = session_of(params, stray, link_of(over_a_stream))
+                .expect("the build's domain holds its default");
+            if dials {
+                engine.process_event(E::OutboundStart);
+                engine.process_event(E::LinkOpened);
+            } else {
+                engine.process_event(E::InboundStart);
+            }
+            if init_came {
+                let init = if dials {
+                    craft_initack_wire(&[0x11; 8])
+                } else {
+                    craft_initsyn_wire()
+                };
+                let _ = deliver(&actions, &mut engine, init);
+            }
+            let before = engine.get_current_state();
+            let _ = deliver(&actions, &mut engine, vec![0x03, reason]);
+            assert_eq!(
+                actions.handshake_loss(),
+                Some(HandshakeLoss::ClosedByPeer),
+                "{case}"
+            );
+            let one_try = dials && !over_a_stream && matches!(reason, 2 | 5);
+            assert_eq!(engine.get_current_state() == before, one_try, "{case}");
+            assert_eq!(actions.answers_anew(), one_try, "{case}");
+            if !one_try {
+                continue;
+            }
+            if !init_came {
+                let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
+                assert_eq!(engine.get_current_state(), S::GotInitAck, "{case}");
+                assert_eq!(actions.handshake_loss(), None, "{case}: it answered");
+            }
+            let _ = deliver(&actions, &mut engine, craft_openack_wire(0));
+            assert_eq!(engine.get_current_state(), S::Established, "{case}");
+            assert_eq!(actions.handshake_loss(), None, "{case}: it opened");
+        }
+    }
+}
+
 /// A message only a standing session sends, a KeepAlive, a Frame or a Fragment, that comes where the
 /// OpenAck is due ends the attempt under `fail` told as an OpenAck lost, since its sender opened. Where
 /// the InitAck is due it is told, over datagrams, as a session its sender holds with this address
