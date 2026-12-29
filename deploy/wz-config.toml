@@ -6847,9 +6847,12 @@ none is declared in it, so with no subscriber they keep up to
 ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
 together, as their max_samples ask for. A subscriber's declaration takes its
 place's bytes back, and the samples in them move to the bytes left; the pages
-samples have reached stay the session's until it closes. No sample longer than
-ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
-bytes borrows no more of each place than itself. A cache keeps at most its own
+samples have reached stay the session's until it closes. A put under way there
+that the rest has no room for goes out and is not kept. Places nobody holds that
+touch are borrowed as one, so a sample may be as long as they are together; a
+subscriber declared among them parts them. A value so small that the lists of
+longer blocks take over an eighth of it borrows no more of each place than
+itself. A cache keeps at most its own
 max_samples samples, and the caches share the bytes there are evenly: a cache may
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,
