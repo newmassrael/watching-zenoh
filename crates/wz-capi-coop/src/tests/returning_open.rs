@@ -1190,7 +1190,7 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
 /// A peer of `sim` that dials its stand-in and an endpoint that never answers, the opening its steps
 /// made over: the stand-in linked and told to answer gets, the other endpoint dialled still.
 #[cfg(all(feature = "query", feature = "listen"))]
-fn one_endpoint_of_two_linked(sim: &Sim) -> (super::StandIn, EngineHold<SimEngine>) {
+fn one_endpoint_of_two_linked(sim: &Sim) -> (super::sim::StandIn, EngineHold<SimEngine>) {
     let router = sim.stand_in(CatchAll::None);
     let config = sim
         .config()
