@@ -7671,8 +7671,9 @@ impl LinkReader {
         // SAFETY: the word is the record's place, which lies in its row for the engine's life
         // (`DirectFace::init_at`), and every function of the table reads it as a record shared
         // across threads, which its atomics and its fixed row make safe: the parts of a face's
-        // link (`DirectParts`) and the link itself, in its port's book, alone hold its wakers, and
-        // both go before the session does.
+        // link (`DirectParts`) and the link itself, in its port's book, alone keep its wakers, and
+        // both go before the session does. A holder of the face's place clones one to wake the
+        // reader past its hold (`FaceSite::carry_left`), within its borrow of the row.
         unsafe { core::task::Waker::from_raw(raw) }
     }
 }
