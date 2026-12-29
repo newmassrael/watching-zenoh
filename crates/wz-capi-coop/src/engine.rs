@@ -525,6 +525,8 @@ pub(crate) use replay::rows_read_for_groups;
 use replay::{Delta, Legs, Replay, Replays, SendTo, TurnEnd};
 // The messages an operation sends of its own, as the one closed list the writes of its legs take.
 mod own_msg;
+#[cfg(wz_owes_answers)]
+mod reply_lacks_room;
 use own_msg::OwnMsg;
 #[cfg(feature = "queryable")]
 use own_msg::{AnswerEnd, AnswerReply};
@@ -8774,7 +8776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owners_now_us()
     }
 
-    #[cfg(any(test, feature = "callback-waits"))]
+    #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     fn shared_buffers(&self) -> Option<usize> {
         self.shared_receive_buffers()
     }
@@ -9508,7 +9510,7 @@ impl RxShares {
     }
 
     /// How many buffers the pool holds.
-    #[cfg(all(wz_owners, any(test, feature = "callback-waits")))]
+    #[cfg(all(wz_owners, any(test, feature = "callback-waits", wz_replies_wait)))]
     fn buffers(&self) -> usize {
         self.0.capacity()
     }
@@ -24802,11 +24804,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's reader, and every caller of a session its program drives, waits for no
         // room (`Self::waits_for_no_room`): a reply it makes that its link has no room for is held for
         // the link (`owed`), and the read of that link stops until it left, its query's Final
-        // after it (`Self::answer`); one past the places held is refused to its callback, which
-        // answers more from a query it takes and replies to outside the read. A form that writes
-        // no plan sends each reply at once under the hold the operation takes
-        // (`Self::live_on_link`), where no wait may be made, so every writer of it keeps the reply
-        // as the reader does, and one past the places held is refused to it.
+        // after it (`Self::answer`). A form that writes no plan sends each reply at once under the
+        // hold the operation takes (`Self::live_on_link`), where no wait may be made, so every
+        // writer of it keeps the reply as the reader does. One past the places held is waited with
+        // in its callback, or refused to its maker (`Self::reply_lacks_room`).
         // Where every send ends in its call it is sent here, the link's room waited for, and one the
         // link did not take is refused to its caller, as zenoh-pico's reply is
         // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
@@ -24821,16 +24822,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reads,
             #[cfg(wz_owes_answers)]
             first: core::cell::Cell::new(true),
+            #[cfg(wz_owes_answers)]
+            lacks: core::cell::Cell::new(false),
+            #[cfg(wz_replies_wait)]
+            waits: core::cell::Cell::new(false),
+            #[cfg(wz_replies_wait)]
+            spent: core::cell::Cell::new(false),
         };
-        let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {
-            match Self::reply_fits(core, parts) {
-                Ok(()) => Some(at),
-                Err(refusal) => {
-                    reply.went.set(Some(Err(refusal)));
-                    None
-                }
+        let mut place = |core: &EngineState<L, C, Abi>| match Self::reply_fits(core, parts) {
+            Ok(()) => Some(at),
+            Err(refusal) => {
+                reply.went.set(Some(Err(refusal)));
+                None
             }
-        });
+        };
+        let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut place);
+        #[cfg(wz_owes_answers)]
+        let stale = if reply.reads && stale == Some(false) && reply.lacked() {
+            self.reply_lacks_room(&reply, &mut place)
+        } else {
+            stale
+        };
         if stale == Some(true) {
             self.plane.note_stale();
         }
@@ -25063,17 +25075,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (at, generation): (usize, u64),
         own: &OwnMsg<'_, L, C, Abi>,
     ) -> bool {
-        #[cfg(wz_answers_go_on)]
+        #[cfg(any(wz_answers_go_on, wz_replies_wait))]
         {
             let OwnMsg::Reply(reply) = own else {
                 return false;
             };
-            let sender = self.answer_sender(reply.answer.rid);
+            let Some(sender) = reply.sender() else {
+                return false;
+            };
             core.answer_wire(at, generation).is_some_and(|link| {
                 with_link(&link, tx, |actions| actions.keeps_chain_for(sender)).unwrap_or(false)
             })
         }
-        #[cfg(not(wz_answers_go_on))]
+        #[cfg(not(any(wz_answers_go_on, wz_replies_wait)))]
         {
             let _ = (core, tx, at, generation, own);
             false
