@@ -220,6 +220,59 @@ fn item_end(tokens: &[Token], from: usize) -> usize {
     tokens.len()
 }
 
+/// Where what the tests' attribute at `at` holds ends, and whether its last token is part of it: an
+/// item's end, or for a field, a variant, a match's arm or a statement its `,` or `;`, a block's
+/// `}`, or the mark that closes what it lies in, which is not its own.
+fn tested_end(tokens: &[Token], at: usize) -> (usize, bool) {
+    const ITEMS: [&str; 13] = [
+        "fn",
+        "mod",
+        "use",
+        "impl",
+        "unsafe",
+        "const",
+        "static",
+        "struct",
+        "enum",
+        "trait",
+        "type",
+        "extern",
+        "macro_rules",
+    ];
+    let mut from = at + 1;
+    while let Some(token) = tokens.get(from) {
+        match token.text.as_str() {
+            "pub" | BY_BUILD | OF_TESTS => from += 1,
+            "(" if is(tokens, from - 1, "pub") => from = closing(tokens, from) + 1,
+            _ => break,
+        }
+    }
+    if tokens
+        .get(from)
+        .is_some_and(|token| ITEMS.contains(&token.text.as_str()))
+    {
+        return (item_end(tokens, from), true);
+    }
+    while let Some(token) = tokens.get(from) {
+        match token.text.as_str() {
+            ";" | "," => return (from, true),
+            ")" | "]" | "}" => return (from, false),
+            open @ ("(" | "[" | "{") => {
+                from = closing(tokens, from);
+                let goes_on = tokens.get(from + 1).is_some_and(|next| {
+                    ["else", ".", "?", ";", ",", "as"].contains(&next.text.as_str())
+                });
+                if open == "{" && !goes_on {
+                    return (from, true);
+                }
+                from += 1;
+            }
+            _ => from += 1,
+        }
+    }
+    (tokens.len(), false)
+}
+
 /// `tokens` without the items of the tests' build, and the modules among them that lie in files of
 /// their own.
 fn without_tests(tokens: &[Token]) -> (Vec<Token>, BTreeSet<String>) {
@@ -231,14 +284,14 @@ fn without_tests(tokens: &[Token]) -> (Vec<Token>, BTreeSet<String>) {
             at += 1;
             continue;
         }
-        let end = item_end(tokens, at + 1);
+        let (end, own) = tested_end(tokens, at);
         let item = &tokens[at..end.min(tokens.len())];
         if let [.., word, name] = item {
             if word.text == "mod" && is(tokens, end, ";") {
                 modules.insert(name.text.clone());
             }
         }
-        at = end + 1;
+        at = end + usize::from(own);
     }
     (out, modules)
 }
@@ -780,6 +833,7 @@ fn the_reading_finds_each_way_a_failure_is_not_told() {
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { #[cfg(feature = \"x\")] { own(1) } #[cfg(not(feature = \"x\"))] { own(2) } }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { let f = |x| { return x; }; own(f(1)) }",
         "#[cfg(test)] mod tests { fn b() { own(1); } }",
+        "impl T { fn b() { S { x, #[cfg(test)] y: 1 } } } #[no_mangle] pub extern \"C\" fn a() -> ZResult { own(1) }",
         "#[no_mangle] pub extern \"C\" fn a() -> bool { false }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => return own(1), _ => {} } own(2) }",
         "impl T { fn own() {} } #[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| { T::own(); 2 }) }",
