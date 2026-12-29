@@ -695,6 +695,9 @@ struct NetState {
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// How many datagrams are carried before the one that arrives twice ([`Sim::double_datagram`]).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    repeats: Option<usize>,
     /// How many datagrams were sent, lost ones among them, and the bytes of them all
     /// ([`Sim::datagrams_sent`]).
     #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
@@ -1835,6 +1838,14 @@ impl Net {
             return;
         }
         state.arrive(from, to, bytes, ahead);
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        {
+            let repeats = state.repeats;
+            state.repeats = repeats.and_then(|before| before.checked_sub(1));
+            if repeats == Some(0) {
+                state.arrive(from, to, bytes, 0);
+            }
+        }
         #[cfg(any(
             all(feature = "link-dtls", feature = "push"),
             all(
@@ -6499,6 +6510,13 @@ impl Sim {
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     pub(super) fn lose_datagram(&self, before: usize) {
         self.net.state().loses = Some(before);
+    }
+
+    /// The datagram sent after `before` others from now on arrives twice, the second right after the
+    /// first, as a network that carried it on two paths delivers it.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn double_datagram(&self, before: usize) {
+        self.net.state().repeats = Some(before);
     }
 
     /// How many datagrams the ends of the world sent since the simulation began, lost ones among
