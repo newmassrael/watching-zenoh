@@ -66,6 +66,20 @@ pub struct DeclareRules {
     own_queryables: Bound<LocalQueryable, { LocalQueryable::HELD }>,
     /// `entity-link-restriction`: whether a set of links an entity is limited to is honoured.
     honours: Bound<EntityLinkRestriction, { EntityLinkRestriction::HELD }>,
+    /// What the session's links state of the write filters apart from its `write-filter-scope`.
+    #[cfg(feature = "link-write-filter")]
+    link_filters: LinkFilters,
+}
+
+/// What the links of a session state of its write filters
+/// (`crate::link_settings::RowStatements::write_filters`), read once at its open.
+#[cfg(feature = "link-write-filter")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LinkFilters {
+    /// Whether any link or node states a rule of its own, so a write asks each face for its own.
+    stated: bool,
+    /// Whether any states `On`, whose peer is asked what it holds whatever the session's scope.
+    ask: bool,
 }
 
 impl Default for DeclareRules {
@@ -91,6 +105,11 @@ impl DeclareRules {
             EntityLinkRestriction::Off,
             EntityLinkRestriction::Off as usize,
         ),
+        #[cfg(feature = "link-write-filter")]
+        link_filters: LinkFilters {
+            stated: false,
+            ask: false,
+        },
     };
 
     /// The rules `policy` states. Each value is one the policy holds, so inside the build's
@@ -103,11 +122,37 @@ impl DeclareRules {
             honours: Bound::inside(EntityLinkRestriction::from(
                 policy.entity_link_restriction(),
             )),
+            #[cfg(feature = "link-write-filter")]
+            link_filters: LinkFilters::default(),
         }
     }
 
-    /// Whether a write filter asks no Interest of the peers.
+    /// Read the rules the session's links state of its write filters.
+    #[cfg(feature = "link-write-filter")]
+    pub(super) fn read_link_filters(
+        &mut self,
+        stated: impl Iterator<Item = crate::link_settings::LinkWriteFilter>,
+    ) {
+        for filter in stated {
+            self.link_filters.stated = true;
+            self.link_filters.ask |= filter == crate::link_settings::LinkWriteFilter::On;
+        }
+    }
+
+    /// Whether a link of the session states a rule of its own for the write filters.
+    #[cfg(feature = "link-write-filter")]
+    #[inline(always)]
+    pub(super) fn links_state_filters(self) -> bool {
+        self.link_filters.stated
+    }
+
+    /// Whether a write filter asks no Interest of the peers: under `write-filter-scope = off`, where
+    /// no link states that its own peer's declarations hold writes back from it.
     fn filters_ask_none(self) -> bool {
+        #[cfg(feature = "link-write-filter")]
+        if self.link_filters.ask {
+            return false;
+        }
         self.filter_scope.get() == WriteFilterScope::Off
     }
 

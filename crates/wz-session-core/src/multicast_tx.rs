@@ -51,7 +51,7 @@ pub fn multicast_tx_declaration<R>(
     declaration: &crate::lent_control::LentDeclaration<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
-    multicast_tx_declaration_behind(form, None, declaration, f)
+    multicast_tx_declaration_behind(None, declaration.written_as(form), f)
 }
 
 /// [`multicast_tx_declaration`] with `ahead` written before it in the one body, where there is one:
@@ -61,15 +61,13 @@ pub fn multicast_tx_declaration<R>(
 #[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
 #[inline]
 pub fn multicast_tx_declaration_behind<R>(
-    form: crate::policy::DeclareQosExt,
-    ahead: Option<&crate::lent_control::LentDeclaration<'_>>,
-    declaration: &crate::lent_control::LentDeclaration<'_>,
+    ahead: Option<crate::lent_control::WrittenDeclaration<'_, '_>>,
+    written: crate::lent_control::WrittenDeclaration<'_, '_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
-    let written = declaration.written_as(form);
     let write = |out: &mut crate::tx_buf::Layout<'_>| {
-        if let Some(ahead) = ahead {
-            ahead.written_as(form).write_wire(out)?;
+        if let Some(ahead) = &ahead {
+            ahead.write_wire(out)?;
         }
         written.write_wire(out)
     };
@@ -1140,8 +1138,9 @@ mod group_declarations_written_from_parts {
     }
 
     /// A declaration sent ahead of another is written before it in the one body, each as it is written
-    /// alone, sized as long as the two, and counted as two of the frame's messages where the link's
-    /// loss is told in messages. Turned red by a pair written the other way round, or sized as one.
+    /// in its own envelope alone, sized as long as the two, and counted as two of the frame's messages
+    /// where the link's loss is told in messages. Turned red by a pair written the other way round,
+    /// sized as one, or by one that drops the interest the first is said in.
     #[cfg(any(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -1155,10 +1154,17 @@ mod group_declarations_written_from_parts {
         };
         let mut compared = 0usize;
         for (kind, complete) in kinds() {
-            let ahead = kind.declared(5, 0, Some("demo/group/a"), complete);
+            let entity = kind.declared(5, 0, Some("demo/group/a"), complete);
+            let ahead = entity
+                .written_as(form)
+                .in_interest(Some(crate::extbound::UNASKED_INTEREST_ID));
             let end = kind.retracted(5, None);
-            let expected = [alone(&ahead), alone(&end)].concat();
-            multicast_tx_declaration_behind(form, Some(&ahead), &end, |m| {
+            let first = ahead.to_vec().expect("a key the wire carries");
+            // The id is the five bytes of a whole `u32` behind the envelope's header.
+            assert_eq!(first.len(), alone(&entity).len() + 5, "{kind:?}");
+            assert_eq!(first[1..6], [0xff, 0xff, 0xff, 0xff, 0x0f], "{kind:?}");
+            let expected = [first, alone(&end)].concat();
+            multicast_tx_declaration_behind(Some(ahead), end.written_as(form), |m| {
                 assert_eq!(written(m.body), expected, "{kind:?}");
                 assert_eq!(
                     m.outbound.size,

@@ -139,6 +139,14 @@ fn put_until_heard(
 /// A listener on `tls/127.0.0.1:0` whose read waits at most [`BOUND_MS`], the endpoint it
 /// bound, a client that dialled it, and what the listener hears on `lab/**`, a first put heard.
 fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, Heard) {
+    listener_and_dialler(material, material)
+}
+
+/// [`listener_and_client`] whose two sessions' links are each made of material of its own.
+fn listener_and_dialler(
+    listens: &CapiTlsConfig,
+    dials: &CapiTlsConfig,
+) -> (Stepped, String, Stepped, Heard) {
     let listener = Stepped::new(open_on(
         client_config()
             .with(|config| CoopConfig {
@@ -149,7 +157,7 @@ fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, H
                 ..config
             })
             .listen(vec!["tls/127.0.0.1:0".to_owned()]),
-        material,
+        listens,
     ));
     let endpoint = crate::tests::listened(&listener)
         .pop()
@@ -163,7 +171,7 @@ fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, H
                 ..config
             })
             .dial(vec![endpoint.clone()]),
-        material,
+        dials,
     ));
     put_until_heard(&client, "lab/first", b"first", &at_lab);
     (listener, endpoint, client, at_lab)
@@ -304,6 +312,7 @@ fn psk_material(key: &[u8]) -> CapiTlsConfig {
         psk: wz_platform::tls_material::PskMaterial::of(wz_platform::tls_material::TlsPsk {
             key: key.to_vec().into(),
             identity: b"wz-node".to_vec(),
+            takes_tls12: false,
         }),
         ..CapiTlsConfig::default()
     }
@@ -318,6 +327,49 @@ fn a_tls_link_of_a_pre_shared_key_carries_a_put() {
     let material = psk_material(b"0123456789abcdef0123456789abcdef");
     let (_listener, _endpoint, client, at_lab) = listener_and_client(&material);
     put_until_heard(&client, "lab/psk", b"psk", &at_lab);
+}
+
+/// A session whose link of a key takes TLS 1.2 and one whose link takes TLS 1.3 alone open and carry
+/// a put, whichever dials. Turned red by a key made once for both that keeps the first link's
+/// versions (`MbedTls::psk`), or by a link that takes TLS 1.2 offering it alone.
+#[cfg(feature = "link-tls-psk-legacy-suite")]
+#[test]
+fn a_tls_link_that_takes_tls12_meets_one_of_tls13_alone() {
+    let default = psk_material(b"0123456789abcdef0123456789abcdef");
+    let wider = {
+        let mut psk = default.psk.get().expect("a key").clone();
+        psk.takes_tls12 = true;
+        CapiTlsConfig {
+            psk: wz_platform::tls_material::PskMaterial::of(psk),
+            ..CapiTlsConfig::default()
+        }
+    };
+    for (listens, dials) in [(&default, &wider), (&wider, &default), (&wider, &wider)] {
+        let (_listener, _endpoint, client, at_lab) = listener_and_dialler(listens, dials);
+        put_until_heard(&client, "lab/psk", b"psk", &at_lab);
+    }
+}
+
+/// A build with no exchange of a key on TLS 1.2 refuses the material of a link that takes it, which
+/// would otherwise run on TLS 1.3 alone unsaid; the same key without it makes the link (CONTROL).
+/// Turned red by `MbedTls::psk` passing the statement over.
+#[cfg(all(feature = "link-tls-psk", not(feature = "link-tls-psk-legacy-suite")))]
+#[test]
+fn a_link_that_takes_tls12_is_refused_where_the_build_has_none() {
+    let made = |takes_tls12| {
+        let material = psk_material(b"0123456789abcdef0123456789abcdef");
+        let mut psk = material.psk.get().expect("a key").clone();
+        psk.takes_tls12 = takes_tls12;
+        let material = CapiTlsConfig {
+            psk: wz_platform::tls_material::PskMaterial::of(psk),
+            ..CapiTlsConfig::default()
+        };
+        let tls: Result<HostTls<host::TcpDial, host::Clock>, _> =
+            HostTls::from_config(host::TcpDial::DEFAULT, &material, 10_000, &host::Clock);
+        tls.is_ok()
+    };
+    assert!(made(false), "CONTROL");
+    assert!(!made(true));
 }
 
 /// A dial of the listener's own key completes its handshake, and one of another key is refused.

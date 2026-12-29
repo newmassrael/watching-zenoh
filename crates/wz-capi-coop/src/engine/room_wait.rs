@@ -16,10 +16,13 @@ use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
-#[cfg(all(
-    any(wz_send_legs, all(wz_plans, feature = "queryable")),
-    wz_send_waits,
-    not(wz_one_link)
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    )
 ))]
 const NAMED_SENDER: u64 = 1 << 63;
 
@@ -65,7 +68,7 @@ pub(super) const fn link_sender(number: u32) -> u64 {
 
 /// The names of the answers' sends stand apart from every other: past the names the count gives, and
 /// before the program's and those of the puts that come back.
-#[cfg(wz_answers_go_on)]
+#[cfg(wz_owes_answers)]
 const _: () = {
     use wz_session_core::tx_deadline::{answer_sender, refused_answer};
     assert!(
@@ -87,9 +90,9 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// an answer's, the program's of a session it drives, and those that come back.
 #[cfg(wz_place_waits)]
 pub(super) fn waits_itself(sender: u64) -> bool {
-    #[cfg(feature = "replay-cache")]
+    #[cfg(any(wz_owes_answers, feature = "replay-cache"))]
     const PAST: u64 = wz_session_core::tx_deadline::refused_answer(0);
-    #[cfg(not(feature = "replay-cache"))]
+    #[cfg(not(any(wz_owes_answers, feature = "replay-cache")))]
     const PAST: u64 = PROGRAM_SENDER;
     sender != 0 && sender < PAST
 }
@@ -346,13 +349,49 @@ fn folded(took: bool, outcome: Result<usize, FanoutError>) -> Result<usize, Fano
         return Err(FanoutError::TookInPart);
     }
     if took && of_a_link(&outcome) {
+        #[cfg(feature = "call-cause")]
+        wz_session_core::write_failure::forget();
         return Ok(0);
     }
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
     if took && outcome == Err(FanoutError::RetrySpent) {
+        #[cfg(feature = "call-cause")]
+        wz_session_core::write_failure::forget();
         return Ok(0);
     }
     outcome
+}
+
+/// Why a link did not take a message whose send on it came to `failed`, where the link itself did
+/// not fail: no room to send within the message's wait, or another reason.
+#[cfg(all(feature = "push", feature = "call-cause"))]
+pub(super) fn cause_of_unsent(failed: FanoutError) -> wz_session_core::link::LinkCause {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    let kind = match failed {
+        FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom => {
+            LinkCauseKind::SendRoom
+        }
+        _ => LinkCauseKind::Other,
+    };
+    LinkCause::new(kind, 0)
+}
+
+/// The link of `actions` stands and did not take the calling thread's message, whose send on it came
+/// to `failed`: noted for what its stack refused the send for where that is why it found no room,
+/// which a send that ends in its call answers of any datagram lost alone.
+#[cfg(all(feature = "push", feature = "call-cause"))]
+#[cold]
+#[inline(never)]
+pub(super) fn note_leg<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    failed: FanoutError,
+) {
+    let cause = cause_of_unsent(failed);
+    if cause.kind == wz_session_core::link::LinkCauseKind::SendRoom {
+        actions.note_send_failed(cause.kind);
+    } else {
+        actions.note_unsent(cause);
+    }
 }
 
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
@@ -911,6 +950,12 @@ impl GroupsSent {
         Self { outcome, took }
     }
 
+    /// Whether a group's send of the put failed.
+    #[cfg(feature = "call-cause")]
+    pub(super) const fn failed(&self) -> bool {
+        self.outcome.is_err()
+    }
+
     /// What one group's row's send of the put reads as in the put's report of its sends.
     #[cfg(wz_write_reports)]
     pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
@@ -1182,6 +1227,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // One that comes back is dropped nowhere (`Self::count_unsent_drop`).
                 if self.comes_back() {
                     if self.held_drop.tells() {
+                        #[cfg(feature = "call-cause")]
+                        self.note_no_room(&no_room, wz_capi_port::FanoutError::HeldConduit);
                         return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
                     }
                     return PassesEnded::Done;
@@ -1197,6 +1244,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         self.count_unsent_drop();
                         return PassesEnded::Done;
                     }
+                    #[cfg(feature = "call-cause")]
+                    self.note_no_room(&no_room, wz_capi_port::FanoutError::HeldConduit);
                     return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
                 }
                 // Its drop is the pass of a spent wait, as a sender's that waited is: each link
@@ -1215,12 +1264,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "link-facts")]
             self.count_refused(wait, &no_room);
+            #[cfg(all(feature = "push", feature = "call-cause"))]
+            self.note_no_room(&no_room, wz_capi_port::FanoutError::NoRoom);
             return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
         // No other thread makes an answer go on while this one waits, so a chain kept of one would hold
         // the send up for its whole wait: it gives way. Those a reply past the store meets gave way
         // before it (`Self::reply_lacks_room`), its own kept.
-        #[cfg(all(wz_answers_go_on, not(wz_behind_waiters)))]
+        #[cfg(all(wz_owes_answers, not(wz_behind_waiters)))]
         if !wait.is_past_store() {
             self.answers_give_way(&no_room);
         }
@@ -1514,7 +1565,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_waits_find_lost)]
     #[cold]
     pub(super) fn lost_in_wait(&self, wait: &SendWait) {
-        wait.lost.set(Some(self.answers_unsent()));
+        let fails = self.answers_unsent();
+        // Which of the links it waited on went is not told here.
+        #[cfg(feature = "call-cause")]
+        if fails {
+            use wz_session_core::link::{LinkCause, LinkCauseKind};
+            wz_session_core::write_failure::on_link(None, LinkCause::new(LinkCauseKind::Other, 0));
+        }
+        wait.lost.set(Some(fails));
+    }
+
+    /// The links of `no_room` have no room for a message of the calling thread's, which waits for
+    /// none and comes to `failed`.
+    #[cfg(all(
+        feature = "push",
+        feature = "call-cause",
+        wz_send_waits,
+        not(wz_one_link)
+    ))]
+    #[cold]
+    fn note_no_room(&self, no_room: &DroppedOn, failed: FanoutError) {
+        let mut from = 0;
+        while let Some(at) = no_room.next_from(from) {
+            from = at.saturating_add(1);
+            self.note_unsent_at(at, failed);
+        }
     }
 
     /// Count lost the `legs` of a message that waited for the room of links let go of before they
@@ -2265,7 +2340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reply cut at a fragment its link had no room for goes on from there as it is made again, by the
     /// program that asked for the room (`Self::ask_room`) or off the store. The program's own in a
     /// session it drives, whose every send comes back by that one.
-    #[cfg(any(wz_answers_go_on, wz_replies_wait))]
+    #[cfg(wz_owes_answers)]
     pub(super) fn answer_sender(&self, rid: wz_session_core::wire_id::RequestId) -> u64 {
         self.program_sender()
             .unwrap_or_else(|| wz_session_core::tx_deadline::answer_sender(rid))

@@ -1105,6 +1105,16 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// ABI tells the two ends apart (`transport-closed-whole`) keeps it.
     #[cfg(feature = "transport-closed-whole")]
     closed_whole: core::sync::atomic::AtomicBool,
+    /// The slot the session's owner numbers the link by, and one, `0` for a link of none
+    /// ([`SessionLinkActions::name_link_slot`]): what a write the link did not take names it by.
+    /// Of the place the link is made in, so a reopen leaves it.
+    #[cfg(feature = "call-cause")]
+    link_slot: AtomicU8,
+    /// Why the send that ended the link's sends failed, a word of
+    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
+    /// learns of the link's end is told. Cleared by [`SessionLinkActions::reset_for_reopen`].
+    #[cfg(feature = "call-cause")]
+    send_ended: AtomicU64,
     /// Whether the peer's Init announced the key table the build was made with
     /// (`crate::extkeytable`): only then does a put name a key of the table by its id with nothing
     /// declared, and does the link's peer have an id of it read there. Written by the admission
@@ -1214,6 +1224,12 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
+    /// What a write filter answers of this link, stated for its endpoint in place of the
+    /// session's `write-filter-scope` ([`SessionLinkActions::state_write_filter`]); `None` for the
+    /// session's. An input of the link, as `stated_initial_sn` is, so a re-handshake does not reset
+    /// it.
+    #[cfg(feature = "link-write-filter")]
+    pub(crate) stated_write_filter: Option<crate::link_settings::LinkWriteFilter>,
     /// R311y578 — the NEGOTIATED protocol patch level for this session
     /// (zenoh `TransportConfigUnicast::patch`). Seeded at
     /// [`crate::extpatch::CURRENT_PATCH`] (wz's own announcement, R121f1)
@@ -2995,11 +3011,13 @@ pub enum UnsentShared {
 macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
-        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
-        told: $told:expr, messages: $messages:expr $(,)?
+        asked: $asked:expr, lane_held: $lane_held:expr, of_group: $of_group:expr,
+        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(feature = "call-cause")]
+        crate::write_failure::no_room($asked);
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let of_group = $of_group;
         // Lost on the link it was for, whatever its sender is told: it may have left on another. A
@@ -5241,6 +5259,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_initial_sn: None,
                         #[cfg(feature = "link-settings")]
                         stated_crossing: None,
+                        #[cfg(feature = "link-write-filter")]
+                        stated_write_filter: None,
                         #[cfg(feature = "link-times")]
                         stated_send_wait_us: None,
                         #[cfg(feature = "link-times")]
@@ -5361,6 +5381,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 unwritable_replies => crate::bounded::left_empty,
                 #[cfg(feature = "transport-closed-whole")]
                 closed_whole => crate::bounded::left_empty,
+                #[cfg(feature = "call-cause")]
+                link_slot => crate::bounded::left_empty,
+                #[cfg(feature = "call-cause")]
+                send_ended => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
                 peer_sync_bits => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
@@ -7647,7 +7671,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `to` from here on: zero, the name of no sender, gives it up as [`Self::disown_chain`] does, and
     /// one given up is held again for the sender that says it comes back with its message, one of many
     /// messages ([`crate::tx_deadline::MANY_MESSAGES`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(all(
+        feature = "alloc",
+        any(feature = "replay-cache", feature = "tx-kept-chain")
+    ))]
     #[inline(never)]
     pub fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(feature = "tx-kept-chain")]
@@ -12011,6 +12038,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
     }
 
+    /// States what a write filter answers of this link in place of the session's
+    /// `write-filter-scope`: the engine that makes the link calls it before the handshake starts,
+    /// for a link whose endpoint states one, and reads it back ([`Self::stated_write_filter`]) as
+    /// the link comes up.
+    #[cfg(feature = "link-write-filter")]
+    pub fn state_write_filter(&self, filter: crate::link_settings::LinkWriteFilter) {
+        self.with_facts(|facts| facts.handshake.stated_write_filter = Some(filter));
+    }
+
+    /// What this link's endpoint states of the write filters ([`Self::state_write_filter`]);
+    /// `None` for the session's. What the statement of the node it reached says is the engine's to
+    /// read over it, once the link names that node.
+    #[cfg(feature = "link-write-filter")]
+    pub fn stated_write_filter(&self) -> Option<crate::link_settings::LinkWriteFilter> {
+        self.with_facts(|facts| facts.handshake.stated_write_filter)
+    }
+
     /// States that this link writes each message as a frame of its own, at once: no window opens on
     /// it, neither the program's (`zp_batch_start`), the one the session's senders pace, the hold
     /// of the replies nor a burst's. The engine that makes the link calls it before the link's
@@ -12341,6 +12385,51 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 _ => HandshakeLoss::LinkLost,
             },
         )
+    }
+
+    /// The link is numbered by `slot`, or by none: told by the session's owner, which numbers its
+    /// links, as the link comes up.
+    #[cfg(feature = "call-cause")]
+    pub fn name_link_slot(&self, slot: Option<u8>) {
+        self.link_slot.store(
+            slot.map_or(0, |slot| slot.wrapping_add(1)),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The link did not take the calling thread's write, for `cause`: noted by the link's slot
+    /// ([`crate::write_failure::on_link`]).
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn note_unsent(&self, cause: crate::link::LinkCause) {
+        let slot = self.link_slot.load(Ordering::Relaxed).checked_sub(1);
+        crate::write_failure::on_link(slot, cause);
+    }
+
+    /// The link did not take the calling thread's write, whose send failed on it: noted for the
+    /// cause the link ended for, the one its stack gave the send where nothing told the link's end
+    /// yet or the link stands, and `otherwise` where neither says why. A send the link refuses once an
+    /// earlier one ended it is told what that one met.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn note_send_failed(&self, otherwise: crate::link::LinkCauseKind) {
+        use crate::link::LinkCause;
+        // Read first whichever is told, so a later write does not meet this one's.
+        let mut refused = crate::write_failure::refusal();
+        if !self.sends_open() {
+            match refused {
+                Some(cause) => self.send_ended.store(cause.to_bits(), Ordering::Relaxed),
+                None => refused = LinkCause::from_bits(self.send_ended.load(Ordering::Relaxed)),
+            }
+        }
+        let end = self.end_cause();
+        self.note_unsent(if end.is_stated() {
+            end
+        } else {
+            refused.unwrap_or(LinkCause::new(otherwise, 0))
+        });
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -13201,6 +13290,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     wire_reliability,
                     priority,
                     _count,
+                    asked: matches!(pushed, Pushed::Written(_)),
                     lane_held: held_dropped,
                     of_group: stage.is_group(),
                     droppable: droppable,
@@ -18555,6 +18645,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             _reliability,
             priority,
             message.count,
+            asked: false,
             lane_held: false,
             of_group: stage.is_group(),
             droppable: droppable,
@@ -21418,6 +21509,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Why the closed transport's link ended is the closed transport's: the replacement's
             // next end is told anew.
             self.end_cause.store(0, Ordering::Release);
+            #[cfg(feature = "call-cause")]
+            self.send_ended.store(0, Ordering::Relaxed);
             #[cfg(feature = "transport-closed-whole")]
             self.closed_whole.store(false, Ordering::Release);
             #[cfg(any(

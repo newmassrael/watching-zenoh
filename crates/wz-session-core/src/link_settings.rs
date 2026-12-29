@@ -76,6 +76,19 @@ impl LinkCarrier {
     }
 }
 
+/// What a write filter answers of one link, whatever the session's `write-filter-scope` says
+/// ([`LinkSettings::write_filter`]).
+#[cfg(feature = "link-write-filter")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkWriteFilter {
+    /// A write is held back from the link by what its own peer declared, once that peer told all
+    /// it holds.
+    On = 1,
+    /// No write is held back from the link, whatever its peer declared.
+    Off = 2,
+}
+
 /// What one link is opened with apart from the session's. Every member's default is the session's
 /// own (its width, its derived origin, the configuration's carrier, its batch, lease and pace), so
 /// a statement that sets none opens the link as no statement does.
@@ -219,6 +232,9 @@ pub enum LinkMember {
     /// [`LinkSettings::retry_factor_bits`].
     #[cfg(feature = "link-times")]
     RetryFactor,
+    /// [`LinkSettings::write_filter`].
+    #[cfg(feature = "link-write-filter")]
+    WriteFilter,
 }
 
 /// How many members a statement has.
@@ -265,6 +281,8 @@ impl LinkMember {
         Self::NoProgress,
         #[cfg(feature = "link-times")]
         Self::RetryFactor,
+        #[cfg(feature = "link-write-filter")]
+        Self::WriteFilter,
     ];
 
     /// The members of a link's kind, which no group states.
@@ -397,6 +415,10 @@ pub enum LinkSettingsRefused {
         /// The outer layer's.
         outer: u64,
     },
+    /// A write filter's rule stated for a link of a session that routes for other nodes, whose
+    /// router sends its writes by its own tables and reads no link's.
+    #[cfg(feature = "link-write-filter")]
+    RoutedWriteFilter,
     /// A count of keepalives in a lease that leaves the link or the group silent for all of it
     /// under the session's pace ([`crate::lease::pace_keeps_lease`]).
     LeaseSpentSilent {
@@ -561,6 +583,28 @@ impl LinkSettings {
     /// This statement with [`Self::crossing`] as `stated`.
     pub fn with_crossing(mut self, stated: Option<CrossingLinks>) -> Self {
         self.put(LinkMember::Crossing, stated.map(|rule| rule as u64));
+        self
+    }
+
+    /// What a write filter answers of the link: whether a put, a delete or a get of an entity with
+    /// one is held back from it while its peer declared no match. `None` for the session's
+    /// `write-filter-scope`. An entity's matching status is the same under each. A group is held
+    /// back from under none, as no member speaks for the others.
+    #[cfg(feature = "link-write-filter")]
+    pub fn write_filter(&self) -> Option<LinkWriteFilter> {
+        self.get(LinkMember::WriteFilter).map(|code| {
+            if code == LinkWriteFilter::On as u64 {
+                LinkWriteFilter::On
+            } else {
+                LinkWriteFilter::Off
+            }
+        })
+    }
+
+    /// This statement with [`Self::write_filter`] as `stated`.
+    #[cfg(feature = "link-write-filter")]
+    pub fn with_write_filter(mut self, stated: Option<LinkWriteFilter>) -> Self {
+        self.put(LinkMember::WriteFilter, stated.map(|rule| rule as u64));
         self
     }
 
@@ -1467,6 +1511,16 @@ impl RowStatements {
             Some(own) => own.narrowed_within(&read),
             None => read,
         }
+    }
+
+    /// The rule each endpoint and each node states for the write filters on its links
+    /// ([`LinkSettings::write_filter`]): none in a session whose links all follow its
+    /// `write-filter-scope`.
+    #[cfg(feature = "link-write-filter")]
+    pub fn write_filters(&self) -> impl Iterator<Item = LinkWriteFilter> + '_ {
+        let links = self.links.iter().map(|(_, settings)| settings);
+        let nodes = self.nodes.iter().map(|(_, settings)| settings);
+        links.chain(nodes).filter_map(LinkSettings::write_filter)
     }
 
     /// The statements made for nodes, copied for a link taken on a listener ([`NodeAnswers`]):
@@ -2399,6 +2453,53 @@ mod tests {
             config_carrier.within(outer),
             outer.with_lease_ms(Some(1_500))
         );
+    }
+
+    /// A rule for the write filters is read back as stated, stated for a link, a group, a node and
+    /// a path's endpoints alike, and the session reads each rule its endpoints and its nodes state:
+    /// none where none does. An endpoint's own rule stands over its path's. Turned red by a rule
+    /// read as the other, a kind refused, or a walk that leaves out the nodes
+    /// (`RowStatements::write_filters`).
+    #[cfg(feature = "link-write-filter")]
+    #[test]
+    fn a_rule_for_the_write_filters_is_read_of_each_endpoint_and_node() {
+        let ruling = |rule| LinkSettings::default().with_write_filter(Some(rule));
+        let (on, off) = (
+            ruling(super::LinkWriteFilter::On),
+            ruling(super::LinkWriteFilter::Off),
+        );
+        assert_eq!(on.write_filter(), Some(super::LinkWriteFilter::On));
+        assert_eq!(off.write_filter(), Some(super::LinkWriteFilter::Off));
+        assert_eq!(LinkSettings::default().write_filter(), None);
+        assert_eq!(on.with_write_filter(None), LinkSettings::default());
+        for outer in [link_under(SnResolution::Bits32), group_under(None)] {
+            assert_eq!(on.admit_under(outer), Ok(()), "a group's: {}", outer.group);
+        }
+
+        let stated = |statements: &LinkStatements| {
+            bound(statements)
+                .write_filters()
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state(DIAL, lease_of(900)), Ok(()));
+        assert!(
+            stated(&statements).is_empty(),
+            "a statement of another member"
+        );
+        assert_eq!(statements.state_node(&[7], on), Ok(()));
+        assert_eq!(stated(&statements), [super::LinkWriteFilter::On]);
+        assert_eq!(
+            statements.state_path(PATH, &[DIAL, LISTEN], off, PathTasks::default()),
+            Ok(())
+        );
+        assert_eq!(statements.state(LISTEN, on), Ok(()));
+        let held = bound(&statements);
+        assert_eq!(
+            [AT_DIAL, AT_LISTEN].map(|at| held.of(Some(at)).write_filter()),
+            [super::LinkWriteFilter::Off, super::LinkWriteFilter::On].map(Some)
+        );
+        assert_eq!(held.write_filters().count(), 3);
     }
 
     const PATH: &str = "fast";
