@@ -295,22 +295,27 @@ impl Default for SendWithoutLink {
 /// once it answered whole, what it did not say again is taken as undeclared and it is read
 /// by what it declares, as before. An ask it does not answer is made again after twice the
 /// wait, up to the lease, and not after four at that pace; a router or a client is not
-/// asked. There the peer is read as above while the link stands. `always` treats every
-/// forward jump on the reliable channel as a lost link. The frame that showed the jump is
-/// dropped, and the supervisor of a reconnecting session opens the session again and redoes
-/// the declaration sync. One number left out before a fragment that carries nothing is no
-/// loss under any value: a sender that dropped the rest of a message for want of room tells
-/// its peer so. A frame that does not advance the number is dropped as before, and the
-/// best-effort channels are not affected. A jump that ends no link is told in the log, at
-/// the first one and at each doubling of the numbers jumped over.
-/// `until-declarations-synced-when-begun` is `until-declarations-synced` on a link this
-/// node dialled; on a link it accepted, a peer that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS
-/// pass without sending any declaration of its initial interest is taken to have none to
-/// send, which ends its sync then, while a peer that began them is waited for as under
-/// `until-declarations-synced`. With that limit at 0 there is no such shorter wait. A
-/// multicast group has no link to reopen: under every value a member whose reliable channel
-/// jumps is kept, the gap is skipped to the new number and the member's later samples are
-/// delivered.
+/// asked. There the peer is read as above while the link stands. An answer that names a key
+/// by a number the peer never said the key of over the link does not count as whole, as
+/// zenoh says a key it numbered once: the link is closed for a new one, over which the peer
+/// says its keys again, and the node that dialled it dials it again for a lease, whatever
+/// `reconnect` says. Closed so again and again it waits first, from one KeepAlive interval
+/// up to the lease, and after the sixth in a row the link stands, the peer read as above.
+/// `always` treats every forward jump on the reliable channel as a lost link. The frame
+/// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
+/// session again and redoes the declaration sync. One number left out before a fragment
+/// that carries nothing is no loss under any value: a sender that dropped the rest of a
+/// message for want of room tells its peer so. A frame that does not advance the number is
+/// dropped as before, and the best-effort channels are not affected. A jump that ends no
+/// link is told in the log, at the first one and at each doubling of the numbers jumped
+/// over. `until-declarations-synced-when-begun` is `until-declarations-synced` on a link
+/// this node dialled; on a link it accepted, a peer that lets
+/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
+/// interest is taken to have none to send, which ends its sync then, while a peer that
+/// began them is waited for as under `until-declarations-synced`. With that limit at 0
+/// there is no such shorter wait. A multicast group has no link to reopen: under every
+/// value a member whose reliable channel jumps is kept, the gap is skipped to the new
+/// number and the member's later samples are delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
 /// a peer's declaration lost that way is never noticed.
