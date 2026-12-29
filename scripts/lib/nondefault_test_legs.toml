@@ -3966,6 +3966,11 @@
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
 
+# A put whose link goes in its wait is counted lost once by its session (`session-counts`).
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 session-counts" = ""
+
 # The same calls where the faces share the send lock and a call waits for room with nothing held
 # (`reader-never-waits` without `face-send-places`).
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"

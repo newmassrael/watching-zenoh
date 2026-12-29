@@ -15437,6 +15437,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         if !face_ended(stands, established) {
             return;
         }
+        // Counted lost as it stops being counted among the links up. A link the program's close
+        // ended is no loss.
+        #[cfg(feature = "link-facts")]
+        if !self.engine.released {
+            self.count_link_lost(at);
+        }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.facts.end(&mut self.engine.standing);
             // The face's departure tells why: what the session was told its link ended for.
@@ -15841,12 +15847,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
-        // A link that came up and went; one that never came up was no link of the session's.
+        // A link that came up and went; one that never came up was no link of the session's, and one
+        // a read saw end was counted there (`Ending::end_closed_facts`).
         #[cfg(feature = "link-facts")]
         if self
             .faces
             .face(at)
-            .is_some_and(|face| face.facts.get().is_some())
+            .is_some_and(|face| face.facts.standing().is_some())
         {
             self.count_link_lost(at);
         }

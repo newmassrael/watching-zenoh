@@ -4375,6 +4375,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if offered.1 == Some(Offered::Took) {
                         wait.answered(LegFate::Took, None, || None);
                     }
+                    #[cfg(feature = "link-facts")]
+                    if offered.1.is_none() {
+                        wait.met();
+                    }
                     wait.failed_on(offered.0.err());
                     offered
                 }
@@ -4403,8 +4407,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut passes,
                 &mut offer_on,
             );
-            if again.is_some() {
-                self.legs_left(wait, false, &no_room);
+            if let Some(again) = &again {
+                self.legs_left(wait, false, again, &no_room);
             }
             let sent = match pass {
                 // A failure outweighs a drop told on another face, on whichever pass it came.
@@ -5596,6 +5600,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Offered::NoRoom => no_room.insert(at),
                         Offered::Took => wait.taken(),
                     }
+                } else {
+                    #[cfg(feature = "link-facts")]
+                    wait.met();
                 }
                 wait.failed_on(sent.err());
                 if sent.is_err() {
@@ -5609,8 +5616,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.send_handed(&mut core.0);
             drop(publishing);
             drop(core);
-            if again.is_some() {
-                self.legs_left(wait, false, &no_room);
+            if let Some(again) = &again {
+                self.legs_left(wait, false, again, &no_room);
             }
             #[cfg(feature = "publish-reached-targets")]
             if listed && outcome.is_err() {
