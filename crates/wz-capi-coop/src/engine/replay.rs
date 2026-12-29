@@ -3904,7 +3904,8 @@ pub(super) fn answer_link<
     };
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
-    // A linked peer's answer carries each entity's key whole, so it is told no key expression.
+    // A linked peer's answer names each entity's key whole or by the dictionary both ends hold, so
+    // it is told no key expression.
     let read = ToldPasses::NONE
         .with(DeclaredTable::Subscribers, asked.subscribers)
         // Aggregated, they are read whole as the answer ends.
