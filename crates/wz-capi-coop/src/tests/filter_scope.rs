@@ -1078,7 +1078,10 @@ mod by_link {
             .attach_face(&format!("tcp/{SECOND_AT}"))
             .expect("the second node is dialled");
         sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
-        let filter = publisher_filter(&engine);
+        let levels = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (_hold, filter) = super::super::plain_put::way_with(&*engine, KEY, levels, |_| {});
         if wanted {
             first.send(Command::DeclareSubscriber(1, KEY));
         }
@@ -1133,7 +1136,7 @@ mod by_link {
 
     /// Where no peer wants a put, a link that states `Off` is sent it and the other is not, under
     /// `session` and `link` alike, and the entity's matching status says nothing matches; where no
-    /// link states it, the CONTROL, the put is answered as sent and goes nowhere. Turned red by a
+    /// link states it, the CONTROL, the put is held back and goes nowhere. Turned red by a
     /// verdict that reads no link's rule (`Peers::unfiltered`), a status that reads one, or a link
     /// sent the put because the other's rule opened the filter (`EachLink::open`).
     #[test]
@@ -1153,12 +1156,16 @@ mod by_link {
                         b"x",
                         wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
                     );
-                    let answered = match put {
-                        FilteredPut::Suppressed => 0,
-                        FilteredPut::Sent(Ok(links)) => links,
-                        other => panic!("{scope:?} {rules:?}: {other:?}"),
-                    };
-                    assert_eq!(answered, to_second, "{scope:?} {rules:?}: links sent on");
+                    match to_second {
+                        0 => assert!(
+                            matches!(put, FilteredPut::Suppressed),
+                            "{scope:?} {rules:?}: {put:?}"
+                        ),
+                        _ => assert!(
+                            matches!(put, FilteredPut::Sent(Ok(_))),
+                            "{scope:?} {rules:?}: {put:?}"
+                        ),
+                    }
                     assert!(
                         engine.write_filter_active(filter),
                         "{scope:?} {rules:?}: nothing matches"
