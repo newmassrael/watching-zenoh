@@ -602,7 +602,8 @@ pub enum OpenRetry {
     /// past them. In zenoh's dialect they bound every dial, as zenoh bounds its whole connect
     /// ([`OpenCounts`]); in zenoh-pico's each endpoint of the first round has as many from its own
     /// dial, so one that answers nothing takes none of the next one's time, and an open of `n`
-    /// endpoints ends within `n` times them.
+    /// endpoints ends within `n` times them; and each of a later round of a session that goes on
+    /// without its endpoints has as many again.
     For {
         /// The bound, in milliseconds.
         ms: u64,
@@ -1250,7 +1251,8 @@ enum DialBound {
     /// The whole of it, counted from each endpoint's dial: the first round, whose every endpoint is
     /// dialled whatever those before it took. In zenoh's dialect as [`Self::Left`].
     Each,
-    /// What is left of it since the open: a round after the first.
+    /// What is left of it since the open: a round after the first; and the whole of it for each
+    /// endpoint again where the tries go on past it (`LinkData::outlasts_open`).
     Left,
     /// None of it, once the link was up, and of the endpoints of a node looked up
     /// ([`UnicastLink::walk_over`]), which are dialled once it is found, however long that took.
@@ -1499,10 +1501,18 @@ impl LinkData {
     /// the handshake after it: zenoh-pico's dialect gives each endpoint of the first round the whole
     /// of it, since zenoh-pico states that it tries the locators until that time expires and tries
     /// each at least once (`vendor/zenoh-pico/docs/config.rst` @
-    /// `Zenoh-Pico tries them until one succeeds or the configured timeout expires.`).
+    /// `Zenoh-Pico tries them until one succeeds or the configured timeout expires.`). A session
+    /// that goes on past that time gives it to each endpoint of a later round too, so one that
+    /// answers nothing holds the next as long as it did in the first.
     fn dial_end(&self, now_us: u64) -> u64 {
         match self.dial_bound() {
             DialBound::Each => now_us.saturating_add(self.times.retry.us()),
+            // Zenoh's dials past its connect have its transport's own timeout
+            // (`zenoh/src/net/runtime/orchestrator.rs` @
+            // `.open_transport_unicast(peer.clone())`).
+            DialBound::Left if self.outlasts_open() && !self.times.counts.is_from_dial() => {
+                now_us.saturating_add(self.times.retry.us())
+            }
             DialBound::Left => self.open_end(),
             DialBound::Unbound | DialBound::Own => u64::MAX,
         }
