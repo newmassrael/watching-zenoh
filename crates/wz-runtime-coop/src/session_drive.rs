@@ -526,6 +526,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         None
     }
 
+    /// The link's peer has said nothing and taken nothing for `silent_us` as the link's close
+    /// begins, which counts the peer's silence from there: told before the close's first turn, where a
+    /// receive of the link and a send on it may be made both. What the peer said unread is read
+    /// here, and a peer that did is heard now. The provided form has no peer to wait for.
+    #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        let _ = silent_us;
+    }
+
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
     /// [`Self::service`] writes before it waits. A publish that finds every slot of its session's
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
@@ -1453,6 +1462,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1588,6 +1602,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1720,6 +1739,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn peer_counts(&self) -> Option<PeerCounts> {
         (**self).peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
     }
 
     #[cfg(wz_link_owes)]
@@ -6635,6 +6659,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn peer_counts(&self) -> Option<PeerCounts> {
         self.0.peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        self.0.silent_for(silent_us);
     }
 
     #[cfg(wz_link_owes)]
