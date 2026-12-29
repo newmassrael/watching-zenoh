@@ -145,7 +145,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
     #[cfg(any(
         feature = "group",
-        all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
+        all(
+            wz_owes_answers,
+            any(not(wz_place_waits), feature = "replay-cache", feature = "link-facts")
+        )
     ))]
     #[inline(always)]
     pub(super) fn hold_send_under<'h>(
@@ -243,7 +246,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(
         feature = "group",
         wz_replies_wait,
-        all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
+        all(
+            wz_owes_answers,
+            any(not(wz_place_waits), feature = "replay-cache", feature = "link-facts")
+        )
     ))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
