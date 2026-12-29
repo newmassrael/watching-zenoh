@@ -307,6 +307,45 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
     });
 }
 
+/// A snapshot whose session dials a node that never answered is told so where no token answers it, and
+/// not beside the session's own token. Turned red by an own token that does not count as an answer
+/// (`GetRow::answered`). The CONTROL is the snapshot of a key the session holds no token on.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_snapshot_its_sessions_own_token_answered_is_not_told_that_no_node_is_linked() {
+    let tells = wz_session_core::session_tables::MAY_TELL_CUT
+        && wz_session_core::policy::SessionPolicy::defaults().get_tells_cut_short();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+            ..config
+        }));
+        engine
+            .declare_entity_on_wire(
+                "demo/snap/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the engine has liveliness");
+        let unlinked = (ReplyKind::Err, String::new(), b"Not linked yet".to_vec());
+        for (key, expected) in [
+            (
+                "demo/snap/**",
+                vec![(ReplyKind::Put, "demo/snap/own".to_owned(), Vec::new())],
+            ),
+            ("demo/none/**", Vec::from_iter(tells.then_some(unlinked))),
+        ] {
+            let (_, leg) = ask(&engine, key, 0, None);
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "seed {seed:#x}, {key}: over inside the call");
+            assert_eq!(leg.replies, expected, "seed {seed:#x}, {key}");
+        }
+    });
+}
+
 /// A snapshot is handed a key the session itself and a peer both hold a token on once in a session
 /// told each token, whose own answer came first, and once from each in a session told of keys, as
 /// upstream's is. A token the session declared after the snapshot was asked answered nothing, so
@@ -900,12 +939,11 @@ fn a_snapshot_ends_with_its_link() {
 
 /// Snapshots asked of a link beside a group stand through what the group's members say to one
 /// another: a member that asks the group for its tokens draws its Interest's id from a count of its
-/// own, which gives the ids the snapshots were drawn, and the member that answers names no more than
-/// that id in its token and its DeclFinal. Each snapshot takes the members' answers to its own
-/// Interest, asked in the session's own names on the group, and stands on the link's peer's. The
-/// CONTROLs are the token, which the member that asked was told, and the ids, one of which its
-/// Interest was asked under. Turned red by a token or a DeclFinal of a group's member read by its id
-/// as it came (`registry::own_interest`).
+/// own, and the member that answers names no more than that id in its token and its DeclFinal. Each
+/// snapshot takes the members' answers to its own Interest alone, and stands on the link's peer's.
+/// The CONTROL is the token, which the member that asked was told. Turned red by members that count
+/// their ids alike (`wz_session_core::wire_id::RequestNames::entities_from`): the member then asks
+/// under the id of a snapshot, which takes its answer too.
 #[cfg(all(
     feature = "liveliness",
     feature = "group",
@@ -924,7 +962,8 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
     use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
-    /// More ids than the member that asks spends before its Interest's.
+    /// More ids than the member that asks spends before its Interest's, so one of the snapshots'
+    /// would be the member's too where both counted from one place.
     const ASKED: usize = 4;
 
     each_seed(|seed| {
@@ -982,8 +1021,8 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
             .entity_id_of(watching.id)
             .expect("a subscriber is asked under its entity's id");
         assert!(
-            router.seen(|s| s.interest_ids[before..].contains(&u64::from(theirs))),
-            "CONTROL: the member's Interest carries the id of a snapshot"
+            router.seen(|s| !s.interest_ids[before..].contains(&u64::from(theirs))),
+            "the member's Interest carries the id of no snapshot"
         );
         sim.turns_until("CONTROL: the member that asked to hear the token", || {
             heard

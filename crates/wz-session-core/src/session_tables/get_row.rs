@@ -111,8 +111,8 @@ pub enum GetFate {
     /// A reply that came while a call of its callback ran had no room to wait for that call's end:
     /// its callback is owed that word after what it held, where nothing cut it before.
     Short = 8,
-    /// No leg is left to send a Final, and the session's links were still to be opened as it was
-    /// asked: its callback is owed the word that a node of theirs was not asked after what it held.
+    /// No leg is left to send a Final, nobody answered it, and the session's links were still to be
+    /// opened as it was asked: its callback is owed the word that a node of theirs was not asked.
     Unlinked = 9,
 }
 
@@ -121,6 +121,9 @@ pub enum GetFate {
 /// ([`GetFate::Short`]): read as standing, so the get goes on for the others, and as that fate once
 /// none is left.
 const CUT: u8 = 0x10;
+
+/// The byte of a standing get that will end [`GetFate::Unlinked`] if nobody answers it.
+const UNLINKED: u8 = CUT | GetFate::Unlinked as u8;
 
 /// Whether a get of this build may tell its caller that it ended short of a Final
 /// (`get-tells-cut-short`): what a build that never does keeps nothing for.
@@ -413,11 +416,23 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
 
     /// A peer of the standing get will send it no Final, or a reply of one was lost, for `why`, with
     /// the session held: what the get reads of its end once its last leg is gone ([`Self::over`]),
-    /// the first such word.
+    /// the first such word. That a link was still to be opened gives way to any other, as an answer
+    /// takes it back ([`Self::answered`]) and must take back nothing else.
     pub(super) fn cut(&self, why: GetFate) {
         let fate = &self.fate.0;
-        if MAY_TELL_CUT && fate.load(Ordering::Relaxed) == GetFate::Standing as u8 {
+        let byte = fate.load(Ordering::Relaxed);
+        if MAY_TELL_CUT && (byte == GetFate::Standing as u8 || byte == UNLINKED) {
             fate.store(CUT | why as u8, Ordering::Relaxed);
+        }
+    }
+
+    /// An answer of the standing get came, a sample or an error, with the session held: its end says
+    /// no more that a link was still to be opened as it was asked ([`GetFate::Unlinked`]).
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn answered(&self) {
+        let fate = &self.fate.0;
+        if MAY_TELL_CUT && fate.load(Ordering::Relaxed) == UNLINKED {
+            fate.store(GetFate::Standing as u8, Ordering::Relaxed);
         }
     }
 
@@ -628,7 +643,8 @@ mod tests {
 
     /// A get a face left owing its Final stands on for its other faces and ends lost, not answered;
     /// a deadline that passes first ends it timed out, and a stop is written over either. One cut
-    /// twice ends as the first cut says. The CONTROL is the get no face left. Turned red by a cut
+    /// twice ends as the first cut says, but where that is that its links were still to be opened,
+    /// which any other takes the place of. The CONTROL is the get no face left. Turned red by a cut
     /// that ends the get where others still owe, by an end that does not read it, or by a later cut
     /// written over the first.
     #[test]
@@ -652,7 +668,7 @@ mod tests {
             (GetFate::Lost, GetFate::Unasked),
             (GetFate::Unasked, GetFate::Lost),
             (GetFate::Short, GetFate::Lost),
-            (GetFate::Unlinked, GetFate::Unasked),
+            (GetFate::Lost, GetFate::Unlinked),
         ] {
             let both = row(None);
             both.cut(first);
@@ -661,10 +677,47 @@ mod tests {
             assert!(both.give_fate(first));
             assert!(both.fate().hands() && both.fate().cut_short());
         }
+        for then in [GetFate::Lost, GetFate::Unasked, GetFate::Short] {
+            let both = row(None);
+            both.cut(GetFate::Unlinked);
+            both.cut(then);
+            assert_eq!(both.over(), then, "a link to be opened gives way");
+        }
         let due = row(None);
         due.cut(GetFate::Lost);
         assert!(due.give_fate(GetFate::TimedOut));
         assert_eq!(due.fate(), GetFate::TimedOut);
+    }
+
+    /// An answer takes back that the get's links were still to be opened, and no other word of its
+    /// end, whether the other came before the answer or after it; a get nobody answered keeps it,
+    /// the CONTROL. Turned red by an answer that takes back every cut, or none.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn an_answer_takes_back_that_the_links_were_still_to_be_opened() {
+        if !MAY_TELL_CUT {
+            return;
+        }
+        let nobody = row(None);
+        nobody.cut(GetFate::Unlinked);
+        assert_eq!(nobody.over(), GetFate::Unlinked, "CONTROL: nobody answered");
+        let told = row(None);
+        told.cut(GetFate::Unlinked);
+        told.answered();
+        assert_eq!(told.fate(), GetFate::Standing);
+        assert_eq!(told.over(), GetFate::Answered);
+        for why in [GetFate::Lost, GetFate::Unasked, GetFate::Short] {
+            for answer_first in [false, true] {
+                let left = row(None);
+                left.cut(GetFate::Unlinked);
+                if answer_first {
+                    left.answered();
+                }
+                left.cut(why);
+                left.answered();
+                assert_eq!(left.over(), why, "answer first: {answer_first}");
+            }
+        }
     }
 
     #[test]

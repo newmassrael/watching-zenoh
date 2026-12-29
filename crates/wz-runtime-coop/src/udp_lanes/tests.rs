@@ -346,6 +346,10 @@ impl DatagramSocket for Sealing {
         self.forgotten.borrow_mut().push(peer);
     }
 
+    fn unsealed_cause_of(_: &()) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::Timeout
+    }
+
     fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
         None
     }
@@ -367,8 +371,8 @@ impl DatagramSocket for Sealing {
 /// datagram into the link's buffer as that type is read, and is sealed from the start with no
 /// timer of its own; a socket of the link's own answers for itself. Turned red by a lane that
 /// lends where its link's own socket reads into a buffer (`LaneSocket`'s `LENT_CAPACITY`), a lane
-/// whose `sealed`, `step_due_ms` or `forget_peer` are not its own, or an own socket's not
-/// forwarded.
+/// whose `sealed`, `step_due_ms` or `forget_peer` are not its own, or an own socket's, or why it
+/// was not made, not forwarded.
 #[cfg(feature = "dtls")]
 #[test]
 fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_for_itself() {
@@ -399,4 +403,9 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
     assert_eq!(own.sealed(), Ok(true));
     own.forget_peer(B);
     assert_eq!(*sealing.forgotten.borrow(), [B]);
+    assert_eq!(
+        LaneSocket::<Queue, Sealing>::unsealed_cause_of(&()),
+        wz_session_core::link::LostCause::Timeout,
+        "why its own socket's layer was not made"
+    );
 }

@@ -294,7 +294,9 @@ enum FullPolicy {
     Block,
     /// pico `_z_fifo_mt_push` (`Z_FEATURE_MULTI_THREAD == 0`) →
     /// `_z_fifo_push_drop`: a single-threaded program has nobody to wait for, so
-    /// the NEW element is freed and the collection keeps what it holds.
+    /// the NEW element is freed and the collection keeps what it holds. A reply dropped so is
+    /// told of behind the last one held ([`ChannelState::lost`]), and the first element of a
+    /// channel dropped so, whatever it is, in the program's log ([`drop_newest`]).
     #[cfg(not(feature = "multi-thread"))]
     DropNewest,
     /// pico `_z_ring_mt_push` → `_z_ring_push_force_drop`: evict the OLDEST
@@ -314,11 +316,15 @@ struct ChannelState {
     /// their places are not plain pointers.
     items: Ring,
     closed: bool,
-    /// The element that says replies were lost here for want of memory, null while none was: the
+    /// The element that says replies were lost here for want of memory, or of a place in a fifo that
+    /// waits for none ([`FIFO_FULL`]), null while none was: the
     /// block of a lost one, made the error reply of [`crate::get::say_lost_in`], and pulled after
     /// the last element of the closed channel ([`Self::next`]).
     #[cfg(feature = "query")]
     lost: AtomicPtr<c_void>,
+    /// Whether the program's log was told that this fifo dropped an element it had no place for.
+    #[cfg(not(feature = "multi-thread"))]
+    told_full: bool,
 }
 
 impl ChannelState {
@@ -508,6 +514,8 @@ impl Channel {
                     closed: false,
                     #[cfg(feature = "query")]
                     lost: AtomicPtr::new(core::ptr::null_mut()),
+                    #[cfg(not(feature = "multi-thread"))]
+                    told_full: false,
                 })
             });
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).not_empty)));
@@ -828,6 +836,14 @@ impl RefusedTake {
         })
     }
 
+    /// Whether the element is a reply.
+    fn is_reply(&self) -> bool {
+        #[cfg(feature = "query")]
+        return matches!(self.facts.channel, Some(ChannelElement::Reply));
+        #[cfg(not(feature = "query"))]
+        false
+    }
+
     /// The take made again.
     ///
     /// # Safety
@@ -897,34 +913,27 @@ unsafe fn settle_refused_take(
     };
     tell_lost(gone);
     // SAFETY: the caller's: the element is this call's to release.
-    unsafe { lose(channel, &refused, elem, free_f) };
+    unsafe { lose(channel, refused.is_reply(), elem, free_f) };
     Some(code)
 }
 
-/// Let go of `elem`, which `channel` lost for want of memory: a program that pulls would else take
-/// the replies it was handed for all there were. The block of a lost reply stays behind as the word
+/// Let go of `elem`, which `channel` lost for want of memory or of a place: a program that pulls
+/// would else take the replies it was handed for all there were. The block of a lost reply stays behind as the word
 /// of it ([`ChannelState::lost`]), so that the word needs no memory where there was none, and
 /// takes the place of the one before it, which is freed.
 ///
 /// # Safety
-/// `elem` is an element of the kind `refused` is one of, this call's to release with `free_f`.
-unsafe fn lose(
-    channel: &Channel,
-    refused: &RefusedTake,
-    elem: *mut c_void,
-    free_f: z_element_free_f,
-) {
+/// `elem` is this call's to release with `free_f`, and an owned reply where `reply` says so.
+unsafe fn lose(channel: &Channel, reply: bool, elem: *mut c_void, free_f: z_element_free_f) {
     let mut gone = elem;
     #[cfg(feature = "query")]
-    if wz_session_core::session_tables::MAY_TELL_CUT
-        && matches!(refused.facts.channel, Some(ChannelElement::Reply))
-    {
+    if wz_session_core::session_tables::MAY_TELL_CUT && reply {
         // SAFETY: the caller's: an owned reply, let go of here.
         unsafe { crate::get::say_lost_in(gone) };
         gone = core::mem::replace(channel.state.lock().lost.get_mut(), gone);
     }
     #[cfg(not(feature = "query"))]
-    let _ = (channel, refused);
+    let _ = (channel, reply);
     if let Some(free) = free_f.filter(|_| !gone.is_null()) {
         // SAFETY: the caller's; freed with no lock held.
         unsafe { free(&mut gone) };
@@ -1002,8 +1011,46 @@ unsafe fn evict_for_memory(
             return Settled::Lost(gone, code);
         };
         // SAFETY: the caller's: an element of the ring, taken out of it.
-        unsafe { lose(channel, refused, raw, free_f) };
+        unsafe { lose(channel, refused.is_reply(), raw, free_f) };
     }
+}
+
+/// Let go of `elem`, which the full fifo `channel` has no place for. zenoh-pico's channel macro
+/// answers its caller nothing of a push, and the program is told of a reply as of one lost for want
+/// of memory ([`lose`]). What the element is, its handle says, by the pool it lies in. A sample or a
+/// query has no such word, and neither names a session to count it, so the program's log says the
+/// first element a channel drops. The drop of a query is the end of its answer, which its asker
+/// hears then.
+///
+/// # Safety
+/// As [`push`]'s, the element this call's to release.
+#[cfg(not(feature = "multi-thread"))]
+#[cold]
+#[inline(never)]
+unsafe fn drop_newest(channel: &Channel, elem: *mut c_void, free_f: z_element_free_f) {
+    #[cfg(feature = "query")]
+    let reply = {
+        // SAFETY: the caller's: an element opens with its handle.
+        let handle = unsafe { elem.cast::<*mut u8>().read() };
+        NonNull::new(handle).is_some_and(|at| {
+            crate::process_pool::holds_one_of(crate::object_slot::Kind::Reply, at)
+        })
+    };
+    #[cfg(not(feature = "query"))]
+    let reply = false;
+    let (told, capacity) = {
+        let mut state = channel.state.lock();
+        let told = core::mem::replace(&mut state.told_full, true);
+        (told, state.items.places.len())
+    };
+    if !told {
+        wz_session_core::diag_warn!(
+            "a fifo of {capacity} is full and its library has no thread to wait for a receive: it \
+             drops what comes until the program receives, and says so once"
+        );
+    }
+    // SAFETY: the caller's.
+    unsafe { lose(channel, reply, elem, free_f) };
 }
 
 /// Tell the program's log of `gone` more elements its channels lost for want of memory: the first,
@@ -1080,6 +1127,11 @@ unsafe fn push(
     drop(state);
     if refused.is_none() {
         channel.not_empty.notify_one();
+    }
+    #[cfg(not(feature = "multi-thread"))]
+    if let Some(elem) = refused.filter(|_| !closed && policy == FullPolicy::DropNewest) {
+        drop_newest(channel, elem, free_f);
+        return Z_OK;
     }
     // Released with the lock let go: the free function is C code that may re-enter this library (a
     // `z_owned_sample_t`'s drop runs this crate's own `z_sample_drop`), and running it under the
@@ -1218,6 +1270,8 @@ unsafe fn clear(slot: *mut c_void, free_f: z_element_free_f) {
             closed: true,
             #[cfg(feature = "query")]
             lost: AtomicPtr::new(core::ptr::null_mut()),
+            #[cfg(not(feature = "multi-thread"))]
+            told_full: false,
         },
     );
     drop(channel);
@@ -2395,6 +2449,93 @@ mod refused_take_tests {
         }
     }
 
+    /// Three hundred replies into a fifo of four nobody receives from: a single-threaded program is
+    /// handed the four and then the word that replies were lost, once and before the fifo answers
+    /// closed, as one is whose memory ran short. A fifo that had a place for each says nothing, nor
+    /// does a full ring, which keeps the newest. Every reply is freed or pulled once. Turned red by a
+    /// push into a full fifo that frees the reply untold (`drop_newest`).
+    #[cfg(all(feature = "query", not(feature = "multi-thread")))]
+    #[test]
+    fn a_single_threaded_fifo_too_short_for_its_replies_says_some_were_lost() {
+        use crate::get::{reply_callback, z_loaned_reply_t, z_owned_reply_t, CReplyClosure};
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+        type Push = unsafe extern "C" fn(*const c_void, *mut c_void, z_element_free_f) -> ZResult;
+        type Pull = unsafe extern "C" fn(*mut c_void, *mut c_void, z_element_move_f) -> ZResult;
+        frees_replies!(FREED, counts);
+        /// What zenoh-pico's channel macro does with a reply lent to it (`_z_*_send`).
+        unsafe fn sends(reply: *mut z_loaned_reply_t, at: *mut c_void, push: Push) {
+            let elem = Box::into_raw(Box::new(core::mem::zeroed::<z_owned_reply_t>()));
+            assert_eq!(crate::get::z_reply_take_from_loaned(elem, reply), Z_OK);
+            assert_eq!(push(elem.cast_const().cast(), at, Some(counts)), Z_OK);
+        }
+        unsafe extern "C" fn into_fifo(reply: *mut z_loaned_reply_t, at: *mut c_void) {
+            sends(reply, at, _z_fifo_mt_push);
+        }
+        unsafe extern "C" fn into_ring(reply: *mut z_loaned_reply_t, at: *mut c_void) {
+            sends(reply, at, _z_ring_mt_push);
+        }
+        /// `sent` replies lent to `call` as a session lends them, then every pull to the close:
+        /// how many were values, and the errors behind them.
+        unsafe fn reads(
+            at: *mut c_void,
+            call: crate::get::z_closure_reply_callback_t,
+            sent: usize,
+            pull: Pull,
+            shut: impl Fn() -> ZResult,
+        ) -> (usize, Vec<Vec<u8>>) {
+            for _ in 0..sent {
+                wz_session_core::callbacks::GetCallback::hand(
+                    &reply_callback(CReplyClosure::uncounted(at, call, None), None),
+                    &ReplyRef::new(1, "demo/fifo", ReplyKind::Put, b"v"),
+                    true,
+                );
+            }
+            assert_eq!(shut(), Z_OK);
+            let (mut values, mut errors) = (0, Vec::new());
+            loop {
+                let mut out: z_owned_reply_t = core::mem::zeroed();
+                match pull(core::ptr::from_mut(&mut out).cast(), at, Some(moves_reply)) {
+                    Z_OK => match error_of(out) {
+                        None if errors.is_empty() => values += 1,
+                        None => panic!("a reply behind the word that some were lost"),
+                        Some(error) => errors.push(error),
+                    },
+                    code => {
+                        assert_eq!(code, Z_RES_CHANNEL_CLOSED);
+                        return (values, errors);
+                    }
+                }
+            }
+        }
+        // SAFETY: collections of this frame, and replies pushed and pulled as the macro does.
+        unsafe {
+            for (capacity, sent, handed, lost) in [(4, 300, 4, 1), (8, 6, 6, 0), (4, 4, 4, 0)] {
+                let before = FREED.load(Ordering::Relaxed);
+                let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+                assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), capacity), Z_OK);
+                let at = fifo.as_mut_ptr().cast::<c_void>();
+                let shut = || _z_fifo_mt_close(at.cast());
+                let (values, errors) = reads(at, Some(into_fifo), sent, _z_fifo_mt_pull, shut);
+                assert_eq!(values, handed);
+                assert_eq!(errors, vec![b"Reply lost".to_vec(); lost]);
+                _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(counts));
+                let freed = FREED.load(Ordering::Relaxed) - before;
+                assert_eq!(
+                    freed,
+                    sent - handed - lost,
+                    "the word is a lost one's own block"
+                );
+            }
+            let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 4), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            let shut = || _z_ring_mt_close(at.cast());
+            let (values, errors) = reads(at, Some(into_ring), 300, _z_ring_mt_pull, shut);
+            assert_eq!((values, errors.len()), (4, 0));
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(counts));
+        }
+    }
+
     /// A program that drops its channel without a pull is told nothing and is left nothing: each
     /// element it was handed is freed once, the lost ones among them, closed or not, and a channel
     /// that lost none answers closed at once. Turned red by a clear that leaves the word of a loss
@@ -2688,6 +2829,171 @@ mod refused_take_tests {
             assert_eq!(sent, Z_OK);
             assert_eq!(next(_z_ring_mt_try_pull, at), Ok(3));
             _z_ring_mt_clear(ring.as_mut_ptr(), Some(release));
+        }
+    }
+}
+
+/// The queries a program of one thread keeps in a fifo of zenoh-pico's, asked by a second session of
+/// the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "multi-thread")
+))]
+mod one_thread_query_tests {
+    use super::*;
+
+    use crate::get::{
+        z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
+        z_loaned_reply_t, z_owned_closure_reply_t, z_query_consolidation_none, z_reply_is_ok,
+    };
+    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+    use crate::query::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
+        z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_drop, z_query_move,
+        z_query_take_from_loaned, z_queryable_options_default, z_queryable_options_t,
+        z_undeclare_queryable,
+    };
+    use crate::sim_world::World;
+    use crate::z_view_keyexpr_t;
+
+    /// The channel macro's free of a query: its drop, and its block.
+    unsafe extern "C" fn free_query(slot: *mut *mut c_void) {
+        let query = (*slot).cast::<z_owned_query_t>();
+        z_query_drop(z_query_move(query));
+        drop(Box::from_raw(query));
+        *slot = core::ptr::null_mut();
+    }
+
+    /// The channel macro's mover of a query: the query copied out and its block released.
+    unsafe extern "C" fn moves_query(dst: *mut c_void, src: *mut c_void) {
+        dst.cast::<z_owned_query_t>()
+            .write(*Box::from_raw(src.cast()));
+    }
+
+    /// What zenoh-pico's channel macro does with a query lent to it (`_z_*_send`).
+    unsafe extern "C" fn sends(query: *const z_loaned_query_t, fifo: *mut c_void) {
+        let elem = Box::into_raw(Box::new(core::mem::zeroed::<z_owned_query_t>()));
+        assert_eq!(z_query_take_from_loaned(elem, query.cast_mut()), Z_OK);
+        let pushed = _z_fifo_mt_push(elem.cast_const().cast(), fifo, Some(free_query));
+        assert_eq!(pushed, Z_OK);
+    }
+
+    /// What a get was handed: its values, its errors, and whether it ended.
+    #[derive(Default)]
+    struct Asked {
+        values: AtomicUsize,
+        errors: AtomicUsize,
+        ended: AtomicBool,
+    }
+
+    unsafe extern "C" fn heard(reply: *mut z_loaned_reply_t, asked: *mut c_void) {
+        let asked = &*asked.cast::<Asked>();
+        let count = if z_reply_is_ok(reply) {
+            &asked.values
+        } else {
+            &asked.errors
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    unsafe extern "C" fn ended(asked: *mut c_void) {
+        (*asked.cast::<Asked>())
+            .ended
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Three gets of a queryable whose program keeps the queries in a fifo of one place and receives
+    /// none: the two the full fifo dropped end at once, answered by nobody and long before their
+    /// deadline, and the one it holds stands until the program receives its query and lets it go.
+    /// Turned red by a push into a full fifo that keeps the query it has no place for
+    /// (`drop_newest`), whose asker would wait out its deadline.
+    #[test]
+    fn a_query_a_full_fifo_drops_ends_its_asker_at_once() {
+        let asked: [Asked; 3] = Default::default();
+        let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+        // SAFETY: every pointer is to a live value of this frame, and the fifo and `asked` outlive
+        // both sessions, whose callbacks reach them.
+        unsafe {
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 1), Z_OK);
+            let at = fifo.as_mut_ptr().cast::<c_void>();
+            let world = World::new();
+            let mut listener = world.listening();
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/fifo".as_ptr()),
+                Z_OK
+            );
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(z_closure_query(&mut closure, Some(sends), None, at), Z_OK);
+            let mut options: z_queryable_options_t = core::mem::zeroed();
+            z_queryable_options_default(&mut options);
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            let declared = z_declare_queryable(
+                crate::z_session_loan(&*listener),
+                &mut queryable,
+                z_view_keyexpr_loan(&key),
+                z_closure_query_move(&mut closure),
+                &options,
+            );
+            assert_eq!(declared, Z_OK);
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
+
+            for asked in &asked {
+                let context = core::ptr::from_ref(asked).cast_mut().cast::<c_void>();
+                let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
+                let made = z_closure_reply(&mut reply, Some(heard), Some(ended), context);
+                assert_eq!(made, Z_OK);
+                let mut get: z_get_options_t = core::mem::zeroed();
+                z_get_options_default(&mut get);
+                get.consolidation = z_query_consolidation_none();
+                get.timeout_ms = 120_000;
+                let code = z_get(
+                    crate::z_session_loan(&*dialler),
+                    z_view_keyexpr_loan(&key),
+                    c"".as_ptr(),
+                    z_closure_reply_move(&mut reply),
+                    &mut get,
+                );
+                assert_eq!(code, Z_OK);
+            }
+            let is_over = |at: usize| asked[at].ended.load(Ordering::Relaxed);
+            assert!(
+                world.turn_until(|| is_over(1) && is_over(2)),
+                "the drop of a query is the end of its answer"
+            );
+            world.turns_to_rest();
+            assert!(!is_over(0), "the fifo holds the first query");
+
+            let mut held: z_owned_query_t = core::mem::zeroed();
+            let mut pull = || {
+                let out = core::ptr::from_mut(&mut held).cast();
+                _z_fifo_mt_try_pull(out, at, Some(moves_query))
+            };
+            assert_eq!(pull(), Z_OK);
+            assert_eq!(pull(), Z_RES_CHANNEL_NODATA, "one was held");
+            z_query_drop(z_query_move(&mut held));
+            assert!(world.turn_until(|| is_over(0)));
+            for asked in &asked {
+                assert_eq!(asked.values.load(Ordering::Relaxed), 0);
+                assert_eq!(asked.errors.load(Ordering::Relaxed), 0);
+            }
+
+            let undeclared = z_undeclare_queryable(crate::query::z_queryable_move(&mut queryable));
+            assert_eq!(undeclared, Z_OK);
+            for session in [&mut listener, &mut dialler] {
+                assert_eq!(world.close(session), Z_OK);
+            }
+            world.end([listener, dialler]);
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(free_query));
         }
     }
 }

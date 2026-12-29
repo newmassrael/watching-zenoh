@@ -126,6 +126,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(true)
     }
 
+    /// Whether the calling thread runs the receive task that is the owner `member` of a row: `None`
+    /// where `member` is none of the session's receive tasks, a thread of the pool's.
+    #[cfg(wz_reads_on)]
+    pub(in super::super) fn path_task_here(&self, member: usize) -> Option<bool> {
+        let index = member.checked_sub(MOST_OWNERS)?;
+        let task = self.paths.tasks.get(index)?;
+        Some(task.on.load(Ordering::Acquire) == os::current_word())
+    }
+
     /// Wake the receive task that is the owner `member` of a row: `false` where `member` is
     /// none of the session's receive tasks, a thread of the pool's.
     pub(in super::super) fn wake_path_task(&self, member: usize) -> bool {

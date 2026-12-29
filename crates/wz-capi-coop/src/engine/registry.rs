@@ -220,28 +220,6 @@ fn routed_get_of<Abi: EngineCallbacks>(
     row.owed().owes(ROUTER_PLACE).then_some(get)
 }
 
-/// The Interest id of the session's own that `id`, which a declaration of `sender`
-/// (`LentDeclare::sender`) names, answers: as the session drew it on a link, and in the own names of
-/// the session of `zid` on a group (`RequestNames`), whose members hear the answers to each other's
-/// Interests too, so what one says to another's names no snapshot of this session's.
-#[cfg(feature = "liveliness-get")]
-#[inline(always)]
-fn own_interest(
-    sender: u64,
-    id: u64,
-    #[cfg(feature = "group")] zid: &SessionZid,
-) -> wz_session_core::wire_id::InterestId {
-    let id = wz_session_core::wire_id::interest_id_as_read(id);
-    #[cfg(feature = "group")]
-    if sender != 0 {
-        core::hint::cold_path();
-        return wz_session_core::wire_id::RequestNames::on_group(zid.as_slice()).turned(id);
-    }
-    #[cfg(not(feature = "group"))]
-    let _ = sender;
-    id
-}
-
 /// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
@@ -1940,7 +1918,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
-        #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
     ) -> wz_session_core::declare::remote::DeclareCame {
         use wz_session_core::declare::remote::DeclareCame;
         #[cfg(feature = "declarations-synced-event")]
@@ -1976,8 +1953,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     (face.at(), &mut *asks),
                     declare,
                     token,
-                    #[cfg(all(feature = "group", feature = "liveliness-get"))]
-                    zid,
                 );
                 miss_number(set, declare, read);
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
@@ -2011,12 +1986,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         #[cfg(feature = "liveliness-get")]
         if let Some(interest_id) = ended {
             core::hint::cold_path();
-            let interest_id = own_interest(
-                declare.sender(),
-                interest_id,
-                #[cfg(feature = "group")]
-                zid,
-            );
+            let interest_id = wz_session_core::wire_id::interest_id_as_read(interest_id);
             self.end_snapshot_leg(face, interest_id);
             // The last leg ends the get, which the hold's end hands out.
             came = came | DeclareCame::MOVED;
@@ -2192,7 +2162,7 @@ fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDecl
     let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
     let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
     if reask.hears(named, ends, unnumbered) {
-        set.peer.remote_mut().mark_unheard(false);
+        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
     }
 }
 
@@ -2219,7 +2189,7 @@ fn miss_number(
         .first_mut()
         .is_some_and(|reask| reask.unknown_number(named))
     {
-        set.peer.remote_mut().mark_unheard(false);
+        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
     }
 }
 
@@ -2241,7 +2211,6 @@ fn lend_token<Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
-    #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
 ) -> wz_session_core::declare::remote::DeclareCame {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
@@ -2269,12 +2238,7 @@ fn lend_token<Abi: EngineCallbacks>(
     if let Some((interest_id, get)) = named.and_then(|id| {
         // A token the peer declares names no interest; one an Interest or a get asked for does.
         core::hint::cold_path();
-        let own = own_interest(
-            record.sender(),
-            id,
-            #[cfg(feature = "group")]
-            zid,
-        );
+        let own = wz_session_core::wire_id::interest_id_as_read(id);
         Some((own, snapshot_asked_of(&app.tables, own, at)?))
     }) {
         // The engine reads no count of keys past the room; the claim needs one to write to.
@@ -2918,7 +2882,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     app.miss_declarations_among(&mut set.peer, &others);
                     // The answer of an ask under way may be what was lost: it lets go of nothing.
                     if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
-                        set.peer.remote_mut().mark_unheard(false);
+                        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     }
                 });
         }

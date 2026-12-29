@@ -436,9 +436,10 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
 /// A put that may not be dropped and a request of a get, each refused in a callback by the links
 /// that have no room for it, are lost once on each full link and on no other; the put to a set of
 /// nodes goes to none of them, and is lost on the full one, in a callback or once its wait is
-/// spent. The CONTROL is the put of a session its program drives, which is refused it until the
-/// link has room and keeps it. Turned red by a refusal that counts nothing
-/// (`Session::count_refused`).
+/// spent. A put of a session its program drives is refused it, and lost on no link where none took it,
+/// as the program keeps it until there is room; where the other link took it, it is lost on the
+/// full one. Turned red by a refusal that counts nothing (`Session::count_refused`), or by one that
+/// counts what the program keeps (`Session::keeps_refused`).
 #[cfg(all(feature = "app-transport", feature = "link-facts"))]
 #[test]
 fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
@@ -500,7 +501,13 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
                 world.engine.driven_by_program();
                 let before = lost(&world.engine);
                 assert!(put(&world.engine), "CONTROL: {case}: refused to its caller");
-                assert_eq!(lost(&world.engine), before, "CONTROL: {case}: driven");
+                // One the other link took is not made again as the same put (`Session::keeps_refused`).
+                let alone = if stalled.len() == world.peers.len() {
+                    0
+                } else {
+                    full
+                };
+                assert_eq!(lost(&world.engine) - before, alone, "{case}: driven");
             }
         }
     });

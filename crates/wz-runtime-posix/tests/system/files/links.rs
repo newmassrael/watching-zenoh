@@ -66,9 +66,9 @@ fn links_bound_on_ipv4_dial_an_ipv6_locator_over_its_family() {
         .link_endpoints()
         .expect("a dialled link knows both ends");
     assert_eq!(ends.dst.as_str(), format!("udp/[::1]:{udp_port}"));
-    // The address its datagrams leave from, where a dialled socket is connected; the
-    // unspecified one it was bound to elsewhere.
-    let own = match <host::UdpSocket as DatagramSocket>::CONNECTS {
+    // The address its datagrams leave from, where a dialled socket is connected or asks for it
+    // (Windows); the unspecified one it was bound to elsewhere.
+    let own = match <host::UdpSocket as DatagramSocket>::CONNECTS || cfg!(windows) {
         true => "udp/[::1]:",
         false => "udp/[::]:",
     };
