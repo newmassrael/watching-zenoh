@@ -537,7 +537,7 @@ fn a_written_tcp_endpoint_is_dialled_and_the_listening_node_accepts_it() {
     #[cfg(not(feature = "adminspace-core"))]
     let _ = session;
     #[cfg(feature = "adminspace-core")]
-    names_its_link(session.actions());
+    names_its_link(&**session.actions());
 }
 
 /// The row of `session`, which A accepted from B, names both ends of its link.
