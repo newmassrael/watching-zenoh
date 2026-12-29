@@ -9091,7 +9091,7 @@ pub struct BlockedOwner {
 /// own way; the count of the faces' writes, which moves at every change of what a peer declared; the
 /// count of the session's own declarations a verdict reads, which moves at every filter undeclared, and
 /// while one stands at every subscriber and queryable; whether the session holds a
-/// group the filters do not ask; and whether the session speaks for itself on its faces, where a
+/// group; and whether the session speaks for itself on its faces, where a
 /// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
 /// holds, the verdicts published at the first are the verdicts at the second. A filter declared
 /// since moves none of them: it has no verdict until one is asked for
@@ -9101,7 +9101,7 @@ struct VerdictInputs {
     links: u64,
     written: u64,
     declared: u64,
-    unasked: bool,
+    grouped: bool,
     #[cfg(feature = "router")]
     speaks: bool,
 }
@@ -9195,7 +9195,7 @@ impl LetGoInputs {
         |at| at.verdicts.links ^= 1,
         |at| at.verdicts.written ^= 1,
         |at| at.verdicts.declared ^= 1,
-        |at| at.verdicts.unasked ^= true,
+        |at| at.verdicts.grouped ^= true,
         #[cfg(feature = "router")]
         |at| at.verdicts.speaks ^= true,
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -13866,9 +13866,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The groups the session joins: their faces and members, and what the session tells them.
 trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// Whether the session holds a group the write filters do not ask, which is sent a write
-    /// whatever a filter says (`Session::holds_back_in`).
-    fn filters_left_unasked(&self) -> bool;
+    /// Whether the session holds a group, which is sent a write whatever a filter says
+    /// (`Session::holds_back_in`).
+    fn holds_group(&self) -> bool;
 
     /// How many groups the open joins: the session's one group, its transport, unless
     /// `multicast-beside-unicast` holds groups beside its links, then each the config lists.
@@ -14027,14 +14027,12 @@ fn fallback_group<
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Groups<L, C, Abi>
     for EngineState<L, C, Abi>
 {
-    fn filters_left_unasked(&self) -> bool {
+    fn holds_group(&self) -> bool {
         // One body per build, so the build without groups reads `false` and not a guard
         // compiled out ahead of it.
         #[cfg(feature = "group")]
         {
-            groups_of(&self.faces)
-                .joins()
-                .any(|group| !group.declarations().asks_for_filters())
+            groups_of(&self.faces).joins().next().is_some()
         }
         #[cfg(not(feature = "group"))]
         {
@@ -14158,7 +14156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let joins = joins.filter(|group| node.as_ref().is_none_or(|node| group.holds_member(node)));
         let groups = reach.groups(joins.map(|group| {
             let row = faces.get(group.at()).map(|place| &*place.row);
-            (group.at(), group.declarations(), row)
+            (group.at(), row)
         }));
         #[cfg(feature = "publish-fallback")]
         if let Some(node) = node {
@@ -14745,7 +14743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             links: self.engine.transport.links.generation(),
             written: self.matching.written(),
             declared: tables.declared_epoch(),
-            unasked: self.filters_left_unasked(),
+            grouped: self.holds_group(),
             #[cfg(feature = "router")]
             speaks: self.engine.speaks_on_faces(),
         }
@@ -14759,7 +14757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             links,
             written,
             declared,
-            unasked,
+            grouped,
             #[cfg(feature = "router")]
             speaks,
         } = *at;
@@ -14769,7 +14767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(feature = "router")]
         let unmoved = unmoved && speaks == self.engine.speaks_on_faces();
         // Last: with groups it walks them, where every other part is one load.
-        unmoved && unasked == self.filters_left_unasked()
+        unmoved && grouped == self.holds_group()
     }
 
     #[cold]
@@ -14861,13 +14859,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
-        // A group is no one node's link, so one the filters do not ask lets no write of a filter
-        // addressed to a node through. A put that states its reach is judged by its halves, so
+        // A group is no one node's link, so one lets no write of a filter addressed to a node
+        // through. A put that states its reach is judged by its halves, so
         // one made before a change of its publisher's reach goes as that reach would
         // (`FilterVerdicts::way`).
         let judging = FilterJudging {
             judged,
-            unasked: inputs.unasked,
+            grouped: inputs.grouped,
             own_subscribers: delivers_own(Plane::Subscribers, &self.engine.policy),
             own_queryables: delivers_own(
                 Plane::Queryables {
@@ -26456,7 +26454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declarations.asks_for_filters()
                     && counted
                     && face.is_some_and(|row| declared.declared_on(row)),
-                goes && reach.group(declarations, face),
+                goes && reach.group(face),
             );
         }
         Some(links)
@@ -26576,10 +26574,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(state)
     }
 
-    /// [`Self::filter_active_in`], except on a session that holds a group the filter does not
-    /// ask: such a group is sent a write whatever the filter says, as the tokio engine sends one
-    /// (`GroupDeclarations::asks_for_filters`), since on it zenoh-pico sends what its filter would
-    /// hold back. Without a group no write must reach anyone regardless.
+    /// [`Self::filter_active_in`], except on a session that holds a group: a group is sent a write
+    /// whatever the filter says. A member's declaration may be lost with nobody told and a member
+    /// may not be heard of yet, so what no member declared is no proof that none wants it, whether
+    /// or not the filters ask the members (`GroupDeclarations::asks_for_filters`). Without a group
+    /// no write must reach anyone regardless.
     ///
     /// Under `write-filter-scope = off` nothing is held back: the deployment's peers declare
     /// nothing, so the filter's answer would hold every write back for good. The filter's own
