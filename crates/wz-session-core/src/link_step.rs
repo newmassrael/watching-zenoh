@@ -11,6 +11,7 @@
 //! | awaits one handshake message | that message | pass |
 //! | awaits one handshake message | a Close | pass |
 //! | awaits one handshake message | any other, data among them | `handshake-stray-message` |
+//! | awaits the message after an Init | that Init, brought twice by the link | drop |
 //! | open | data, a KeepAlive, a Close | pass |
 //! | open | an Init, an Open, a JOIN, a transport OAM | drop |
 //! | shut | any | drop |
@@ -31,6 +32,9 @@
 //!   it. A Close ends the attempt with nothing written back, in both
 //!   (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 //!   `"Received a close message (reason {}) in response to an InitSyn on: {}",`).
+//!   An Init the step before took and the network then repeated, the same bytes over a link that may
+//!   bring a message twice, is no message of its peer's to judge: it is dropped under `fail` too
+//!   (`drive::step_verdict`).
 //! - **Open.** zenoh's receive takes a Frame, a Fragment, a Close and a KeepAlive and passes over any
 //!   other message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
 //!   `"Transport: {}. Message handling`); zenoh-pico's clears a late Init or

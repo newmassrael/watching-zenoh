@@ -224,7 +224,8 @@ pub enum DriverLoopOutcome {
     /// Close(INVALID), as upstream's establishment ends on any message but the one it reads next
     /// and its acceptor on an unknown cookie.
     HandshakeStrayRejected,
-    /// The same message under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
+    /// The Init the link's step took, brought again by a link that may bring a message twice, under
+    /// `fail`, or the message of [`Self::HandshakeStrayRejected`] under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
     /// message that repeats no answered step, or an Init other than the one answered), or an
     /// InitAck wider than the offer, which `fail` answers by its own name: dropped before it is
     /// admitted or merged, and the step goes on waiting for its own message under the deadline it
