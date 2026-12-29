@@ -19952,6 +19952,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions.keeps_chain_of(&|kept| names_an_answer(kept) && Some(kept) != held)
     }
 
+    /// Whether the link of the face at place `at` keeps a chain for the sends `sender` names
+    /// (`SessionLinkActions::keeps_chain_for`), asked by a sender that holds nothing of the session.
+    #[cfg(all(wz_replies_wait, wz_behind_waiters, not(wz_plans)))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn keeps_chain_at(&self, at: usize, sender: u64) -> bool {
+        self.direct.get(at).is_some_and(|face| {
+            let turn = self.place_turn();
+            let mut send = face.site.hold_send_under(turn.key());
+            let tx = send.as_mut().and_then(|send| send.tx());
+            matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
+                .actions
+                .keeps_chain_for(sender))
+        })
+    }
+
     /// Whether a link of the session keeps a chain of a reply its program is to come back with.
     #[cfg(all(test, wz_answers_go_on, feature = "link-facts"))]
     pub(crate) fn keeps_an_answer(&self) -> bool {

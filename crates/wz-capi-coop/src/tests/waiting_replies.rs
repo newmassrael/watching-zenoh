@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A reply its link has no room for, and the session no place to hold, made in the callback of its
-//! query: it waits there for the room (`Session::reply_lacks_room`), as long as the link's peer goes on
-//! taking what it was sent, and is refused once that stood still for a whole wait, or at once where
-//! the wait would leave a link of the session with no one to read it.
+//! A reply its link has no room for, and the session no place to hold: it waits where it is made for the
+//! room (`Session::reply_lacks_room`), as long as the link's peer goes on taking what it was sent, and is
+//! refused once that stood still for a whole wait. One made in the callback of its query is refused at
+//! once where the wait would leave a link of the session with no one to read it.
 
 use std::sync::{Arc, Mutex};
 
@@ -271,8 +271,8 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
 /// session holds of the same answer, each told as sent, reach the router once the link has room, the
 /// Err that says the answer is short and its Final after them. The next reply waits as the first did,
 /// so none was lost before it. The CONTROLS are the replies held and the wait made. Turned red by a
-/// last ask that spends what the link is owed with the reply (`Session::reply_behind_owed`).
-#[cfg(wz_plans)]
+/// last ask that spends what the link is owed with the reply (`Session::reply_behind_owed`), or by a form
+/// that writes no plan and refuses the reply at once (`Session::reply_waits`).
 #[test]
 fn a_reply_whose_wait_is_spent_is_refused_alone() {
     use super::queryable::reply_kept;
@@ -305,7 +305,7 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: none left");
         for made in 1..=2 {
             let began = sim.clock().now_us();
-            let spent = reply_kept(&engine, row, "demo/held/a", &[0xa5; 512]);
+            let spent = reply_kept(&engine, row, "demo/held/a", &[0xa5; LONG]);
             assert_eq!(spent, Err(ReplyError::NoRoom), "seed {seed:#x}");
             let waited = sim.clock().now_us() - began;
             assert!(waited >= WAIT_US / 2, "CONTROL: {waited} us, reply {made}");
@@ -316,5 +316,87 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         engine.release_query(row);
         sim.rest(&engine);
         assert_eq!(heard_of(&router, RID), (HELD, 1, 1), "seed {seed:#x}");
+    });
+}
+
+/// Replies the program makes outside a callback wait for as long as their peer reads, past the lease and
+/// past every wait for room: each is told sent, the link stays, and the peer has them whole. Where the
+/// thread that waits is the build's one, the session's other link hears its KeepAlives meanwhile. The
+/// CONTROL is the time the replies took. Turned red by a reply refused at once, by a wait bounded by the
+/// clock (`Session::reply_left_us`), or by one that leaves the other link silent
+/// (`Session::keep_links`).
+#[cfg(wz_runtime_link_owes)]
+#[test]
+fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
+    use super::queryable::reply_kept;
+    use wz_capi_port::QueryRow;
+    /// At this pace the peer takes a reply within the time the stand-in keeps a message's fragments,
+    /// and the replies together in more than its lease.
+    const US_A_BYTE: u64 = 100;
+    const REPLIES: u8 = 32;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let dial: &[_] = if cfg!(all(feature = "listen", not(feature = "threads"))) {
+        &[STAND_IN_AT, beside]
+    } else {
+        &[STAND_IN_AT]
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let _other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
+        let (engine, _) = answering(&sim, dial);
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let into = kept.clone();
+        declare(&engine, "demo/held/**", move |engine, _, row| {
+            *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see each queryable", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::Query(RID, "demo/held/a"));
+        sim.steps_until(&engine, 0, "the query to be kept", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        #[cfg(all(feature = "listen", not(feature = "threads")))]
+        sim.record_writes_from(super::sim::SESSION_HOST);
+        sim.fill_stack_of(STAND_IN_AT, Some(US_A_BYTE));
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        let began = sim.clock().now_us();
+        for number in 0..REPLIES {
+            let came = reply_kept(&engine, row, "demo/held/a", &[number; LONG]);
+            assert_eq!(came, Ok(()), "reply {number}, seed {seed:#x}");
+        }
+        let took_ms = (sim.clock().now_us() - began) / 1_000;
+        assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
+        #[cfg(all(feature = "listen", not(feature = "threads")))]
+        {
+            /// A `KeepAlive` as a stream carries it, behind its length.
+            const KEEP_ALIVE: [u8; 3] = [1, 0, 0x04];
+            let streams = sim.recorded_writes();
+            let alive = |stream: &Vec<u8>| {
+                let batches = stream.windows(KEEP_ALIVE.len());
+                batches.filter(|batch| *batch == KEEP_ALIVE).count() as u64
+            };
+            let told = streams.last().map_or(0, alive);
+            assert!(
+                told * super::ROUTER_LEASE_MS / 2 > took_ms,
+                "the other link heard {told} in {took_ms} ms, seed {seed:#x}"
+            );
+        }
+        engine.release_query(row);
+        sim.read_full_stack_at(Some(1));
+        sim.steps_with_time(&engine, 1, "the answer to be read", || {
+            assert_eq!(engine.faces_up(), dial.len(), "seed {seed:#x}");
+            heard_of(&router, RID).2 == 1
+        });
+        let came: Vec<_> = heard(&router)
+            .iter()
+            .map(|payload| (payload[0], payload.len()))
+            .collect();
+        let sent: Vec<_> = (0..REPLIES).map(|number| (number, LONG)).collect();
+        let lost = (engine.answers_expired(), engine.replies_unheld());
+        assert_eq!((came, lost), (sent, (0, 0)), "seed {seed:#x}");
+        assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
     });
 }
