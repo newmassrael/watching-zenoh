@@ -127,7 +127,7 @@ impl LinkStores {
 
     /// [`Self::of`] of a place a reply is to be held for, its pages committed: none where the system has
     /// no page to give, too.
-    fn to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+    fn lent_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
         #[cfg(wz_rows_late)]
         {
             let needed = self
@@ -187,11 +187,11 @@ impl Held {
         }
     }
 
-    /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::to_hold`).
+    /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::lent_to_hold`).
     #[inline(always)]
     fn replies_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
         #[cfg(wz_replies_by_link)]
-        return self.replies.to_hold(at);
+        return self.replies.lent_to_hold(at);
         #[cfg(not(wz_replies_by_link))]
         self.replies_at(at)
     }
@@ -1401,28 +1401,27 @@ mod tests {
         let last = STORES - 1;
         assert!(stores.of(last).is_none());
         answer(false);
-        assert!(stores.to_hold(last).is_none() && stores.of(last).is_none());
+        assert!(stores.lent_to_hold(last).is_none() && stores.of(last).is_none());
         answer(true);
         assert_eq!((asked().len(), account.waiting()), (0, waiting));
 
         // The first store past the page the open committed with what lies before them.
         let first = (PAGE - AT) / STORE_BYTES;
         assert!(stores.of(first).is_none());
-        assert!(stores.to_hold(first).is_some());
+        assert!(stores.lent_to_hold(first).is_some());
         let chunk = ((first + 1) * STORE_BYTES + AT - PAGE).max(CHUNK);
         let chunk = chunk.next_multiple_of(PAGE);
         assert_eq!(asked(), [chunk]);
-        assert!(stores.to_hold(first).is_some() && stores.of(first).is_some());
+        assert!(stores.lent_to_hold(first).is_some() && stores.of(first).is_some());
         assert_eq!((asked().len(), account.waiting()), (0, waiting - chunk));
 
-        assert!(stores.to_hold(last).is_some());
+        assert!(stores.lent_to_hold(last).is_some());
         assert_eq!(
             (asked().as_slice(), account.waiting()),
             (&[waiting - chunk][..], 0)
         );
         assert!((0..STORES).all(|at| stores.of(at).is_some()));
         assert_eq!(asked().len(), 0);
-        drop(stores);
         // SAFETY: allocated with this layout, given back once.
         unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) };
     }
