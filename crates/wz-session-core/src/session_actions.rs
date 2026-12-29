@@ -736,6 +736,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the link's timers with its other
     /// deadlines into the link's due, the one word a wait reads.
     app_wake_deadline_ms: AtomicU64,
+    /// When the peer last declared something while its sync was not over
+    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
+    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
+    #[cfg(feature = "alloc")]
+    peer_declared_ms: core::sync::atomic::AtomicU32,
+    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
+    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
+    #[cfg(feature = "log")]
+    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// R248 — monotonic outbound liveliness `token_id` allocator.
     /// Mirrors zenoh-pico's `_z_get_entity_id`
     /// (`vendor/zenoh-pico/src/net/liveliness.c:58` — the entity-id
@@ -1090,15 +1099,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
-    /// When the peer last declared something while its sync was not over
-    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
-    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
-    #[cfg(feature = "alloc")]
-    peer_declared_ms: core::sync::atomic::AtomicU32,
-    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
-    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
-    #[cfg(feature = "log")]
-    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// Whether the session's transport was closed whole rather than lost with its link
     /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
     /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
