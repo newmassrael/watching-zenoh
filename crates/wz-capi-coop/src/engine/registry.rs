@@ -1338,7 +1338,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 }
 
-#[cfg(any(wz_walks_face_sets, all(test, wz_face_spans)))]
+#[cfg(wz_walks_face_sets)]
 wz_session_core::thin_fn_mut! {
     /// What [`FaceSets::each`] hands each face's id and set.
     pub(super) struct OnFace: FnMut(id: FaceId, set: &FaceRow);
@@ -4238,18 +4238,6 @@ pub(super) mod test_faces {
         }
     }
 
-    impl TestFaces {
-        /// Each held face's set, by its id: the walk the table's own lookups make.
-        fn walk(&self, mut each: OnFace<'_>) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
-                if let Some(id) = id {
-                    // SAFETY: a held place holds a whole set.
-                    each.call(*id, unsafe { set.assume_init_ref() });
-                }
-            }
-        }
-    }
-
     impl FaceSets for TestFaces {
         #[cfg(wz_face_set_reads)]
         fn set(&self, face: HeldFace) -> Option<&FaceRow> {
@@ -4302,8 +4290,13 @@ pub(super) mod test_faces {
         }
 
         #[cfg(wz_walks_face_sets)]
-        fn each(&self, each: OnFace<'_>) {
-            self.walk(each);
+        fn each(&self, mut each: OnFace<'_>) {
+            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
+                if let Some(id) = id {
+                    // SAFETY: a held place holds a whole set.
+                    each.call(*id, unsafe { set.assume_init_ref() });
+                }
+            }
         }
 
         fn any_declares(
@@ -4357,11 +4350,10 @@ pub(super) mod test_faces {
 
         #[cfg(feature = "liveliness")]
         fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool {
-            let mut held = false;
-            self.walk(OnFace::new(&mut |_, face| {
-                held = held || super::face_holds_tokens(face, links);
-            }));
-            held
+            self.ids.iter().zip(self.sets.iter()).any(|(id, set)| {
+                // SAFETY: a held place holds a whole set.
+                id.is_some() && super::face_holds_tokens(unsafe { set.assume_init_ref() }, links)
+            })
         }
 
         #[cfg(feature = "liveliness")]
