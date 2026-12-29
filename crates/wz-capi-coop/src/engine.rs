@@ -4267,6 +4267,42 @@ fn walk_hold() -> Option<Box<dyn FnOnce()>> {
     WALK_HOLD.with(|held| held.borrow_mut().take())
 }
 
+/// What a session holds of the group it is in ([`Session::group_read`]).
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Default)]
+pub(crate) struct GroupRead {
+    /// The rows of the table of the group's members.
+    pub(crate) rows: Vec<wz_session_core::multicast_dispatch::RowRead>,
+    pub(crate) tokens: Vec<TokenRead>,
+    /// The word of the last ask, and how many members no row remembers left.
+    pub(crate) asked: (u8, u16),
+}
+
+/// A token of a group's member as [`GroupRead`] tells it.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+pub(crate) struct TokenRead {
+    pub(crate) id: u64,
+    pub(crate) key: String,
+    /// Whether it stands, told and not taken back.
+    pub(crate) holds: bool,
+    /// Whether the member was asked for all it declares and has not said it again since.
+    pub(crate) unheard: bool,
+}
+
 /// How often the session's lock ([`Session::live`], and a droppable publish's try of it) and its
 /// queue of handed legs were taken: what a test of the cost of one message counts.
 #[cfg(test)]
@@ -21309,56 +21345,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&self.lock().0.app).subscribers().len()
     }
 
-    /// EXPLORATION
-    #[cfg(all(test, feature = "std", feature = "group", feature = "liveliness"))]
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn group_print(
-        &self,
-    ) -> (
-        Vec<(u16, Option<u8>, u8, u8, u8, u64, u64)>,
-        Vec<(u64, String, bool, bool)>,
-        (u8, u16),
-    ) {
+    /// What the session holds of the one group it is in, and of the tokens its members declared: what
+    /// a walk over every way the group can go tells one state of it from another by. Read under the
+    /// lock.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(crate) fn group_read(&self) -> GroupRead {
         let held = self.lock();
         let core = &held.0;
-        let mut out = (Vec::new(), Vec::new(), (0, 0));
+        let mut read = GroupRead::default();
         for (at, place) in core.faces.held_places() {
-            let Some(group) = group_at(&core.faces, at) else {
+            let group = group_at(&core.faces, at);
+            let Some(table) = group.and_then(|group| group.table_read()) else {
                 continue;
             };
-            if let Some(table) = group.dump() {
-                out.0 = table
-                    .debt_dump()
-                    .into_iter()
-                    .map(|r| (r.0, r.1, r.2, r.3, r.4, u64::from(r.5), r.6))
-                    .collect();
-                out.2 = table.asked_dump();
-            }
+            read.rows = table.rows_read().collect();
+            read.asked = table.asked_read();
             let tokens = place.row.peer.tokens();
-            out.1 = tokens
-                .iter()
-                .map(|(id, key)| {
-                    let holds = tokens.holds(id, key, wz_session_core::wire_id::EntityId::MAX);
-                    (id, key.to_owned(), holds, tokens.unheard_dump(id))
-                })
-                .collect();
-            out.1.sort();
+            let held = tokens.iter().map(|(id, key)| TokenRead {
+                id,
+                key: key.to_owned(),
+                holds: tokens.holds(id, key, wz_session_core::wire_id::EntityId::MAX),
+                unheard: tokens.unheard(id),
+            });
+            read.tokens = held.collect();
         }
-        out
-    }
-
-    /// EXPLORATION
-    #[cfg(all(test, feature = "std", feature = "group", feature = "liveliness"))]
-    pub(crate) fn group_words(&self) -> Vec<bool> {
-        let held = self.lock();
-        let core = &held.0;
-        let mut out = Vec::new();
-        for (at, _) in core.faces.held_places() {
-            if let Some(table) = group_at(&core.faces, at).and_then(|group| group.dump()) {
-                out.extend(table.debt_dump().into_iter().map(|r| r.7));
-            }
-        }
-        out
+        read
     }
 
     /// `read` of the session's tables as they stand, whether or not the session is closed: what a

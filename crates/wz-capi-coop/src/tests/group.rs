@@ -6523,7 +6523,7 @@ mod alive {
     /// The CONTROL is a member met by a JOIN of the first number, as zenoh-pico's and this crate's
     /// are, which is asked for none. Turned red by a JOIN met with no look at its number
     /// (`MulticastDispatcher::meet_join_seated`), or by tokens asked for with each ask
-    /// (`Return::owes_tokens`). Run under each seed of `SEEDS`.
+    /// (`NodeDebt::owes_tokens`). Run under each seed of `SEEDS`.
     #[test]
     fn a_member_met_past_its_first_number_is_asked_for_its_tokens_once() {
         use LivelinessSampleKind::Put;
@@ -6705,7 +6705,7 @@ mod alive {
     /// and each token is told once and never gone, for longer than its lease. The CONTROL is another
     /// member's token on the same key, told for itself. Turned red by a member met at another
     /// address whose token is told for itself (`pinned::said_by_node`), or by its tokens
-    /// asked for as it is met (`Return::new`), which would have it open anew again where two
+    /// asked for as it is met (`NodeDebt::moved`), which would have it open anew again where two
     /// others' tokens have one id. Run under each seed of `SEEDS`.
     #[test]
     fn a_member_that_opens_its_transport_anew_has_its_tokens_told_once() {

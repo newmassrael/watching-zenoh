@@ -805,6 +805,21 @@ impl NodeDebt {
         }
     }
 
+    /// Whether an ask for all the node's tokens is out or to come: not where the node was asked for
+    /// what it declared as one that stood before this session joined, or that stands elsewhere.
+    #[cfg(feature = "test-doors")]
+    fn asks_tokens(&self) -> bool {
+        const STOOD: u8 = NodeDebt::WHY_JOINED | NodeDebt::WHY_MISSED;
+        match self.at() {
+            Self::HOLED | Self::LOST => true,
+            Self::OWED => {
+                let why = self.why();
+                why == STOOD || why & (Self::WHY_JOINED | Self::WHY_BESIDE) == 0
+            }
+            _ => false,
+        }
+    }
+
     fn joins(&self) -> u8 {
         self.joins.load(Ordering::Relaxed)
     }
@@ -919,6 +934,30 @@ impl NodeDebt {
             self.set(to, self.why() & !ends);
         }
     }
+}
+
+/// A row of the table as a test over this crate reads it ([`MulticastDispatcher::rows_read`]).
+#[cfg(feature = "test-doors")]
+#[derive(Clone, Copy, Debug)]
+pub struct RowRead {
+    pub src: Option<SocketAddr>,
+    /// The id of the member that stands in the row, or of the one that left it last.
+    pub zid: Option<SessionZid>,
+    /// Where the debt of the member's node stands, and why it is owed (`NodeDebt`).
+    pub step: u8,
+    pub why: u8,
+    pub joins: u8,
+    pub tokens: u8,
+    /// The next number of its reliable channel the member's last JOIN stated.
+    pub stated: u64,
+    /// The next number the row waits for on it, of the first byte's; `None` where no member stands.
+    pub next: Option<u64>,
+    /// Whether the debt is one of a node that stands.
+    pub taken: bool,
+    /// Whether an ask for all the node's tokens is out or to come.
+    pub asks_tokens: bool,
+    /// Whether the member stands and what its node declared is still waited for.
+    pub waits: bool,
 }
 
 /// The next number of the DEFAULT conduit's reliable channel a JOIN states: its own, or that
@@ -2504,34 +2543,36 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.find_by_src(src)
     }
 
-    /// EXPLORATION
-    #[doc(hidden)]
-    pub fn debt_dump(&self) -> alloc::vec::Vec<(u16, Option<u8>, u8, u8, u8, u32, u64, bool)> {
-        self.peers
-            .iter()
-            .map(|peer| {
-                let gates = peer.rx.gates();
-                let expected = (0..200u64).find(|sn| {
-                    gates.admits(crate::qos::Priority::DEFAULT, true, sn::from_wire(*sn))
-                });
-                let debt = self.debt_of(peer);
-                (
-                    peer.src.map_or(0, |src| src.port()),
-                    peer.rx.zid().map(|zid| zid.as_slice()[0]),
-                    debt.state.load(Ordering::Relaxed),
-                    debt.joins.load(Ordering::Relaxed),
-                    debt.tokens.load(Ordering::Relaxed),
-                    peer.stated,
-                    expected.filter(|_| peer.stands()).unwrap_or(0),
-                    peer.stands() && (debt.waits() || debt.at() == NodeDebt::LOST),
-                )
-            })
-            .collect()
+    /// What each row of the table holds of its member, standing or gone, and what of its node's debt:
+    /// what a test over this crate tells one state of a group from another by.
+    #[cfg(feature = "test-doors")]
+    pub fn rows_read(&self) -> impl Iterator<Item = RowRead> + '_ {
+        self.peers.iter().map(|peer| {
+            let (gates, debt) = (peer.rx.gates(), self.debt_of(peer));
+            let admits = |sn: &u64| {
+                let sn = sn::from_wire(*sn);
+                gates.admits(crate::qos::Priority::DEFAULT, true, sn)
+            };
+            RowRead {
+                src: peer.src,
+                zid: peer.rx.zid().copied(),
+                step: debt.at(),
+                why: debt.why(),
+                joins: debt.joins(),
+                tokens: debt.tokens.load(Ordering::Relaxed),
+                stated: peer.stated.into(),
+                next: (0..=u8::MAX.into()).find(admits).filter(|_| peer.stands()),
+                taken: !debt.is_free(),
+                asks_tokens: debt.asks_tokens(),
+                waits: peer.stands() && (debt.waits() || debt.at() == NodeDebt::LOST),
+            }
+        })
     }
 
-    /// EXPLORATION
-    #[doc(hidden)]
-    pub fn asked_dump(&self) -> (u8, u16) {
+    /// The word of the last ask, and how many members no row remembers left: read with
+    /// [`Self::rows_read`].
+    #[cfg(feature = "test-doors")]
+    pub fn asked_read(&self) -> (u8, u16) {
         (self.asked.load(Ordering::Relaxed), self.forgotten)
     }
 
@@ -4981,8 +5022,8 @@ mod tests {
         let _ = d.ingest_join(c, SRC_A, sn0_whatami(WhatAmI::Peer), 1_000);
         assert_eq!(
             by_row(&d).0,
-            [c, b],
-            "the new zid at A, not the one it replaced"
+            [b, c],
+            "the new zid at A, past the row that remembers the one it replaced"
         );
         assert!(same(&d), "CONTROL: the members' own");
         // B was last heard at 0, A at 1_000: B's row is freed and the walk reads past it.
@@ -7401,11 +7442,11 @@ mod tests {
     /// A node met at another address while it stands at one is a member at each: what it declares is
     /// asked for as it is met there, and its tokens once it ended an answer with one of them left
     /// unsaid. The address it left lapses at its own lease, and what it declared there goes on at the
-    /// other until it said there all it declares; so it does again where it goes on with more than it
-    /// said. The CONTROL is a node met at one address, whose going leaves no heir. Turned red by what
-    /// goes on where the node said it all, or nowhere (`MulticastDispatcher::heir_of`), by what went
-    /// over not asked for (`MulticastDispatcher::note_unread`), or by tokens asked for as the node is
-    /// met (`NodeDebt::new`).
+    /// other, where it is asked for again, also of a node that said there all it declares: it may have
+    /// said a token at the first since. The CONTROL is a node met at one address, whose going leaves
+    /// no heir. Turned red by what goes on nowhere (`MulticastDispatcher::heir_of`), by what went over
+    /// not asked for (`MulticastDispatcher::note_unread`), or by tokens asked for as the node is met
+    /// (`NodeDebt::moved`).
     #[test]
     fn what_a_node_declared_goes_on_at_the_address_it_has_yet_to_answer_at() {
         let lease_ms = sn0().lease_ms;
@@ -7430,13 +7471,10 @@ mod tests {
             }
             assert_eq!(d.sweep(lease_ms + 1), 1, "at its own lease");
             assert_eq!((d.row_of(SRC_A), d.row_of(SRC_B)), (None, Some(1)));
-            let whole = answers && !unsaid;
-            assert_eq!(d.heir_of(&zid), (!whole).then_some(1));
-            if !whole {
-                d.note_unread(1);
-                assert!(!d.note_answered(1, || false), "of an ask ahead of it");
-                assert!(d.owes_tokens());
-            }
+            assert_eq!(d.heir_of(&zid), Some(1));
+            d.note_unread(1);
+            assert!(!d.note_answered(1, || false), "of an ask ahead of it");
+            assert!(d.owes_tokens());
             assert_eq!(d.sweep(4 * lease_ms), 1, "CONTROL: its last address");
             assert_eq!(d.heir_of(&zid), None, "CONTROL: it stands nowhere");
         }

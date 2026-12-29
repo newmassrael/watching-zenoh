@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Every way a group of one session and two nodes can go, up to a depth: a node opens its transport
-//! at one of three addresses, again or anew, declares and takes back, answers what it is asked, has a
-//! datagram lost, and leaves without a word. After each the session is told of each key what the
-//! nodes that stand hold, and once all is quiet it owes no ask.
+//! Every way a group of one session and two nodes can go, up to [`DEPTH`] events: a node opens its
+//! transport at one of three addresses, as the program it was or as one that starts again, declares
+//! and takes back tokens, answers what it is asked, has a datagram lost, and leaves without a word.
+//! After each event the session was told of each key what the nodes that stand hold, and once all is
+//! quiet it owes no ask.
+//!
+//! Two ways after which the session holds and owes the same go on as one (`Group::print`), as do
+//! two that differ by which node, which key or which address did it alone.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
@@ -16,15 +20,23 @@ use wz_session_core::frame_encode::encode_frame_with_declare;
 use wz_session_core::interest_build::interest_body;
 use wz_session_core::join_decode::read_join;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
+use wz_session_core::multicast_dispatch::RowRead;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
 use super::group_wire::{hand_in_from, params, walk_datagram};
+use crate::engine::GroupRead;
 use crate::EngineHold;
 
+/// How many events a way has. The walk of each is some eight times that of the one before, so one
+/// more would take minutes.
+const DEPTH: usize = 5;
+
 const NODES: usize = 2;
+/// The first byte of the id of the first node.
+const FIRST: u8 = 11;
 const AT: [&str; 3] = [
     "udp/198.51.100.7:40001",
     "udp/198.51.100.7:40002",
@@ -33,6 +45,14 @@ const AT: [&str; 3] = [
 const KEYS: [&str; 2] = ["demo/alive/a", "demo/alive/b"];
 /// The lease the nodes state: nothing lapses but by [`Does::Lapse`].
 const LEASE_MS: u64 = 1_000_000;
+
+/// The address and the node of a row of the session's table.
+fn at_and_node(row: &RowRead) -> (Option<usize>, Option<usize>) {
+    let port = row.src.map(|src| format!(":{}", src.port()));
+    let at = port.and_then(|port| AT.iter().position(|at| at.ends_with(&port)));
+    let node = row.zid.map(|zid| usize::from(zid.as_slice()[0] - FIRST));
+    (at, node)
+}
 
 /// What happens in the group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,7 +180,7 @@ impl Group {
     }
 
     fn joins(&mut self, node: usize, ago: u8) {
-        let mut stated = params(11 + node as u8);
+        let mut stated = params(FIRST + node as u8);
         stated.lease_ms = LEASE_MS;
         let conduits = wz_session_core::sn::MulticastTxConduits::new(
             wz_session_core::sn::mask_from_res(stated.seq_num_res),
@@ -203,9 +223,9 @@ impl Group {
 
     /// The next number of the reliable channel the session waits for from the address `at`.
     fn waits_for(&self, at: usize) -> u64 {
-        let (rows, _, _) = self.session.group_print();
-        let port = |row: &u16| AT[at].ends_with(&format!(":{row}"));
-        rows.iter().find(|row| port(&row.0)).map_or(0, |row| row.6)
+        let rows = self.session.group_read().rows;
+        let of = rows.iter().find(|row| at_and_node(row).0 == Some(at));
+        of.and_then(|row| row.next).unwrap_or(0)
     }
 
     /// Whether a node that opens at `at` anew says nothing of a token the session never heard, while
@@ -213,14 +233,10 @@ impl Group {
     /// that holds none.
     fn opens_untold(&self, node: usize, at: usize) -> bool {
         let opens = &self.nodes[node];
-        let (rows, _, _) = self.session.group_print();
-        let owed = rows.iter().any(|row| {
-            let (step, why) = (row.2 & 0b111, row.2 >> 3 & 0b1111);
-            // Asked for as it stood or stands elsewhere, it is not asked for its tokens.
-            let tokens =
-                matches!(step, 2 | 4) || step == 1 && matches!(why, 0b0001 | 0b0100 | 0b0110);
-            row.1 == Some(11 + node as u8) && tokens
-        });
+        let rows = self.session.group_read().rows;
+        let owed = rows
+            .iter()
+            .any(|row| at_and_node(row).1 == Some(node) && row.asks_tokens);
         !self.replays
             && opens.tokens.iter().any(|t| !opens.heard.contains(&t.0))
             && !owed
@@ -368,30 +384,25 @@ impl Group {
                     }
                 });
             }
-            let print = self.session.group_print();
-            let rows = print.0.iter().filter(|row| row.1.is_some());
-            for row in rows {
-                self.trace.push(format!(
-                    "    row {row:?} step {} why {:#b}",
-                    row.2 & 7,
-                    row.2 >> 3 & 15
-                ));
+            let GroupRead { rows, tokens, .. } = self.session.group_read();
+            for row in rows.iter().filter(|row| row.zid.is_some()) {
+                self.trace.push(format!("    {row:?}"));
             }
-            for (id, key, holds, unheard) in &print.1 {
+            for held in &tokens {
+                let (row, id) = (held.id >> 32, held.id as u32);
                 self.trace.push(format!(
-                    "    token {}:{} {key} holds {holds} unheard {unheard}",
-                    id >> 32,
-                    *id as u32
+                    "    token {row}:{id} {} holds {} unheard {}",
+                    held.key, held.holds, held.unheard
                 ));
             }
         }
         self.hears();
         // A node of no address the session knows is met as one never heard.
-        let (rows, _, _) = self.session.group_print();
+        let rows = self.session.group_read().rows;
         for (at, node) in self.nodes.iter_mut().enumerate() {
             if rows
                 .iter()
-                .all(|row| row.1 != Some(11 + at as u8) || row.2 == 0)
+                .all(|row| at_and_node(row).1 != Some(at) || !row.taken)
             {
                 node.heard.clear();
             }
@@ -461,9 +472,9 @@ impl Group {
 
     /// How many tokens the session holds on the key.
     fn rows_of(&self, key: usize) -> usize {
-        let (_, tokens, _) = self.session.group_print();
-        let holds = |(_, held, holds, _): &&(u64, String, bool, bool)| *holds && held == KEYS[key];
-        tokens.iter().filter(holds).count()
+        let tokens = self.session.group_read().tokens;
+        let holds = tokens.iter().filter(|held| held.holds);
+        holds.filter(|held| held.key == KEYS[key]).count()
     }
 
     /// Whether each thing told since is one the contract has.
@@ -520,7 +531,6 @@ impl Group {
                 self.does(Does::Lapse(None))?;
             }
             for _ in 0..30 {
-                self.trace.truncate(400);
                 for node in 0..NODES {
                     for does in [Does::Joins(node), Does::Answers(node)] {
                         if self.can(does) {
@@ -528,7 +538,7 @@ impl Group {
                         }
                     }
                 }
-                if !self.session.group_words().contains(&true) {
+                if !self.owes() {
                     break;
                 }
             }
@@ -543,15 +553,20 @@ impl Group {
                 return Err(format!("{what} at rest"));
             }
         }
-        if self.session.group_words().contains(&true) {
+        if self.owes() {
             return Err("owed at rest".to_owned());
         }
         Ok(())
     }
 
+    /// Whether the session still waits for what a node that stands declared.
+    fn owes(&self) -> bool {
+        self.session.group_read().rows.iter().any(|row| row.waits)
+    }
+
     /// What tells this group from another, for all that comes after.
     fn print(&self) -> u64 {
-        let (rows, tokens, rest) = self.session.group_print();
+        let read = self.session.group_read();
         let mut least = u64::MAX;
         for nodes in [[0, 1], [1, 0]] {
             for keys in [[0, 1], [1, 0]] {
@@ -563,7 +578,7 @@ impl Group {
                     [2, 0, 1],
                     [2, 1, 0],
                 ] {
-                    least = least.min(self.print_as(&rows, &tokens, rest, nodes, keys, at));
+                    least = least.min(self.print_as(&read, nodes, keys, at));
                 }
             }
         }
@@ -573,48 +588,46 @@ impl Group {
     /// [`Self::print`] with the nodes, the keys and the addresses named by these in their stead.
     fn print_as(
         &self,
-        rows: &[(u16, Option<u8>, u8, u8, u8, u64, u64)],
-        tokens: &[(u64, String, bool, bool)],
-        rest: (u8, u16),
+        read: &GroupRead,
         nodes: [usize; 2],
         keys: [usize; 2],
         ats: [usize; 3],
     ) -> u64 {
         let mut into = std::collections::hash_map::DefaultHasher::new();
-        let place = |port: u16| {
-            let at = AT.iter().position(|at| at.ends_with(&format!(":{port}")));
-            at.map(|at| ats[at])
-        };
-        let mut said: Vec<_> = rows
+        let mut said: Vec<_> = read
+            .rows
             .iter()
-            .map(|&(port, zid, state, joins, asks, stated, expected)| {
-                let at = AT.iter().position(|at| at.ends_with(&format!(":{port}")));
-                let whose = zid.map(|zid| usize::from(zid) - 11);
+            .map(|row| {
+                let (at, whose) = at_and_node(row);
                 let node = whose.map(|node| &self.nodes[node]);
                 let current = node.filter(|node| at.is_some() && node.at == at);
+                let next = row.next.unwrap_or(0);
+                // The numbers count for how far they are from the node's own alone.
                 let ahead = match current {
                     Some(node) => (
-                        u64::from(node.next).wrapping_sub(expected),
-                        u64::from(node.next).wrapping_sub(stated),
+                        u64::from(node.next).wrapping_sub(next),
+                        u64::from(node.next).wrapping_sub(row.stated),
                     ),
-                    None => (expected.min(1), stated.min(1)),
+                    None => (next.min(1), row.stated.min(1)),
                 };
                 let whose = whose.map(|node| nodes[node]);
-                (place(port), whose, state, joins, asks, ahead)
+                let debt = (row.taken, row.step, row.why, row.joins, row.tokens);
+                (at.map(|at| ats[at]), whose, debt, ahead)
             })
             .collect();
         said.sort_unstable();
-        let mut held: Vec<_> = tokens
+        let mut held: Vec<_> = read
+            .tokens
             .iter()
-            .map(|(id, key, holds, unheard)| {
-                let row = (id >> 32) as usize - 1;
-                let key = KEYS.iter().position(|held| held == key).unwrap();
-                let id = *id as u32;
-                (place(rows[row].0), id, keys[key], *holds, *unheard)
+            .map(|token| {
+                let row = &read.rows[(token.id >> 32) as usize - 1];
+                let key = KEYS.iter().position(|key| *key == token.key).unwrap();
+                let at = at_and_node(row).0.map(|at| ats[at]);
+                (at, token.id as u32, keys[key], token.holds, token.unheard)
             })
             .collect();
         held.sort_unstable();
-        (said, held, rest).hash(&mut into);
+        (said, held, read.asked).hash(&mut into);
         let mut whose = [None; 3];
         for (at, node) in self.whose.iter().enumerate() {
             whose[ats[at]] = node.map(|node| nodes[node]);
@@ -691,131 +704,69 @@ fn every() -> Vec<Does> {
     every
 }
 
-#[test]
-fn every_way_explore() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+/// Walk every way: `replays` is whether a node says the tokens it holds again as it opens its
+/// transport at an address, as zenoh-pico's does. A way that goes wrong is walked again, and all of
+/// it told.
+fn walks_every_way(replays: bool) {
     let every = every();
-    let started = std::time::Instant::now();
-    let mut reds: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
-    'worlds: for replays in [false, true] {
-        let mut seen: HashSet<u64> = HashSet::new();
-        let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=7 {
-            let at = AtomicUsize::new(0);
-            let threads = if cfg!(feature = "threads") { 16 } else { 1 };
-            let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
-                std::thread::scope(|scope| {
-                    let hands: Vec<_> = (0..threads)
-                        .map(|_| {
-                            scope.spawn(|| {
-                                let mut found = Vec::new();
-                                loop {
-                                    let Some(path) =
-                                        frontier.get(at.fetch_add(1, Ordering::Relaxed))
-                                    else {
-                                        break found;
-                                    };
-                                    if started.elapsed().as_secs() > 2400 {
-                                        break found;
-                                    }
-                                    let walks = || {
-                                        let mut group = Group::opens(replays);
-                                        for &before in path {
-                                            group.does(before).expect("a way walked before");
-                                        }
-                                        group
-                                    };
-                                    let mut walked = Some(walks());
-                                    let can: Vec<Does> = every
-                                        .iter()
-                                        .copied()
-                                        .filter(|does| walked.as_ref().unwrap().can(*does))
-                                        .collect();
-                                    for does in can {
-                                        let mut group = walked.take().unwrap_or_else(walks);
-                                        let went = group.does(does);
-                                        let print = group.print();
-                                        let went = went.and_then(|()| {
-                                            if seen.contains(&print) {
-                                                Ok(())
-                                            } else {
-                                                group.settles()
-                                            }
-                                        });
-                                        let mut path = path.clone();
-                                        path.push(does);
-                                        let red = went
-                                            .err()
-                                            .map(|why| (why, core::mem::take(&mut group.trace)));
-                                        found.push((path, print, red));
-                                        SessionDrive::close(&*group.session);
-                                    }
-                                }
-                            })
-                        })
-                        .collect();
-                    hands
-                        .into_iter()
-                        .flat_map(|hand| hand.join().unwrap())
-                        .collect()
-                });
-            let mut next = Vec::new();
-            for (path, print, red) in found {
-                let new = seen.insert(print);
-                match red {
-                    Some((why, trace)) => {
-                        let kinds: Vec<String> = path
-                            .iter()
-                            .map(|does| {
-                                let does = format!("{does:?}");
-                                does.split(['(', ' ']).next().unwrap().to_owned()
-                            })
-                            .collect();
-                        let why = format!("{why}: {depth} replays {replays} {kinds:?}");
-                        reds.entry(why)
-                            .or_insert_with(|| {
-                                let mut again = Group::opens(replays);
-                                again.verbose = true;
-                                let went = path.iter().try_for_each(|&does| again.does(does));
-                                let _ = went.and_then(|()| again.settles());
-                                SessionDrive::close(&*again.session);
-                                let _ = trace;
-                                (0, core::mem::take(&mut again.trace))
-                            })
-                            .0 += 1;
+    let walked = |way: &[Does]| {
+        let mut group = Group::opens(replays);
+        for &does in way {
+            group.does(does).expect("a way walked before");
+        }
+        group
+    };
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut ways: Vec<Vec<Does>> = vec![Vec::new()];
+    let mut walks = 0;
+    for _ in 0..DEPTH {
+        let mut longer = Vec::new();
+        for way in &ways {
+            let group = walked(way);
+            let can = every.iter().filter(|&&does| group.can(does)).copied();
+            let can: Vec<Does> = can.collect();
+            SessionDrive::close(&*group.session);
+            for does in can {
+                walks += 1;
+                let mut group = walked(way);
+                let way: Vec<Does> = way.iter().copied().chain([does]).collect();
+                let went = group.does(does).and_then(|()| {
+                    if seen.insert(group.print()) {
+                        longer.push(way.clone());
+                        group.settles()
+                    } else {
+                        Ok(())
                     }
-                    None if new => next.push(path),
-                    None => {}
+                });
+                SessionDrive::close(&*group.session);
+                if let Err(why) = went {
+                    let mut group = Group::opens(replays);
+                    group.verbose = true;
+                    let _ = (way.iter().try_for_each(|&does| group.does(does)))
+                        .and_then(|()| group.settles());
+                    panic!("{why}: {way:?}\n{}", group.trace.join("\n"));
                 }
             }
-            eprintln!(
-                "replays {replays} depth {depth}: {} new states, {} threads, {:?}",
-                next.len(),
-                threads,
-                started.elapsed()
-            );
-            frontier = next;
-            if started.elapsed().as_secs() > 2400 {
-                break 'worlds;
-            }
-            if started.elapsed().as_secs() > 1200 && !replays {
-                continue 'worlds;
-            }
         }
+        ways = longer;
     }
-    let mut whys: BTreeMap<String, usize> = BTreeMap::new();
-    for (why, (count, trace)) in &reds {
-        eprintln!("RED {why}: {count}");
-        let shown = whys
-            .entry(why.split(':').next().unwrap().to_owned())
-            .or_default();
-        *shown += 1;
-        if *shown > 7 {
-            continue;
-        }
-        for line in trace {
-            eprintln!("    {line}");
-        }
-    }
-    panic!("{} kinds red", reds.len());
+    assert!(walks > 10_000, "the ways fork: {walks}");
+}
+
+/// Of two nodes that say nothing of what they hold as they open again, the session is told what
+/// stands, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
+/// node's last where another address or node holds the key (`registry::undeclared_beside`), by what
+/// a node declared gone on with no ask for it (`MulticastDispatcher::note_unread`), or by what it
+/// did not say again kept (`MemberRows::unheard_of`).
+#[test]
+fn every_way_of_two_nodes_is_told_as_they_stand() {
+    walks_every_way(false);
+}
+
+/// The same of two that say the tokens they hold again as they open their transports, as
+/// zenoh-pico's do. Turned red as the walk beside it is, or by a token said again at another address
+/// told anew (`pinned::said_by_node`).
+#[test]
+fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {
+    walks_every_way(true);
 }
