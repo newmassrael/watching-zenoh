@@ -11175,6 +11175,84 @@ mod link_stamps {
         }
     }
 
+    /// A link this end told its end is lost a lease after the tell at the latest, though its peer
+    /// goes on speaking, and no keep-alive it sends no more asks for a step before. The CONTROLs
+    /// are a link that takes sends and one whose writer is gone, told nothing: each is lost a lease
+    /// after its last message. Turned red by a lease that counts a told link's messages
+    /// (`told_end` left out of `lease_deadlines`), or a keep-alive's deadline read of a link that
+    /// speaks no more (`check_link_deadlines`), which is due at every step once its tick ended.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "session-unicast-accept",
+        feature = "codec-close"
+    ))]
+    #[test]
+    fn a_link_told_its_end_is_lost_a_lease_after_it_though_its_peer_speaks_on() {
+        use crate::lease::LeaseCheckOutcome;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        const TOLD_MS: u64 = 5_000;
+        const HEARD_MS: u64 = 9_000;
+        let up = || {
+            let (actions, link) = bundle();
+            super::lend_for_own_messages(&link);
+            actions.enter_established();
+            actions.link.set_keepalive_armed(true);
+            actions
+                .link
+                .fact_established_at(|slot| *slot = Some(TOLD_MS));
+            (actions, link)
+        };
+        let heard = |actions: &Actions| {
+            actions
+                .link
+                .fact_last_inbound_at(|slot| *slot = Some(HEARD_MS));
+            crate::drive::lease_wake_deadline(actions)
+        };
+        let (open, _link) = up();
+        let lease = open.adopted_lease_ms();
+        let last = Some(super::lapse_ms(HEARD_MS, lease));
+        assert_eq!(heard(&open), last, "CONTROL: a link that takes sends");
+        let (gone, _link) = up();
+        gone.link.tx.transport_available.close();
+        assert_eq!(heard(&gone), last, "CONTROL: a link whose writer is gone");
+
+        let (told, _link) = up();
+        told.tell_link_end(crate::close_reason::CloseReason::Generic);
+        let lost_ms = super::lapse_ms(TOLD_MS, lease);
+        assert_eq!(heard(&told), Some(lost_ms), "counted from the tell");
+        // Paced after the last send, the tell is that send, and no tick is read.
+        #[cfg(not(feature = "carries-keep-alive-after-send"))]
+        {
+            told.link
+                .fact_keepalive_tick_at(|slot| *slot = Some(TOLD_MS + 1_000));
+            assert_eq!(
+                heard(&told),
+                Some(lost_ms + 1_000),
+                "the tick it was told in"
+            );
+            told.link
+                .fact_keepalive_tick_at(|slot| *slot = Some(TOLD_MS));
+        }
+        assert!(
+            TOLD_MS + told.keepalive_interval_ms() < HEARD_MS,
+            "CONTROL: the tick it was told in ended"
+        );
+        let mut engine = machine(&told);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        told.link.rearm();
+        assert!(lease_checks(&mut timers, &mut engine, &told, HEARD_MS).is_empty());
+        assert_eq!(
+            told.link.held_due_ms(),
+            Some(lost_ms),
+            "due no sooner than its loss"
+        );
+        assert_eq!(
+            lease_checks(&mut timers, &mut engine, &told, lost_ms),
+            [LeaseCheckOutcome::Expired]
+        );
+    }
+
     /// The watch of the peer's initial declarations counts from the establishment stamp the lease
     /// read, so a running watch adds no hold of the stamps. Turned red by a watch that reads the
     /// stamps again.

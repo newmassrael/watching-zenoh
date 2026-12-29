@@ -305,7 +305,7 @@ const NOTED: u32 = (NOTE_BITS as u32) << NOTE_SHIFT;
 /// [`RawLock`]'s word: one thread asleep on it, counted in the bits above [`NOTED`]. A word that
 /// counts one is held or handed, never free.
 #[cfg(any(unix, windows))]
-const SLEEPER: u32 = 64;
+const SLEEPER: u32 = 1 << (NOTE_SHIFT + NOTE_BITS.count_ones());
 /// How many times a lock held with nobody waiting is read again before the thread sleeps: a step
 /// under a lock ends sooner than a sleep and a wake, which are two calls of the system and a
 /// switch of threads.
@@ -1953,10 +1953,14 @@ mod tests {
     #[test]
     fn a_take_of_a_handed_word_is_handed_its_notes() {
         let lock = RawLock::new();
-        let noted = HANDED + SLEEPER + (0b101 << NOTE_SHIFT);
+        let noted = HANDED + SLEEPER + (0b1101 << NOTE_SHIFT);
         lock.state.store(noted, Ordering::SeqCst);
-        assert_eq!(lock.noted(), 0b101, "the note kept in the handed word");
-        assert_eq!(lock.take_handed(noted), Ok(0b101), "and handed to the take");
+        assert_eq!(lock.noted(), 0b1101, "the note kept in the handed word");
+        assert_eq!(
+            lock.take_handed(noted),
+            Ok(0b1101),
+            "and handed to the take"
+        );
         assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED, "taken out of it");
         // SAFETY: this thread took the handed word.
         assert_eq!(unsafe { lock.unlock_noted() }, 0);
