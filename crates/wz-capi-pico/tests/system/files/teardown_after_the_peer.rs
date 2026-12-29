@@ -38,7 +38,7 @@ use wz_host_test_support::stall::until;
 const MID: u8 = 0x1F;
 const INIT: u8 = 0x01;
 const OPEN: u8 = 0x02;
-const CLOSE: u8 = 0x03;
+pub(super) const CLOSE: u8 = 0x03;
 const KEEP_ALIVE: u8 = 0x04;
 const ACK: u8 = 0x20;
 /// An INIT's flag: the resolutions and the batch size follow the zid.
@@ -52,7 +52,7 @@ const STAND_IN: [u8; 6] = [0x09, 0x31, 0xB0, 0xB1, 0xB2, 0xB3];
 const LEASE: [u8; 4] = [0x80, 0xB8, 0x99, 0x29];
 
 /// The next batch of the stream, without the two bytes of its length.
-fn batch(stream: &mut TcpStream) -> Vec<u8> {
+pub(super) fn batch(stream: &mut TcpStream) -> Vec<u8> {
     let mut len = [0; 2];
     stream.read_exact(&mut len).expect("a batch's length");
     let mut batch = vec![0; usize::from(u16::from_le_bytes(len))];
@@ -61,14 +61,14 @@ fn batch(stream: &mut TcpStream) -> Vec<u8> {
 }
 
 /// Send `batch`, its length first.
-fn say(stream: &mut TcpStream, batch: &[u8]) {
+pub(super) fn say(stream: &mut TcpStream, batch: &[u8]) {
     let len = u16::try_from(batch.len()).expect("a batch");
     let whole = [&len.to_le_bytes(), batch].concat();
     stream.write_all(&whole).expect("the batch is written");
 }
 
 /// The stand-in's side of the handshake of the one session that dials `at`: its stream, up.
-fn answered(at: &TcpListener) -> TcpStream {
+pub(super) fn answered(at: &TcpListener) -> TcpStream {
     let (mut stream, _) = at.accept().expect("the session dials");
     let syn = batch(&mut stream);
     assert_eq!(syn[0] & (MID | ACK), INIT, "an InitSyn: {syn:02x?}");
