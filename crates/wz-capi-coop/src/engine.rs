@@ -1541,11 +1541,13 @@ mod held {
     /// still, which a get that has no link to ask is told of (`Session::links_ahead`).
     #[cfg(any(feature = "query", feature = "session-state", test))]
     pub(super) const DIALS_ON: u8 = 7;
+    /// Nothing: the call that opened them answered with a refusal, and the session is to be closed.
+    pub(super) const REFUSED: u8 = 8;
     /// The first step made of the session, whoever makes it, which begins them all. What waits for
     /// that step is told by one comparison ([`waits_for_step`]), so its holds are the last.
-    pub(super) const FIRST_STEP: u8 = 8;
+    pub(super) const FIRST_STEP: u8 = 9;
     /// The first step made of the session, which begins their dial: the ports and the groups stand.
-    pub(super) const FIRST_DIAL: u8 = 9;
+    pub(super) const FIRST_DIAL: u8 = 10;
 
     /// Whether an open of this build can leave its dials to the first step: whether the build's
     /// domain of `link-activation` holds `dials-at-first-run`.
@@ -1598,7 +1600,7 @@ mod held {
     pub(super) const fn phase(hold: u8) -> super::SessionPhase {
         if after_start(hold).is_some() {
             super::SessionPhase::Prepared
-        } else if matches!(hold, NONE | DIALS_ON) {
+        } else if matches!(hold, NONE | DIALS_ON | REFUSED) {
             super::SessionPhase::Open
         } else {
             super::SessionPhase::Starting
@@ -1638,7 +1640,7 @@ mod held {
             }
             assert!(waits_for_start(STARTING), "a start under way");
             assert_eq!(after_start(STARTING), None, "taken once");
-            for hold in [NONE, FIRST_STEP, FIRST_DIAL, OPENING, DIALS_ON] {
+            for hold in [NONE, FIRST_STEP, FIRST_DIAL, OPENING, DIALS_ON, REFUSED] {
                 assert!(!waits_for_start(hold), "{hold}");
             }
         }
@@ -1650,7 +1652,7 @@ mod held {
             for hold in [FIRST_STEP, FIRST_DIAL] {
                 assert!(waits_for_step(hold), "{hold}");
             }
-            for hold in [NONE, STARTING, OPENING, DIALS_ON] {
+            for hold in [NONE, STARTING, OPENING, DIALS_ON, REFUSED] {
                 assert!(!waits_for_step(hold), "{hold}");
             }
             for after in [
@@ -17977,10 +17979,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if until == OpenUntil::DialBegun {
             self.driven_by_program();
         }
-        self.open_links(until)?;
+        if let Err(refused) = self.open_links(until) {
+            self.links_held.store(held::REFUSED, Ordering::Release);
+            return Err(refused);
+        }
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
         Ok(())
+    }
+
+    /// Whether the call that opened the session's links answered with a refusal: no value of the
+    /// program's crossed one, so a peer has nothing to read before its link's Close goes, and the
+    /// close waits for none to end its stream. zenoh-pico's waits for none either
+    /// (`vendor/zenoh-pico/src/system/unix/network.c` @ `shutdown(sock->_fd, SHUT_RDWR);`).
+    fn open_refused(&self) -> bool {
+        self.links_held.load(Ordering::Acquire) == held::REFUSED
     }
 
     /// State that the program's own steps drive the session (`ProgramDrive`): what an open taken
@@ -20476,7 +20489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn links_ahead(&self, state: &EngineState<L, C, Abi>, hold: u8) -> bool {
         if hold != held::DIALS_ON {
-            if !held::RETURNS || held::waits_for_start(hold) {
+            if !held::RETURNS || held::waits_for_start(hold) || hold == held::REFUSED {
                 return false;
             }
             let begun = hold == held::OPENING;
@@ -29399,7 +29412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             dial_opened: self.dial_opened.load(Ordering::Acquire),
             links_held: !matches!(
                 self.links_held.load(Ordering::Acquire),
-                held::NONE | held::DIALS_ON
+                held::NONE | held::DIALS_ON | held::REFUSED
             ),
             program_drives: self.program_drive.drives.load(Ordering::Relaxed),
         }
@@ -30706,11 +30719,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let held = self.lock_called();
             held.0.engine.transport.links.finish_end(&held.0.faces);
         }
+        let refused = self.open_refused();
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let read_us = if waits { read_us } else { 0 };
+        let read_us = if waits && !refused { read_us } else { 0 };
         // A reader that stands up from here closes the rows where this close finds the seat taken
         // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
-        #[cfg(feature = "threads")]
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        self.raise(if refused {
+            Standing::EXPIRED
+        } else {
+            Standing::RELEASED
+        });
+        #[cfg(all(feature = "threads", not(any(feature = "listen", feature = "group"))))]
         self.raise(Standing::RELEASED);
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self.takes.close_window.take() {
@@ -30739,9 +30759,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = &mut direct::HoldersWait::none();
         // Its one link's own due bounds how long its peer is read out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        self.let_go_link(u64::MAX, wait);
+        self.let_go_link(if refused { 0 } else { u64::MAX }, wait);
         #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
-        self.let_go_link(read_us, wait);
+        self.let_go_link(if refused { 0 } else { read_us }, wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         self.let_go_link_by(read_us, wait);
         // A driver of an executor that reads the session still lets go of the rows this close left,
