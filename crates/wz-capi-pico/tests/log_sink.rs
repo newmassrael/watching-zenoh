@@ -590,6 +590,12 @@ fn an_open_tells_the_sink_each_setting_no_reader_reads() {
         ] {
             assert_eq!(zp_config_insert(loaned, key, value.as_ptr()), Z_OK);
         }
+        // The key of limits, which a build without `config-limits` refuses.
+        #[cfg(feature = "config-limits")]
+        assert_eq!(
+            zp_config_insert(loaned, 0xC0, c"ROUTER_MAX_QUERYABLES=4711".as_ptr()),
+            Z_OK
+        );
         let mut options: z_open_options_t = std::mem::zeroed();
         z_open_options_default(&mut options);
         #[cfg(feature = "multi-thread")]
@@ -609,6 +615,11 @@ fn an_open_tells_the_sink_each_setting_no_reader_reads() {
         "z_open: the config states policies this build has not: routing-face-drive",
         "z_open: the config's document states limits this build has not: ROUTER_MAX_TOKENS",
     ];
+    if cfg!(feature = "config-limits") {
+        expected.push(
+            "z_open: ZEXT_CONFIG_LIMITS_KEY states limits this build has not: ROUTER_MAX_QUERYABLES",
+        );
+    }
     if cfg!(feature = "multi-thread") {
         expected.push("z_open: the task attributes it is handed are not read");
     }
@@ -646,6 +657,35 @@ fn an_open_tells_the_sink_each_setting_no_reader_reads() {
             ]
         );
     }
+    unset();
+}
+
+/// A runtime's document that states limits no reader reads is told them, whether or not the
+/// process still takes one, and those it reads are not. Turned red by a door that takes the limit in
+/// silence.
+#[cfg(feature = "config-document")]
+#[test]
+fn a_runtimes_document_tells_the_sink_the_limits_no_reader_reads() {
+    use wz_capi_pico::config_policy::zext_runtime_limits_apply_document;
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let document = c"{ zext: { limits: { MAX_LOCATOR_LEN: 64, MAX_STATIC_CONNECT: 1 } } }";
+    // SAFETY: a NUL-terminated text that lives for the call. Its answer is whether a session of
+    // this process has read the limits already.
+    let _ = unsafe { zext_runtime_limits_apply_document(document.as_ptr()) };
+    wz_session_core::diag::flush();
+    assert_eq!(
+        kept.messages("session"),
+        [(
+            ZEXT_LOG_LEVEL_WARN,
+            "the runtime's document states limits this build has not: \
+             MAX_LOCATOR_LEN, MAX_STATIC_CONNECT"
+                .to_owned()
+        )]
+    );
     unset();
 }
 
