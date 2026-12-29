@@ -6309,25 +6309,6 @@
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 time-base" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-receiver" = ""
 "wz-capi-pico:--test=transfer_doors:6f1ecd49 transfer-sender" = ""
-
-# The waits of a write to a peer that reads nothing, in a build that states both of its limits: the
-# build's where the config states none, and the document's over it.
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d" = "wz-capi-pico|hook|a_stopped_peer_ends_at_the_|"
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=500000" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=10000" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d app-transport" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-document" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-drive" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-limits" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d config-policy" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d connectivity" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d link-facts" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d peer" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d replay-cache" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d segment-sender" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d session-step" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d time-base" = ""
-"wz-capi-pico:a_stopped_peer_ends_at_the_:74acae1d transfer-sender" = ""
 "wz-capi-pico:additional::tests:::43e412fe" = "wz-capi-pico|hook|additional::tests::|"
 "wz-capi-pico:additional::tests:::43e412fe message-catalog" = ""
 
@@ -8292,6 +8273,25 @@
 "wz-capi-pico:send_failure_world:::71dc79a4 session-step" = ""
 "wz-capi-pico:send_failure_world:::71dc79a4 time-base" = ""
 "wz-capi-pico:send_failure_world:::71dc79a4 transfer-sender" = ""
+
+# The waits of a write to a peer that reads nothing, in a build that states both of its limits: the
+# build's where the config states none, and the document's over it.
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d" = "wz-capi-pico|hook|send_failure_world::stated_waits::|"
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=500000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=10000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d app-transport" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-document" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-drive" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-limits" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-policy" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d connectivity" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d link-facts" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d peer" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d replay-cache" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d segment-sender" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d session-step" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d time-base" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d transfer-sender" = ""
 
 # `serialize-quota`: a serializer of the pico ABI held to the quota its process states, a write
 # past it refused whole; the module's tests read the quota form, and the default leg the form
