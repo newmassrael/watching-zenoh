@@ -445,6 +445,8 @@ struct CountingLink {
     promises_one: AtomicBool,
     /// Whether the link drops each write for want of room, writing nothing.
     refuses: AtomicBool,
+    /// Whether the rest of a frame waits in the link for the session's next send.
+    rest: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
     /// Each receive pool the session told the link to keep, in order.
@@ -467,6 +469,10 @@ struct CountingLink {
 }
 
 impl BoxedLinkDriver for CountingLink {
+    fn leaves_rest(&self) -> bool {
+        self.rest.load(Ordering::SeqCst)
+    }
+
     fn tx_slot_acquire(
         &self,
         want: usize,
@@ -12536,6 +12542,27 @@ mod link_stamps {
         let interval = actions.keepalive_interval_ms();
         assert_eq!(check(interval), K::Emitted, "the next tick was silent");
         super::assert_own_door(&link, 1);
+    }
+
+    /// A frame whose rest waits in its link is no speech in its tick: the tick ends in the KeepAlive
+    /// that writes the rest on, and one the link has no room for behind the rest is tried again at
+    /// the next turn. CONTROL: a tick whose frame left no rest ends in none. Turned red by a tick
+    /// that reads the hand-over alone (`crate::drive::judge_keepalive`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_tick_whose_frame_left_a_rest_owes_its_keepalive() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use core::sync::atomic::Ordering::SeqCst;
+        for (rest, ends) in [(false, K::WithinInterval), (true, K::Emitted)] {
+            let (actions, link, interval) = keeping_alive();
+            let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+            actions.link.tx.transmitted.mark();
+            link.rest.store(rest, SeqCst);
+            link.refuses.store(true, SeqCst);
+            assert_eq!(check(interval), K::WithinInterval, "no room, rest {rest}");
+            link.refuses.store(false, SeqCst);
+            assert_eq!(check(interval + 1), ends, "the next turn, rest {rest}");
+        }
     }
 
     /// A tick the line was silent in ends in one keepalive, at its end and not before, and that

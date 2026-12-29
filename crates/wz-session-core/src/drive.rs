@@ -3964,9 +3964,12 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
         .link
         .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
+        let tx = &actions.link.tx;
+        // A frame whose rest is left was handed over, and its peer has none of it to read.
+        let silent = !tx.transmitted.take() || tx.hold().is_some_and(|link| link.leaves_rest());
         crate::runtime_cell::FlagCell::store(
-            &actions.link.tx.keep_alive_owed,
-            !actions.link.tx.transmitted.take(),
+            &tx.keep_alive_owed,
+            silent,
             core::sync::atomic::Ordering::Relaxed,
         );
     }

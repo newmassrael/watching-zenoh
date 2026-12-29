@@ -162,7 +162,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Whether the rest of a frame leads the ring, which any step of the link that may write
     /// writes on.
-    pub(super) fn leaves_rest(&self) -> bool {
+    pub(crate) fn leaves_rest(&self) -> bool {
         self.tx.rest_left()
     }
 

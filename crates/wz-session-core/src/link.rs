@@ -1964,6 +1964,14 @@ pub trait BoxedLinkDriver {
         false
     }
 
+    /// Whether the rest of a frame its stream took in part waits in the link for the session's next
+    /// send: the peer can use no byte of that frame yet, so it is no speech in its keep-alive tick,
+    /// and the KeepAlive the tick owes writes the rest on. The default is a link that leaves none to
+    /// the session.
+    fn leaves_rest(&self) -> bool {
+        false
+    }
+
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.
     fn tx_slot_abort(&self, slot: TxSlot) {

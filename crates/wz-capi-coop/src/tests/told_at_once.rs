@@ -389,8 +389,9 @@ fn a_full_link_is_waited_for_as_long_as_its_keep_alive_pace_leaves_of_the_lease(
 
 /// A blocking put its link's stream took in part waits no longer than what the lease leaves the
 /// link's KeepAlive, and is answered sent: a peer that reads again four seconds later has the put
-/// whole on the link it had, the rest written by a KeepAlive, which leaves a tick after the one the
-/// put's part spoke in at the latest. CONTROL: a lease that leaves less than those four seconds. Turned red by a wait that keeps the lock the session's KeepAlives are sent
+/// whole on the link it had, the rest written by a KeepAlive, which is owed from the end of the tick
+/// the put waited in and tried at each turn. CONTROL: a lease that leaves less than those four
+/// seconds. Turned red by a wait that keeps the lock the session's KeepAlives are sent
 /// under past the lease's share (`TxPipeline::write_wait_us`), or by a frame begun given up on with
 /// it spent.
 #[cfg(all(wz_in_place, feature = "listen", feature = "push"))]
@@ -412,7 +413,6 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         let left_us = config
             .keep_alive
             .lease_left_us(config.lease_ms, KeepAlivePace::Tick);
-        let tick_us = config.keep_alive.interval_ms(config.lease_ms) * 1_000;
         assert!(left_us < READS_AGAIN_US, "CONTROL");
         let client = sim.open_ip(config);
         sim.rest(&client);
@@ -430,7 +430,7 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
             "the put waited what the lease leaves (seed {seed:#x})"
         );
         assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
-        while sim.clock().now_us() - since < left_us + 3 * tick_us {
+        while sim.clock().now_us() - since < 2 * READS_AGAIN_US {
             super::sim::speak_beside(STAND_IN_AT);
             let stepped = SessionDrive::step_once(&*client, 100);
             let at_us = sim.clock().now_us() - since;
