@@ -2735,6 +2735,8 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
 # Why an endpoint of a session is no link, and how often it was tried (`call-cause`).
+# Why an endpoint of a session is no link, asked of the session with no callback (`call-cause`): a
+# name with no address, a node that refuses, answers nothing or is full, and a port held elsewhere.
 "wz-capi-coop:tests::endpoint_facts:::8b122974" = "wz-capi-coop|hook|tests::endpoint_facts::|"
 "wz-capi-coop:tests::endpoint_facts:::8b122974 call-cause" = ""
 "wz-capi-coop:tests::endpoint_facts:::8b122974 listen-host-names" = ""
@@ -3667,6 +3669,12 @@
 "wz-capi-coop:tests::host_tls:::b127c5cb link-expiry" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb quic-datagram" = ""
+
+# A dial of another pre-shared key told as the secure channel's failure with the channel's own number
+# (`call-cause`), which the rows above build as a refusal of one word.
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:06322983" = "wz-capi-coop|hook|tests::host_tls::a_dial_of_another_pre_shared_key_is_refused|"
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:06322983 call-cause" = ""
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:06322983 link-tls-psk" = ""
 
 # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
 # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
@@ -7135,6 +7143,8 @@
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 time-base" = ""
 
 # The door of what came of an endpoint of a session (`zext_session_get_endpoint`).
+# What came of each endpoint of a session through its C door (`call-cause`), between sessions of the
+# simulated world: the merged executable needs `object-pool`, the world the other three.
 "wz-capi-pico:files::endpoint_door:::8c942636" = "wz-capi-pico|hook|files::endpoint_door::|"
 "wz-capi-pico:files::endpoint_door:::8c942636 app-transport" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 call-cause" = ""
@@ -10983,6 +10993,11 @@
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f link-quic-datagram" = ""
 
+# What came of each endpoint of a session (`call-cause`): a row an endpoint, its tries counted and
+# its last failure kept once a later try brings a link up.
+"wz-session-core:endpoint_tries:::e7f3f7d3" = "wz-session-core|hook|endpoint_tries::|"
+"wz-session-core:endpoint_tries:::e7f3f7d3 call-cause" = ""
+
 # What came of each endpoint of a session (`call-cause`): its table, and below, in the same build,
 # the notes of a link's life in it, the causes a refused transport and a failed channel are told
 # by, and an end inside a unit told apart from one between two.
@@ -12901,6 +12916,11 @@
 "wz-session-core:tests:::6836c700 tx-lend-only" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
+
+# A refusal told by its kind and its host's number, and a handshake's end by the peer's Close
+# (`call-cause`), which no build without it holds.
+"wz-session-core:transport_refusal:::e7f3f7d3" = "wz-session-core|hook|transport_refusal::|"
+"wz-session-core:transport_refusal:::e7f3f7d3 call-cause" = ""
 
 # As `endpoint_tries::tests::` (`call-cause`).
 "wz-session-core:transport_refusal::tests:::22e0a49b" = "wz-session-core|hook|transport_refusal::tests::|"
