@@ -928,7 +928,7 @@ mod tests {
     /// refusal of it, by the scheme and the side: the generic code where the link is made over the
     /// address, a failed open for a `tls/` link, which looks its host up as it opens, and the
     /// scheme's code where pico's listen or its socket path has no arm for the scheme. The CONTROL
-    /// of each is the same endpoint with no port, which names no link anywhere. Turned red by one
+    /// of each is the same host with a port of 0, which names no link anywhere. Turned red by one
     /// code for every address refused, or by a scheme answered as another's.
     #[test]
     fn a_host_no_resolver_finds_is_answered_as_picos_link_of_the_scheme_answers_it() {
@@ -957,7 +957,7 @@ mod tests {
                     let code = if built { code } else { NO_LINK };
                     let text = format!("{scheme}/{host}:7447");
                     assert_eq!(checked(&text, side), Err(code), "{text} {side:?}");
-                    let text = format!("{scheme}/{host}");
+                    let text = format!("{scheme}/{host}:0");
                     assert_eq!(
                         checked(&text, side),
                         Err(NO_LINK),
