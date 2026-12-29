@@ -1258,7 +1258,14 @@ macro_rules! retire_doors {
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) {
             $crate::abi::owned_row!(drop $Owned, $door);
+            #[cfg(not(feature = "call-cause"))]
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
+            #[cfg(feature = "call-cause")]
+            $crate::call_cause::unanswered($crate::abi::obj_retire(
+                obj.cast(),
+                $crate::result::Z_OK,
+                <$Owned>::facts(),
+            ));
         }
     };
     (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] []) => {
