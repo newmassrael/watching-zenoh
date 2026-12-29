@@ -9,24 +9,247 @@ use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
 use super::{
-    Admission, Endpoint, Event, Heard, Node, Offer, Options, Refusal, Says, Unjudged, Verdict,
+    Admission, Endpoint, Event, Heard, Node, Offer, Options, Outcome, Owed, Put, Refusal, Says,
+    Unjudged, Verdict, Written,
 };
+use crate::layout_table::{put_bytes, put_varint, take_varint};
 use crate::piece_runs::{Added, Runs};
 use crate::transfer_message::{
-    AbortReason, Class, Cut, Message, NoPlace, Numbers, OfferResult, PieceOrder, PieceSize, Role,
-    To, TransferPlan,
+    self, AbortReason, Class, Cut, Message, NoPlace, Numbers, OfferResult, PieceOrder, PieceSize,
+    Role, Roles, To, TransferPlan,
 };
 
-/// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
-pub(super) const REPLIES: usize = 8;
-
-/// A message an endpoint answers with, or turns a receiver away with, of no row of its own.
+/// A message an endpoint answers with, or turns a receiver away with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Reply {
     pub(super) class: Class,
     /// The node it is put to, where the program knows it.
     pub(super) node: Option<Node>,
     pub(super) numbers: Numbers,
+}
+
+/// How many bytes the answers of no place have. Each takes as many as its numbers do as varints, so
+/// they are as many answers as their protocol's numbers are small, and 7 of the longest there are.
+const ANSWERS_BYTES: usize = 1624;
+
+/// The most bytes one takes: its head, its node, and a varint for every role.
+const ANSWER_MOST: usize = 2 + 16 + 10 * Role::ALL.len();
+
+const _: () = assert!(ANSWER_MOST <= u8::MAX as usize && ANSWER_MOST <= ANSWERS_BYTES);
+
+/// The bit of an answer's first byte, which says its class, that says a node follows its head.
+const HAS_NODE: u8 = 1 << 7;
+
+/// The bit that says the session had no room for it: it is not put again before the next poll.
+const HELD_UP: u8 = 1 << 6;
+
+const _: () = assert!(Class::ALL.len() <= HELD_UP as usize);
+
+/// The answers of transfers no place names, in the order they are to be put: what a place owes the
+/// sender of the transfer it names is kept in the place ([`Word`]) and takes no room here.
+///
+/// Each is a byte of its class and two bits, a byte of its length, its node when it is known, and
+/// the number of every role its class has a place for, as a varint.
+pub(super) struct Answers {
+    bytes: [u8; ANSWERS_BYTES],
+    len: u16,
+}
+
+impl Answers {
+    /// Let the ones at `at` be none.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self`.
+    pub(super) unsafe fn begin(at: *mut Self) {
+        // SAFETY: zeroed bytes are a value of the array and of the count, and the caller's promise.
+        unsafe { at.write_bytes(0, 1) }
+    }
+
+    /// Whether one more, whatever its numbers, may find no room.
+    pub(super) const fn is_full(&self) -> bool {
+        !self.has_room_for(1)
+    }
+
+    const fn has_room_for(&self, answers: usize) -> bool {
+        self.len as usize + answers * ANSWER_MOST <= ANSWERS_BYTES
+    }
+
+    /// The first byte and the length of the one at `at`, one of the places they begin at; `None`
+    /// past the last.
+    fn head(&self, at: usize) -> Option<(u8, usize)> {
+        let held = self.bytes.get(..usize::from(self.len))?;
+        let [head, len] = *held.get(at..)?.first_chunk::<2>()?;
+        Some((head, usize::from(len)))
+    }
+
+    /// Where the first one stands that may be put now.
+    pub(super) fn first(&self) -> Option<usize> {
+        let mut at = 0usize;
+        while let Some((head, len)) = self.head(at) {
+            if head & HELD_UP == 0 {
+                return Some(at);
+            }
+            at = at.checked_add(len)?;
+        }
+        None
+    }
+
+    /// Where the last one stands.
+    fn last(&self) -> Option<usize> {
+        let (mut last, mut at) = (None, 0usize);
+        while let Some((_, len)) = self.head(at) {
+            last = Some(at);
+            at = at.checked_add(len)?;
+        }
+        last
+    }
+
+    /// Put `reply`, a message of `roles`, behind the others. `None`, and none more, where there is
+    /// no room for it.
+    fn push(&mut self, reply: &Reply, roles: &Roles) -> Option<()> {
+        let from = usize::from(self.len);
+        let out = self.bytes.get_mut(from..)?;
+        let mut at = 2;
+        if let Some(node) = &reply.node {
+            put_bytes(out, &mut at, &node.to_le_bytes())?;
+        }
+        for (role, _) in roles.placed() {
+            put_varint(out, &mut at, reply.numbers.or_zero(role))?;
+        }
+        let has_node = if reply.node.is_some() { HAS_NODE } else { 0 };
+        *out.first_chunk_mut()? = [reply.class as u8 | has_node, u8::try_from(at).ok()?];
+        self.len = u16::try_from(from.checked_add(at)?).ok()?;
+        Some(())
+    }
+
+    /// The one at `at`, a message of `plan`.
+    fn read(&self, at: usize, plan: &TransferPlan<'_>) -> Option<Reply> {
+        let (head, len) = self.head(at)?;
+        let class = *Class::ALL.get(usize::from(head & !(HAS_NODE | HELD_UP)))?;
+        let mut rest = self.bytes.get(at..)?.get(2..len)?;
+        let node = match head & HAS_NODE {
+            0 => None,
+            _ => {
+                let (node, after) = rest.split_first_chunk()?;
+                rest = after;
+                Some(Node::from_le_bytes(*node))
+            }
+        };
+        let mut numbers = Numbers::NONE;
+        for (role, _) in plan.class(class)?.roles.placed() {
+            numbers.set(role, take_varint(&mut rest).ok()?);
+        }
+        Some(Reply {
+            class,
+            node,
+            numbers,
+        })
+    }
+
+    /// The one at `at` is done with: the ones behind it move up.
+    fn remove(&mut self, at: usize) {
+        let held = usize::from(self.len);
+        let Some((_, len)) = self.head(at) else {
+            return;
+        };
+        let after = at.saturating_add(len);
+        if after <= held {
+            self.bytes.copy_within(after..held, at);
+            self.len = self.len.saturating_sub(len as u16);
+        }
+    }
+
+    /// The one at `at` waits for the next poll.
+    fn hold_up(&mut self, at: usize) {
+        if let Some(head) = self.bytes.get_mut(at) {
+            *head |= HELD_UP;
+        }
+    }
+
+    /// Those held up may be put again.
+    fn let_go(&mut self) {
+        let mut at = 0usize;
+        while let Some((_, len)) = self.head(at) {
+            if let Some(head) = self.bytes.get_mut(at) {
+                *head &= !HELD_UP;
+            }
+            at = at.saturating_add(len);
+        }
+    }
+}
+
+/// A word a place owes the sender of the transfer it names ([`Words`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Word {
+    /// The transfer offered is taken.
+    Taken = 1,
+    /// It is refused, for the cause the place keeps.
+    Refused,
+    /// The message is there.
+    There,
+    /// It is not.
+    NotThere,
+    /// The sender's giving it up is heard.
+    AbortHeard,
+    /// This side gives it up.
+    Abort,
+}
+
+impl Word {
+    /// Whether it and `other` answer one question, of which the later word is the answer.
+    fn replaces(self, other: Self) -> bool {
+        let question = |word| match word {
+            Self::Taken | Self::Refused => 0,
+            Self::There | Self::NotThere => 1,
+            Self::AbortHeard => 2,
+            Self::Abort => 3,
+        };
+        question(self) == question(other)
+    }
+}
+
+/// The words a place owes, in the order they came to be owed: 3 bits each, the first lowest, and
+/// [`Self::WAITS`]. They answer 4 questions, one word each at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Words(u16);
+
+impl Words {
+    const NONE: Self = Self(0);
+
+    /// The session had no room for the first: none is put again before the next poll.
+    const WAITS: u16 = 1 << 15;
+
+    const fn is_none(self) -> bool {
+        self.0 & !Self::WAITS == 0
+    }
+
+    const fn waits(self) -> bool {
+        self.0 & Self::WAITS != 0
+    }
+
+    fn each(self) -> impl Iterator<Item = Word> {
+        (0..4u16).map_while(move |nth| match (self.0 & !Self::WAITS) >> (3 * nth) & 7 {
+            1 => Some(Word::Taken),
+            2 => Some(Word::Refused),
+            3 => Some(Word::There),
+            4 => Some(Word::NotThere),
+            5 => Some(Word::AbortHeard),
+            6 => Some(Word::Abort),
+            _ => None,
+        })
+    }
+
+    /// These without what `word` replaces, and then `last`.
+    fn without(self, word: Word, last: Option<Word>) -> Self {
+        let kept = self.each().filter(|owed| !word.replaces(*owed));
+        let (mut words, mut at) = (self.0 & Self::WAITS, 0u32);
+        for word in kept.chain(last) {
+            words |= u16::from(word as u8) << at;
+            at = at.saturating_add(3);
+        }
+        Self(words)
+    }
 }
 
 /// What ended a message being received before it was whole.
@@ -116,6 +339,8 @@ pub struct PlaceSlot {
     opened: bool,
     /// What a transfer the program judged is answered when it is not taken.
     refusal: Refusal,
+    /// The words its transfer's sender is still to be told.
+    owes: Words,
 }
 
 impl Default for PlaceSlot {
@@ -142,6 +367,7 @@ impl Default for PlaceSlot {
             told: false,
             opened: false,
             refusal: Refusal::Busy,
+            owes: Words::NONE,
         }
     }
 }
@@ -374,22 +600,36 @@ fn offer_of(numbers: &Numbers) -> Offer {
 }
 
 impl Endpoint<'_, '_> {
-    /// Put a message of `class` to `node` behind the other replies, when there is room: what
-    /// `numbers` say, and what this side `says` of their transfer. Nothing where the protocol does
-    /// not name the result that refuses it.
-    // Out of line: three answers queue a reply, and each inlined copy carried the search of the
-    // slots and the move of the whole reply into one.
+    /// Put a message of `class` to `node` behind the other answers: what `numbers` say, and what
+    /// this side `says` of their transfer. Lost where there is no room, which whoever hands the
+    /// endpoint a sample sees to first ([`Endpoint::answers_full`]).
+    // Out of line: three answers are put so, and each inlined copy carried the encoding.
     #[inline(never)]
-    pub(super) fn reply(
-        &mut self,
+    pub(super) fn reply(&mut self, class: Class, node: Option<Node>, numbers: Numbers, says: Says) {
+        if let Some(reply) = self.worded(class, node, numbers, says) {
+            self.queue(&reply);
+        }
+    }
+
+    /// Put `reply` behind the other answers.
+    #[inline(never)]
+    fn queue(&mut self, reply: &Reply) {
+        if let Some(row) = self.plan.class(reply.class) {
+            let _ = self.answers.push(reply, row.roles);
+        }
+    }
+
+    /// The message of `class` to `node` of what `numbers` say and what this side `says` of their
+    /// transfer; `None` where the protocol has no such message, or does not name the result that
+    /// refuses the transfer.
+    fn worded(
+        &self,
         class: Class,
         node: Option<Node>,
         mut numbers: Numbers,
         says: Says,
-    ) {
-        if self.plan.class(class).is_none() {
-            return;
-        }
+    ) -> Option<Reply> {
+        self.plan.class(class)?;
         let refused = match says {
             Says::Refused(refusal) => Some(refusal),
             _ => None,
@@ -399,10 +639,7 @@ impl Endpoint<'_, '_> {
             Says::Accepted => self.plan.result(OfferResult::Accepted).unwrap_or(0),
             Says::NotHeld | Says::Refused(_) => {
                 let result = refused.map_or(OfferResult::NotHeld, Refusal::result);
-                let Some(result) = self.plan.result(result) else {
-                    return;
-                };
-                result
+                self.plan.result(result)?
             }
         };
         // The bytes of a message there is room for: those of a place, or what a refusal for want
@@ -420,43 +657,166 @@ impl Endpoint<'_, '_> {
         numbers.set(Role::Result, result);
         numbers.set(Role::Room, room);
         numbers.set(Role::RetryMs, retry_ms);
-        if let Some(slot) = self.replies.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(Reply {
-                class,
-                node,
-                numbers,
-            });
+        Some(Reply {
+            class,
+            node,
+            numbers,
+        })
+    }
+
+    /// What came of the answer at `at`: one the session had no room for is put again after the next
+    /// poll; any other is done with, or cannot be put.
+    #[inline(never)]
+    pub(super) fn replied(&mut self, at: usize, outcome: Outcome) {
+        match outcome {
+            Outcome::Later => self.answers.hold_up(at),
+            Outcome::Sent | Outcome::Unreachable => self.answers.remove(at),
         }
     }
 
-    /// The first reply was put, or cannot be: the ones behind it move up.
+    /// Write the answer at `at` into `out`.
     #[inline(never)]
-    pub(super) fn replied(&mut self) {
-        let [first, rest @ ..] = &mut self.replies;
-        *first = None;
-        let mut free = first;
-        for slot in rest {
-            let Some(reply) = slot.take() else {
-                return;
-            };
-            *free = Some(reply);
-            free = slot;
+    pub(super) fn write_answer(&self, at: usize, out: &mut [u8]) -> Option<Written> {
+        let reply = self.answers.read(at, &self.plan)?;
+        let len = transfer_message::write(&self.plan, reply.class, &reply.numbers, out)?;
+        Some((reply.class, reply.node, len))
+    }
+
+    /// Whether what answers one more message of a transfer no place names, an offer there is no
+    /// place for among them, may find no room until an answer is put: by [`Self::pending`], or by
+    /// [`Self::answer_now`].
+    #[inline]
+    pub fn answers_full(&self) -> bool {
+        self.answers.is_full()
+    }
+
+    /// Write the last such answer into `out` and be done with it, whatever comes of its put: for a
+    /// caller with a sample to hand on while [`Self::answers_full`]. `None` when there is none, or
+    /// it cannot be put.
+    #[inline(never)]
+    pub fn answer_now<'b>(&mut self, out: &'b mut [u8]) -> Option<Put<'b>> {
+        let at = self.answers.last()?;
+        // What comes of a put of it on its way is no other answer's.
+        if self.written == Some(Owed::Reply(at)) {
+            self.written = None;
+        }
+        let written = self.write_answer(at, out);
+        self.answers.remove(at);
+        let (class, node, len) = written?;
+        let row = self.plan.class(class)?;
+        if row.to == To::Node && node.is_none() {
+            return None;
+        }
+        Some(Put {
+            class,
+            channel: usize::from(row.channel),
+            to: row.to,
+            node,
+            bytes: out.get(..len)?,
+        })
+    }
+
+    /// The place at `at` owes the sender of its transfer `word`.
+    // Written when it is put, from the place: it takes no room, so every place can owe its words.
+    fn owe(&mut self, at: usize, word: Word) {
+        if let Some(place) = self.places.get_mut(at) {
+            place.owes = place.owes.without(word, Some(word));
+            self.places_owe = true;
+            // What comes of a put of the same word on its way says nothing of this one.
+            if self.written == Some(Owed::Word(at, word)) {
+                self.written = None;
+            }
         }
     }
 
-    /// Say `class` about the transfer the place at `at` names, and what this side `says` of it.
-    // Out of line: a place's machine asks for five replies, and each inlined copy carried the
-    // reading of the place's terms and the moves of the reply.
+    /// The first word a place owes that may be put now.
+    // Out of line: asked for before each piece, and there only where a place owes one.
     #[inline(never)]
-    fn say_of(&mut self, at: usize, class: Class, says: Says) {
-        let Some(place) = self.places.get(at) else {
-            return;
+    pub(super) fn owed_by_places(&mut self) -> Option<Owed> {
+        let first = |(at, place): (usize, &PlaceSlot)| {
+            let word = place.owes.each().next().filter(|_| !place.owes.waits());
+            word.map(|word| Owed::Word(at, word))
+        };
+        if let Some(owed) = self.places.iter().enumerate().find_map(first) {
+            return Some(owed);
+        }
+        self.places_owe = false;
+        None
+    }
+
+    /// The message that says `word` of the transfer the place at `at` names.
+    fn word_of(&self, at: usize, word: Word) -> Option<Reply> {
+        let place = self.places.get(at)?;
+        let (class, says) = match word {
+            Word::Taken => (Class::Answer, Says::Accepted),
+            Word::Refused => (Class::Answer, Says::Refused(place.refusal)),
+            Word::There => (Class::EndAnswer, Says::Accepted),
+            Word::NotThere => (Class::EndAnswer, Says::NotHeld),
+            Word::AbortHeard => (Class::AbortAnswer, Says::Accepted),
+            Word::Abort => (Class::Abort, Says::Nothing),
         };
         let mut numbers = place.numbers;
         numbers.set(Role::Receiver, self.options.me);
         numbers.set(Role::Moved, place.arrived.bytes() as u64);
-        let node = place.node;
-        self.reply(class, node, numbers, says);
+        self.worded(class, place.node, numbers, says)
+    }
+
+    /// Write `word` of the place at `at` into `out`.
+    #[inline(never)]
+    pub(super) fn write_word(&self, at: usize, word: Word, out: &mut [u8]) -> Option<Written> {
+        let reply = self.word_of(at, word)?;
+        let len = transfer_message::write(&self.plan, reply.class, &reply.numbers, out)?;
+        Some((reply.class, reply.node, len))
+    }
+
+    /// What came of `word` of the place at `at`, as [`Self::replied`] says of a reply.
+    #[inline(never)]
+    pub(super) fn word_said(&mut self, at: usize, word: Word, outcome: Outcome) {
+        if let Some(place) = self.places.get_mut(at) {
+            match outcome {
+                Outcome::Later => place.owes.0 |= Words::WAITS,
+                Outcome::Sent | Outcome::Unreachable => {
+                    place.owes = place.owes.without(word, None);
+                }
+            }
+        }
+    }
+
+    /// What the session had no room for may be put again.
+    #[inline(never)]
+    pub(super) fn say_again(&mut self) {
+        self.held_up_until = None;
+        self.answers.let_go();
+        for place in self.places.iter_mut() {
+            place.owes.0 &= !Words::WAITS;
+            self.places_owe |= !place.owes.is_none();
+        }
+    }
+
+    /// Have the words the place at `at` owes said among the answers of no place, as it is given to
+    /// another transfer. `false`, the words where they were, when there is not room enough.
+    #[inline(never)]
+    fn hand_over(&mut self, at: usize) -> bool {
+        let owes = self.places.get(at).map_or(Words::NONE, |place| place.owes);
+        if owes.is_none() {
+            return true;
+        }
+        if !self.answers.has_room_for(owes.each().count()) {
+            return false;
+        }
+        for word in owes.each() {
+            if let Some(reply) = self.word_of(at, word) {
+                self.queue(&reply);
+            }
+        }
+        if let Some(place) = self.places.get_mut(at) {
+            place.owes = Words::NONE;
+        }
+        // What comes of a word on its way is not the next transfer's.
+        if matches!(self.written, Some(Owed::Word(of, _)) if of == at) {
+            self.written = None;
+        }
+        true
     }
 
     /// Say `class` to what was `heard`, whose transfer no place names, and what this side `says`
@@ -543,28 +903,23 @@ impl Endpoint<'_, '_> {
     fn say_for(&mut self, at: usize, asked: Duties, state: ReceivingState) {
         if asked.has(Receiving::ANSWER_OFFER) {
             match offer_word_of(state) {
-                Some(OfferWord::Taken) => self.say_of(at, Class::Answer, Says::Accepted),
-                Some(OfferWord::Refused) => {
-                    let refusal = self.places.get(at).map(|place| place.refusal);
-                    if let Some(refusal) = refusal {
-                        self.say_of(at, Class::Answer, Says::Refused(refusal));
-                    }
-                }
+                Some(OfferWord::Taken) => self.owe(at, Word::Taken),
+                Some(OfferWord::Refused) => self.owe(at, Word::Refused),
                 None => {}
             }
         }
         if asked.has(Receiving::ANSWER_END) {
             match end_word_of(state) {
-                Some(EndWord::There) => self.say_of(at, Class::EndAnswer, Says::Accepted),
-                Some(EndWord::NotThere) => self.say_of(at, Class::EndAnswer, Says::NotHeld),
+                Some(EndWord::There) => self.owe(at, Word::There),
+                Some(EndWord::NotThere) => self.owe(at, Word::NotThere),
                 None => {}
             }
         }
         if asked.has(Receiving::ANSWER_ABORT) {
-            self.say_of(at, Class::AbortAnswer, Says::Accepted);
+            self.owe(at, Word::AbortHeard);
         }
         if asked.has(Receiving::SEND_ABORT) {
-            self.say_of(at, Class::Abort, Says::Nothing);
+            self.owe(at, Word::Abort);
         }
     }
 
@@ -703,8 +1058,12 @@ impl Endpoint<'_, '_> {
         // A place whose transfer is over may be taken, and keeps that one's name: a late offer of
         // it is passed over (`offered_late`) and a late end answered as it ended.
         let (now_ms, options) = (heard.now_ms, &self.options);
+        let is_free = |place: &PlaceSlot| place.state() == ReceivingState::Free;
         let mut places = self.places.iter();
-        let free = places.position(|place| place.state() == ReceivingState::Free);
+        // One that owes a word is the last taken, as its words then need room.
+        let free = places
+            .position(|place| is_free(place) && place.owes.is_none())
+            .or_else(|| self.places.iter().position(is_free));
         let gives_way = |place: &PlaceSlot| place.gives_way(now_ms, options);
         let at = free.or_else(|| self.places.iter().position(gives_way));
         // What opens with its first piece is not answered, so there is nothing to judge.
@@ -713,6 +1072,9 @@ impl Endpoint<'_, '_> {
         let lease_ms = message.role(Role::LeaseMs).filter(|ms| *ms != 0);
         let lease_ms = lease_ms.unwrap_or(self.options.lease_ms);
         let at = at.ok_or(Refusal::Busy)?;
+        if !self.hand_over(at) {
+            return Err(Refusal::Busy);
+        }
         let place = self.places.get_mut(at).ok_or(Refusal::Busy)?;
         if free.is_none() {
             place.former = place.remembered();

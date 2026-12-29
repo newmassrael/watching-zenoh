@@ -43,8 +43,8 @@ use crate::result::{
 use crate::session::z_loaned_session_t;
 use crate::zid::{z_id_t, z_info_zid};
 use crate::{
-    z_bytes_copy_from_str, z_loaned_config_t, z_owned_session_t, z_put, z_session_loan,
-    zp_config_insert,
+    z_bytes_copy_from_buf, z_bytes_copy_from_str, z_loaned_config_t, z_owned_session_t, z_put,
+    z_session_loan, zp_config_insert,
 };
 
 const CONTROL: &CStr = c"demo/transfer/control";
@@ -235,6 +235,22 @@ fn open_as(
     subscriptions: u8,
     peer: bool,
 ) -> *mut z_owned_session_t {
+    let opens = if listening {
+        zext_internal_sim_world_listening
+    } else {
+        zext_internal_sim_world_dialling
+    };
+    open_by(world, opens, targeted, subscriptions, peer)
+}
+
+/// [`open_as`], the session the one `opens` answers.
+fn open_by(
+    world: &Sim,
+    opens: unsafe extern "C-unwind" fn(*const c_void) -> *mut z_owned_session_t,
+    targeted: &'static CStr,
+    subscriptions: u8,
+    peer: bool,
+) -> *mut z_owned_session_t {
     let mut statement = Statement {
         limits: alloc::format!("MAX_SUBSCRIPTIONS={subscriptions}\0"),
         targeted,
@@ -247,11 +263,7 @@ fn open_as(
             state,
             core::ptr::from_mut(&mut statement).cast(),
         );
-        if listening {
-            zext_internal_sim_world_listening(world.0)
-        } else {
-            zext_internal_sim_world_dialling(world.0)
-        }
+        opens(world.0)
     }
 }
 
@@ -435,13 +447,18 @@ unsafe fn counts(
     key: &CStr,
     count: &AtomicUsize,
 ) -> z_owned_subscriber_t {
+    calls(session, key, heard, core::ptr::from_ref(count).cast())
+}
+
+/// A subscriber of `session` on `key` that hands each sample to `call` with `context`.
+unsafe fn calls(
+    session: *const z_loaned_session_t,
+    key: &CStr,
+    call: unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void),
+    context: *const c_void,
+) -> z_owned_subscriber_t {
     let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
-    z_closure_sample(
-        &mut closure,
-        Some(heard),
-        None,
-        core::ptr::from_ref(count).cast_mut().cast(),
-    );
+    z_closure_sample(&mut closure, Some(call), None, context.cast_mut());
     let view = view_of(key);
     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
     assert_eq!(
@@ -459,9 +476,15 @@ unsafe fn counts(
 
 /// A put of the program's own to `key`: its code.
 unsafe fn put_plain(session: *const z_loaned_session_t, key: &CStr) -> ZResult {
+    put_bytes(session, key, b"x")
+}
+
+/// [`put_plain`] of `bytes`.
+unsafe fn put_bytes(session: *const z_loaned_session_t, key: &CStr, bytes: &[u8]) -> ZResult {
     let view = view_of(key);
     let mut payload: z_owned_bytes_t = core::mem::zeroed();
-    assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+    assert_eq!(copied, Z_OK);
     z_put(
         session,
         z_view_keyexpr_loan(&view),
@@ -527,6 +550,88 @@ fn a_bound_message_moves(node: fn(&End) -> z_id_t) {
             !received.is_empty() && over
         });
         assert_eq!(received, [whole], "the message, received once and whole");
+        sender.end(&world);
+        receiver.end(&world);
+    }
+}
+
+/// How many answers to an offer a subscriber heard: those that take it and those that do not.
+#[derive(Default)]
+struct Heard {
+    /// Samples that are no message of the protocol.
+    others: AtomicUsize,
+    taken: AtomicUsize,
+    busy: AtomicUsize,
+}
+
+impl Heard {
+    fn both(&self) -> [usize; 2] {
+        [&self.taken, &self.busy].map(|count| count.load(Ordering::SeqCst))
+    }
+}
+
+/// Count in the [`Heard`] at `context` a sample that answers an offer of the test protocol.
+unsafe extern "C" fn hears_answer(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    let heard = &*context.cast_const().cast::<Heard>();
+    let payload = super::port::payload(sample).unwrap_or_default();
+    // The kind is the first byte, and the word the one before the two of the time.
+    match (payload.first(), payload.get(13)) {
+        (Some(2), Some(1)) => heard.taken.fetch_add(1, Ordering::SeqCst),
+        (Some(2), Some(2)) => heard.busy.fetch_add(1, Ordering::SeqCst),
+        _ => heard.others.fetch_add(1, Ordering::SeqCst),
+    };
+}
+
+/// An offer of the test protocol of the transfer `id` of 50 bytes, from 1 to 2.
+fn offer(id: u8) -> [u8; 16] {
+    [1, 0, id, 0, 1, 0, 2, 0, TARGET as u8, 0, 0, 0, 50, 0, 0, 0]
+}
+
+/// Every offer a bound receiver of one place hears between two of its drives is answered: one is
+/// taken, and each other told the receiver is busy, those past the room for answers from the
+/// callback that hears the next. Turned red by a binding that hands the endpoint a sample while
+/// its answers are full.
+#[test]
+fn a_bound_receiver_answers_every_offer_it_hears_between_two_drives() {
+    const OFFERS: usize = 150;
+    let world = Sim::new();
+    let heard = Heard::default();
+    // SAFETY: every endpoint, subscriber and session is let go of before the world ends, and
+    // `heard` outlives the subscriber.
+    unsafe {
+        let sender = End::of(&STREAMED, &world, open(&world, true, c"on", 4), 1);
+        // Its program drives it, so its puts wait for no room, and are put again at the drives.
+        let driven = zext_internal_sim_world_driven;
+        let receiver = End::bound(&world, open_by(&world, driven, c"on", 4, false), 2);
+        ready(&world, &sender, &receiver);
+        let own = z_session_loan(sender.session);
+        let mut subscriber = calls(
+            own,
+            CONTROL,
+            hears_answer,
+            core::ptr::from_ref(&heard).cast(),
+        );
+        world.turns_until(c"the answers' way", || {
+            put_bytes(z_session_loan(receiver.session), CONTROL, b"x");
+            heard.others.load(Ordering::SeqCst) > 0
+        });
+        let mut offered = 0;
+        world.turns_until(c"answers past the room", || {
+            // Few a turn, so that no put waits for the room the world's next turn makes.
+            for n in offered..OFFERS.min(offered + 5) {
+                // An id of the protocol has 4 bits; the first is the one taken.
+                let id = if n == 0 { 1 } else { 2 + (n % 14) as u8 };
+                assert_eq!(put_bytes(own, CONTROL, &offer(id)), Z_OK);
+                offered += 1;
+            }
+            heard.both()[1] >= 40 && offered == OFFERS
+        });
+        world.turns_until(c"every answer", || {
+            receiver.drive();
+            heard.both().iter().sum::<usize>() >= OFFERS
+        });
+        assert_eq!(heard.both(), [1, OFFERS - 1]);
+        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
         sender.end(&world);
         receiver.end(&world);
     }
