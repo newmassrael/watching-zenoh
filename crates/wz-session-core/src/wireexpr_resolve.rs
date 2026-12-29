@@ -371,11 +371,10 @@ struct PeerHalf<'a, P: Storage> {
     /// hold.
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
-    /// Whether that dictionary is read, held by the half or lent beside our own space given apart
-    /// ([`MappingSpaces::reading_key_table`]): where the link says its peer holds it too. Not read
-    /// otherwise, so an id a peer never declared reads as nothing.
+    /// Which ids are read in that dictionary, held by the half or lent beside our own space given
+    /// apart ([`MappingSpaces::reading_key_table`]): any other a peer never declared reads as nothing.
     #[cfg(feature = "shared-key-ids")]
-    reads_shared: bool,
+    reads_shared: crate::driver_loop::DictionaryRead,
     /// Whether the build's key table is read beside the spaces ([`MappingSpaces::with_key_table`]):
     /// on a link whose peer announced the same table, for an id the space its `M` bit names does
     /// not hold. Not read otherwise, so an id a peer never declared reads as nothing.
@@ -399,16 +398,28 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
             #[cfg(feature = "shared-key-ids")]
             shared: None,
             #[cfg(feature = "shared-key-ids")]
-            reads_shared: false,
+            reads_shared: crate::driver_loop::DictionaryRead::Unread,
             #[cfg(feature = "static-key-ids")]
             key_table: false,
         }
     }
 
-    /// The key the dictionary the half holds names `id`, `None` where the half does not read it.
+    /// Whether an id of the space `arm` names is read in the dictionary. One of a scope whose wire
+    /// says no space is read where the peer's are: it may be the peer's.
     #[cfg(feature = "shared-key-ids")]
-    fn dictionary_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        if !self.reads_shared {
+    fn reads_dictionary(&self, arm: Space) -> bool {
+        use crate::driver_loop::DictionaryRead;
+        match arm {
+            Space::Own => self.reads_shared != DictionaryRead::Unread,
+            Space::Peer | Space::Declared => self.reads_shared == DictionaryRead::Every,
+        }
+    }
+
+    /// The key the dictionary the half holds names `id` of the space `arm` names, `None` where the
+    /// half does not read it.
+    #[cfg(feature = "shared-key-ids")]
+    fn dictionary_literal(&self, arm: Space, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        if !self.reads_dictionary(arm) {
             return None;
         }
         self.shared.and_then(|ids| ids.key_of(id))
@@ -416,23 +427,23 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
 
     /// The key the shared dictionary names `id`, when the half holds one that does.
     #[cfg(all(feature = "shared-key-ids", not(feature = "static-key-ids")))]
-    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.dictionary_literal(id)
+    fn shared_literal(&self, arm: Space, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.dictionary_literal(arm, id)
     }
 
     /// The key the ids every node of the deployment holds name `id`: the dictionary the half
     /// holds, then the build's key table where the half reads it. The two agree where both name
     /// an id (`crate::shared_key_ids::KeyIds::new` refuses an entry that contradicts the table).
     #[cfg(all(feature = "shared-key-ids", feature = "static-key-ids"))]
-    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.dictionary_literal(id)
+    fn shared_literal(&self, arm: Space, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.dictionary_literal(arm, id)
             .or_else(|| self.table_literal(id))
     }
 
     /// The key the build's key table names `id`, where the half reads it: a build without the
     /// shared key ids holds no other dictionary, and needs no allocator to read this one.
     #[cfg(all(not(feature = "shared-key-ids"), feature = "static-key-ids"))]
-    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+    fn shared_literal(&self, _arm: Space, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.table_literal(id)
     }
 
@@ -448,7 +459,7 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
     /// No dictionary in a build without the shared key ids or a table of its own.
     #[cfg(not(any(feature = "shared-key-ids", feature = "static-key-ids")))]
     #[inline(always)]
-    fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
+    fn shared_literal(&self, _arm: Space, _id: crate::wire_id::ExprId) -> Option<&'a str> {
         None
     }
 }
@@ -848,7 +859,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         Self(PairRows {
             half: PeerHalf {
                 shared: Some(ids),
-                reads_shared: true,
+                reads_shared: crate::driver_loop::DictionaryRead::Every,
                 ..self.0.half
             },
             ..self.0
@@ -897,7 +908,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         #[cfg(feature = "shared-key-ids")]
         let this = Self(PairRows {
             half: PeerHalf {
-                reads_shared: reading.reads_dictionary(),
+                reads_shared: reading.dictionary(),
                 ..this.0.half
             },
             ..this.0
@@ -915,8 +926,8 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// The key the shared dictionary names `id`, when the pair holds one that does: read by the
     /// resolvers that compose a key on the heap, the only ones that ask the pair and not its half.
     #[cfg(feature = "alloc")]
-    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.0.half.shared_literal(id)
+    fn shared_literal(&self, arm: Space, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.0.half.shared_literal(arm, id)
     }
 
     /// This pair with `own` as its own space, the peer's half unchanged: what a
@@ -962,15 +973,6 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// policy has none to lend and the answer must not depend on which it holds.
     pub fn peer(&self) -> PeerSpaceView<'a, P> {
         PeerSpaceView(self.0.half.peer)
-    }
-
-    /// The literal the PEER declared for `id`, and nothing about our own space:
-    /// for a reader whose wire form carries no mapping bit to pick a space with
-    /// (the `ext_keyexpr` of an undeclaration), which has only ever read the
-    /// peer's.
-    #[cfg(feature = "codec-declare")]
-    pub(crate) fn peer_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.0.half.peer.literal(id)
     }
 
     /// Whether an `M=0` alias can resolve at all. Diagnostic: it separates
@@ -1106,14 +1108,14 @@ pub fn resolve_parts_in<P: Storage, O: Storage>(
             .half
             .peer
             .literal(id)
-            .or_else(|| spaces.shared_literal(id))
+            .or_else(|| spaces.shared_literal(Space::Peer, id))
             .map(str::to_string)?
     } else {
         spaces
             .0
             .own
             .and_then(|own| OwnSpace::<O>(own).resolve_own_mapping(id))
-            .or_else(|| spaces.shared_literal(id).map(str::to_string))?
+            .or_else(|| spaces.shared_literal(Space::Own, id).map(str::to_string))?
     };
     Some(match suffix_opt {
         Some(s) => {
@@ -1123,24 +1125,6 @@ pub fn resolve_parts_in<P: Storage, O: Storage>(
         }
         None => base,
     })
-}
-
-/// The key a retraction's `ext_keyexpr` names, from its parts (`declare_ext_keyexpr`): an id of
-/// 0 is the suffix whatever it is, the empty one included, and any other id is the PEER's literal
-/// with the suffix after it, since the extension carries no mapping bit. The rule
-/// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr`] reads the extension by.
-#[cfg(all(feature = "alloc", feature = "codec-declare"))]
-pub fn resolve_ext_parts_in<P: Storage, O: Storage>(
-    id: crate::wire_id::ExprId,
-    suffix: &str,
-    spaces: MappingSpaces<'_, P, O>,
-) -> Option<String> {
-    if id == 0 {
-        return Some(String::from(suffix));
-    }
-    let mut out = String::from(spaces.peer_literal(id)?);
-    out.push_str(suffix);
-    Some(out)
 }
 
 /// Where a keyexpr is composed when it cannot be lent: a mapping's literal with
@@ -1632,7 +1616,12 @@ impl<'f> ViewedParts<'f> {
         } else {
             pair.own.as_ref().and_then(|own| own.literal(self.id))
         };
-        let base = named.or_else(|| pair.half.shared_literal(self.id))?;
+        let arm = if self.senders {
+            Space::Peer
+        } else {
+            Space::Own
+        };
+        let base = named.or_else(|| pair.half.shared_literal(arm, self.id))?;
         Some(base.len().saturating_add(suffix))
     }
 
@@ -1665,7 +1654,7 @@ impl<'f> ViewedParts<'f> {
         Ok(half
             .peer
             .literal(self.id)
-            .or_else(|| half.shared_literal(self.id)))
+            .or_else(|| half.shared_literal(Space::Peer, self.id)))
     }
 
     /// The key a sender's declaration is kept under ([`crate::wire_id::sender_peer_key`]) when
@@ -2030,12 +2019,12 @@ where
     } else {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
-        let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) else {
+        let Some(base) = peer.or_else(|| pair.half.shared_literal(arm, id)) else {
             // The dictionary beside our own space given apart, which is lent for no longer than that
             // space: copied out of it, as a literal of the space is.
             #[cfg(feature = "shared-key-ids")]
             if let Some(base) = apart
-                .filter(|_| pair.half.reads_shared)
+                .filter(|_| pair.half.reads_dictionary(arm))
                 .and_then(|apart| apart.shared_literal(id))
             {
                 out.push_str(base).map_err(|_| KeyexprPastBound)?;
@@ -2164,7 +2153,9 @@ pub fn resolve_declared_keyexpr<S: WireexprStorage, P: Storage, O: Storage>(
         (Some(peer), None) => peer,
         (None, Some(own)) => own,
         // Neither declared space knows it: the shared dictionary's, when it is one of its ids.
-        (None, None) => spaces.shared_literal(id).map(str::to_string)?,
+        (None, None) => spaces
+            .shared_literal(Space::Declared, id)
+            .map(str::to_string)?,
     };
     Some(match suffix_opt {
         Some(s) => {

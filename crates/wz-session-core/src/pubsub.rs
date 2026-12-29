@@ -4708,10 +4708,11 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Whether an id the peer declared no key by is read in the dictionary every node of the
     /// deployment shares: where the link says its peer holds it
-    /// (`crate::shared_key_ids::LinkKeys::reads_by_ids`). An id that is not names no key.
+    /// (`crate::shared_key_ids::LinkKeys::reads_by_ids`). An id that is not names no key, but for one
+    /// of ours (`crate::driver_loop::DictionaryRead::Ours`).
     #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
     pub fn reads_dictionary(&self) -> bool {
-        self.naming.key_table.reads_dictionary()
+        self.naming.key_table.dictionary() == crate::driver_loop::DictionaryRead::Every
     }
 
     /// Read an id neither declared space holds in the lists of key ids as `event` tells, where

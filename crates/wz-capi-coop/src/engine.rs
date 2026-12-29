@@ -250,7 +250,7 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 #[cfg(feature = "listen")]
 use wz_session_core::diag::Doublings;
 #[cfg(all(feature = "shared-key-ids", feature = "group"))]
-use wz_session_core::driver_loop::KeyTableReading;
+use wz_session_core::driver_loop::{DictionaryRead, KeyTableReading};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::face_send::Holder;
@@ -16703,7 +16703,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .transport
                     .key_forms
                     .form_of(Some(EndpointAt::Group(at)));
-                Some(form == KeyWireForm::Shared && tables(&self.app).shared_key_ids().is_some())
+                let holds = tables(&self.app).shared_key_ids().is_some();
+                Some(match form == KeyWireForm::Shared && holds {
+                    true => DictionaryRead::Every,
+                    // An id of its reader's space is of no one member's on a group.
+                    false => DictionaryRead::Unread,
+                })
             }
         };
         if let Some(set) = self.faces.set_mut(face) {

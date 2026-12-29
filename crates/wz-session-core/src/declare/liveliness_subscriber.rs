@@ -2167,10 +2167,8 @@ impl<P: Storage> RemoteTokens<P> {
             //
             // [`resolve_ext_keyexpr`](crate::declare_ext_keyexpr::resolve_ext_keyexpr)
             // rather than the literal-only `read_ext_keyexpr`, because
-            // the ext may name an alias; and the PEER half of the pair
-            // because upstream pins this resolution to the remote space
-            // (`wireexpr_to_keyexpr(.., false)`) regardless of what the
-            // ext's own mapping bit says. An ext that is absent or names
+            // the ext may name an alias, in the space the ext's own mapping
+            // bit names. An ext that is absent or names
             // an alias the peer never declared resolves to `None`, and
             // then nothing fires — a Delete for a keyexpr nobody named
             // would be worse than the drop this replaces.
@@ -4800,10 +4798,7 @@ mod tests {
     /// The fallback resolves an ALIASED ext through the peer table, which is why
     /// it funnels through
     /// [`resolve_ext_keyexpr`](crate::declare_ext_keyexpr::resolve_ext_keyexpr)
-    /// (alias-capable) rather than the literal-only `read_ext_keyexpr`. zenoh's
-    /// fallback calls `wireexpr_to_keyexpr(.., false)`, whose `false` pins the
-    /// REMOTE space — the peer's declarations — so this passes the peer half of
-    /// the pair and nothing else.
+    /// (alias-capable) rather than the literal-only `read_ext_keyexpr`.
     ///
     /// The second leg is the anti-vacuity one: the SAME message against an EMPTY
     /// table fires nothing, so the first leg measures the table rather than the
