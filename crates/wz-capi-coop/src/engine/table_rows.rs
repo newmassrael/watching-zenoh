@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The rows of the engine's own tables that no open writes: the queries held (where the rows lie
-//! apart alone, `StatePlaces` holding them elsewhere), the answers owed, the periodic jobs, the
-//! queries waited for, the lists published, the operations' plans, the marks of the faces' owners
-//! and what the write filters keep (`FilterRowsApart`). Each table's head lies in the engine, among the fields every
+//! apart alone, `StatePlaces` holding them elsewhere), the periodic jobs, the queries waited for,
+//! the lists published, the operations' plans, the marks of the faces' owners and what the write
+//! filters keep (`FilterRowsApart`). Each table's head lies in the engine, among the fields every
 //! open writes; its rows are written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
@@ -90,13 +90,7 @@ impl<T, const N: usize> UnmadeRows<T, N> {
     #[cfg(all(
         test,
         feature = "std",
-        any(
-            feature = "replay-cache",
-            wz_owes_answers,
-            wz_plans,
-            wz_pushes_apart,
-            wz_rows_apart
-        )
+        any(feature = "replay-cache", wz_plans, wz_pushes_apart, wz_rows_apart)
     ))]
     pub(super) fn for_a_test(fill: u8) -> Self {
         #[cfg(wz_rows_apart)]
@@ -122,9 +116,6 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 
 /// The rows of every table of the engine's own, each handed to its table's maker once.
 pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
-    /// The answers' owed whose links had no room.
-    #[cfg(wz_owes_answers)]
-    pub(super) owed: super::owed::OwedRows,
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
@@ -233,8 +224,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let spans: &[usize] = &[
             #[cfg(feature = "queryable")]
             HELD_SPAN,
-            #[cfg(wz_owes_answers)]
-            (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
             #[cfg(feature = "ticker")]
             super::TickerRows::SPAN,
             #[cfg(feature = "replay-cache")]
@@ -270,11 +259,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let at = at.past(HELD_SPAN);
         let mut next = at;
         Self {
-            #[cfg(wz_owes_answers)]
-            owed: super::owed::OwedRows {
-                rows: next_rows(laid, &mut next),
-                bytes: next_rows(laid, &mut next),
-            },
             #[cfg(feature = "ticker")]
             jobs: next_rows(laid, &mut next),
             #[cfg(feature = "replay-cache")]
@@ -312,11 +296,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(not(wz_rows_apart))]
     pub(super) const fn inline() -> Self {
         Self {
-            #[cfg(wz_owes_answers)]
-            owed: super::owed::OwedRows {
-                rows: UnmadeRows::INLINE,
-                bytes: UnmadeRows::INLINE,
-            },
             #[cfg(feature = "ticker")]
             jobs: UnmadeRows::INLINE,
             #[cfg(feature = "replay-cache")]
@@ -384,10 +363,6 @@ mod tests {
                 held.as_ptr() as usize,
                 held.capacity() * core::mem::size_of::<super::super::FinalHold>(),
             ),
-            #[cfg(wz_owes_answers)]
-            span(rows.owed.rows),
-            #[cfg(wz_owes_answers)]
-            span(rows.owed.bytes),
             #[cfg(feature = "ticker")]
             span(rows.jobs),
             #[cfg(feature = "replay-cache")]
