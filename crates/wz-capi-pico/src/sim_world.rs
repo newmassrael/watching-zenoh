@@ -701,11 +701,11 @@ impl World {
                 feature = "transfer-endpoint",
                 feature = "publication-fallback",
                 feature = "face-send-places",
-                feature = "link-peer"
+                feature = "link-peer",
+                feature = "config-limits"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_LISTEN_KEY, true)
