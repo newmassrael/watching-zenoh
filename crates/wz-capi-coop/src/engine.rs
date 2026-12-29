@@ -30241,6 +30241,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // thread's to let go of.
         #[cfg(wz_transmit_hold)]
         let _ = self.let_go_transmit();
+        // The puts kept for the end of a link's declarations leave while the read task still makes
+        // their links' room: their callers were answered as sent.
+        #[cfg(wz_keeps_puts)]
+        self.end_kept_puts(joins);
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
         // be in a call that waits for this one. Each task is told below, once the session is
