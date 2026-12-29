@@ -428,8 +428,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     }
 
     /// Have `node`, which waits for the room of a query the table had no place for
-    /// ([`AfterRefused::Full`]), run once as there may be one: it says that room came for one of those it
-    /// waits for and not for which, so its program asks again of each. The node is the place it takes,
+    /// ([`AfterRefused::Full`]), run once as that room may have come: it says so of one of those it
+    /// waits for and not of which, so its program asks again of each. The node is the place it takes,
     /// one however often it was refused: kept so already, it is refused ([`AfterRefused::Waits`]).
     ///
     /// # Safety
@@ -457,12 +457,9 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         core::iter::successors(node(self.last), move |of| node(of.next.get()))
     }
 
-    /// How many nodes kept past the table are to run ([`Self::take_past`]): each once the table has a
-    /// place, or a link was looked at (`looked`) since, which may be the one it waits for.
-    pub fn past_due(&self, looked: bool) -> u32 {
-        if !looked && self.used == u32::MAX {
-            return 0;
-        }
+    /// How many nodes are kept past the table, each to run ([`Self::take_past`]) once a link was
+    /// looked at that may be the one it waits for.
+    pub fn count_past(&self) -> u32 {
         let count = self.nodes().filter(|node| node.is_past()).count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
@@ -1495,14 +1492,14 @@ mod tests {
     }
 
     /// A node that waits for the room of a query a full table has no place for is kept past it, once
-    /// however many such queries it waits for, and runs once a place is free or a link was looked at, the
+    /// however many such queries it waits for, and runs once for all of them, the
     /// node kept longest first; one that waits for a query of the table's besides stands for that one
     /// yet, and one run and kept anew is behind the others. The close runs each once. A number its
     /// program gave with the table's own bit is refused, as nothing would run that node. Turned red by a
-    /// node refused for want of a place, by one run before there may be any or more than once, or by one
-    /// that has its turn before another that waits longer.
+    /// node refused for want of a place, by one run more than once, or by one that has its turn before
+    /// another that waits longer.
     #[test]
-    fn a_node_kept_past_the_table_runs_as_there_may_be_a_place() {
+    fn a_node_kept_past_the_table_runs_once_in_its_turn() {
         let ran: [Cell<u32>; 3] = Default::default();
         let many = node(&ran[0]);
         let [first, second] = [1, 2].map(|at: usize| {
@@ -1523,14 +1520,13 @@ mod tests {
             assert_eq!(past(&mut waits, node), Err(AfterRefused::Waits));
             assert_eq!(node.awaited(), Awaited::Room);
         }
-        assert_eq!(waits.past_due(false), 0, "CONTROL: no place");
-        assert_eq!(waits.past_due(true), 2);
+        assert_eq!(waits.count_past(), 2);
         waits.take_past().expect("the first").run();
         assert_eq!(runs(), [1, 0]);
         assert_eq!(past(&mut waits, &first), Ok(()), "kept anew");
         run_over(&mut waits, &|generation, _| generation == 2);
         assert_eq!(runs(), [2, 0], "for the query of the table's");
-        assert_eq!(waits.past_due(false), 2, "a place is free");
+        assert_eq!(waits.count_past(), 2);
         waits.take_past().expect("the second").run();
         assert_eq!(runs(), [2, 1]);
         while let Some(run) = waits.close() {
