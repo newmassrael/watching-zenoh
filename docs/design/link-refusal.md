@@ -29,7 +29,7 @@ is read, and keeps its own policy (`accept-pending-close`), as zenoh closes it w
 
 | | Meaning | wz mechanism | A caller's part | How a gain is measured |
 |---|---|---|---|---|
-| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream) or `fin` (zenoh-pico's own value, the default). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program whose peers are to read why states `close-with-reason`. | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
+| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream) or `fin` (zenoh-pico's own value, the default). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program whose peers are to read why states `close-with-reason`, unless clients of zenoh-pico are among them (§3.1). | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
 
 ## 3. The refusal
 
@@ -66,13 +66,40 @@ OpenSyn, and a link past the count its listening address states (`max_links`): b
 InitAck, then read the Close, or the end alone under `fin`. The listener ends such a link in the
 turn that refuses it, under either value, and its place is free for the next connection whether or
 not the peer keeps its own end open. A node that died with no word and opens again is refused until the lease of its old link
-ends it, and the Close is what lets it dial again at its own pace in the meantime.
+ends it, and the Close is what lets it dial again at its own pace in the meantime, but where it is a
+client of zenoh-pico, which the Close stops (§3.1).
 
 The log of a build that has one says both ends of it. The listener tells a link it has no face for
 by its peer's locator and by `max_faces`, at the first and at each doubling
 (`link from tcp/10.0.0.4:40001: the session does not take it: none of its max_faces 10 is free; 1 so
 far`), and the node that dialled tells each of its tries (`dial 0: handshake_closed_by_peer`, or
 `handshake_link_lost` where the link's end is all it reads).
+
+### 3.1 What a client of zenoh-pico does with it
+
+A client of zenoh-pico that lost its link opens again by a task of its own
+(`Z_FEATURE_AUTO_RECONNECT`), and the two values end that task differently:
+
+- A Close in place of the InitAck, or of the OpenAck, is a message it did not expect
+  (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+  `if ((_Z_MID(iam._header) != _Z_MID_T_INIT) || !_Z_HAS_FLAG(iam._header, _Z_FLAG_T_INIT_A)) {`):
+  it answers `_Z_ERR_MESSAGE_UNEXPECTED`, whatever reason the Close names. That is none of the
+  errors the task tries again on (`vendor/zenoh-pico/src/net/session.c` @
+  `ret == _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED || ret == _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY) {`),
+  so it ends there (`vendor/zenoh-pico/src/net/session.c` @
+  `_Z_ERROR("Reopen failed, will not retry");`), and its session stays without a link when the
+  listener has room again.
+- The stream's end alone is `_Z_ERR_TRANSPORT_RX_FAILED`
+  (`vendor/zenoh-pico/src/transport/common/rx.c` @ `_Z_ERROR_LOG(_Z_ERR_TRANSPORT_RX_FAILED);`),
+  which is one of them: the task dials again a second later
+  (`vendor/zenoh-pico/src/net/session.c` @ `_Z_DEBUG("Reopen failed, next try in 1s");`), for as
+  long as it is refused, and is taken once there is room.
+
+Of several locators it dials, one that answers with a Close is enough to end the task where no other
+opens (`vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`). So
+`close-with-reason` serves peers that read the reason, and `fin` serves clients of zenoh-pico that
+are to come back by themselves. Over a link of datagrams, where the Close is written under either
+value, such a client stops under both.
 
 ## 4. Costs
 
