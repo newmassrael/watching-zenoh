@@ -10,10 +10,11 @@
 //! `link` ([`FilterMatch`]) it goes to a face only where the face's peer declared what the filter
 //! counts on its key, or is still to say it told all it holds, and to every group, as under
 //! `session`, without its sending the write to the faces as well: no member speaks for a group,
-//! whose declarations may be lost unseen as a datagram link's are. Under `peer-told` it goes where `session` sends it but to a face whose peer, met as the peer hat's
-//! other north-bound end, ended its initial declarations and holds no subscriber its key meets, and
-//! so does a put no filter names: a peer hat's face tells all its peer holds, so what is not told
-//! is not there, and before the end it may be on its way.
+//! whose declarations may be lost unseen as a datagram link's are. Under `peer-told` it goes where
+//! `session` sends it but to a face whose peer, met as the peer hat's other north-bound end, ended
+//! its initial declarations and holds no subscriber its key meets, and so does a put no filter
+//! names: a peer hat's face tells all its peer holds, so what is not told is not there, and before
+//! the end it may be on its way.
 //!
 //! A peer on a link that may lose a message unseen, a datagram's, has under no value told all it
 //! holds (`FaceRow::loses_unseen`), so no write is held back from it; a matching status counts what
