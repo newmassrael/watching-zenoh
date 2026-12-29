@@ -171,7 +171,8 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
 /// spent. `ROOM` marks an answer its program goes on with once the link was looked at again
 /// (`Session::ask_room`), taken and set again as `ROW` is. `LATE` marks a Final left in its row past its
-/// wait for room, which waits on as long as the link lives (`Session::send_owed_at`), taken and set
+/// wait for room, and the replies held past theirs, which wait on as long as the link lives
+/// (`Session::send_owed_at`), taken and set
 /// again as `ROW` is and apart from the debts, as nothing is held back for it any more. `PUTS` marks a put held back for an answer
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`):
 /// apart from the debts, as it is no answer. The bits above them say where the Finals kept beside the word
@@ -240,8 +241,8 @@ const WAITS: MarkWord = 256;
 /// there being no room for it among those kept (`parked::KeptRequests::room_for`).
 #[cfg(wz_owes_answers)]
 const LEFT: MarkWord = 512;
-/// The bit of a face's mark set while a Final owed to the face's place, or the Err before it, waits
-/// past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
+/// The bit of a face's mark set while a Final owed to the face's place, the Err before it or a reply
+/// the store holds waits past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
 /// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
 const LATE: usize = LEFT << 1;
@@ -360,6 +361,15 @@ const SERVED: MarkWord = {
 /// Every bit that says the face owes answers.
 #[cfg(wz_owes_answers)]
 const OWES: usize = FINAL | REPLIES | ROW | ROOM;
+
+/// Whether `word` says that its face owes answers the rest waits for. The replies of a face marked
+/// [`LATE`] are none: their wait was settled, and they leave as the link has room.
+#[cfg(wz_owes_answers)]
+#[inline(always)]
+const fn owes_in(word: MarkWord) -> bool {
+    let past = if word & LATE != 0 { REPLIES } else { 0 };
+    word & OWES & !past != 0
+}
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
@@ -503,7 +513,7 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn owes(self) -> bool {
-        self.0 & OWES != 0
+        owes_in(self.0)
     }
 
     /// Whether a Request of the face's link waited for its dispatch: the face owed answers, or its
@@ -512,7 +522,7 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn requests_wait(self) -> bool {
-        self.0 & (OWES | AMID) != 0
+        owes_in(self.0) || self.0 & AMID != 0
     }
 
     /// Whether the face's link owed its peer the end of the declarations
@@ -545,6 +555,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn answers_left(self) -> bool {
         self.0 & (OWES | LATE) != 0
+    }
+
+    /// Whether an answer of the face waits past its wait for room ([`LATE`]).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    fn waits_late(self) -> bool {
+        self.0 & LATE != 0
     }
 
     /// Whether the look for what the links are owed visits the face.
@@ -777,10 +794,10 @@ impl OwesMark {
     }
 
     /// Whether the face owes answers: a refused Request's Final it keeps, a Final left in its
-    /// query's row, or a reply the store holds.
+    /// query's row, or a reply the store holds within its wait for room.
     #[cfg(wz_owes_answers)]
     pub(super) fn owes(&self) -> bool {
-        self.word.load(Ordering::Acquire) & OWES != 0
+        owes_in(self.word.load(Ordering::Acquire))
     }
 
     /// Whether the store holds a reply for the face: what a send to it asks before it looks in
@@ -1038,6 +1055,12 @@ impl OwedAnswers {
             Err(ReplyError::Unwritable) => return Err(ReplyError::Unwritable),
             Err(_) => return Err(ReplyError::NoRoom),
         }
+        // A Final left past its wait is no reply's: the first one held behind it waits as any does, and
+        // the Final with it.
+        if !mark.holds_replies() && mark.word().waits_late() {
+            self.mark_row(mark);
+            self.take_late(mark);
+        }
         self.marking(|| mark.note(REPLIES));
         Ok(())
     }
@@ -1088,8 +1111,8 @@ impl OwedAnswers {
         self.set(mark, ROW);
     }
 
-    /// Mark `mark`'s face as owed a Final left in its query's row past its wait for room, by the
-    /// sender that left it there, as `Self::mark_row` marks one within it.
+    /// Mark `mark`'s face as owed a Final left in its query's row, or a reply held, past its wait for
+    /// room, by the sender that left it there, as `Self::mark_row` marks a Final within it.
     pub(super) fn mark_late(&self, mark: &OwesMark) {
         self.set(mark, LATE);
     }
@@ -1769,6 +1792,38 @@ mod tests {
         );
         assert!(owed.take_row(&mark));
         assert!(!mark.owes() && !owed.owing_any(), "every mark cleared");
+    }
+
+    /// A reply held past its wait is no answer the rest waits for, but its face is looked for until it
+    /// left, and a Final left in its row beside it is owed as any. The first reply held behind a Final
+    /// past its wait is owed, and so is that Final again. The CONTROL is the reply within its wait.
+    /// Turned red by `REPLIES` read as owing beside `LATE`, by a face let go of while it holds the reply,
+    /// or by `LATE` left standing for a reply that had no wait.
+    #[test]
+    fn a_reply_held_past_its_wait_is_looked_for_and_holds_nothing_back() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        assert!(owed.hold(to, &mark, reply(1, 0)).is_ok());
+        assert!(mark.owes() && mark.word().requests_wait(), "CONTROL");
+        owed.mark_late(&mark);
+        assert!(!mark.owes() && !mark.word().owes() && !mark.word().requests_wait());
+        assert!(mark.holds_replies() && mark.word().looked_for() && owed.owing_any());
+        assert!(owed.hold(to, &mark, reply(1, 1)).is_ok());
+        assert!(!mark.owes(), "one more behind it has no wait of its own");
+        owed.mark_row(&mark);
+        assert!(mark.owes() && owed.take_row(&mark) && !mark.owes());
+        let send = || owed.send_first_at(3, &mark, &to, |_, _| Sent::Took);
+        assert_eq!((send(), send()), (Some(Sent::Took), Some(Sent::Took)));
+        assert!(!mark.holds_replies() && owed.owing_any(), "the Final stays");
+        assert!(owed.hold(to, &mark, reply(1, 2)).is_ok());
+        assert!(mark.owes() && !mark.word().waits_late(), "its own wait");
+        assert_eq!(send(), Some(Sent::Took));
+        assert!(mark.owes() && owed.take_row(&mark), "the Final waits again");
+        assert!(
+            !owed.owing_any(),
+            "every mark cleared, the face counted once"
+        );
     }
 
     /// A Request the read keeps is no answer owed: its bit is neither read as owing nor counted,

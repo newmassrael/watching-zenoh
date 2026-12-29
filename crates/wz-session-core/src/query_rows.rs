@@ -74,9 +74,16 @@ const fn print_of(print: u32) -> u16 {
 
 impl FinalHold {
     /// How many of the replies refused and not made again are counted lost nowhere ([`UNSAID`]).
+    #[cfg(feature = "link-loss-count")]
     fn unsaid(&self) -> u32 {
         let unsaid = self.refused.iter().filter(|kept| **kept & UNSAID != 0);
         u32::try_from(unsaid.count()).unwrap_or(u32::MAX)
+    }
+
+    /// No link of the build counts a lost reply.
+    #[cfg(not(feature = "link-loss-count"))]
+    const fn unsaid(&self) -> u32 {
+        0
     }
 
     /// Whether the query still answers to its id: its Final has not begun to leave. A row nothing
