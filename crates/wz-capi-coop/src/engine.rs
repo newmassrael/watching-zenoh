@@ -17844,6 +17844,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
                 config,
                 limits,
+                #[cfg(wz_rows_late)]
+                kinds: counts.kinds,
                 texts: endpoints,
                 judged,
                 #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
@@ -20339,7 +20341,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
-    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "declare",
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) fn due_readings(&self) -> usize {
         self.lock().0.engine.due_readings.get()
     }

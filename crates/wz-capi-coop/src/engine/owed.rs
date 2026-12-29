@@ -50,12 +50,15 @@ use wz_session_core::unsent_replies::UnsentReplies;
 #[cfg(wz_replies_by_link)]
 pub(crate) const STORE_BYTES: usize = core::mem::size_of::<UnsentReplies>();
 
-/// The stores of a session each of whose links has its own: one for each place of the faces, side by
-/// side in the session's arena, which the open leaves as they were taken.
+/// The stores of a session each of whose links has its own: one for each place of the faces a link may
+/// take, side by side in the session's arena, which the open leaves as they were taken. A group's place
+/// has none: a group drops the reply its socket refuses.
 #[cfg(wz_replies_by_link)]
 pub(super) struct LinkStores {
     first: core::ptr::NonNull<UnsentReplies>,
-    places: usize,
+    stores: usize,
+    /// The places its groups' faces lie at, right past the dial role's.
+    groups: usize,
 }
 
 // SAFETY: the stores are reached through this handle alone (`Self::laid`), and each is `Send`: plain
@@ -65,12 +68,13 @@ unsafe impl Send for LinkStores {}
 
 #[cfg(wz_replies_by_link)]
 impl LinkStores {
-    /// The stores of `places` places at `at` of `laid`, where the session's plan laid
-    /// [`STORE_BYTES`] out for each. None is written.
+    /// So many `stores` at `at` of `laid`, where the session's plan laid [`STORE_BYTES`] out for
+    /// each, of a session of `groups` groups. None is written.
     pub(super) fn laid(
         laid: &wz_session_core::bounded::Laid,
         at: wz_session_core::bounded::At,
-        places: usize,
+        stores: usize,
+        groups: usize,
     ) -> Self {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         const {
@@ -79,19 +83,29 @@ impl LinkStores {
                 core::mem::align_of::<UnsentReplies>() <= wz_session_core::bounded::ARENA_ALIGN
             );
         }
-        let bytes = places.saturating_mul(STORE_BYTES);
+        let bytes = stores.saturating_mul(STORE_BYTES);
         Self {
             first: laid.zeroed_span(at, bytes).cast(),
-            places,
+            stores,
+            groups,
         }
     }
 
-    /// The store of the place `at` of the faces.
+    /// The store of the place `at` of the faces: none for a group's.
     fn of(&mut self, at: usize) -> Option<&mut UnsentReplies> {
-        if at >= self.places {
+        // The groups' places lie right past the dial role's (`group::FIRST_GROUP_PLACE`), for the
+        // session's life.
+        let at = match at {
+            0 => 0,
+            past => past
+                .saturating_sub(1)
+                .checked_sub(self.groups)?
+                .saturating_add(1),
+        };
+        if at >= self.stores {
             return None;
         }
-        // SAFETY: the plan laid the span out for `places` stores on an arena's alignment, zero, which
+        // SAFETY: the plan laid the span out for so many `stores` on an arena's alignment, zero, which
         // is a store that holds none (`ZeroEmpty`); its memory is the session's block, which outlives
         // the engine, the one holder of this handle, whose borrow is the store's.
         Some(unsafe { &mut *self.first.as_ptr().add(at) })
@@ -1284,8 +1298,35 @@ mod tests {
             (0..PLACES).map(|_| MaybeUninit::zeroed()).collect();
         LinkStores {
             first: core::ptr::NonNull::from(alloc::boxed::Box::leak(stores)).cast(),
-            places: PLACES,
+            stores: PLACES,
+            groups: 0,
         }
+    }
+
+    /// The places of a session's groups, right past the dial role's, have no store, and every other has
+    /// one of its own, up to as many as the plan laid out. CONTROL: with no group every place has one.
+    /// Turned red by a store kept for a group, or by two places that share one.
+    #[cfg(wz_replies_by_link)]
+    #[test]
+    fn a_groups_place_has_no_store_and_every_other_its_own() {
+        let having = |groups: usize| {
+            let mut stores = LinkStores { groups, ..stores() };
+            let first = stores.first.as_ptr();
+            (0..8)
+                .map(|at| {
+                    let store = stores.of(at).map(core::ptr::from_mut);
+                    store.map(|store| (0..5).position(|nth| first.wrapping_add(nth) == store))
+                })
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let nth = |nth: usize| Some(Some(nth));
+        let none = [None, None, None];
+        assert_eq!(having(0)[..5], [nth(0), nth(1), nth(2), nth(3), nth(4)]);
+        assert_eq!(having(0)[5..], none, "CONTROL: past the last");
+        assert_eq!(
+            having(2),
+            [nth(0), None, None, nth(1), nth(2), nth(3), nth(4), None]
+        );
     }
 
     /// A store made as [`store`] makes one, in a place of the byte `fill`.

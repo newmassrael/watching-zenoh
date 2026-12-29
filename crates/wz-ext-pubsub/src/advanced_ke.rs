@@ -113,7 +113,11 @@ pub fn write_entity_adv_ke(
     eid: Option<u32>,
     meta: Option<&str>,
 ) {
-    let source = Source { contract, zid, eid };
+    let source = Source {
+        contract,
+        zid,
+        eid: eid.into(),
+    };
     write_chunks(
         out,
         base,
@@ -123,12 +127,28 @@ pub fn write_entity_adv_ke(
     );
 }
 
-/// The source a key names by its zid, in its contract's text, and its `<eid>` chunk,
-/// [`KE_ADV_UHLC`] for none.
+/// The source a key names by its zid, in its contract's text, and its `<eid>` chunk.
 struct Source<'a> {
     contract: AdvancedContract,
     zid: &'a [u8],
-    eid: Option<u32>,
+    eid: Eid,
+}
+
+/// The chunk after a source's zid.
+#[derive(Clone, Copy)]
+enum Eid {
+    /// An entity's id.
+    Of(u32),
+    /// [`KE_ADV_UHLC`].
+    Timestamped,
+    /// None: the key names every source of the node.
+    Every,
+}
+
+impl From<Option<u32>> for Eid {
+    fn from(eid: Option<u32>) -> Self {
+        eid.map_or(Self::Timestamped, Self::Of)
+    }
 }
 
 /// `<base>/@adv/<kind>`, the source's two chunks when the key names one, and `tail`, the last
@@ -151,10 +171,13 @@ fn write_chunks(
     if let Some(Source { contract, zid, eid }) = source {
         out.push_str("/");
         contract.write_zid(zid, out);
-        out.push_str("/");
+        if !matches!(eid, Eid::Every) {
+            out.push_str("/");
+        }
         match *eid {
-            Some(eid) => out.push_u64(u64::from(eid)),
-            None => out.push_str(KE_ADV_UHLC),
+            Eid::Of(eid) => out.push_u64(u64::from(eid)),
+            Eid::Timestamped => out.push_str(KE_ADV_UHLC),
+            Eid::Every => {}
         }
     }
     if let Some(tail) = tail {
@@ -221,7 +244,11 @@ pub fn write_recovery_get_ke(
     zid: &[u8],
     eid: Option<u32>,
 ) {
-    let source = Source { contract, zid, eid };
+    let source = Source {
+        contract,
+        zid,
+        eid: eid.into(),
+    };
     write_chunks(out, base, "*", Some(&source), Some("**"));
 }
 
@@ -233,10 +260,12 @@ pub fn write_node_get_ke(
     base: &str,
     zid: &[u8],
 ) {
-    write_chunks(out, base, "*", None, None);
-    out.push_str("/");
-    contract.write_zid(zid, out);
-    out.push_str("/**");
+    let source = Source {
+        contract,
+        zid,
+        eid: Eid::Every,
+    };
+    write_chunks(out, base, "*", Some(&source), Some("**"));
 }
 
 /// The startup history GET KE: `<base>/@adv/**` (every cached sample under the
