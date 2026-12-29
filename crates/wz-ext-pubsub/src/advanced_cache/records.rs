@@ -39,6 +39,7 @@ use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{QosLevel, SampleKind, SourceRef, TimestampHint};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 
 use super::{Overflow, SampleBody};
@@ -46,8 +47,9 @@ use super::{Overflow, SampleBody};
 /// A kept sample at the start of its block, beside the arena's own word. What the sample has lies
 /// past it, in this order, each only where the sample has it: the handle of its buffer of shared
 /// memory, its source, its time and the time's id (not where the id is the source's own), the
-/// words (its encoding's id, the lengths of its encoding's schema, its attachment and its key), and
-/// the bytes of its key, schema, payload and attachment.
+/// words (its encoding's id, the lengths of its encoding's schema, its attachment and its key), the
+/// bytes of its key, schema, payload and attachment, and the node of its link (not where it is the
+/// source).
 #[repr(C)]
 pub(crate) struct Record {
     /// The record after it in its chain, as an id's word; zero past the last.
@@ -83,6 +85,10 @@ const COUNTED: u32 = 1 << 11;
 const KEPT: u32 = 1 << 12;
 /// The block holds a [`Queue`].
 const QUEUE: u32 = 1 << 13;
+/// The node of the sample's link lies past everything else the sample has.
+const LINK_PEER: u32 = 1 << 14;
+/// The node of the sample's link is its source, and lies there alone.
+const SOURCE_LINK_PEER: u32 = 1 << 15;
 const QOS_AT: u32 = 16;
 const STAMP_LEN_AT: u32 = 24;
 
@@ -141,6 +147,15 @@ const OWN_STAMPS: usize = SOURCE_BYTES + size_of::<u64>();
 /// The bytes of a record before its sample's bytes, every field there.
 const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u32>();
 
+/// The bytes a record lays of the node of a sample's link, at most: what a live sample held back
+/// has past [`FULL_HEAD`], and a cache's, which came over no link, never.
+#[cfg(feature = "engine-host")]
+pub(crate) const LINK_PEER_BYTES: usize = if SampleRef::STATES_LINK_PEER {
+    ZID_BYTES
+} else {
+    0
+};
+
 /// The attachment of `sample`, wherever it lies.
 fn attachment_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
     sample
@@ -161,6 +176,24 @@ fn stamp_id<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
         return None;
     }
     Some(zid.get(..ZID_BYTES).unwrap_or(zid))
+}
+
+/// The node of the link of `sample`, with where its record keeps it: the flag that says it is the
+/// source, which lies there already, or the one of a node laid apart.
+#[inline(always)]
+fn link_peer_of(sample: &SampleRef<'_>) -> Option<(u32, SessionZid)> {
+    let peer = sample.stated_link_peer()?;
+    let is_source = sample
+        .source_info
+        .is_some_and(|by| by.zid() == peer.as_slice());
+    Some((
+        if is_source {
+            SOURCE_LINK_PEER
+        } else {
+            LINK_PEER
+        },
+        peer,
+    ))
 }
 
 /// The bytes of a record not written yet: where the next field goes, and how many are left.
@@ -248,6 +281,9 @@ impl Record {
         }
         if sample.timestamp.is_some() {
             bytes += size_of::<u64>() + stamp_id(sample).map_or(0, <[u8]>::len);
+        }
+        if let Some((LINK_PEER, _)) = link_peer_of(sample) {
+            bytes += ZID_BYTES;
         }
         [
             sample.keyexpr.len(),
@@ -348,6 +384,12 @@ impl Record {
         room.lay_bytes(schema.unwrap_or_default())?;
         room.lay_bytes(sample.payload)?;
         room.lay_bytes(attachment.unwrap_or_default())?;
+        if let Some((flag, peer)) = link_peer_of(sample) {
+            shape |= flag;
+            if flag == LINK_PEER {
+                room.lay(peer.into_padded())?;
+            }
+        }
         Some(shape)
     }
 
@@ -397,9 +439,20 @@ impl Record {
             let payload = addr_of!((*record).payload).read();
             let [key, schema, payload, attachment] = [key, schema, payload, attachment]
                 .map(|len| core::slice::from_raw_parts(field(len as usize), len as usize));
+            // A build whose samples carry no link's node writes neither flag.
+            let link_peer = if !SampleRef::STATES_LINK_PEER {
+                None
+            } else if has(LINK_PEER) {
+                let laid = field(ZID_BYTES).cast::<[u8; ZID_BYTES]>().read();
+                SessionZid::new(&laid).ok()
+            } else {
+                source_info
+                    .filter(|_| has(SOURCE_LINK_PEER))
+                    .and_then(|by| SessionZid::new(by.zid()).ok())
+            };
             #[cfg(feature = "transport-shm")]
             let payload = Self::shared(at).map_or(payload, ShmSendHandle::bytes);
-            SampleRef {
+            let sample = SampleRef {
                 qos: has(QOS).then(|| QosLevel::from_raw((shape >> QOS_AT) as u8)),
                 attachment: has(ATTACHMENT).then_some(attachment),
                 timestamp,
@@ -419,7 +472,8 @@ impl Record {
                         Reliability::Reliable
                     },
                 )
-            }
+            };
+            sample.stating_link_peer(link_peer)
         }
     }
 
