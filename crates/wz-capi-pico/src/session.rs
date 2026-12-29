@@ -2304,9 +2304,7 @@ fn judge_open<'cfg>(
     }
     if let Some(unkept) = crate::protections::Unkept::of(cfg, reading.open) {
         cold_path();
-        wz_session_core::diag_warn!(
-            "z_open: this library does not protect a session by {unkept}, which its config asks for"
-        );
+        unkept.tell();
         return Err(OpenRefused::Unkept);
     }
     let flags = or_refuse!(SessionFlags::of(cfg), OpenRefused::Flags);

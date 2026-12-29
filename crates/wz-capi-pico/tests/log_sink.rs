@@ -531,8 +531,8 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
         Some(
             &[(
                 ZEXT_LOG_LEVEL_WARN,
-                "z_open: this library does not protect a session by transport/auth, \
-                 Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY, which its config asks for"
+                "z_open: the config asks for what no session of this library protects by: \
+                 transport/auth/usrpwd/user, Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY"
                     .to_owned()
             )][..]
         )
