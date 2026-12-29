@@ -8,6 +8,9 @@
 //! ([`CacheMemory::lent`]). A cache reaches either the same way ([`CacheIn`]), and chooses what it
 //! does with a sample it has no room for.
 //!
+//! The caches of one memory share its bytes evenly: one keeps more than its share while a block is
+//! free, and where none is the one furthest past its share lets its oldest go.
+//!
 //! Under [`Overflow::RefuseNew`] a put the cache could keep only by letting a kept sample go is
 //! refused before it is sent, so what was kept is what was published, and a recovering subscriber
 //! never misses a sample the publisher kept for it.
@@ -37,7 +40,8 @@ use crate::sync::Mutex;
 /// sample its ring has no room for (`advanced_subscriber::HoldBack`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
-    /// Let its own oldest samples go for the new one, as zenoh's cache does.
+    /// Let its own oldest samples go for the new one, as zenoh's cache does, or those of a cache
+    /// further past its share of the memory.
     EvictOldest,
     /// Refuse the new sample before it is sent, keeping every sample it holds: the put answers
     /// [`PublishError::ExceedsCacheRoom`] and nothing goes out.

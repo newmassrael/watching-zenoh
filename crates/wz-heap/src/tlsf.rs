@@ -206,6 +206,16 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         }
     }
 
+    /// The bytes of the block at `place`, its head among them.
+    ///
+    /// # Safety
+    /// `place` is the start of a block, as [`Self::take`] or [`Self::each_block`] answered it.
+    pub unsafe fn bytes_of(&self, place: NonNull<u8>) -> usize {
+        let offset = (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize);
+        // SAFETY: the caller's.
+        unsafe { self.granules_of((offset / GRANULE) as u32) as usize * GRANULE }
+    }
+
     /// The bytes of the untouched tail.
     fn tail_bytes(&self) -> usize {
         (self.granules - self.fresh) as usize * GRANULE

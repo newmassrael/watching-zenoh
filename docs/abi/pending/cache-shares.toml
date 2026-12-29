@@ -1,0 +1,12 @@
+summary = '''
+The caches of a session's advanced publishers share its cache memory (`ADVANCED_CACHE_BYTES`) evenly,
+as many ways as caches are declared. A cache keeps more than its share while the memory has room; where
+it has none, the cache furthest past its share lets its oldest samples go. Before, a full cache let go
+of its own samples alone, so once one had filled the memory a publisher declared later kept none, and
+answered a late subscriber's history with nothing. Now a cache may lose its oldest samples to another's
+put, though never one within its share. A publisher declared where the memory is full is no longer
+refused. The cache of a session with one alone, and one a program lent bytes of its own, are as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a session's caches share its memory evenly, that one may borrow past its share, and that the one furthest past it gives first are the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"
