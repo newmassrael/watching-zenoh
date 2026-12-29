@@ -19912,12 +19912,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .hand()
                     .owe_link_interest_once(face, record, owed, keeps)
             });
-        let told_all = put_off.unwrap_or_else(|| {
+        let first_past = put_off.unwrap_or_else(|| {
             held.0
                 .hand()
                 .step_link_answer(face, read, owed, keeps, sink)
         });
-        if wz_session_core::dropped::DroppedLog::WRITES && told_all {
+        if wz_session_core::dropped::DroppedLog::WRITES && first_past {
             cold_path();
             super::dropped::tell(
                 &mut held.0,

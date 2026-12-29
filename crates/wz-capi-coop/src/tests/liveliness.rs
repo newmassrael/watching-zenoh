@@ -920,9 +920,9 @@ fn a_token_past_the_limit_is_told_in_the_log_and_the_ones_within_it_are_heard() 
         let warned = warned.into_inner();
         assert_eq!(warned.len(), 1, "{warned:?}");
         for named in [
-            "kept no row of a liveliness token the peer declared",
-            "(MAX_REMOTE_DECLS)",
-            "(SESSION_MAX_REMOTE_DECLS)",
+            "kept no row of a peer's liveliness token (",
+            "(MAX_REMOTE_DECLS, ",
+            " SESSION_MAX_REMOTE_DECLS, ",
             "; 1 so far",
         ] {
             assert!(warned[0].contains(named), "{warned:?}");

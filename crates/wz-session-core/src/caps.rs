@@ -456,8 +456,8 @@ const _: () = assert!(
 /// session (`net/filtering.c` `_z_write_filter_create` emits exactly one
 /// Interest per declared publisher), retired on that publisher's
 /// `Interest(Final)`. A peer with more concurrently-declared publishers than
-/// this does not get the surplus ones registered: a link's is told every subscriber by the
-/// subscriber's own key from then on, which opens no aggregated filter on another key. The table
+/// this does not get the surplus ones registered: a link's is told on their keys that a subscriber
+/// stands, so their filters stay open. The table
 /// is a linear scan on every inbound Interest and every local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
 
