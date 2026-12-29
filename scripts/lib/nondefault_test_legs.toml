@@ -7448,6 +7448,11 @@
 "wz-capi-pico:handlers::tests:::015a9756 time-base" = ""
 "wz-capi-pico:handlers::tests:::015a9756 udp-listen" = ""
 
+# What the last holder of a value the C program counts (`_z_rc_decrease_strong`) reads of the other
+# holders' writes, under the model checker's memory orders.
+"wz-capi-pico:handlers::tests::the_last_strong_release:e3927ecf" = "wz-capi-pico|hook|handlers::tests::the_last_strong_release|"
+"wz-capi-pico:handlers::tests::the_last_strong_release:e3927ecf model" = ""
+
 # The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
 # an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.
 "wz-capi-pico:history_storage::tests:::140143c2" = "wz-capi-pico|hook|history_storage::tests::|"
