@@ -273,6 +273,11 @@ unsafe extern "C" fn on_done(context: *mut c_void) {
 /// Ask every cache of [`KEY`] from `asker`, for longer than every wait of the test: a get that ends ends
 /// by its final.
 unsafe fn ask(asker: &Node) -> Arc<Mutex<Handed>> {
+    ask_for(asker, 600_000)
+}
+
+/// [`ask`] of a get that is over `timeout_ms` after.
+unsafe fn ask_for(asker: &Node, timeout_ms: u64) -> Arc<Mutex<Handed>> {
     let handed: Arc<Mutex<Handed>> = Arc::default();
     let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
     let context = Arc::into_raw(Arc::clone(&handed)).cast_mut().cast();
@@ -281,7 +286,7 @@ unsafe fn ask(asker: &Node) -> Arc<Mutex<Handed>> {
     let key = view(c"demo/cache/one/@adv/**");
     let mut options: z_get_options_t = core::mem::zeroed();
     z_get_options_default(&mut options);
-    options.timeout_ms = 600_000;
+    options.timeout_ms = timeout_ms;
     options.consolidation = z_query_consolidation_none();
     // An advanced publisher's cache replies on the publisher's key, which the asked one does not meet.
     options.accept_replies = 0;

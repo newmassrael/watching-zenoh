@@ -194,7 +194,7 @@ unsafe fn heard_of(of: Late) -> Came {
     let quiet_ms = 2 * of.timeout_ms.max(1_000) + 20 * passes as u64;
     while world.now_ms() - quiet_from.1 <= quiet_ms {
         if next < every {
-            // One its link had no room for went to nobody.
+            // One its link had no room for went to nobody, but its cache keeps it.
             if !put(next) {
                 refused.push(next);
             }
@@ -235,7 +235,7 @@ unsafe fn heard_of(of: Late) -> Came {
         .sum();
     let came = Came {
         missing: (0..every)
-            .filter(|nth| times(*nth) == 0 && !refused.contains(nth))
+            .filter(|nth| times(*nth) == 0 && (of.recovers || !refused.contains(nth)))
             .count(),
         twice: (0..every).map(|nth| times(nth).saturating_sub(1)).sum(),
         back,
@@ -321,20 +321,68 @@ fn a_history_its_link_cut_goes_on_by_the_next() {
     }
 }
 
-/// Both, of more samples than the subscriber has room to hold back.
+/// Both, of more samples than the subscriber has room to hold back. The samples of publishers that
+/// number them go on as they come, and are held back for no room.
 #[test]
 fn a_history_longer_than_the_hold_back_is_heard_whole() {
     /// Of two publishers, over a mebibyte.
     const KEPT: usize = 140;
-    for (cuts, timeout_ms) in [(&[180][..], 10_000), (&[], 300)] {
-        each_is_whole([Late {
-            publishers: 2,
+    for (cuts, timeout_ms) in [
+        (&[180][..], 10_000),
+        (&[320], 10_000),
+        (&[180, 160], 10_000),
+        (&[], 300),
+    ] {
+        each_is_whole([2, 4].map(|publishers| Late {
+            publishers,
             kept: KEPT,
             takes: 4_000,
             timeout_ms,
             cuts,
             ..Late::PLAIN
-        }]);
+        }));
+    }
+}
+
+/// What a recovery asks for comes whole however much of the subscriber's timeout it takes: the samples
+/// its link had no room for as they were put.
+#[test]
+fn a_recovery_longer_than_its_timeout_is_heard_whole() {
+    each_is_whole([1, 2].map(|publishers| Late {
+        publishers,
+        numbered: true,
+        recovers: true,
+        live: 30,
+        timeout_ms: 600,
+        ..Late::PLAIN
+    }));
+}
+
+/// A program's own get is over at its timeout, however much of its answer is still to come.
+#[test]
+fn a_programs_get_is_over_at_its_timeout() {
+    const TIMEOUT_MS: u64 = 300;
+    // SAFETY: the handles are of this frame, over sessions of the world's, let go of below.
+    unsafe {
+        let world = World::moving(STEP_MS);
+        let serving = world.listening();
+        let cache = Cache::full(Caches::Advanced, &world, &serving);
+        let asking = world.dialling();
+        world.turns_to_rest();
+        world.cap_sends(Late::PLAIN.takes);
+        let (handed, from_ms) = (ask_for(&asking, TIMEOUT_MS), world.now_ms());
+        let told = || handed.lock().expect("no test failed in it").clone();
+        assert!(world.turn_until(|| told().done));
+        let (told, took_ms) = (told(), world.now_ms() - from_ms);
+        assert!((1..KEPT).contains(&told.samples.len()), "CONTROL: {told:?}");
+        assert!(
+            (TIMEOUT_MS..2 * TIMEOUT_MS).contains(&took_ms),
+            "{took_ms} ms"
+        );
+        world.take_sends_whole();
+        world.turns_to_rest();
+        cache.let_go();
+        world.end([asking, serving]);
     }
 }
 
