@@ -46,11 +46,23 @@ use core::{mem::MaybeUninit, ptr::addr_of_mut};
 ))]
 use wz_platform::secret_bytes::SecretBytes;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_platform::tls_material::{EndpointTls, TlsRole};
+use wz_platform::tls_material::EndpointTls;
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+use wz_platform::tls_material::TlsRole;
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+use wz_session_core::endpoint::read_endpoint;
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+use wz_session_core::endpoint::EndpointView;
 #[cfg(feature = "link-dtls")]
 use wz_session_core::endpoint::Scheme;
-#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_session_core::endpoint::{read_endpoint, EndpointView};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_directory::LocatorText;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
@@ -210,6 +222,7 @@ impl<'a> LocatorTls<'a> {
     /// Whether the session's keys fill those the locator leaves out: not of a link of a pre-shared
     /// key, whose locator's keys make the whole of it, nor of a `dtls/` one, which is of one or
     /// refused.
+    #[cfg(any(feature = "log-sink", feature = "device-requires"))]
     fn merges(&self) -> bool {
         #[cfg(feature = "link-tls-psk")]
         if self.states_psk() {
@@ -754,7 +767,11 @@ fn resolve(
 /// engine is handed. The dials are those the open's one reading took (`read`), as their rows are
 /// written; the listen locator is one whatever that reading made of it, and of a listen list each
 /// address it took is one.
-#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
 fn endpoints<'r, 'a>(
     open: &'r crate::session::OpenConfig<'a>,
     read: &'r crate::session::ReadEndpoints<'a>,
@@ -771,6 +788,25 @@ fn endpoints<'r, 'a>(
     #[cfg(feature = "listen-set")]
     let listens = listens.map(|(row, listen)| (TlsRole::Listen, row, listen.written()));
     dials.chain(listens)
+}
+
+/// Whether `endpoint` is of a sealed link of the build: one that reads TLS material of its own
+/// ([`reads_tls_keys`]), or a `quic/` one, made of the session's.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn is_sealed(endpoint: &str) -> bool {
+    #[cfg(feature = "transport-link-quic")]
+    let of_quic = endpoint.starts_with("quic");
+    #[cfg(not(feature = "transport-link-quic"))]
+    let of_quic = false;
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    let of_tls = reads_tls_keys(endpoint);
+    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
+    let of_tls = false;
+    of_quic || of_tls
 }
 
 /// Those of [`endpoints`] whose links read TLS material ([`reads_tls_keys`]).
@@ -1014,7 +1050,7 @@ pub(crate) fn unstated(refuse_empty_roots: bool) -> wz_platform::tls_material::S
 /// worse off than one whose open failed.
 ///
 /// It is written over `tls`, which holds that of a session that states none ([`unstated`]): one that
-/// states no key and no endpoint of a link that reads one leaves it so, and its open's stack never
+/// states no key and no endpoint of a sealed link leaves it so, and its open's stack never
 /// holds the reading's frame.
 #[cfg(any(
     feature = "transport-link-tls",
@@ -1027,18 +1063,18 @@ pub(crate) fn resolve_session_tls<'a>(
     read: &crate::session::ReadEndpoints<'a>,
     tls: &mut wz_platform::tls_material::SessionTls,
 ) -> Result<(), crate::result::ZResult> {
-    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    let endpoint_reads = tls_endpoints(open, read).next().is_some();
-    // A build with no `tls/` link has no endpoint whose link is made of material of its own.
-    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
-    let endpoint_reads = false;
-    if !endpoint_reads && Keys::stating(cfg).is_none() {
+    let states_sealed = endpoints(open, read).any(|(_, _, endpoint)| is_sealed(endpoint));
+    if !states_sealed && Keys::stating(cfg).is_none() {
         return Ok(());
     }
     read_session_tls(cfg, open, read, tls)
 }
 
-/// [`resolve_session_tls`] of a session that states a key or an endpoint whose link reads one.
+/// [`resolve_session_tls`] of a session that states a key or an endpoint of a sealed link.
+///
+/// An endpoint that states a key its link does not read is refused before any material is read or
+/// made: a key misspelled leaves its material out, and what is missing is no news to a caller who
+/// wrote it under another name.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -1053,6 +1089,13 @@ fn read_session_tls<'a>(
     read: &crate::session::ReadEndpoints<'a>,
     tls: &mut wz_platform::tls_material::SessionTls,
 ) -> Result<(), crate::result::ZResult> {
+    let misspelled = endpoints(open, read).any(|(_, _, endpoint)| {
+        is_sealed(endpoint)
+            && !wz_capi_coop::locator_text::has_sealed_keys_alone(&read_endpoint(endpoint))
+    });
+    if misspelled {
+        return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
+    }
     // Unread, it stays that of a session that states none: no certificate, and the name checked.
     read_session_material(&Keys::of_session(cfg), session_ends(cfg, open, read), tls)?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
@@ -1609,11 +1652,11 @@ mod tests {
     }
 
     /// The locator is read by the build's rule, under pico's the last value of a key given twice
-    /// standing, past a key the link does not know, whose open is then refused; a locator that states
-    /// none of the keys, and an endpoint of another link, has no material of its own. Turned red by a
-    /// reader that ends at an unknown key, or under pico's rule keeps a key's first value.
+    /// standing; a locator that states none of the keys, and an endpoint of another link, has no
+    /// material of its own. Turned red by a reader that under pico's rule keeps a key's first value,
+    /// or by material made for another link's endpoint.
     #[test]
-    fn a_locators_material_is_read_past_a_key_its_link_does_not_know() {
+    fn a_locators_material_is_read_by_the_builds_rule() {
         let tls = session_tls(&config(&[
             (
                 Z_CONFIG_CONNECT_KEY,
@@ -1621,7 +1664,7 @@ mod tests {
             ),
             (
                 Z_CONFIG_CONNECT_KEY,
-                "tls/127.0.0.1:7448#iface=lo;root_ca_certificate_base64=T1dO",
+                "tls/127.0.0.1:7448",
             ),
             (
                 Z_CONFIG_CONNECT_KEY,
@@ -1631,7 +1674,7 @@ mod tests {
         .unwrap();
         // zenoh's rule keeps a key's first value.
         let pico = PairRule::OF_THE_BUILD.is_pico();
-        assert_eq!(tls.endpoints.len(), 2, "{:?}", tls.endpoints);
+        assert_eq!(tls.endpoints.len(), 1, "{:?}", tls.endpoints);
         let own = material_of(
             &tls,
             TlsRole::Dial,
@@ -1728,6 +1771,37 @@ mod tests {
             session_tls(&config(&[(Z_CONFIG_CONNECT_KEY, endpoint.as_str())])).err(),
             Some(Z_EINVAL)
         );
+    }
+
+    /// An endpoint that states a key its link does not read is refused with a locator's code whatever
+    /// of its material, or of the session's, cannot be read; without that key it is refused with the
+    /// material's (CONTROL). Turned red by material read before the keys are judged.
+    #[test]
+    fn a_key_no_link_reads_is_refused_before_the_material() {
+        let own = format!("root_ca_certificate={NO_FILE}");
+        let by_session = (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, NO_FILE);
+        for (key, stated, session) in [
+            (Z_CONFIG_CONNECT_KEY, own.as_str(), None),
+            (Z_CONFIG_LISTEN_KEY, own.as_str(), None),
+            (
+                Z_CONFIG_CONNECT_KEY,
+                "verify_name_on_connect=1",
+                Some(by_session),
+            ),
+        ] {
+            let refused = |span: &str| {
+                let endpoint = format!("tls/127.0.0.1:7447#{span}");
+                let mut keys = vec![(key, endpoint.as_str())];
+                keys.extend(session);
+                session_tls(&config(&keys)).err()
+            };
+            assert_eq!(refused(stated), Some(Z_EINVAL), "CONTROL: {stated}");
+            assert_eq!(
+                refused(&format!("{stated};enable_mlts=true")),
+                Some(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
+                "{stated}"
+            );
+        }
     }
 
     /// The files the open reads are the session's and each locator's, each once, and not a path
