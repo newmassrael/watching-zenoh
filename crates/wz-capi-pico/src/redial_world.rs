@@ -1740,9 +1740,9 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
 /// A session that needs its link, a client or a peer that states it fails on its endpoints
 /// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`), and that nobody answers closes once the connect timeout
 /// it states (`Z_CONFIG_CONNECT_TIMEOUT_KEY`) is over, though its open answered before its dial, and
-/// its puts are refused as a closed session's. A peer that states nothing of failing goes on. The
-/// CONTROL is each session a hundredth before that time, which is open. Turned red by a timeout read
-/// for an open that waits alone (`UnicastLink::dial_behind`).
+/// its puts are refused as a closed session's. The CONTROL is the peer that states nothing of failing,
+/// which goes on. Turned red by a timeout read for an open that waits alone
+/// (`UnicastLink::dial_behind`).
 #[cfg(all(feature = "config-policy", feature = "unstable-api"))]
 #[test]
 fn a_session_that_needs_a_node_closes_when_its_stated_time_is_over() {
@@ -1773,7 +1773,17 @@ fn a_session_that_needs_a_node_closes_when_its_stated_time_is_over() {
             let from_ms = world.now_ms();
             let mut closed_ms = None;
             while world.now_ms() - from_ms <= 3 * STATED_MS {
-                if step_answer(&dialling) == Z_ERR_SESSION_CLOSED {
+                let answered = step_answer(&dialling);
+                if answered != Z_OK {
+                    // A step answers for the opening it made, and an open that began the dial for
+                    // itself.
+                    let by_steps = stated[0].1 != c"at-open";
+                    let why = if by_steps {
+                        crate::result::Z_ERR_TRANSPORT_OPEN_FAILED
+                    } else {
+                        Z_ERR_SESSION_CLOSED
+                    };
+                    assert_eq!(answered, why, "{cell}");
                     closed_ms = Some(world.now_ms() - from_ms);
                     break;
                 }

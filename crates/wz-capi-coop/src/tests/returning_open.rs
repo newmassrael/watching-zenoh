@@ -692,8 +692,8 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
 
 /// An endpoint that answers is dialled once each silent one stated before it had the connect timeout
 /// the session states, whoever dials and however the open left its dials: past one at that time, past
-/// two at twice it. The CONTROL is the open that waits for its links, of a session no silent endpoint
-/// ends it for. Turned red by a dial given the handshake's own time where no open waits for it
+/// two at twice it. The CONTROL is the open that waits for its links, a client's, which returns with
+/// the first; a peer's waits for the silent ones once more. Turned red by a dial given the handshake's own time where no open waits for it
 /// (`UnicastLink::dial_behind`).
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
@@ -705,7 +705,7 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
             for (stated_ms, silent) in STATED_MS.into_iter().flat_map(|ms| [(ms, 1), (ms, 2)]) {
                 let at_ms = silent as u64 * stated_ms;
                 let told = format!("seed {seed:#x}: {role:?}, {stated_ms} ms, past {silent}");
-                if role != DIALLERS[1] {
+                if role == DIALLERS[0] {
                     let sim = Sim::new(seed);
                     sim.spend_idle_waits();
                     let _there = sim.tcp_stand_in(STAND_IN_AT, 0x0b, CatchAll::None);
