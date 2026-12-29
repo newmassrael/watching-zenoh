@@ -979,13 +979,21 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
             // of its step: the first told is kept.
-            if step == LinkStep::Awaits(Message::OpenAck)
-                && matches!(got, Message::Data | Message::KeepAlive)
-            {
-                actions.note_end(
-                    crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0),
-                    crate::transport_refusal::HandshakeLoss::OpenAckLost,
-                );
+            if matches!(got, Message::Data | Message::KeepAlive) {
+                use crate::transport_refusal::HandshakeLoss;
+                let how = match step {
+                    LinkStep::Awaits(Message::OpenAck) => Some(HandshakeLoss::OpenAckLost),
+                    // Over a stream such a message is the answer of the node dialled: the stream is
+                    // this dial's alone.
+                    LinkStep::Awaits(Message::InitAck) if !actions.link.brings_each_once() => {
+                        Some(HandshakeLoss::SessionHeld)
+                    }
+                    _ => None,
+                };
+                if let Some(how) = how {
+                    let cause = crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0);
+                    actions.note_end(cause, how);
+                }
             }
             (
                 DriverLoopOutcome::HandshakeStrayRejected,

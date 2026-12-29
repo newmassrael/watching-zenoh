@@ -10620,9 +10620,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
             .is_some_and(|loss| loss.is_refusal())
     }
 
-    fn lost_open_ack(&self) -> bool {
-        self.actions.handshake_loss()
-            == Some(wz_session_core::transport_refusal::HandshakeLoss::OpenAckLost)
+    fn answers_anew(&self) -> bool {
+        self.actions
+            .handshake_loss()
+            .is_some_and(|loss| loss.answers_anew())
     }
 
     // Asked where the runtime asks it, whichever crate of the graph turned the runtime's on.
