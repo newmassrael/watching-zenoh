@@ -106,15 +106,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reached = self.hand_sample_held(
             held,
-            #[cfg(any(
-                feature = "link-peer",
-                feature = "link-dispatch",
-                feature = "group-link-once"
-            ))]
+            #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
             face,
             sample,
             came,
-            #[cfg(feature = "group-link-once")]
+            #[cfg(wz_two_ways)]
             super::two_ways::Way::of(record),
         );
         #[cfg(test)]
@@ -193,15 +189,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.hand_sample_held(
             held,
-            #[cfg(any(
-                feature = "link-peer",
-                feature = "link-dispatch",
-                feature = "group-link-once"
-            ))]
+            #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
             face,
             &mut sample,
             came,
-            #[cfg(feature = "group-link-once")]
+            #[cfg(wz_two_ways)]
             super::two_ways::Way::of(record),
         );
     }
@@ -247,15 +239,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn hand_sample_held(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        #[cfg(any(
-            feature = "link-peer",
-            feature = "link-dispatch",
-            feature = "group-link-once"
-        ))]
-        face: HeldFace,
+        #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))] face: HeldFace,
         sample: &mut SampleRef<'_>,
         came: PushCame,
-        #[cfg(feature = "group-link-once")] way: Option<super::two_ways::Way>,
+        #[cfg(wz_two_ways)] way: Option<super::two_ways::Way>,
     ) -> usize {
         #[cfg(feature = "link-peer")]
         {
@@ -268,16 +255,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-dispatch")]
         if let Some(task) = self.paths.dispatch_of_row(face.at()) {
             let came = super::path_tasks::Came::new(class, link);
-            #[cfg(feature = "group-link-once")]
+            #[cfg(wz_two_ways)]
             let came = came.numbered(way.map(|way| (face.at(), way)));
             if self.dispatch_sample(task, sample, came) {
                 return 0;
             }
         }
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut held = held;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if let Some(way) = way {
             fan = fan.told_through(way.told_through(&mut held.0, face.at()));
         }
