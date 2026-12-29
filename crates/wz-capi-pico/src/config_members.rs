@@ -149,6 +149,31 @@ pub(crate) enum ValueForm {
     WaitBeforeClose,
 }
 
+/// The path of each member of a config's document that states something of the config, each name
+/// parted from the next by a `/`: an object of ids is one. A member read into rows by a reader of
+/// its own is named, and its members are not.
+#[cfg(test)]
+pub(crate) fn stating_members() -> Vec<String> {
+    fn below(path: &str, members: &[Member], all: &mut Vec<String>) {
+        for member in members {
+            let path = if path.is_empty() {
+                String::from(member.name)
+            } else {
+                std::format!("{path}/{}", member.name)
+            };
+            match member.node {
+                Node::Object(Names::Members(members), _) => below(&path, members, all),
+                Node::Object(Names::Ids(_), _) => all.push(path),
+                Node::Unset(_) | Node::Leaf(Leaf::Over) => {}
+                Node::Leaf(_) => all.push(path),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    below("", TOP, &mut all);
+    all
+}
+
 impl ValueForm {
     /// Whether the member is a stretch of time zenoh's config holds as an `i64` of microseconds.
     const fn is_micros(self) -> bool {

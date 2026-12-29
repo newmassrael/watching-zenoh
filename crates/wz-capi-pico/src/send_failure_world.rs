@@ -1436,6 +1436,14 @@ fn times_to_a_stopped_peer(waits: Waits, stated: Option<&str>) -> Vec<u64> {
             let taken =
                 unsafe { crate::config_policy::zext_config_apply_document(config, text.as_ptr()) };
             assert_eq!(taken, Z_OK, "the document is read");
+            // SAFETY: as above.
+            let after = unsafe {
+                crate::config_policy::zext_config_apply_document(
+                    config,
+                    c"{ zext: { version: 1 } }".as_ptr(),
+                )
+            };
+            assert_eq!(after, Z_OK, "a document that states no wait moves none");
         });
     }
     #[cfg(not(feature = "config-document"))]

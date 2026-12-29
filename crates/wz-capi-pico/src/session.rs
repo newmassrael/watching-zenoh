@@ -790,6 +790,17 @@ const BUILD_WINDOW_US: Option<u64> =
     TxQueueConf::pico_of_snapshot(&opening_policy(), &opening_limits()).no_progress_us;
 
 impl StatedWaits {
+    /// The waits stated here, and those of `held` for each that is not: a document over the one the
+    /// config was handed before it.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn else_held(self, held: Self) -> Self {
+        Self {
+            before_drop_us: self.before_drop_us.or(held.before_drop_us),
+            drop_fragments_us: self.drop_fragments_us.or(held.drop_fragments_us),
+            before_close_us: self.before_close_us.or(held.before_close_us),
+        }
+    }
+
     /// `queue` with each wait the document states in the place of its own, the wait before a drop
     /// the build's ([`WAIT_BEFORE_DROP_US`]) where it states none, and of the window the build has
     /// (`build_window_us`): what a session states is before what its build does, and a link that
