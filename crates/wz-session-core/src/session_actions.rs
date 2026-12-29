@@ -12554,10 +12554,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, count.class());
-            // A link whose writer ended under its session, until the session's next read ends the
-            // link: its sender is answered as sent, so the message is the link's loss.
+            // A link whose writer ended under its session, or whose session ended under the sender:
+            // the message is the link's loss, whatever its sender is told.
             #[cfg(feature = "link-loss-count")]
-            if self.is_established() && !self.fails_unsent() {
+            if self.handshake_completed() {
                 self.count_lost(
                     u64::from(conduit.rides.messages()),
                     &self.route(),
