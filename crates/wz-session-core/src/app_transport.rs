@@ -414,9 +414,6 @@ pub struct AppTransport {
     /// by the one that leaves none due. A settle that reads it just before such
     /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
     calls_owed: AtomicBool,
-    /// Datagram sends not made since this was last taken, their thread not allowed to call the
-    /// program: counted and taken with no hold of the table.
-    sends_not_made: AtomicU32,
     /// How many calls into the program are out. Written in a hold of the table alone, as a read and
     /// a write apart, and read with none by a thread that asks of itself
     /// ([`Self::in_program_call`]).
@@ -499,7 +496,6 @@ impl AppTransport {
             port,
             thread: None,
             calls_owed: AtomicBool::new(false),
-            sends_not_made: AtomicU32::new(0),
             out: AtomicU32::new(0),
             ready: ReadyWord::new(),
         }
@@ -575,17 +571,6 @@ impl AppTransport {
     /// wait. A transport given no reader carries no such session.
     pub fn waits_are_looks(&self, link: LinkHandle) -> bool {
         self.thread.is_some() && self.with(|table| table.is_driven(link))
-    }
-
-    /// Count a datagram lost because the calling thread may not call the program for its link, which
-    /// does not keep it for the thread that may.
-    pub fn count_send_not_made(&self) {
-        self.sends_not_made.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// The datagram sends not made since the last take, counted anew from here.
-    pub fn take_sends_not_made(&self) -> u32 {
-        self.sends_not_made.swap(0, Ordering::Relaxed)
     }
 
     /// What the program hands with every group datagram of this transport
@@ -2456,18 +2441,6 @@ mod tests {
         );
         transport.settle();
         assert!(went.load(Ordering::Acquire), "the library's settle did");
-    }
-
-    /// Datagram sends not made are counted until taken, then counted anew. Turned red by a count
-    /// that is lost or not reset.
-    #[test]
-    fn sends_not_made_are_counted_until_taken() {
-        let (_, transport) = bindable();
-        assert_eq!(transport.take_sends_not_made(), 0);
-        transport.count_send_not_made();
-        transport.count_send_not_made();
-        assert_eq!(transport.take_sends_not_made(), 2);
-        assert_eq!(transport.take_sends_not_made(), 0);
     }
 
     #[test]
