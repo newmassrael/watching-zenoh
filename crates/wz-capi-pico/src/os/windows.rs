@@ -473,7 +473,9 @@ mod threads {
         (*taken).store(1, Ordering::Release);
         WakeByAddressSingle(taken.cast::<c_void>());
         fun(arg);
-        0
+        // The thread's reference of the library, which `task_spawn` took, goes with the thread, as
+        // the program may have freed the library while it ran.
+        wz_host_sync::image::end_thread()
     }
 
     /// Start a thread running `fun(arg)` (`CreateThread`), and return once it has taken
@@ -493,6 +495,10 @@ mod threads {
             arg,
             taken: AtomicU32::new(0),
         };
+        // The library's code the thread runs under stays loaded until the thread ends.
+        if !wz_host_sync::image::hold() {
+            return Z_ERR_SYSTEM_TASK_FAILED;
+        }
         let handle = CreateThread(
             core::ptr::null(),
             0,
@@ -502,6 +508,7 @@ mod threads {
             core::ptr::null_mut(),
         );
         if handle.is_null() {
+            wz_host_sync::image::let_go();
             return Z_ERR_SYSTEM_TASK_FAILED;
         }
         let untaken = 0u32;

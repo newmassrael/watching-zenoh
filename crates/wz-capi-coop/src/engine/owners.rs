@@ -1181,8 +1181,8 @@ impl Drop for Entry {
 /// may give a session one of its own): what a program states before any start, and the pool
 /// itself, laid by the first start that gives faces to it ([`Laid`]).
 pub(crate) struct OwnerPool {
-    /// The pool laid by the first start (`Self::lay`), null before it: a box leaked once, kept
-    /// for the process, never freed nor moved.
+    /// The pool laid by the first start (`Self::lay`), null before it: a box leaked once, never
+    /// moved, and freed only as a library's image is unloaded (`Self::let_go`).
     laid: AtomicPtr<Laid>,
     /// The width the program named, `0` for none.
     named: AtomicUsize,
@@ -1214,7 +1214,7 @@ struct Laid {
 /// An owner's place in the pool, read with no lock.
 struct Place {
     /// The owner's set, made with its first thread and kept with the pool, so a wake reaches it
-    /// with no lock: a box leaked once, never freed or moved.
+    /// with no lock: a box leaked once, never moved, and freed with the pool alone.
     set: AtomicPtr<AnySet>,
     /// Whether the owner's thread runs.
     live: AtomicBool,
@@ -1514,6 +1514,39 @@ impl OwnerPool {
                 drop(unsafe { Box::from_raw(made) });
                 // SAFETY: as `Self::laid`: a pool another start placed and leaked.
                 unsafe { &*first }
+            }
+        }
+    }
+
+    /// Give back what the pool keeps for the process: the places its first start laid, with each
+    /// owner's set, and the driver's start. The pool is then as no one used it, but for the widths
+    /// named.
+    ///
+    /// # Safety
+    /// No owner's thread runs and no driver holds an owner, no session gives a face to the pool,
+    /// and nothing reached through the pool before is read after: the library's image is being
+    /// unloaded, or the pool is a test's.
+    #[cfg(any(windows, all(test, feature = "std")))]
+    pub(crate) unsafe fn let_go(&self) {
+        let laid = self.laid.swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !laid.is_null() {
+            // SAFETY: the box `Self::lay` leaked, dropped once: the pool names it no more, and no
+            // other thread holds it (the caller's contract).
+            let laid = unsafe { Box::from_raw(laid) };
+            for place in laid.places.iter() {
+                let set = place.set.swap(core::ptr::null_mut(), Ordering::AcqRel);
+                if !set.is_null() {
+                    // SAFETY: the box `Self::spawn` leaked, dropped once, as above.
+                    drop(unsafe { Box::from_raw(set) });
+                }
+            }
+        }
+        #[cfg(feature = "driven-reader")]
+        {
+            let start = self.driver.swap(core::ptr::null_mut(), Ordering::AcqRel);
+            if !start.is_null() {
+                // SAFETY: the box `Self::drive_owners` leaked, dropped once, as above.
+                drop(unsafe { Box::from_raw(start) });
             }
         }
     }
@@ -2816,6 +2849,48 @@ mod tests {
         );
         assert_eq!(laid.lock().slots.len(), width, "and a slot");
         assert!(core::ptr::eq(pool.lay(), laid), "laid once");
+    }
+
+    /// A pool let go of gives back its places and each owner's set, and is a pool no start was made
+    /// of: the next lays places of its own. CONTROL: the set stands until then. Turned red by a pool
+    /// that keeps its places, or an owner's set not dropped with them.
+    #[test]
+    fn a_pool_let_go_of_gives_back_its_places_and_their_sets() {
+        /// A set that counts its drops.
+        struct Counting(Arc<AtomicUsize>);
+        impl ReadySet for Counting {
+            fn hold(&self, _: WaitOn, _: usize, _: bool) -> bool {
+                false
+            }
+            fn let_go(&self, _: WaitOn) {}
+            fn wake(&self) {}
+            fn wait(&self, _: &mut [usize], _: u32) -> usize {
+                0
+            }
+        }
+        impl Drop for Counting {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let pool = pool(1);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let set = Box::new(AnySet::new(Counting(dropped.clone())));
+        pool.lay()
+            .places
+            .first()
+            .expect("a place for the one owner")
+            .set
+            .store(Box::into_raw(set), Ordering::Release);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "CONTROL: the set stands");
+        // SAFETY: no owner was started, and nothing reached through the pool is read after.
+        unsafe { pool.let_go() };
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert!(pool.laid().is_none(), "no places are laid");
+        assert_eq!(pool.lay().places.len(), 1, "laid anew");
+        // SAFETY: as above.
+        unsafe { pool.let_go() };
     }
 
     /// A width named once the pool is laid is held to the places laid: one past them is refused,
