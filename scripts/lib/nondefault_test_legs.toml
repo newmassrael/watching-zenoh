@@ -4420,8 +4420,9 @@
 
 # The lease task a session runs beside its read (`lease-beside-read`), whose module only that feature
 # compiles (`tests::own_lease::`), searched (`model`): the peers hear a session whose callback blocks
-# past the lease, and the task starts and ends with the read task; alone, and in a build whose paths
-# have tasks of their own (`link-tasks`), beside which it is one more of the session's.
+# past the lease, and the task starts and ends with the read task; alone, in a build whose paths
+# have tasks of their own (`link-tasks`), beside which it is one more of the session's, and in one
+# whose reads are a team's (`read-team`), which reads on beside the callback.
 "wz-capi-coop:tests::own_lease:::308f6986" = "wz-capi-coop|hook|tests::own_lease::|"
 "wz-capi-coop:tests::own_lease:::308f6986 declare" = ""
 "wz-capi-coop:tests::own_lease:::308f6986 lease-beside-read" = ""
@@ -4442,6 +4443,17 @@
 "wz-capi-coop:tests::own_lease:::95ce875f query" = ""
 "wz-capi-coop:tests::own_lease:::95ce875f queryable" = ""
 "wz-capi-coop:tests::own_lease:::95ce875f time-base" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::b1dce04c declare" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c keep-alive-after-send" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c listen" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c model" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c push" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c query" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c queryable" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c read-team" = ""
+"wz-capi-coop:tests::own_lease:::b1dce04c time-base" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
