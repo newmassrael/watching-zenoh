@@ -510,15 +510,16 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
 }
 
 /// A snapshot on a link with no room to the end of the send's wait is refused as a query on it is,
-/// by the same code after the same wait and handed no error, so its program never reads "nobody
-/// asked" as "no token": in a client and in a peer, whether or not the session answers its own
+/// by the same code after the same wait and handed neither a token nor an error, so its program never
+/// reads "nobody asked" as "no token", nor a token of its own as the answer of a call that failed: in a client and in a peer, whether or not the session answers its own
 /// snapshots, and whether or not it holds a token of its own. Each is asked of a session of its own,
 /// since a link that refused a request may be ended for it (`declaration-refusal-excludes`). The
 /// link is a stream: a datagram link has room whatever its peer reads. The CONTROL is the snapshot
 /// asked while the link has room, taken. A session that judges a wait by its peer's rest
 /// (`wz_peer_progress`) waits once for a peer that takes nothing: the next request is refused at once,
 /// and one made after the peer read again waits its whole bound. Turned red by a snapshot that counts
-/// the session itself as one it asked where no link took it, one that waits for its link's room by
+/// the session itself as one it asked where no link took it, one handed the session's own tokens before
+/// what its links made of it is known, one that waits for its link's room by
 /// another rule than a query's, a request that waits twice for a peer at rest, or one that waits for
 /// none after the peer took something.
 #[cfg(feature = "push")]
@@ -618,8 +619,8 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
                 "{case}: over as the call returns, snapshot {snapshot}"
             );
             assert_eq!(
-                super::get::errors_after(&replies).1,
-                Vec::<&[u8]>::new(),
+                replies,
+                [],
                 "{case}: told by the call alone, snapshot {snapshot}"
             );
             (issued, sim.clock().now_us() - asked_us)
