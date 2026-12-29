@@ -1209,6 +1209,10 @@ where
         DtlsSocket::<S, C>::lost_cause_of(error)
     }
 
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        DtlsSocket::<S, C>::unsealed_cause_of(error)
+    }
+
     fn lost_datagram(error: &Self::Error) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
         DtlsSocket::<S, C>::lost_datagram(error)
     }

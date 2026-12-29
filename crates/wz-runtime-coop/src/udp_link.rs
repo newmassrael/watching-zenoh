@@ -624,10 +624,11 @@ pub trait DatagramSocket: Sized {
         Ok(true)
     }
 
-    /// Why the link is not made whose making failed with `error` ([`Self::sealed`]): a failure of
-    /// the socket's own layer among them, which ends no link once it stands
-    /// ([`Self::lost_cause_of`]). The provided answer is what a link that stands is lost for, and
-    /// for an error that ends none a failure with no number.
+    /// Why the link is not made whose making failed with `error` ([`Self::sealed`]), or why one that
+    /// stood ends whose send failed so ([`Self::lost_datagram`] naming no loss): a failure of the
+    /// socket's own layer among them, which a receive ends no link for ([`Self::lost_cause_of`]).
+    /// The provided answer is what a link that stands is lost for, and for an error that ends none
+    /// a failure with no number.
     #[cfg(feature = "dtls")]
     fn unsealed_cause_of(error: &Self::Error) -> LostCause {
         Self::lost_cause_of(error).unwrap_or(LostCause::OsError(0))
@@ -2314,6 +2315,14 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
         }
     }
 
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        match error {
+            PortPeerError::Socket(error) => S::unsealed_cause_of(error),
+            PortPeerError::Unbound => LostCause::OsError(0),
+        }
+    }
+
     fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
         match error {
             PortPeerError::Socket(error) => S::lost_datagram(error),
@@ -2590,6 +2599,11 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
     // The error is the share's type for either kind, so the share's reading is both's.
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
         PortPeer::<S, N>::lost_cause_of(error)
+    }
+
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        PortPeer::<S, N>::unsealed_cause_of(error)
     }
 
     fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {

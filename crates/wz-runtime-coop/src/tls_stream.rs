@@ -447,7 +447,10 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         match error {
             TlsStreamError::Transport(below) => S::lost_cause_of(below),
             TlsStreamError::Tls(why) => wz_session_core::link::LostCause::of_channel(why.code()),
-            TlsStreamError::Overlong => wz_session_core::link::LostCause::OsError(0),
+            TlsStreamError::Overlong => wz_session_core::link::LostCause::found(
+                wz_session_core::link::LinkCauseKind::Overread,
+                wz_session_core::link::LostCause::OsError(0),
+            ),
         }
     }
 

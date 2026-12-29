@@ -88,9 +88,11 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     stands for no address, or the build has no resolver */
 #define ZEXT_LINK_CAUSE_SECURE ((zext_cause_kind_t)12) /* the secure channel
                     was not agreed: a certificate, a name or a key one side did
-                    not take. native: the secure channel's own number. A dtls/
-                    peer answers nothing to a key it does not take, so a dial
-                    to it ends as _TIMEOUT */
+                    not take; or it failed on a link that stood, the peer's
+                    certificate running out among such ends. native: the secure
+                    channel's own number, 0 for a certificate that ran out. A
+                    dtls/ peer answers nothing to a key it does not take, so a
+                    dial to it ends as _TIMEOUT */
 #define ZEXT_LINK_CAUSE_PEER_FULL ((zext_cause_kind_t)13) /* the peer closed
                     the handshake: it holds as many sessions or links as it
                     may */
@@ -106,13 +108,15 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     its address or a key it states. It is not tried again */
 #define ZEXT_LINK_CAUSE_NO_SOCKET ((zext_cause_kind_t)17) /* the host gave no
                     socket, no port or no memory for it, or another socket
-                    holds the port */
+                    holds the port, or the link of a group did not open */
 #define ZEXT_LINK_CAUSE_PROTOCOL ((zext_cause_kind_t)18) /* the session ended a
                     link that stood over what its peer sent: a message that
                     does not read, one longer than its room, one or a priority
                     the session did not agree to, or a missing number of the
                     reliable channel. native: 0 */
-/* 64 to 70: causes of a call alone; no link ends for one of them. */
+/* 64 to 70: causes of a call; no link ends for one of them. An endpoint added
+ * to a session that stood comes to no link for _ENTITY_LIMIT, the session
+ * holding as many links as it may, or _WRONG_STATE, the session closed. */
 #define ZEXT_CAUSE_NO_MEMORY ((zext_cause_kind_t)64) /* the system or the
                     memory provided had no room */
 #define ZEXT_CAUSE_SEND_ROOM ((zext_cause_kind_t)65) /* a link or a group that
