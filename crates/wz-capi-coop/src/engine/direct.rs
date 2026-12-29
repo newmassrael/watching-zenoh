@@ -1508,6 +1508,28 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// The walk of a group's datagrams goes on under the session's lock (`EventSink::goes_on`). A
+    /// group's walk takes it again behind a call, to judge its members or to read what a member's
+    /// row keeps (`EventSink::hold`), so unlike a link's its hold does not say that nothing was
+    /// called: the KeepAlives are looked at, and the lock is let go of for one that may be due, as
+    /// none is sent under it.
+    #[cfg(all(wz_keeps_between, feature = "threads", feature = "group"))]
+    fn goes_on_held(&mut self, now_ms: Option<u64>) {
+        let due = &self.engine.due;
+        if !due.keeps_in_read() {
+            return;
+        }
+        let now_us = match now_ms {
+            Some(now_ms) => (self.engine.epoch_us).saturating_add(now_ms.saturating_mul(1000)),
+            None => due.now_us(),
+        };
+        if due.may_owe_keeps(now_us) {
+            self.let_go();
+            self.engine.send_keep_alives_due(now_us);
+            self.take_again();
+        }
+    }
+
     /// The hold the step is made under, no longer one kept between two declarations
     /// (`Self::end_declare`).
     #[cfg(feature = "threads")]
@@ -3585,6 +3607,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // that called nothing (`Self::held`), and a build of one thread knows whether a delivery ended.
     #[cfg(wz_keeps_between)]
     fn goes_on(&mut self, now_ms: Option<u64>) {
+        #[cfg(all(feature = "threads", feature = "group"))]
+        if self.group.is_some() && self.held.is_some() {
+            self.goes_on_held(now_ms);
+            return;
+        }
         #[cfg(feature = "threads")]
         let called = self.held.is_none();
         #[cfg(not(feature = "threads"))]
