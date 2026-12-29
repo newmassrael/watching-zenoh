@@ -75,6 +75,22 @@ pub fn datagram_port_at(address: Ipv4Addr) -> u16 {
     })
 }
 
+/// The port this process's UDP sockets on every address of IPv4 are bound to, once it is the only
+/// one: a session listening there from before the call to after it keeps it bound throughout,
+/// where the socket of a dial made beside it is so bound only until it names its peer.
+#[track_caller]
+pub fn datagram_port_on_every_address() -> u16 {
+    until("the only datagram socket on every address", || {
+        let mut ports = descriptors()
+            .filter(|&fd| option_of(fd, libc::SO_TYPE) == Some(libc::SOCK_DGRAM))
+            .filter_map(|fd| address_of(fd, libc::getsockname))
+            .filter(|at| at.ip().is_unspecified() && at.port() != 0)
+            .map(|at| at.port());
+        let port = ports.next()?;
+        ports.all(|other| other == port).then_some(port)
+    })
+}
+
 /// The place of this process's socket connected to `port` of IPv4, once one is.
 #[track_caller]
 pub fn of_dial_to(port: u16) -> Place {
