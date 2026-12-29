@@ -21168,6 +21168,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             return None;
         }
+        // No handshake names a peer of a group's link. Its members read the number the group sends
+        // next in each JOIN, and one that lost the last frame would take the number for that frame's,
+        // so that the JOIN shows no loss of it.
+        #[cfg(feature = "session-multicast")]
+        if self.peer_session_zid().is_none() {
+            return None;
+        }
         // A keep-alive passes the frames a link still holds in a queue of its own, and a number told
         // ahead of its frame would have the peer drop that one.
         #[cfg(feature = "link-wire-reports")]
