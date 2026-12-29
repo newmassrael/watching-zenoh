@@ -3833,7 +3833,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                     {
                         let at = self.put(part, count, bytes);
                         if matches!(row.per, PlacesPer::SessionCache) {
-                            let first = wz_session_core::cache_arena::first_bytes(bytes);
+                            let first = wz_session_core::cache_arena::first_bytes_borrowing();
                             let kept = self.held(row.layout.size().saturating_add(first));
                             self.laid.places.cache = (at, self.held(bytes), kept);
                         }
