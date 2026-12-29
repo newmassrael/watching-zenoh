@@ -17225,6 +17225,46 @@ mod room_ask {
         }
     }
 
+    /// The KeepAlive a tick owes waits for no room in a session whose sends end in their call: its
+    /// link is asked for no wait, one with none leaves it owed and unwritten, and the first turn with
+    /// room sends it. CONTROL: a KeepAlive its program asks for asks the link nothing, its write
+    /// waiting for the room. Turned red by an owed KeepAlive written with no question
+    /// (`SessionLinkActions::write_keep_alive` not reading `waits`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn an_owed_keep_alive_waits_for_no_room_where_sends_end_in_their_call() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let link = RoomLink::new(false);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+            sink,
+            params(),
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        for now_ms in [0, 1] {
+            assert_eq!(check(now_ms), K::WithinInterval, "no room at {now_ms}");
+            assert!(actions.owes_keep_alive(), "owed at {now_ms}");
+        }
+        assert_eq!(link.asked(), [0, 0], "each turn asked for no wait");
+        assert!(link.sent().is_empty(), "nothing was written");
+        link.free();
+        assert_eq!(check(2), K::Emitted, "the turn with room pays it");
+        assert_eq!(link.sent().len(), 1);
+        assert!(!actions.owes_keep_alive());
+        let asked = link.asked();
+        let sent = actions.send_keep_alive(&mut crate::driver_loop::Unread);
+        assert_eq!(sent, Ok(()), "CONTROL");
+        assert_eq!(
+            link.asked(),
+            asked,
+            "CONTROL: the program's own asks nothing"
+        );
+    }
+
     /// A session whose sends end in their call, expiring as `keeps` says
     /// (`tx-expiry-keeps-session`), whose queue answers a drop as `held_drop` says (`WaitThenTell` is
     /// pico's) and sends an answer as a message that may not be dropped, over a link whose stream

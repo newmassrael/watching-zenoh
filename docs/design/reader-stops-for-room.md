@@ -513,7 +513,10 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    `CongestionControl::Block`, a get's request, a reply, a Final, a declaration, a retraction, an
    Interest's answer) waits there for its link's room, whoever makes it: the program's thread, the
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
-   Request, no record of what a peer was told, no retraction.
+   Request, no record of what a peer was told, no retraction. The KeepAlive a tick owes is no such
+   message: the read asks the link for its room with no wait, and one it has no room for stays owed for
+   the link's next turn (`SessionLinkActions::send_owed_keep_alive`), since what fills the stream is
+   what its peer hears next, and the read has the session's other links to read.
 2. The wait has a bound: `wait_before_close`, never past the lease (`wait_within_lease_us`), the bound a
    put has in every build, since the call may hold up the read that hears the peer and the KeepAlive the
    peer waits for. What a build with `reader-never-waits` keeps for a later step holds up neither, and
