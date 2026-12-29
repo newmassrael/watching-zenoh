@@ -71,12 +71,25 @@ fn answering_by(
     sim: &Sim,
     dial: &[std::net::SocketAddr],
 ) -> (EngineHold<IpEngine>, Told) {
+    answering_as(dial.len() > 1, waits, replies, sim, dial)
+}
+
+/// [`answering_by`] of a peer where `peer`, and of a client otherwise: a client's session ends with its
+/// one link where the build dials it no more, and a peer's goes on without it.
+fn answering_as(
+    peer: bool,
+    waits: &dyn Fn(TxQueueConf) -> TxQueueConf,
+    replies: u8,
+    sim: &Sim,
+    dial: &[std::net::SocketAddr],
+) -> (EngineHold<IpEngine>, Told) {
+    #[cfg(feature = "listen")]
     let several = dial.len() > 1;
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
                 zid: config_zid(0xe1),
-                whatami: if several {
+                whatami: if peer {
                     wz_session_core::WhatAmI::Peer
                 } else {
                     config.whatami
@@ -564,7 +577,12 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
     fn ends(seed: u64, most: u8, rests_ms: u64) -> (u64, u64, u64, u64) {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let (engine, _) = answering_within(WAIT_US, 0, &sim, &[STAND_IN_AT]);
+        // A peer, whose session outlives its link in every build, so what it counted is read after it.
+        let waits = |tx_queue| TxQueueConf {
+            wait_before_close_us: WAIT_US,
+            ..tx_queue
+        };
+        let (engine, _) = answering_as(true, &waits, 0, &sim, &[STAND_IN_AT]);
         let told: Arc<Mutex<Option<u64>>> = Arc::default();
         let into = told.clone();
         declare(&engine, "demo/short/**", move |engine, query, row| {
