@@ -1442,7 +1442,6 @@ fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
     assert!(memory
         .declare(CacheConfig::default(), Overflow::EvictOldest)
         .is_none());
-    assert!(memory.reserve().is_none());
     let before = words.clone();
     cache.retract();
     cache.keep(
@@ -1526,17 +1525,17 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_an_arena_do() {
     );
 }
 
-/// A memory made in a place lies at the place's start, over the rest of it on a granule; a cache's
-/// samples and a subscriber's share come out of the one arena, a share whole or not at all, a
-/// retraction and a release give them back, and a place of a head alone holds no cache. Turned red
-/// by an arena laid over its head, or a retraction or a release that leaves bytes taken.
+/// A memory made in a place lies at the place's start, over the rest of it on a granule; its
+/// caches' samples come out of the one arena, a retraction gives them back, and a place of a head
+/// alone holds no cache. Turned red by an arena laid over its head, or a retraction that leaves bytes
+/// taken.
 #[test]
-fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
-    use wz_session_core::cache_arena::{session_bytes, CacheLate, HOLD_BACK_BYTES};
+fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
+    use wz_session_core::cache_arena::{table_bytes, CacheLate};
     let head = CacheMemory::HEAD;
     assert!(head.size() >= core::mem::size_of::<CacheMemory>());
     assert_eq!(head.size() % wz_heap::tlsf::GRANULE, 0);
-    let len = head.size() + session_bytes(512, 1);
+    let len = head.size() + table_bytes(1024);
     let mut words = vec![0u128; len.div_ceil(16)];
     let place = core::ptr::NonNull::slice_from_raw_parts(
         core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
@@ -1548,17 +1547,15 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
     // SAFETY: as above.
     let at = unsafe { CacheMemoryAt::new(memory) };
     let whole = at.get().free();
-    let rows = at
-        .get()
-        .declare(
-            CacheConfig {
-                max_samples: 2,
-                ..CacheConfig::default()
-            },
-            Overflow::EvictOldest,
-        )
-        .expect("a block free");
-    let cache = CacheIn::new(rows, at);
+    let config = CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    };
+    let declared = || {
+        let rows = at.get().declare(config, Overflow::EvictOldest);
+        CacheIn::new(rows.expect("a block free"), at)
+    };
+    let (cache, other) = (declared(), declared());
     let keep = |sn| {
         let room = cache.check_room(&plain_body(sn)).expect("room");
         let time = TimestampHint::new(1, &[1]).unwrap();
@@ -1567,19 +1564,12 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
     };
     keep(1);
     assert_eq!(cache.len(), 1);
+    assert_eq!(at.get().free(), whole - 2 * QUEUE - PLAIN);
+    other.retract();
     assert_eq!(at.get().free(), whole - QUEUE - PLAIN);
-    let share = at.get().reserve().expect("the subscriber's share");
-    assert!(
-        share.area_bytes() > HOLD_BACK_BYTES / 2,
-        "an arena of its own"
-    );
-    assert!(at.get().reserve().is_none(), "taken whole or not at all");
-    let held = at.get().free();
     keep(2);
-    assert_eq!(at.get().free(), held - PLAIN, "the cache goes on beside it");
+    assert_eq!(at.get().free(), whole - QUEUE - 2 * PLAIN);
     cache.retract();
-    // SAFETY: the share holds no record and is reached no more.
-    unsafe { at.get().release(share) };
     assert_eq!(at.get().free(), whole);
 
     let mut words = vec![0u128; head.size().div_ceil(16)];

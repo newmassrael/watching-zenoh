@@ -138,12 +138,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if place.told.departed() && !place.row.retracting {
                 continue;
             }
-            let held = place
-                .row
-                .peer
-                .tokens()
-                .iter()
-                .any(|(id, held)| held == key && but != Some(TokenAt::Face(at, id)));
+            let tokens = place.row.peer.tokens();
+            let held = tokens.iter().any(|(id, held)| {
+                held == key
+                    && but != Some(TokenAt::Face(at, id))
+                    && tokens.holds(id, key, EntityId::MAX)
+            });
             if held {
                 holders.hold(link_sets::face_link(&place.row));
             }
@@ -196,7 +196,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// so which of the links it hears is asked for each subscriber (`KeyHolders::reach`). Read under
 /// the hold that took the token: a row of another member of the group counts, and one whose own
 /// retraction is owed, so of nodes that all went, on whichever threads, the hold that takes the
-/// last row finds none and tells the key gone.
+/// last row finds none and tells the key gone. A key nothing else of the session holds is said over
+/// none, which its count of holders tells with no row read (`TokenNews::said_alone`): the loss of a
+/// peer of many tokens reads the rows of the others for none of its own keys alone.
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
@@ -211,17 +213,74 @@ pub(super) fn still_said<
     at: usize,
     mut holders: KeyHolders,
 ) -> KeyHolders {
-    let (key, but) = (news.sample().keyexpr, (at, news.sample().token_id));
+    if news.said_alone() {
+        return holders;
+    }
+    let (own, said) = (at, news.sample());
     for (at, place) in core.faces.held_places() {
         let tokens = place.row.peer.tokens();
-        if tokens
-            .iter()
-            .any(|(id, held)| held == key && but != (at, id))
-        {
+        let says = if at == own {
+            tokens.iter().any(|(id, held)| {
+                held == said.keyexpr && id != said.token_id && tokens.holds(id, held, EntityId::MAX)
+            })
+        } else {
+            tokens.says(said.token_id, said.keyexpr)
+        };
+        if says {
             holders.hold(link_sets::face_link(&place.row));
         }
     }
     holders
+}
+
+/// The other links the node that declared the token `news` tells of, read over the face at place
+/// `at`, tells the same token over: a node held by two links, each dialled by one of the two nodes,
+/// or by a link and a group, tells each of its tokens over both under the one id it gave it, and
+/// zenoh-pico keeps a session's remote tokens by that id alone, a repeat telling nothing
+/// (`vendor/zenoh-pico/src/session/liveliness.c` @
+/// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). A token that
+/// comes is news to the rows that hear none of these; one its node takes back it takes back
+/// everywhere, so its rows over them say nothing from here on (`TableViewMut::take_back`), and its
+/// going is news once to each row that hears any.
+// Out of line: a token whose key nothing else holds, which nearly every one is, ends at the count.
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[inline(never)]
+pub(super) fn said_by_node<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    at: usize,
+    news: &TokenNews,
+) -> KeyHolders {
+    let mut links = KeyHolders::default();
+    if news.said_alone() {
+        return links;
+    }
+    let said = news.sample();
+    let taken_back = said.kind == LivelinessSampleKind::Delete;
+    for other in 0..core.faces.places() {
+        let Some(id) = core.faces.token_beside((at, said.token_id), other) else {
+            continue;
+        };
+        let Some(place) = core.faces.get_mut(other) else {
+            continue;
+        };
+        let stood = if taken_back {
+            place.row.peer.tokens_mut().take_back(id, said.keyexpr)
+        } else {
+            place
+                .row
+                .peer
+                .tokens()
+                .holds(id, said.keyexpr, EntityId::MAX)
+        };
+        if stood {
+            links.hold(link_sets::face_link(&place.row));
+        }
+    }
+    links
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -245,18 +304,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
+        let mut last = None;
         loop {
             let mut held = LiveCore::of(self.lock());
             let core = &mut held.0;
             let Some(at) =
                 core.departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news, last)
             else {
                 // Every token handed: the places departed faces kept for theirs go.
                 #[cfg(feature = "listen")]
                 core.let_go_retracted();
                 return;
             };
+            last = Some(at);
             #[cfg(feature = "liveliness-by-key")]
             let holders = core.news_holders(&news, at);
             #[cfg(not(feature = "liveliness-by-key"))]
@@ -275,6 +336,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &news,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 holders,
+                #[cfg(feature = "link-sets")]
+                false,
                 #[cfg(feature = "advanced")]
                 false,
                 true,
@@ -288,7 +351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// row a callback declares is handed the next token and not this one. A walk that fills its
     /// room is pinned again under a hold of its own, which a closed session refuses unless
     /// `past_close`: the retractions of a link whose loss ended the session. A row that hears the key alive
-    /// through one of `holders` is passed over (`EngineState::key_holders`, `still_said`).
+    /// through one of `holders` is passed over (`EngineState::key_holders`, `still_said`), or, where
+    /// the token goes over them too (`along`), hears it as over its own link (`said_by_node`).
     ///
     /// `missed` hands a token the face's rows refused, to the column alone of each row it reaches.
     // Out of line: the caller that reads a token (`DirectSink::declare_token`) dispatches it before
@@ -300,13 +364,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'_, L, C, Abi>,
         news: &TokenNews,
         #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))] holders: KeyHolders,
+        #[cfg(feature = "link-sets")] along: bool,
         #[cfg(feature = "advanced")] missed: bool,
         past_close: bool,
     ) {
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
-        #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
+        #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
         let fan = fan.beside(holders);
+        #[cfg(feature = "link-sets")]
+        let fan = if along {
+            fan.along(holders)
+        } else {
+            fan.beside(holders)
+        };
         let mut fan = fan;
         #[cfg(feature = "advanced")]
         let walk = if missed {
@@ -789,13 +860,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// came meanwhile, one in each call and its room given back after each, till none waits, then the
     /// ends left to follow them. A walk and no call within a call, so replies that keep coming take no
     /// more stack. An owner of the pool is marked blocked meanwhile, so the links it holds are read by
-    /// another however long the calls stand.
+    /// another however long the calls stand; and past `CALLS_US` it leaves the rest owed to the pool
+    /// and reads its links between, for every other owner may stand in a call of its own.
     #[cfg(feature = "query")]
     #[cold]
     #[inline(never)]
     pub(super) fn hand_what_waited(&self) {
         #[cfg(all(wz_leaves_answers, wz_owners))]
-        let mut blocked = None;
+        let (mut blocked, began_us) = (None, self.owners_now_us());
         while let Some(waited) = self
             .unreleased()
             .and_then(|mut core| tables_mut(&mut core.0.app).take_waiting())
@@ -822,6 +894,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !matches!(end, CallEnd::Again) {
                     self.get_call_ended(end);
                 }
+            }
+            #[cfg(all(wz_leaves_answers, wz_owners))]
+            if self.owe_waiting(began_us) {
+                return;
             }
         }
         // Nothing waits: whatever a link left behind has the call or the room now.

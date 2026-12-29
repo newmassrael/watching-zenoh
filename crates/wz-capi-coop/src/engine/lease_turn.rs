@@ -160,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (tick_ms, gets) = decided?;
         self.end_gets(gets.ended);
         #[cfg(wz_group_beside)]
-        lease.groups_due(self.keep_groups(lease.now_ms()));
+        lease.groups_due(self.keep_groups_beside(lease.now_ms()));
         // The keep-alives' tick is counted in the lease's milliseconds; the gets' deadlines are not.
         let next_in_us = lease
             .next_in_ms(tick_ms)
@@ -173,13 +173,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have `lease` woken whenever a get is asked that falls due before the next turn of the
-    /// keep-alives beside the read: what the thread that runs the turns waits on between them.
+    /// keep-alives beside the read, and as another thread lets go of a group a turn found held:
+    /// what the thread that runs the turns waits on between them.
     pub fn watch_lease(&self, lease: core::task::Waker) {
-        #[cfg(feature = "query")]
-        if let Some(mut held) = self.live() {
-            held.0.engine.ledger.watch_lease(lease);
+        #[cfg(any(feature = "query", wz_group_rings))]
+        {
+            // Kept for the groups joined from here on, and then given to those joined before.
+            #[cfg(wz_group_rings)]
+            let rings = lease.clone();
+            if let Some(mut held) = self.live() {
+                held.0.engine.ledger.watch_lease(lease);
+            }
+            #[cfg(wz_group_rings)]
+            self.groups_ring(&rings);
         }
-        #[cfg(not(feature = "query"))]
+        #[cfg(not(any(feature = "query", wz_group_rings)))]
         let _ = lease;
     }
 

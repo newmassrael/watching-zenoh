@@ -509,12 +509,19 @@ impl Deliveries {
                 return Entry::Place(at);
             }
         }
+        self.link(word, link);
+        Entry::Linked
+    }
+
+    /// Link `word` into the list by `link`, written here, which stands in its thread's frame until
+    /// [`Self::unlink`] took it out.
+    fn link(&self, word: usize, link: &MaybeUninit<Beside>) {
         let at = link.as_ptr();
         self.with_others(|others| {
             // SAFETY: every byte of a `Beside` lies in a `Cell`, so the place a shared borrow of the
             // caller's frame names may be written through it; nothing reads it before this write,
             // and it stands until the caller's frame ends, after the link is taken out
-            // (`Entered`).
+            // (`Entered`, `Dropping`).
             unsafe {
                 at.cast_mut().write(Beside {
                     word: Cell::new(word),
@@ -524,7 +531,27 @@ impl Deliveries {
             others.0 = at;
         });
         self.beside.fetch_add(1, Ordering::AcqRel);
-        Entry::Linked
+    }
+
+    /// Run `f`, which drops what an undeclaration of this thread's took out of the session's tables,
+    /// the thread linked meanwhile as one inside such a drop ([`Self::drops_here`]). It delivers no
+    /// more for it: an undeclaration the program makes in `f` waits for the calls of its row.
+    pub(super) fn dropping<R>(&self, f: impl FnOnce() -> R) -> R {
+        let link = MaybeUninit::<Beside>::uninit();
+        self.link(dropping_word(os::current_word()), &link);
+        let _dropping = Dropping {
+            set: self,
+            link: &link,
+        };
+        f()
+    }
+
+    /// Whether this thread is inside the drop of what an undeclaration of its own took out
+    /// ([`Self::dropping`]): a wait for the drops under way made there would wait for that one, and
+    /// two threads each inside such a drop would wait for each other.
+    pub(super) fn drops_here(&self) -> bool {
+        self.beside.load(Ordering::Acquire) != 0
+            && self.is_beside(dropping_word(os::current_word()))
     }
 
     /// Leave the delivery `entry` entered, `link` its link where it was linked: what it held let
@@ -795,6 +822,30 @@ impl Drop for Entered<'_> {
             None => self.set.park(),
             Some(entry) => self.set.leave(entry, self.link),
         }
+    }
+}
+
+/// The word a thread of `word` is linked by while it drops what an undeclaration took out
+/// ([`Deliveries::dropping`]): no thread's own word, each of which is the address of an aligned
+/// place or the system's small or even number of a thread, so no read of who delivers finds it.
+#[cfg(feature = "threads")]
+const fn dropping_word(word: usize) -> usize {
+    !word
+}
+
+/// The drop of what an undeclaration of this thread's took out (`Deliveries::dropping`), its link
+/// taken out as this drops, so a drop of the program's that unwinds takes it out too.
+#[cfg(feature = "threads")]
+struct Dropping<'a> {
+    set: &'a Deliveries,
+    link: &'a MaybeUninit<Beside>,
+}
+
+#[cfg(feature = "threads")]
+impl Drop for Dropping<'_> {
+    fn drop(&mut self) {
+        // SAFETY: written as it was linked (`Deliveries::dropping`), before this was made.
+        self.set.unlink(unsafe { self.link.assume_init_ref() });
     }
 }
 

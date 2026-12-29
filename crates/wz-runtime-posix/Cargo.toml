@@ -235,7 +235,8 @@ serial = ["alloc", "wz-runtime-coop/serial"]
 ws = ["alloc", "wz-runtime-coop/ws"]
 # The two buffers of a stream socket a `tcp/` or `tls/` endpoint's `#config` states
 # (`so_sndbuf`, `so_rcvbuf`): the host's TCP dial and listener size each socket so before it
-# connects or binds (`stream`, `windows::stream`), as upstream's tcp link sizes its own.
+# connects or binds (`stream`, `windows::stream`), as upstream's tcp link sizes its own, and a
+# `udp/` endpoint's dial and port theirs.
 stream-socket-buffers = ["wz-runtime-coop/stream-socket-buffers"]
 # Where a link's socket is bound and how its packets are marked, as a `tcp/`, `tls/`, `udp/` or
 # `quic/` endpoint's `#config` states (`iface`, `bind`, `dscp`): the host's sockets are bound to the

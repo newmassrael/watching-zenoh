@@ -65,7 +65,7 @@ use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
 
-use crate::atomic::{AtomicBool, Ordering};
+use crate::atomic::{AtomicU32, Ordering};
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     ErasedSocket, HoldsSocket, OneDatagram, OneOf, OneStream, PlacedSockets,
@@ -1136,26 +1136,31 @@ impl Held {
     fn taken(&self, sent: Sent) -> Result<usize, AppLinkError> {
         match sent {
             Sent::Took(taken) => Ok(taken),
-            Sent::NotNow | Sent::NotHere => Ok(0),
+            Sent::NotNow | Sent::Behind | Sent::Within | Sent::NotHere => Ok(0),
             Sent::Closed => Err(self.ended(AppLinkError::Closed)),
             Sent::Failed => Err(self.ended(AppLinkError::Failed)),
         }
     }
 
-    /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does. A datagram
-    /// offered from a thread that may not call the program is not sent and is counted on the
-    /// transport ([`AppTransport::count_send_not_made`]), never dropped unseen.
-    fn send_datagram(&self, datagram: &[u8]) -> Result<usize, AppLinkError> {
+    /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does, the `waker`
+    /// woken as the link takes a send again where it does not now. A datagram offered from a thread
+    /// that may not call the program is not sent and is counted on the transport
+    /// ([`AppTransport::count_send_not_made`]), never dropped unseen.
+    fn offer_datagram(&self, datagram: &[u8], waker: Option<&core::task::Waker>) -> Sent {
         if datagram.is_empty() {
-            return Ok(0);
+            return Sent::Took(0);
         }
-        match self.transport.send_once(self.handle, datagram) {
-            Sent::NotHere => {
-                self.transport.count_send_not_made();
-                Ok(0)
-            }
-            sent => self.taken(sent),
+        let sent = self.transport.send_by(self.handle, datagram, waker);
+        if sent == Sent::NotHere {
+            self.transport.count_send_not_made();
         }
+        sent
+    }
+
+    /// Offer the program one datagram, waiting for nothing: how many bytes of it went, all or
+    /// none where the program answers as it must.
+    fn send_datagram(&self, datagram: &[u8]) -> Result<usize, AppLinkError> {
+        self.taken(self.offer_datagram(datagram, None))
     }
 
     /// [`Self::send_datagram`], answered as a datagram socket's send is ([`whole`]): one the
@@ -1172,16 +1177,37 @@ impl Held {
     }
 
     /// [`Self::send_whole`], made again each time the program has room until it takes the datagram.
-    /// Ended while it waits, the link answers the next offer with its end.
-    fn send_held(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
+    /// Ended while it waits, the link answers the next offer with its end. Behind another thread's
+    /// call out on the link it waits its turn too, for up to `turn_us`.
+    fn send_held(&self, datagram: &[u8], turn_us: u32) -> Result<(), AppLinkError> {
         loop {
-            match self.send_whole(datagram) {
-                Err(AppLinkError::WouldBlock) => {
-                    self.wait_for(DATAGRAM_ROOM_WAIT_MS, Awaited::Writable);
-                }
-                sent => return sent,
+            let mut sent = self.offer_datagram(datagram, None);
+            if sent == Sent::Behind {
+                sent = self.send_in_turn(datagram, turn_us);
             }
+            if sent != Sent::NotNow {
+                return whole(datagram, self.taken(sent)?);
+            }
+            self.wait_for(DATAGRAM_ROOM_WAIT_MS, Awaited::Writable);
         }
+    }
+
+    /// Offer `datagram` again as each call another thread has out on the link returns, for up to
+    /// `turn_us` in all: what the last offer came to, [`Sent::Behind`] where the time ran out. The
+    /// time is bounded because two threads, each inside a call on the link the other sends on,
+    /// would wait for one another for ever.
+    #[cold]
+    #[inline(never)]
+    fn send_in_turn(&self, datagram: &[u8], turn_us: u32) -> Sent {
+        let mut turn = Turn {
+            held: self,
+            datagram,
+            sent: Sent::Behind,
+        };
+        let wait_ms = u64::from(turn_us).div_ceil(1_000);
+        self.waits
+            .wait_while(looked(&self.transport, wait_ms), &mut turn);
+        turn.sent
     }
 
     /// Wait up to `timeout_us` until the program takes bytes again: the link is open and its last
@@ -1251,6 +1277,22 @@ fn whole(datagram: &[u8], taken: usize) -> Result<(), AppLinkError> {
     }
 }
 
+/// A datagram offered each time it may be its sender's turn on the link
+/// ([`Held::send_in_turn`]).
+struct Turn<'a> {
+    held: &'a Held,
+    datagram: &'a [u8],
+    /// What the last offer came to.
+    sent: Sent,
+}
+
+impl Look for Turn<'_> {
+    fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
+        self.sent = self.held.offer_datagram(self.datagram, waker);
+        self.sent == Sent::Behind
+    }
+}
+
 /// The longest a wait for a program event may take: `timeout_ms`, or none on a transport bound to
 /// a drive thread ([`AppTransport::waits_are_looks`]), whose program hands its events in on that
 /// thread alone, after the call that would wait for them: the wait is a look.
@@ -1269,8 +1311,8 @@ enum Awaited {
     Opened,
     /// Something the link's next read finds: bytes, a datagram, a link accepted or the end.
     Input,
-    /// The program takes bytes again: the link open and not blocked, or ended, which the send
-    /// that follows reports.
+    /// The program takes bytes again: the link open and not blocked, with no call out on it, or
+    /// ended, which the send that follows reports.
     Writable,
 }
 
@@ -2160,10 +2202,11 @@ pub struct AppGroupSocket {
     /// Whether the link keeps a datagram the program had no room for, and waits for the room
     /// itself: the socket then holds no send.
     holds: bool,
-    /// Whether the next send waits until the program takes its datagram, as zenoh-pico's group
-    /// send blocks on its socket: its sender said, as it asked for room, that it may wait. A send
-    /// nobody asked room for (a JOIN, a keep-alive) does not.
-    waits: AtomicBool,
+    /// How long the next send may wait, in microseconds, as its sender said when it asked for
+    /// room: behind another thread's call on the link for that long at most, and then until the
+    /// program takes its datagram, as zenoh-pico's group send blocks on its socket. 0 for one that
+    /// waits for neither, as a send nobody asked room for (a JOIN, a keep-alive) does not.
+    waits_us: AtomicU32,
 }
 
 impl AppGroupSocket {
@@ -2171,8 +2214,22 @@ impl AppGroupSocket {
         Self {
             held,
             holds,
-            waits: AtomicBool::new(false),
+            waits_us: AtomicU32::new(0),
         }
+    }
+
+    /// Have the next send wait as [`Self::waits_us`] says, for `wait_us`, where a send of the
+    /// socket may wait at all: whether it will. A link that keeps what the program refuses waits
+    /// itself, and a wait on a transport bound to a drive thread is a look: a send that waited
+    /// there would wait for an event only its own return lets the program hand in.
+    fn next_waits(&self, wait_us: u64) -> bool {
+        let wait_us = if self.holds || self.held.transport.waits_are_looks() {
+            0
+        } else {
+            u32::try_from(wait_us).unwrap_or(u32::MAX)
+        };
+        self.waits_us.store(wait_us, Ordering::Relaxed);
+        wait_us != 0
     }
 }
 
@@ -2207,12 +2264,8 @@ impl DatagramSocket for AppGroupSocket {
     // here, before its datagram.
     const ROOM_IS_ASKED: bool = true;
 
-    // A wait on a transport bound to a drive thread is a look: a send that waited there would
-    // wait for an event only its own return lets the program hand in.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
-        let waits = !self.holds && timeout_us > 0 && !self.held.transport.waits_are_looks();
-        self.waits.store(waits, Ordering::Relaxed);
-        if waits {
+        if self.next_waits(timeout_us) {
             return (true, 0);
         }
         self.held.room_within(timeout_us)
@@ -2224,18 +2277,17 @@ impl DatagramSocket for AppGroupSocket {
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
         if self.holds {
-            self.held.send_kept(bytes)
-        } else if self.waits.swap(false, Ordering::Relaxed) {
-            self.held.send_held(bytes)
-        } else {
-            self.held.send_whole(bytes)
+            return self.held.send_kept(bytes);
+        }
+        match self.waits_us.swap(0, Ordering::Relaxed) {
+            0 => self.held.send_whole(bytes),
+            wait_us => self.held.send_held(bytes, wait_us),
         }
     }
 
     #[cfg(wz_room_promises)]
     fn hold_next_send(&self) {
-        let waits = !self.holds && !self.held.transport.waits_are_looks();
-        self.waits.store(waits, Ordering::Relaxed);
+        self.next_waits(DATAGRAM_ROOM_WAIT_MS.saturating_mul(1_000));
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -6125,6 +6177,66 @@ mod tests {
                         assert_eq!(sent, Ok(()));
                         assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
                     }
+                });
+            }
+        }
+
+        /// The socket a group's link sends by, while another thread's call is out on the link: a
+        /// sender that may wait is let through as that call returns, woken by its end and no timer;
+        /// one whose wait runs out first is refused, after that long and no longer; and one that
+        /// asked for no wait, or that nobody asked for (a JOIN), is refused at once. Turned red by a
+        /// send answered as one the program has no room for, which waits for a writable that never
+        /// comes, by a wait with no bound, or by a send lost while its sender may still wait.
+        #[test]
+        fn a_groups_socket_waits_its_turn_behind_another_threads_call_for_its_senders_wait() {
+            const WAIT_US: u64 = 5_000;
+            for (asked_us, ends) in [
+                (Some(WAIT_US), true),
+                (Some(WAIT_US), false),
+                (Some(0), false),
+                (None, false),
+            ] {
+                check(move || {
+                    let (script, transport) = bindable();
+                    let waits = AppWaits::new(transport.clone());
+                    let group = joined(&session(&transport, 64), &waits).transport;
+                    let socket = AppGroupSocket::new(group.held.expect("the joined link"), false);
+                    let handle = socket.held.handle;
+                    let gate = transport.with(|table| table.begin_send(handle, None));
+                    let wz_session_core::app_link_table::SendGate::Go(out) = gate else {
+                        panic!("a joined group takes a send");
+                    };
+                    let refused = Err(AppLinkError::WouldBlock);
+                    if !ends {
+                        let waited_ms = if asked_us == Some(WAIT_US) { 5 } else { 0 };
+                        let mut sent = Ok(());
+                        let spent = spent_ms(|| {
+                            if let Some(asked_us) = asked_us {
+                                let _ = socket.wait_to_send(asked_us);
+                            }
+                            sent = socket.send_to(UNNAMED, b"late");
+                        });
+                        assert_eq!(sent, refused, "asked {asked_us:?}");
+                        assert_eq!(spent, waited_ms, "asked {asked_us:?}");
+                        assert!(script.sent.lock().unwrap().is_empty());
+                        return;
+                    }
+                    let mut sent = refused;
+                    let spent = spent_ms(|| {
+                        sent = scope(|threads| {
+                            let sender = threads.spawn(|| {
+                                assert_eq!(socket.wait_to_send(WAIT_US), (true, 0));
+                                socket.send_to(UNNAMED, b"turn")
+                            });
+                            let (_, due) = transport
+                                .with(|table| table.send_answered(out, 1, ProgramSend::Wrote(1)));
+                            transport.perform(handle, due);
+                            sender.join()
+                        });
+                    });
+                    assert_eq!(sent, Ok(()));
+                    assert_eq!(spent, 0, "woken by the call's end, not a timer");
+                    assert_eq!(script.sent.lock().unwrap().as_slice(), b"turn");
                 });
             }
         }
