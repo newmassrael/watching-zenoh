@@ -32,11 +32,14 @@
 //! scouting window takes is answered as could not be read, which leaves the socket on the interface
 //! the system's routing picks, as the host crate answers it there.
 
-#[cfg(all(
-    target_os = "linux",
-    any(feature = "interface-list-no-heap", feature = "host-multicast")
-))]
+#[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod asked;
+// Without that list, what a group's receive half asks of its interface is all that asks it.
+#[cfg(not(feature = "interface-list-no-heap"))]
+wz_runtime_coop::with_heap_link_seams! {
+    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+    mod asked;
+}
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
 
@@ -824,6 +827,7 @@ pub fn interface_named(
     first_interface_in(&each_interface, Asked::Named(name.as_bytes()), v6)
 }
 
+wz_runtime_coop::with_heap_link_seams! {
 /// How the interface a group's link was laid on was found, and the address of it the link sends
 /// from, which is asked of it again.
 #[cfg(feature = "host-multicast")]
@@ -912,6 +916,7 @@ fn listed_standing(
         Ok(Some(_)) | Err(IfaceResolveError::Undetermined) => Standing::Here,
         Ok(None) | Err(_) => Standing::Away,
     }
+}
 }
 
 /// The index of every interface that holds `address`, read from the host's list now where the
@@ -1453,6 +1458,7 @@ fn windows_sockaddr_ip(
 mod tests {
     use super::*;
 
+    wz_runtime_coop::with_heap_link_seams! {
     /// What a link's interface came to is read off what the link laid again would stand on: another
     /// interface or another address is a move, and none at all, for a name no interface has, one
     /// that is down or one that holds no address yet, is an absence the link waits out. CONTROLS: an
@@ -1543,6 +1549,7 @@ mod tests {
         assert_eq!(standing(index, elsewhere, false), Standing::Away);
         let none = LaidOn::Name("no-such-lan", None);
         assert_eq!(standing(index, none, false), Standing::Away);
+    }
     }
 
     fn ip(text: &str) -> IpAddr {
