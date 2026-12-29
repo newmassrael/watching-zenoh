@@ -26990,11 +26990,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // SAFETY: the caller's.
         let kept = unsafe { self.answered.keep(node, row, waits) };
+        // One kept past the table's queries is no longer known by its own.
         #[cfg(wz_owes_answers)]
-        if awaited == Awaited::Room && kept.is_err() {
+        if awaited == Awaited::Room && kept != Ok(true) {
             self.answer_left(row);
         }
-        kept
+        kept.map(|_| ())
     }
 
     /// Have `node` stand for the link the query `row` names came by, whose place and session the

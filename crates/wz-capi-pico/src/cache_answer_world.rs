@@ -457,18 +457,22 @@ unsafe extern "C" fn keeps(query: *const z_loaned_query_t, context: *mut c_void)
     queries.lock().expect("no test failed in it").push(kept);
 }
 
-/// Two peers that stopped reading ask a replay publisher's cache on a session that waits for as many
-/// queries as it can, all but one the program's own: the second has a reply refused, and the session no
-/// place to tell of its link's room. Each is told every sample once and in order once they read again, no
-/// error, and the session counts no message lost. The CONTROLS are that each waits, told a part. Turned
-/// red by the second's answer given up, whose refused reply is then counted lost.
+/// Two peers that stopped reading ask the replay publishers' caches of a session, one or two, that waits
+/// for as many queries as it can, all but one the program's own, or all: a reply to each is refused, and
+/// the session has no place to wait for their links' room. Each is told every sample of each cache once,
+/// those of one alone in order, once they read again, no error, and the session counts no message lost.
+/// The CONTROLS are that each peer waits, told a part. Turned red by an answer given up for want of a
+/// place, cut short with its refused reply counted lost.
 #[test]
 fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
     const ANOTHERS: &CStr = c"demo/cache/anothers";
-    const KEPT_BY_ANOTHER: usize = wz_session_core::after_answer::MOST_QUERIES - 1;
+    const MOST_QUERIES: usize = wz_session_core::after_answer::MOST_QUERIES;
     unsafe extern "C" fn nothing(_: *mut c_void) {}
     unsafe extern "C" fn no_reply(_: *mut z_loaned_reply_t, _: *mut c_void) {}
-    for driven in [false, true] {
+    let forms = [(1, MOST_QUERIES - 1), (1, MOST_QUERIES), (2, MOST_QUERIES)];
+    let runs = forms.map(|form| [false, true].map(|driven| (form, driven)));
+    for ((caches, kept_by_another), driven) in runs.into_iter().flatten() {
+        let case = format!("caches {caches}, kept {kept_by_another}, driven {driven}");
         // SAFETY: the handles are of this frame, over sessions of the world's, let go of below; what the
         // queryable and the node lend outlives the world's end.
         unsafe {
@@ -487,7 +491,8 @@ fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
                 world.listening()
             };
             let mut nodes = vec![world.dialling(), world.dialling(), world.dialling()];
-            let cache = Cache::full(Caches::Replay, &world, &serving);
+            let caches =
+                Vec::from_iter((0..caches).map(|_| Cache::full(Caches::Replay, &world, &serving)));
             let key = view(ANOTHERS);
             let mut closure: z_owned_closure_query_t = core::mem::zeroed();
             let context = core::ptr::from_ref(&*queries).cast_mut().cast();
@@ -501,7 +506,7 @@ fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
             );
             assert_eq!(declared, Z_OK);
             world.turns_to_rest();
-            for _ in 0..KEPT_BY_ANOTHER {
+            for _ in 0..kept_by_another {
                 let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
                 let made =
                     z_closure_reply(&mut closure, Some(no_reply), None, core::ptr::null_mut());
@@ -521,7 +526,7 @@ fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
             }
             {
                 let kept = queries.lock().expect("no test failed in it");
-                assert_eq!(kept.len(), KEPT_BY_ANOTHER, "CONTROL");
+                assert_eq!(kept.len(), kept_by_another, "CONTROL: {case}");
                 for query in kept.iter() {
                     let code = zext_interface_after_answer(z_query_loan(query), after.get());
                     assert_eq!(code, Z_OK, "CONTROL");
@@ -543,28 +548,28 @@ fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
             for handed in &asked {
                 let part = told(handed);
                 assert!(
-                    part.samples.len() < KEPT && !part.done,
-                    "CONTROL: driven {driven}: {part:?}"
+                    part.samples.len() < KEPT * caches.len() && !part.done,
+                    "CONTROL: {case}: {part:?}"
                 );
             }
             world.read_again();
             let _ended = world.turn_until(|| asked.iter().all(|of| told(of).done));
             for handed in &asked {
                 let whole = told(handed);
-                assert!(
-                    whole.samples.iter().copied().eq(0..KEPT) && whole.done,
-                    "driven {driven}: {whole:?}"
-                );
-                assert_eq!((whole.broken, whole.errors), (0, 0), "driven {driven}");
+                let of = |at| whole.samples.iter().filter(|&&of| of == at).count();
+                let each = (0..KEPT).all(|at| of(at) == caches.len());
+                let in_order = caches.len() != 1 || whole.samples.is_sorted();
+                assert!(each && in_order && whole.done, "{case}: {whole:?}");
+                assert_eq!((whole.broken, whole.errors), (0, 0), "{case}");
             }
-            assert_eq!(lost_of(&serving), lost_before, "driven {driven}: each went");
+            assert_eq!(lost_of(&serving), lost_before, "{case}: each went");
 
             let kept = core::mem::take(&mut *queries.lock().expect("no test failed in it"));
             for mut query in kept {
                 z_query_drop(z_query_move(&mut query));
             }
             world.turns_to_rest();
-            cache.let_go();
+            caches.into_iter().for_each(|cache| cache.let_go());
             nodes.push(serving);
             world.end(nodes);
             drop((queries, after));
