@@ -1053,6 +1053,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     pub(crate) fn forget(&mut self, keys: &P::Keys, kind: DeclKind) -> usize {
         // First, so the drop of the rows stays the call's last.
         self.found_all(kind);
+        self.uncount_tokens(keys, kind);
         let dropped = Self::declared_ref(&self.declared, keys, kind).count();
         // SAFETY: as `declared_ref`'s.
         unsafe {
@@ -1120,6 +1121,19 @@ impl<P: Storage> RemoteDeclPeer<P> {
 #[cfg(feature = "storage-profile")]
 pub(super) type DeclaredRows<'a, P> = PairedIds<'a, PeerDeclarations<P>, <P as Storage>::Keys>;
 
+/// Count `row`, a row of `kind` bound (`more`) or about to go, among those that say a token on its
+/// key, where the key's block counts them ([`KeyRef::tokens`](crate::key_arena::KeyRef::tokens)):
+/// what tells whether another peer's row says a key too with no row read.
+#[cfg(feature = "storage-profile")]
+#[inline]
+fn count_token<P: Storage>(kind: DeclKind, row: &PeerDeclaration<P>, more: bool) {
+    if matches!(kind, DeclKind::Token) {
+        if let Some(key) = crate::bounded::KeyBacking::held(&row.keyexpr) {
+            key.count_token(more);
+        }
+    }
+}
+
 /// The peer's tables lent the space its keys name for the kind's slots: the one place a view of
 /// each is made. A table and the keys are borrowed apart, so the peer's other fields stay usable
 /// beside a view.
@@ -1154,8 +1168,23 @@ impl<P: Storage> RemoteDeclPeer<P> {
         id: u64,
     ) -> Option<PeerDeclaration<P>> {
         // SAFETY: as `declared_ref`'s.
-        unsafe {
+        let row = unsafe {
             PeerIds::unbind_lent(self.declared.of_mut(kind), keys, PeerSlot::Declarations, id)
+        };
+        if let Some(row) = &row {
+            count_token(kind, row, false);
+        }
+        row
+    }
+
+    /// Count no row of `kind` as one that says its key (`count_token`): what each body that drops
+    /// the rows all at once does first.
+    #[cfg(feature = "storage-profile")]
+    fn uncount_tokens(&self, keys: &P::Keys, kind: DeclKind) {
+        if matches!(kind, DeclKind::Token) {
+            for (_, row) in Self::declared_ref(&self.declared, keys, kind).into_entries() {
+                count_token(kind, row, false);
+            }
         }
     }
 
@@ -1322,6 +1351,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
             )
         }
         .ok()?;
+        if let Some(row) = bound.row.filter(|_| !bound.held) {
+            count_token(kind, row, true);
+        }
         // `Self::changed`, read off the epochs alone while the row is borrowed: a token, whose
         // kept repeat changes nothing, has none.
         if let Some(at) = kind.tabled() {
@@ -1361,6 +1393,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Give every lent row of `kind` back through the keys that name its space; rows a table
     /// keeps itself are kept.
     pub(crate) fn release(&mut self, keys: &P::Keys, kind: DeclKind) {
+        // A table that keeps its rows goes on saying them.
+        #[cfg(feature = "peer-row-pools")]
+        self.uncount_tokens(keys, kind);
         // SAFETY: as `declared_ref`'s.
         unsafe {
             PeerIds::release(self.declared.of_mut(kind), keys, PeerSlot::Declarations);

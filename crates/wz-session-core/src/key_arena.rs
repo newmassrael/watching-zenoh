@@ -94,8 +94,18 @@ const NIL: u32 = u32::MAX;
 /// key's length with the granules the block took past the key's own (`held_word`).
 const SIZE: u32 = 0;
 
-/// The header word that holds how many keys hold a block, or the next free block of a free one.
+/// The header word that holds how many keys hold a block and how many of those are liveliness tokens'
+/// ([`HOLDER`]), or the next free block of a free one.
 const LINK: u32 = 1;
+
+/// One holder of a block in its count word: the holders are counted above [`TOKENS`]. The word names
+/// more of them than an address space has room for keys, which are two words each.
+const HOLDER: u32 = TOKENS + 1;
+
+/// The bits of a held block's count word that say how many of its holders are the rows of liveliness
+/// tokens, the peers' and the session's own ([`KeyRef::count_token`]). All of them set say more than they count, and stay
+/// set until the block is given back.
+const TOKENS: u32 = 0xf;
 
 /// The most bytes of blocks an arena of keys holds: every offset and length is a `u32`, and the
 /// largest `u32` marks no block.
@@ -374,7 +384,7 @@ impl KeyStore {
     #[inline]
     fn hold(&self, at: u32, len: u32, kind: BlockKind, slack: u32) {
         self.set_word(at, SIZE, held_word(len, kind, slack));
-        self.set_word(at, LINK, 1);
+        self.set_word(at, LINK, HOLDER);
     }
 
     /// A block of `kind` that keeps `len` bytes, held once, and the `need` bytes it takes at the start
@@ -1295,15 +1305,38 @@ impl ArenaBytes {
         (self.at, self.len)
     }
 
-    /// Whether these bytes are their block's one holder; `false` for no bytes, which hold none.
-    fn held_once(&self) -> bool {
+    /// How many of the block's holders are rows of tokens ([`TOKENS`]); as many as the word
+    /// cannot count for no bytes, whose holders nothing counts.
+    fn tokens(&self) -> u32 {
         if self.at == NIL {
-            return false;
+            return TOKENS;
         }
         // SAFETY: as `as_bytes`.
         let store = unsafe { self.store.as_ref() };
         store.assert_owner_lock();
-        store.word(self.at, LINK) == 1
+        store.word(self.at, LINK) & TOKENS
+    }
+
+    /// Count one more of the block's holders the row of a token, or one fewer. A count past
+    /// what the word holds is not counted down, so it never says fewer than there are.
+    fn count_token(&self, more: bool) {
+        let tokens = self.tokens();
+        if tokens == TOKENS {
+            return;
+        }
+        // SAFETY: as `as_bytes`.
+        let store = unsafe { self.store.as_ref() };
+        let word = store.word(self.at, LINK);
+        debug_assert!(more || tokens != 0, "a token goes that none counted");
+        store.set_word(
+            self.at,
+            LINK,
+            if more {
+                word.wrapping_add(1)
+            } else {
+                word.wrapping_sub(1)
+            },
+        );
     }
 
     /// Whether the bytes are `space`'s: their block, if they have one, lies in that arena.
@@ -1336,7 +1369,7 @@ impl Clone for ArenaBytes {
             store.assert_owner_lock();
             // A count held at its largest keeps the block for good rather than wrap to none.
             let holders = store.word(self.at, LINK);
-            store.set_word(self.at, LINK, holders.saturating_add(1));
+            store.set_word(self.at, LINK, holders.saturating_add(HOLDER));
         }
         Self {
             store: self.store,
@@ -1360,8 +1393,8 @@ impl Drop for ArenaBytes {
         let store = unsafe { self.store.as_ref() };
         store.assert_owner_lock();
         // These bytes are one of the block's holders, so the count is one or more.
-        let holders = store.word(self.at, LINK).wrapping_sub(1);
-        if holders > 0 {
+        let holders = store.word(self.at, LINK).wrapping_sub(HOLDER);
+        if holders >= HOLDER {
             store.set_word(self.at, LINK, holders);
             return;
         }
@@ -1405,7 +1438,7 @@ pub use interned::{KeyRef, TextFound};
 mod interned {
     use super::{
         class_of, counted, held_bytes, held_len, ArenaBytes, FarArea, KeyFound, KeySpace,
-        KeysExhausted, KeysLocked, LEN_SHIFT, LINK, NIL, SIZE,
+        KeysExhausted, KeysLocked, HOLDER, LEN_SHIFT, LINK, NIL, SIZE, TOKENS,
     };
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
@@ -1539,7 +1572,7 @@ mod interned {
         /// The key of the held block at `at`, whose text is `len` bytes, one holder more.
         fn one_more(&self, at: u32, len: u32) -> KeyRef {
             let store = self.store();
-            store.set_word(at, LINK, store.word(at, LINK).saturating_add(1));
+            store.set_word(at, LINK, store.word(at, LINK).saturating_add(HOLDER));
             KeyRef(ArenaBytes {
                 store: self.store,
                 at,
@@ -1583,10 +1616,18 @@ mod interned {
             self.0.parts()
         }
 
-        /// Whether this is the one holder of the key's block: no other row, nor anything outside
-        /// the arena owner's lock, holds a key of its text. Read under that lock, as a clone is made.
-        pub fn held_once(&self) -> bool {
-            self.0.held_once()
+        /// Count the row that keeps this key as a liveliness token's, or no more as one: what the
+        /// owner of those rows says of each as it writes it and lets it go, under the arena owner's
+        /// lock.
+        pub(crate) fn count_token(&self, more: bool) {
+            self.0.count_token(more);
+        }
+
+        /// How many rows of liveliness tokens hold the key's block, which every key of its text in the
+        /// arena shares: `None` past what the block counts, and for the empty key. Read under the
+        /// arena owner's lock.
+        pub(crate) fn tokens(&self) -> Option<u32> {
+            Some(self.0.tokens()).filter(|tokens| *tokens != TOKENS)
         }
 
         /// Whether the key is one of `space`'s: its block, if it has one, lies in that arena.
@@ -2095,17 +2136,56 @@ mod tests {
         let keys = keys_of(128);
         let first = keys.key("shared/key").expect("room");
         let used = keys.counts().used;
-        assert!(first.held_once());
         let second = first.clone();
         assert_eq!(keys.counts().used, used, "a clone takes no block");
         assert_eq!(first.parts().0, second.parts().0);
-        assert!(!first.held_once() && !second.held_once(), "two holders");
         drop(first);
-        assert!(second.held_once(), "the other let go of");
         assert_eq!(second.as_str(), "shared/key");
         assert_eq!(keys.counts().used, used);
         drop(second);
         assert_eq!(keys.counts().used, 0);
+    }
+
+    /// The rows of tokens are counted apart from a block's other holders: a key held beside them
+    /// makes no token, and each goes in any order. A count past what the word holds says nothing until
+    /// the block is given back, whose holders are still counted right. Turned red by a count that
+    /// reads a clone as a token, that goes down once it is past, or that a new block keeps.
+    #[test]
+    fn the_tokens_of_a_key_are_counted_apart_from_its_other_holders() {
+        let keys = keys_of(128);
+        let number = keys.key("shared/key").expect("room");
+        assert_eq!(number.tokens(), Some(0));
+        let rows: std::vec::Vec<KeyRef> = (0..TOKENS)
+            .map(|at| {
+                let row = number.clone();
+                row.count_token(true);
+                assert_eq!(
+                    row.tokens(),
+                    Some(at + 1).filter(|counted| *counted < TOKENS)
+                );
+                row
+            })
+            .collect();
+        for row in rows {
+            row.count_token(false);
+            drop(row);
+            assert_eq!(number.tokens(), None, "more than are counted");
+        }
+        assert_eq!(number.as_str(), "shared/key");
+        drop(number);
+        assert_eq!(keys.counts().used, 0, "the last holder gave the block back");
+
+        let (first, second) = (
+            keys.key("a/b").expect("room"),
+            keys.key("a/b").expect("room"),
+        );
+        first.count_token(true);
+        second.count_token(true);
+        first.count_token(false);
+        drop(first);
+        assert_eq!(second.tokens(), Some(1));
+        second.count_token(false);
+        assert_eq!(second.tokens(), Some(0));
     }
 
     /// A holder that is not a block's last gives back its count alone: the block stays held, its
