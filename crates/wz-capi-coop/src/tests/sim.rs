@@ -497,7 +497,13 @@ struct NetState {
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
     /// The most datagrams each end holds, one past them lost (`Sim::hold_at_most`).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
     rooms: BTreeMap<SocketAddr, usize>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
@@ -1244,7 +1250,13 @@ impl NetState {
     /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         if let Some(queue) = self.queues.get_mut(&to) {
-            #[cfg(all(feature = "push", feature = "udp-listen"))]
+            #[cfg(all(
+                feature = "connectivity",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "udp-listen"
+            ))]
             if self.rooms.get(&to).is_some_and(|room| queue.len() >= *room) {
                 return;
             }
@@ -6454,7 +6466,13 @@ impl Sim {
 
     /// The end bound at `at` holds at most `datagrams` unread, and what comes past them is lost, as
     /// a host's socket whose receive buffer is full loses it, its sender told nothing.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
     pub(super) fn hold_at_most(&self, at: SocketAddr, datagrams: usize) {
         self.net.state().rooms.insert(at, datagrams);
     }
