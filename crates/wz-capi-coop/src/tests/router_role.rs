@@ -1593,9 +1593,22 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
 }
 
 /// How many puts longer than a batch B sends while the hub's face to C has no room, and the bytes
-/// of each: together more than the face's link takes, so one of them finds no room partway.
+/// of each: together more than the face's link takes, so one of them finds no room partway, and each
+/// more than a lane of [`short_lanes`] holds.
 const LONG_PUTS: usize = 24;
 const LONG_PUT_BYTES: usize = 3_500;
+
+/// [`hub_config`] with lanes that hold one batch each, so a put longer than two is a chain no send
+/// that may not wait begins unless its link keeps it (`SessionLinkActions::try_send_network_message_qos`).
+fn short_lanes() -> crate::tests::Stated {
+    hub_config().with(|config| CoopConfig {
+        tx_queue: wz_session_core::session_init_params::TxQueueConf {
+            sizes: [1; wz_session_core::qos::Priority::NUM],
+            ..config.tx_queue
+        },
+        ..config
+    })
+}
 
 /// Puts longer than a batch that B sends while the hub's face to C has no room reach C once it has
 /// some, whole and in the order B sent them: the read that routes each begins its chain on C's link,
@@ -1612,7 +1625,7 @@ fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (hub, hub_at) = hub(&sim);
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), short_lanes()));
         let b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, 0xc3, &hub_at);
         let d = client(&sim, 5, 0xd4, &hub_at);
