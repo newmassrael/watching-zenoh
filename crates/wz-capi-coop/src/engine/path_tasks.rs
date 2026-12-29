@@ -1276,6 +1276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     test,
     feature = "std",
     wz_owners,
+    feature = "link-tasks",
     feature = "listen",
     feature = "query",
     feature = "queryable"
