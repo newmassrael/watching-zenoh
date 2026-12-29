@@ -39,7 +39,9 @@
 //! * A vouched peer is told each entry of the dictionary by a `DeclareKeyExpr` under its id, once on
 //!   the link and before the first message that names a key by it (`LinkKeys::owes_entry`): a peer
 //!   that holds no dictionary refuses an id it was not declared, and one that holds it is told what
-//!   it knows. An entry the link has no room to declare names nothing yet, and the key goes whole.
+//!   it knows. An entry the link has no room to declare names nothing yet, and the key goes whole. Over
+//!   a link that may lose what it carries (`LinkKeys::goes_whole`) such a peer is told no entry and
+//!   named every key whole: one whose declaration was lost would read none of them until the link's end.
 //! * How a sender names a key is the `key-wire-form` policy (`key_wire`): `declared` is
 //!   upstream's ([`KeyWire::Declared`], the sender does what it does without a dictionary),
 //!   `literal` is the whole key, and `shared` is the cheapest of the dictionary's id, an id and
@@ -1785,6 +1787,9 @@ pub struct LinkKeys {
     form: KeyWireForm,
     #[cfg(feature = "shared-key-ids")]
     peer: PeerIds,
+    /// Whether the link may lose what it carries ([`Self::note_loses`]).
+    #[cfg(feature = "shared-key-ids")]
+    loses: bool,
     /// The queries kept, the oldest first: the first `noted` rows.
     #[cfg(feature = "shared-key-ids")]
     requests: [NotedRequest; caps::LINK_NOTED_REQUESTS],
@@ -1901,6 +1906,8 @@ impl LinkKeys {
             form,
             #[cfg(feature = "shared-key-ids")]
             peer: PeerIds::Unsaid,
+            #[cfg(feature = "shared-key-ids")]
+            loses: false,
             #[cfg(feature = "shared-key-ids")]
             requests: [NotedRequest::NONE; caps::LINK_NOTED_REQUESTS],
             #[cfg(feature = "shared-key-ids")]
@@ -2042,8 +2049,24 @@ impl LinkKeys {
     /// it announced itself as: under `shared`, to a peer that is no router.
     #[cfg(feature = "shared-key-ids")]
     pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
-        let names = self.form() == KeyWireForm::Shared && !peer_is_router;
+        let names = self.form() == KeyWireForm::Shared && !peer_is_router && !self.goes_whole();
         self.ids.as_ref().filter(|_| names)
+    }
+
+    /// Whether every key goes whole to the peer, which is no router: under `shared`, to one that
+    /// announced no dictionary over a link that may lose the declaration an id would stand on.
+    #[cfg(feature = "shared-key-ids")]
+    fn goes_whole(&self) -> bool {
+        self.loses
+            && self.form.in_build() == KeyWireForm::Shared
+            && matches!(self.peer, PeerIds::Unsaid | PeerIds::Numbers)
+    }
+
+    /// A link of the session may lose what it carries where `loses`, as a datagram's does: said of
+    /// each link its peer opened, and kept past the going of one of several.
+    #[cfg(feature = "shared-key-ids")]
+    pub(crate) fn note_loses(&mut self, loses: bool) {
+        self.loses |= loses;
     }
 
     /// Whether an id the peer declared no key by is read in the dictionary: where the peer
@@ -2182,9 +2205,11 @@ impl LinkKeys {
         }
     }
 
-    /// The link is let go of: the peer of the next one was told no entry yet.
+    /// The link is let go of: the peer of the next one was told no entry yet, and the next one says
+    /// itself whether it loses.
     #[cfg(all(feature = "shared-key-ids", feature = "session-reconnect"))]
     pub(crate) fn reopened(&mut self) {
+        self.loses = false;
         self.told = ToldEntries::NONE;
     }
 
@@ -2211,6 +2236,9 @@ impl LinkKeys {
         }
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.ids.as_ref() {
+            if self.goes_whole() && !peer_is_router {
+                return KeyWire::Literal;
+            }
             return key_wire(self.form(), ids, key, named, peer_is_router);
         }
         #[cfg(not(feature = "shared-key-ids"))]
@@ -3339,6 +3367,54 @@ mod link_keys_tests {
             LinkKeys::new(None, KeyWireForm::Declared, NOTED),
         ] {
             assert!(!keys.owes_entry(41, false), "{keys:?}");
+        }
+    }
+
+    /// Over a link that may lose what it carries, every key goes whole to a peer that announced no
+    /// dictionary, whether or not it numbers keys of its own: none is owed an entry, and a query by an
+    /// id is replied to whole. The CONTROLs are a peer that announced the same dictionary, still named
+    /// keys by it, and a router, declared each key. The next link says itself whether it loses. Turned
+    /// red by an id named to a silent peer there (`LinkKeys::goes_whole`), or by the loss kept past the
+    /// link (`LinkKeys::reopened`).
+    #[test]
+    fn a_silent_peer_of_a_link_that_loses_is_named_every_key_whole() {
+        let keys = |loses| {
+            let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
+            keys.note_loses(loses);
+            keys.note_loses(false);
+            keys
+        };
+        for numbers in [false, true] {
+            let mut keys = keys(true);
+            if numbers {
+                assert!(keys.hear_key_declared(41, "lab/own"));
+            }
+            for (key, named) in [("lab/rig/alpha", 41), ("lab/rig/gamma", 0), ("lab/own", 7)] {
+                let wire = keys.key_wire_under(key, named, false);
+                assert_eq!(wire, KeyWire::Literal, "{key}, numbers: {numbers}");
+                let to_router = keys.key_wire_under(key, named, true);
+                assert_eq!(to_router, KeyWire::Declared, "CONTROL: {key}");
+            }
+            assert!(!keys.owes_entry(41, false));
+            assert_eq!(
+                keys.reads_by_ids(),
+                !numbers,
+                "what it sends is read as before"
+            );
+            keys.note_request(1, 41, None, true, false);
+            assert_eq!(keys.reply_key(1, "lab/rig/alpha"), ReplyKey::Literal);
+            #[cfg(feature = "session-reconnect")]
+            {
+                keys.reopened();
+                assert!(keys.owes_entry(41, false), "a next link that loses nothing");
+            }
+        }
+        let by_id = KeyWire::Shared {
+            id: 41,
+            suffix: None,
+        };
+        for keys in [keys(true).agreed(), keys(false)] {
+            assert_eq!(keys.key_wire("lab/rig/alpha", false), by_id, "CONTROL");
         }
     }
 
