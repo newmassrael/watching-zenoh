@@ -84,8 +84,8 @@ unsafe fn report(session: *const z_loaned_session_t) -> (zext_session_memory_t, 
 
 /// Holds that all `summary` counts is committed but, where the build commits a session's block in
 /// parts, the bytes of its keys no key has reached, those of its advanced caches no sample has, the
-/// places of its advanced entities none was declared in and the rows its peers share, less the pages
-/// each shares with what lies beside it. What each face is kept of the peers' rows is committed:
+/// places of its advanced entities none was declared in, the rows its peers share, and its links'
+/// unsent replies and receive buffers, less the pages each shares with what lies beside it. What each face is kept of the peers' rows is committed:
 /// how many they are is the engine's own to hold (`late_rows`), and here they are the lesser part.
 fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     summary: &zext_session_memory_t,
@@ -122,11 +122,21 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     } else {
         0
     };
+    let of_links = |part: &str| -> usize {
+        rows.iter()
+            .filter(|row| in_parts && row.part == part)
+            .map(|row| row.door.total_bytes)
+            .sum()
+    };
+    let replies = of_links("unsent replies");
+    let received = of_links("link receive buffers") + of_links("link receive heads");
     let waiting = summary.total_bytes - summary.committed_bytes;
     assert!(
-        waiting <= far + advanced + pools && waiting + 8 * PAGE >= far + advanced + pools / 2,
+        waiting <= far + advanced + pools + replies + received
+            && waiting + 8 * PAGE >= far + advanced + pools / 2 + replies,
         "{waiting} bytes wait of {far} of the keys, {advanced} of the caches and the advanced \
-         entities and {pools} of the peers' rows: {summary:?}"
+         entities, {pools} of the peers' rows, {replies} of the links' unsent replies and \
+         {received} of their receive buffers: {summary:?}"
     );
 }
 
