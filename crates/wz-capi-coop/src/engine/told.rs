@@ -528,9 +528,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 else {
                                     continue 'next;
                                 };
-                                let kind = match change {
-                                    UntoldChange::Came(_) => FaceEventKind::Up,
-                                    UntoldChange::Went(()) => FaceEventKind::Down,
+                                // The transport is the node's, which stands while any address of it does.
+                                let rows = (0..group.member_rows()).filter(|&other| other != row);
+                                let kind = match (change, group.announced_in(rows, &facts)) {
+                                    (UntoldChange::Came(_), false) => FaceEventKind::Up,
+                                    (UntoldChange::Came(_), true) => FaceEventKind::LinkUp,
+                                    (UntoldChange::Went(()), false) => FaceEventKind::Down,
+                                    (UntoldChange::Went(()), true) => FaceEventKind::LinkDown,
                                 };
                                 let row = self.member_row(group, &facts);
                                 break 'found (at, kind, Some(row), Said::default());
@@ -580,9 +584,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             continue;
                         };
                         let Some(rest) = left.checked_sub(1) else {
+                            let kind = if group.announced_in(0..row, &facts) {
+                                FaceEventKind::LinkUp
+                            } else {
+                                FaceEventKind::Up
+                            };
                             let at = RowAt::Member(at, row);
                             let row = self.member_row(group, &facts);
-                            break 'found (at, FaceEventKind::Up, Some(row), Said::default());
+                            break 'found (at, kind, Some(row), Said::default());
                         };
                         left = rest;
                     }
@@ -1048,7 +1057,7 @@ impl SnapshotsOfRows {
         }
         // A link that joined a face that stands or left it is its row alone: the face's other
         // rows are no part of the change.
-        #[cfg(wz_face_joins)]
+        #[cfg(any(wz_face_joins, feature = "group"))]
         if !kind.of_face() {
             self.sink.tell(kind, &FaceSnapshot::of_link_row(told));
             return;

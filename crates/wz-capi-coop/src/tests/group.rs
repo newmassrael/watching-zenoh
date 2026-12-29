@@ -5435,7 +5435,7 @@ mod watched {
             {
                 let announced: Vec<u8> = (0..)
                     .map_while(|at| first.announced_face_link_at(at))
-                    .map(|told| told.row.zid[0])
+                    .map(|(_, told)| told.row.zid[0])
                     .collect();
                 assert_eq!(announced, [3, 2], "the rows as told");
             }
@@ -5490,7 +5490,7 @@ mod watched {
             let announced = || {
                 (0..)
                     .map_while(|at| first.announced_face_link_at(at))
-                    .map(|told| told.row.zid[0])
+                    .map(|(_, told)| told.row.zid[0])
                     .collect::<Vec<u8>>()
             };
             let _ = first.begin_face_history();
@@ -6570,13 +6570,13 @@ mod alive {
         });
     }
 
-    /// What a member did not say again as it opened its transport anew is told gone with the address
-    /// it said it at, and nothing else of it: no later than a lease after that address's own, whether
-    /// the member answers what it is asked or not, and one of its tokens that this node did not hear
-    /// it say again is asked for and stands. The CONTROL is nothing told gone while the address it
-    /// left is within its lease. Turned red by what a member declared taken for said at each of its
-    /// addresses (`registry::leaves_unsaid`), or by an address that lapses before the member had time
-    /// to answer (`MulticastDispatcher::waits_for_beside`). Run under each seed of `SEEDS`.
+    /// What a member did not say again as it opened its transport anew is told gone once its answer at
+    /// its new address says none of it, and nothing else of it: one of its tokens that this node did
+    /// not hear it say again is asked for and stands, and so does one of a member that answers nothing,
+    /// until the member goes. The CONTROLs are nothing told gone while the address it left is within
+    /// its lease, and what stands told gone at last. Turned red by what a member declared taken for
+    /// said at each of its addresses (`registry::leaves_unsaid`), or by what it said at the one it
+    /// left told gone with it (`DirectSink::retract_member`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_does_not_say_again_as_it_opens_anew_is_told_gone() {
         use LivelinessSampleKind::{Delete, Put};
@@ -6641,9 +6641,11 @@ mod alive {
                     hand_in_from(&network, 1, &from, &beacon_at(MEMBER, next));
                     turns.for_ms(JOIN_MS);
                 }
-                let gone = [(Delete, OF_TWO.to_owned())];
-                let gone = if lost { &gone[..0] } else { &gone[..] };
+                let mut stands = vec![(Delete, SHARED.to_owned()), (Delete, OF_TWO.to_owned())];
+                let gone = stands.split_off(if answers && !lost { 1 } else { 2 });
                 assert_eq!(taken(&heard), gone, "{answers}, {lost}");
+                turns.for_ms(8 * JOIN_MS);
+                assert_eq!(taken(&heard), stands, "CONTROL: {answers}, {lost}");
                 SessionDrive::close(&*session);
             }
         });
@@ -6651,7 +6653,7 @@ mod alive {
 
     /// A node that starts anew at a new address under the zid it had gives its first ids to other
     /// keys: the token an id names now is told alive at once, and the one it named is told gone with
-    /// the address it was said at, within a lease of its own past it. The CONTROL is the id said on
+    /// the address it was said at. The CONTROL is the id said on
     /// its own key, told of to nobody. Turned red by an id taken for its token at another address
     /// whatever its key (`pinned::said_by_node`). Run under each seed of `SEEDS`.
     #[test]

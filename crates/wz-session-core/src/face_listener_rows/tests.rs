@@ -387,9 +387,9 @@ fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
     assert_ne!(next, id, "an id names one listener");
     assert_eq!(next.checked_rem(ROWS), id.checked_rem(ROWS), "in one row");
     rows.undeclare(id);
-    rows.tell_announced(id, &told(2));
+    rows.tell_announced(id, FaceEventKind::Up, &told(2));
     assert_eq!(log.taken(), [], "the first's id reaches no later listener");
-    rows.tell_announced(next, &told(2));
+    rows.tell_announced(next, FaceEventKind::Up, &told(2));
     rows.undeclare(next);
     assert_eq!(
         log.taken(),
