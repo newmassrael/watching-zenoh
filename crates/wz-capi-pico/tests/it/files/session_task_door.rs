@@ -128,15 +128,26 @@ fn a_task_the_program_runs_reads_the_session_and_a_close_waits_for_it() {
 
         let mut count = 0usize;
         assert_eq!(zext_session_get_task_count(loaned.get(), &mut count), Z_OK);
-        assert_eq!(count, 1, "the read task");
+        // A session that states no `lease-beside-read` has a lease task where the build carries it.
+        let tasks: &[&CStr] = if cfg!(feature = "lease-beside-read") {
+            &[c"read", c"lease"]
+        } else {
+            &[c"read"]
+        };
+        assert_eq!(count, tasks.len(), "{tasks:?}");
         let mut name: *const c_char = std::ptr::null();
-        assert_eq!(zext_session_get_task_name(loaned.get(), 0, &mut name), Z_OK);
-        assert_eq!(CStr::from_ptr(name), c"read");
+        for (index, task) in tasks.iter().enumerate() {
+            assert_eq!(
+                zext_session_get_task_name(loaned.get(), index, &mut name),
+                Z_OK
+            );
+            assert_eq!(CStr::from_ptr(name), *task);
+        }
         assert_eq!(
-            zext_session_get_task_name(loaned.get(), 1, &mut name),
+            zext_session_get_task_name(loaned.get(), count, &mut name),
             Z_EINVAL
         );
-        assert_eq!(zext_session_task_arm(loaned.get(), 1), Z_EINVAL);
+        assert_eq!(zext_session_task_arm(loaned.get(), count), Z_EINVAL);
 
         // Not armed: neither run nor withdrawn.
         assert_eq!(zext_session_task_run(loaned.get(), 0), Z_EINVAL);
