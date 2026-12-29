@@ -77,6 +77,7 @@ impl Network {
     }
 
     /// Have `member`'s stack say its group's link takes datagrams again.
+    #[cfg(feature = "threads")]
     pub(super) fn writable(&self, member: u8) {
         let held: Vec<_> = self
             .joined
