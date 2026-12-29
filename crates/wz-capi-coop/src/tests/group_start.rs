@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use wz_capi_port::group::GroupDeclarations;
 use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, SessionDrive, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -158,6 +159,77 @@ fn asks_of(network: &Network, member: u8) -> usize {
         });
     }
     asks
+}
+
+/// The end of a token tells a member that never held it, for having joined after it was declared or
+/// lost its declaration, of none come alive, in either form of the engine's calls: of the end alone
+/// in a build that tells one of a token not held (`unheld-token-retraction`), and of nothing in any
+/// other. The CONTROLs are that nothing was told of it before, and a token declared next, told alive.
+/// Turned red by a member that takes what is said of an entity ahead of its end for news
+/// (`DirectSink::on_declare`). Run under each seed of `SEEDS`.
+#[test]
+fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
+    use LivelinessSampleKind::{Delete, Put};
+    for lost in [false, true] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].declarations = GroupDeclarations::Mapped;
+                let session = turns.open(&network, member, config);
+                session.expect("the member joins")
+            };
+            let declare = |session: &WorldMember, key: &str| {
+                let token = ListenerAsk::token(());
+                session
+                    .declare_entity_on_wire(key, WireKey::literal(), None, token)
+                    .expect("the engine has liveliness")
+                    .id
+            };
+            let told: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+            let join = || {
+                let second = open(2);
+                turns.for_ms(200);
+                let into = Arc::clone(&told);
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    let of = (sample.kind, sample.keyexpr.to_owned());
+                    into.lock().unwrap().push(of);
+                });
+                let ask = ListenerAsk::liveliness_subscriber(false, sink);
+                second
+                    .declare_entity_on_wire("demo/alive/**", WireKey::literal(), None, ask)
+                    .expect("the engine has liveliness");
+                turns.for_ms(200);
+                second
+            };
+            let first = open(1);
+            let (second, token) = if lost {
+                let second = join();
+                network.unheard.lock().unwrap().push((1, 2));
+                let token = declare(&first, "demo/alive/0");
+                network.unheard.lock().unwrap().clear();
+                (second, token)
+            } else {
+                let token = declare(&first, "demo/alive/0");
+                (join(), token)
+            };
+            turns.for_ms(200);
+            assert_eq!(*told.lock().unwrap(), [], "CONTROL: lost {lost}");
+            first.undeclare_entity(token);
+            turns.for_ms(200);
+            declare(&first, "demo/alive/new");
+            turns.for_ms(200);
+            let mut expected = vec![(Put, "demo/alive/new".to_owned())];
+            if cfg!(feature = "unheld-token-retraction") {
+                expected.insert(0, (Delete, "demo/alive/0".to_owned()));
+            }
+            assert_eq!(*told.lock().unwrap(), expected, "lost {lost}");
+            for member in [second, first] {
+                SessionDrive::close(&*member);
+            }
+        });
+    }
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
