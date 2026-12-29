@@ -2849,6 +2849,18 @@ mod tests {
             /// The events put, behind which is one periodic frame of each instance.
             events: usize,
             told: std::sync::Mutex<Vec<(ZResult, u8)>>,
+            /// The query and its answer, until the test ends it on its own thread, where the first run
+            /// is over as the call is.
+            asked: std::sync::Mutex<Option<(Answer, Kept)>>,
+        }
+
+        impl ByHand {
+            unsafe fn ends(&self) {
+                let asked = self.asked.lock().expect("no test failed in it").take();
+                let (answer, query) = asked.expect("a query, answered still");
+                let settled = self.shared.over(answer, query.loan(), Told::short());
+                query.let_go(settled);
+            }
         }
 
         unsafe extern "C" fn answers_by_hand(query: *const z_loaned_query_t, context: *mut c_void) {
@@ -2856,7 +2868,7 @@ mod tests {
             let place = locked(&by.shared.cache)
                 .as_mut()
                 .and_then(|cache| cache.take_place());
-            let Some(answer) = place else {
+            let (Some(answer), Some(kept)) = (place, Kept::of(query)) else {
                 return;
             };
             if by.apart {
@@ -2885,7 +2897,7 @@ mod tests {
                     .expect("no test failed in it")
                     .push((code, told));
             }
-            let _: Settled = by.shared.over(answer, query, Told::short());
+            *by.asked.lock().expect("no test failed in it") = Some((answer, kept));
         }
 
         /// Whatever of the library puts in a run goes on past the count of the run's puts, though every
@@ -2923,6 +2935,7 @@ mod tests {
                         apart,
                         events,
                         told: std::sync::Mutex::default(),
+                        asked: std::sync::Mutex::default(),
                     });
                     let mut closure: z_owned_closure_query_t = core::mem::zeroed();
                     let context = core::ptr::from_ref(&*by).cast_mut().cast();
@@ -2943,15 +2956,14 @@ mod tests {
                     );
                     served.world.turns_to_rest();
                     let _get = served.asks(BY_HAND);
-                    let stopped = || {
-                        let mut lanes =
-                            each_answer(u32::MAX).filter_map(|at| by.shared.lanes.get(at));
+                    served.world.turns_to_rest();
+                    by.ends();
+                    let mut lanes = each_answer(u32::MAX).filter_map(|at| by.shared.lanes.get(at));
+                    assert!(
                         by.shared.comes_again.load(Ordering::Relaxed)
-                            || lanes.any(|lane| lane.waits.get().is_some())
-                    };
-                    served
-                        .world
-                        .turns_until("a run to stop for its count", stopped);
+                            || lanes.any(|lane| lane.waits.get().is_some()),
+                        "CONTROL: a run stopped with frames left, {case}"
+                    );
                     if dropped {
                         served.drop_the_cache();
                     }
