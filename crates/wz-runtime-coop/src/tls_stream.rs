@@ -269,6 +269,26 @@ impl<S: StreamSocket, C: SealedChannel> Transport for Below<'_, S, C> {
     }
 }
 
+/// The stream below once it failed: what came before is read and no more is waited for, and what the
+/// channel still writes goes nowhere.
+#[cfg(feature = "call-cause")]
+struct Came<'a, T>(&'a T);
+
+#[cfg(feature = "call-cause")]
+impl<T: Transport> Transport for Came<'_, T> {
+    fn send(&self, buf: &[u8]) -> Io {
+        Io::Done(buf.len())
+    }
+
+    // The end of the stream says nothing the failure did not.
+    fn recv(&self, buf: &mut [u8]) -> Io {
+        match self.0.recv(buf) {
+            Io::Done(n) if n > 0 => Io::Done(n),
+            _ => Io::WouldBlock,
+        }
+    }
+}
+
 /// The channel's failure as the channel states it: the stream below failing is its transport's.
 fn tls_error<E, C: ChannelError>(e: TlsStreamError<E, C>) -> C {
     match e {
@@ -390,7 +410,37 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
     fn open_turn(&mut self) -> Result<Step<()>, TlsStreamError<S::Error, C::Error>> {
         // SAFETY: the stream is borrowed alone for the turn, and the one below it is its own.
         let right = unsafe { ReadRight::of_one_socket() };
-        self.through(Some(right), |channel, io| channel.handshake(io))
+        let turn = self.through(Some(right), |channel, io| channel.handshake(io));
+        #[cfg(feature = "call-cause")]
+        if let Err(TlsStreamError::Transport(lost)) = turn {
+            return Err(self.told_by_peer(lost));
+        }
+        turn
+    }
+
+    /// Why the handshake ended, its stream below having failed for `lost`: what the peer said of it
+    /// in the records that came before, an alert as a rule, else `lost`. A peer that refuses this
+    /// end closes behind its alert, and the write that finds it closed fails with the alert unread.
+    ///
+    /// The session is run on over a stream that carries nothing more, since the alert is under the
+    /// keys of a handshake this end may not have finished.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    fn told_by_peer(&mut self, lost: S::Error) -> TlsStreamError<S::Error, C::Error> {
+        // SAFETY: as in `Self::open_turn`, whose right is gone.
+        let right = unsafe { ReadRight::of_one_socket() };
+        let told = self.through(Some(right), |channel, io| {
+            let came = Came(io);
+            if let Step::Done(()) = channel.handshake(&came)? {
+                channel.read(&came, &mut [0])?;
+            }
+            Ok(())
+        });
+        match told {
+            Err(TlsStreamError::Tls(why)) => TlsStreamError::Tls(why),
+            _ => TlsStreamError::Transport(lost),
+        }
     }
 
     /// Keep the peer the finished handshake names, and open: refused when it is not who the policy
