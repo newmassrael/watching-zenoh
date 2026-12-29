@@ -34,8 +34,6 @@
 //! `session-groups` the groups it names beside that one are joined beside it
 //! (`Written::listened_beside`).
 
-use core::fmt;
-
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
 use wz_session_core::group_locator::{parse_group_locator, read_udp_endpoint};
@@ -62,6 +60,8 @@ use crate::endpoint::Side;
 use crate::protections::states;
 use crate::protections::Guard;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
+#[cfg(feature = "log-sink")]
+use crate::told_names::Told;
 
 use crate::config::{
     ADD_TIMESTAMP_KEY, MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY,
@@ -745,32 +745,19 @@ const TOP_MEMBERS: Members = Members {
     len: TOP.len() as u8,
 };
 
-/// The path of the member at a place in the table: the names of the objects it lies in and its own,
-/// each parted from the next by a `/`.
-#[derive(Clone, Copy)]
-pub(crate) struct PathOf(usize);
-
-impl fmt::Display for PathOf {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let within = TABLE.reads.iter().position(|read| match read {
-            Read::Object(Names::Members(members), _) => members.hold(self.0),
-            _ => false,
-        });
-        if let Some(object) = within {
-            write!(f, "{}/", Self(object))?;
-        }
-        f.write_str(TABLE.name(self.0))
+/// Write the path of the member at `place` in the table: the names of the objects it lies in and its
+/// own, each parted from the next by a `/`.
+#[cfg(feature = "log-sink")]
+fn write_path(place: usize, told: &mut Told<'_>) {
+    let within = TABLE.reads.iter().position(|read| match read {
+        Read::Object(Names::Members(members), _) => members.hold(place),
+        _ => false,
+    });
+    if let Some(object) = within {
+        write_path(object, told);
+        told.push("/");
     }
-}
-
-/// Hand `each` the members of the table that ask for a protection, each by its guard and its path.
-pub(crate) fn each_guard(mut each: impl FnMut(Guard, PathOf) -> fmt::Result) -> fmt::Result {
-    for (place, read) in TABLE.reads.iter().enumerate() {
-        if let Read::Leaf(Leaf::Guard(guard)) = read {
-            each(*guard, PathOf(place))?;
-        }
-    }
-    Ok(())
+    told.push(TABLE.name(place));
 }
 
 /// The members a document states and no reader reads, for the log: kept as their places in the
@@ -801,13 +788,6 @@ impl Unread {
         Self([low | held_low, high | held_high])
     }
 
-    /// Whether the member at `place` is one of them.
-    fn holds(self, place: usize) -> bool {
-        self.0
-            .get(place / 64)
-            .is_some_and(|half| half.rotate_right((place % 64) as u32) & 1 != 0)
-    }
-
     /// The member of `guard` is one of them.
     pub(crate) fn note_guard(&mut self, guard: Guard) {
         let place = TABLE
@@ -820,25 +800,31 @@ impl Unread {
     }
 
     /// Tell the log they are what `before` says: nothing where there are none.
-    #[inline(always)]
     pub(crate) fn tell(self, before: &str) {
-        if self != Self::default() {
-            crate::told_names::tell(before, self.count(), &|nth, out| self.write_nth(nth, out));
+        crate::told_names::tell(before, self.places(), Self::write_name);
+    }
+
+    /// Their places, a bit each.
+    fn places(self) -> u128 {
+        let [low, high] = self.0;
+        u128::from(low) | u128::from(high).rotate_left(64)
+    }
+
+    /// Write the name of the one at `place`.
+    fn write_name(place: usize, told: &mut Told<'_>) {
+        if place == NO_MEMBER {
+            told.push("a name zenoh's config has not");
+        } else {
+            write_path(place, told);
         }
     }
 
-    /// How many they are.
-    fn count(self) -> usize {
-        self.0.iter().map(|half| half.count_ones() as usize).sum()
-    }
-
-    /// The name of the one `nth`, in the table's order.
-    fn write_nth(self, nth: usize, out: &mut dyn fmt::Write) -> fmt::Result {
-        match (0..=NO_MEMBER).filter(|place| self.holds(*place)).nth(nth) {
-            Some(NO_MEMBER) => out.write_str("a name zenoh's config has not"),
-            Some(place) => write!(out, "{}", PathOf(place)),
-            None => Ok(()),
-        }
+    /// Their names, in the table's order.
+    #[cfg(test)]
+    fn names(self) -> Vec<String> {
+        let held = (0..=NO_MEMBER).filter(|place| self.places() >> place & 1 != 0);
+        held.map(|place| crate::told_names::name_of(place, Self::write_name))
+            .collect()
     }
 }
 
@@ -1863,12 +1849,8 @@ mod tests {
             let mut keys = DocumentKeys::new();
             let mut forms = Forms::default();
             read_document(&mut Lexer::new(document), Some(&mut keys), &mut forms).expect(document);
-            let mut told = String::new();
-            for nth in 0..forms.1.count() {
-                forms
-                    .1
-                    .write_nth(nth, &mut told)
-                    .expect("a String takes it");
+            let mut told = forms.1.names().join(" ");
+            if !told.is_empty() {
                 told.push(' ');
             }
             told
@@ -1879,7 +1861,7 @@ mod tests {
                 continue;
             };
             passed += 1;
-            let path = PathOf(place).to_string();
+            let path = crate::told_names::name_of(place, write_path);
             for nothing in ["null", "false", "{}", "[]", "{ a: null, b: { c: false } }"] {
                 assert_eq!(told(&within(&path, nothing)), "", "{path}: {nothing}");
             }
@@ -1910,17 +1892,7 @@ mod tests {
         let mut forms = Forms::default();
         let document = "{ mode: 'peer', bogus: 1, transport: { link: null }, zext: null }";
         read_document(&mut Lexer::new(document), None, &mut forms).expect("JSON5");
-        let told: Vec<String> = (0..forms.1.count())
-            .map(|nth| {
-                let mut name = String::new();
-                forms
-                    .1
-                    .write_nth(nth, &mut name)
-                    .expect("a String takes it");
-                name
-            })
-            .collect();
-        assert_eq!(told, ["mode", "a name zenoh's config has not"]);
+        assert_eq!(forms.1.names(), ["mode", "a name zenoh's config has not"]);
     }
 
     /// Every object the reader walks.
