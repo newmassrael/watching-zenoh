@@ -2915,6 +2915,15 @@
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a liveliness" = ""
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a multicast-beside-unicast" = ""
 
+# A member lost and heard again while a link's peer says its key (`tests::group::alive::`), told by
+# the links each subscriber hears (`link-sets`).
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46" = "wz-capi-coop|hook|tests::group::alive::a_member_heard_again_beside_a_link|"
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 group" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 link-sets" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 multicast-beside-unicast" = ""
+
 # A member's token the session has no row for (`tests::group::alive::`), which an advanced
 # subscriber (`advanced`) asks its publisher's cache for by a get over the group.
 "wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"

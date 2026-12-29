@@ -13691,6 +13691,21 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
+    /// Ask the members of the group at place `at`, through `push`, for all they declared, as one of
+    /// them that was let go of at its lease was met again (`GroupFace::ask_returned`). Nothing on a
+    /// group the session asks nothing of (`GroupDeclarations::asks_for_liveliness`), whose
+    /// upstream answers no member's Interest there. The id it was asked by, turned to the
+    /// session's own on the group (`names`): `None` where nothing was.
+    #[cfg(feature = "group")]
+    fn ask_returned(
+        &mut self,
+        at: usize,
+        names: wz_session_core::wire_id::RequestNames,
+        push: &group::GroupTx<SinkOf<L>, C>,
+    ) -> Option<wz_session_core::wire_id::InterestId>
+    where
+        C: Clone;
+
     /// Ask `group`, through `push`, for the tokens of each of the session's liveliness subscribers
     /// whose links reach it, each read off its row as a link is told it (`SessionTables::declared_as`)
     /// and told in the group's own words (`GroupFace::tell`): what a group that came up is asked. A
@@ -13917,6 +13932,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         #[cfg(feature = "liveliness")]
         self.ask_liveliness_of(group, push);
+    }
+
+    #[cfg(feature = "group")]
+    fn ask_returned(
+        &mut self,
+        at: usize,
+        names: wz_session_core::wire_id::RequestNames,
+        push: &group::GroupTx<SinkOf<L>, C>,
+    ) -> Option<wz_session_core::wire_id::InterestId>
+    where
+        C: Clone,
+    {
+        // Every member of a group is told in one dialect, the session's.
+        let group =
+            group_at(&self.faces, at).filter(|group| group.declarations().asks_for_liveliness())?;
+        let id = names.turned(tables_mut(&mut self.app).take_entity_id()?);
+        group.ask_returned(push, u64::from(id)).then_some(id)
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
