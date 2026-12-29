@@ -9048,8 +9048,7 @@ mod quiet_read;
 mod world_group;
 // A value one node says both on a link and through a group, handed once.
 #[cfg(all(
-    feature = "group-link-once",
-    feature = "push",
+    wz_two_ways,
     feature = "listen",
     feature = "query",
     feature = "queryable"

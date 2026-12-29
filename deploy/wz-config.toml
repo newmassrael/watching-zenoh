@@ -6887,7 +6887,8 @@ that the rest has no room for goes out and is not kept. Places nobody holds that
 touch are borrowed as one, so a sample may be as long as they are together; a
 subscriber declared among them parts them. A value so small that the lists of
 longer blocks take over an eighth of it borrows no more of each place than
-itself. A cache keeps at most its own
+itself, and where it and the places are more than 2 GiB together the caches borrow
+none, which the open tells the log. A cache keeps at most its own
 max_samples samples, and the caches share the bytes there are evenly: a cache may
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,
@@ -14036,9 +14037,9 @@ id = "standard"
 help = '''
 Every policy at its default, stated explicitly, so a document that names it
 behaves as the core's default build whatever the build states as its defaults.
-A default is zenoh-pico's own value, or what the policy says of itself where it
-has another; where zenoh-pico has no such behaviour, it is the one wz had before
-the policy existed.
+A default is zenoh-pico's own value, what the policy says of itself if it states
+another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+existed.
 '''
 
 [profile.policies]
