@@ -11559,7 +11559,7 @@ mod tests {
     /// place holds the link's parts or lets go of them with the tell, by the holder of a send as by
     /// that of a placing.
     /// Turned red by a tell carried out under the hold (`FaceSite::carry_left`), which brings the
-    /// two round again for as long as the reader waits.
+    /// two round again for as long as the reader waits, or by a waker that outlives the let go.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_tell_wakes_the_reader_once_the_place_is_free_and_not_under_the_hold() {
@@ -11597,6 +11597,9 @@ mod tests {
                 (1, 0),
                 "wakes, and those that found the place held: parts go {parts_go}, placing {placing}"
             );
+            // The waker rung past the release goes within the let go, so none of the holder's
+            // outlives the borrow of the place: the test's and the place's own are left.
+            assert_eq!(alloc::sync::Arc::strong_count(&reader), 2, "no waker kept");
             assert_eq!(holds_read_parts(&site), !parts_go, "CONTROL");
         }
     }
