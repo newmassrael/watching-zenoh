@@ -380,8 +380,8 @@ fn a_team_reads_on_beside_a_callback_past_the_lease() {
                 });
             }
             sim.turns_to_rest();
-            nodes[1].freeze();
-            nodes[0].push(KEY, b"1");
+            nodes[0].freeze();
+            nodes[1].push(KEY, b"1");
             let net = sim.world_net();
             read_beside_until(&engine, &over, move |body| {
                 let _world = WorldOnThread::reading(net.clone());
@@ -392,7 +392,7 @@ fn a_team_reads_on_beside_a_callback_past_the_lease() {
                 up,
                 "the links up as the callback returned, {reads:?}"
             );
-            assert!(!nodes[0].ended(), "the peer that spoke keeps its link");
+            assert!(!nodes[1].ended(), "the peer that spoke keeps its link");
             SessionDrive::close(&*engine);
         });
     }
