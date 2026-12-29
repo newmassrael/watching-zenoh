@@ -404,7 +404,7 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
 
 /// The histories of four publishers of one session, longer together than the bytes the subscriber was
 /// lent, are each delivered whole and in order, once: over the link and within the session, whether
-/// none of the four numbers its samples or one does. Turned red by a history handed on as the first
+/// none of the four numbers its samples or one does, and two of them on one key. Turned red by a history handed on as the first
 /// cache answers, which leaves the others' older samples behind.
 ///
 /// Of a publisher whose cache answers as the link takes it, as an answer no link had room for is no
@@ -416,7 +416,7 @@ fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole(
         c"demo/lent/four/a",
         c"demo/lent/four/b",
         c"demo/lent/four/c",
-        c"demo/lent/four/d",
+        c"demo/lent/four/c",
     ];
     let _program = crate::programs::admit();
     for (within, numbered) in [(false, 0), (true, 0), (false, 1), (true, 1)] {

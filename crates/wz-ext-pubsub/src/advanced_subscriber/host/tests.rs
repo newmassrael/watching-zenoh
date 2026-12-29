@@ -6468,23 +6468,29 @@ fn asking_history_in(
     (unsafe { place.assume_init_read() }, delivered)
 }
 
-/// A history is asked for once where the hold-back has room for it, and a numbered publisher's however
-/// long it is: that goes on as it comes. Turned red by a history asked for again with nothing let go.
+/// A history is asked for once however much longer than the hold-back it is, of a publisher that numbers
+/// its samples or not: it goes on as it comes. Turned red by a history asked for again with no live
+/// sample let go of.
 #[test]
 fn a_history_that_goes_on_whole_is_asked_for_once() {
     for (named, numbered, long) in [
         ("numbered", true, 4),
-        ("numbered, longer than the hold-back", true, 40),
+        ("numbered, longer than the hold-back", true, 60),
         ("of no number", false, 4),
+        ("of no number, longer than the hold-back", false, 60),
     ] {
+        // As long as makes the note of a time short beside it.
+        let payload = |v: u8| RxBytes::from(vec![v; 400]);
         let given = AtomicU64::new(0);
         let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
         let mut words = Vec::new();
         let script = Script::new(1);
+        let mut one = sample(0, 0);
+        one.payload = payload(0);
         let lent = lent_core_over(
             &mut core,
             &mut words,
-            bytes_of_records(4, &sample(0, 0).record()),
+            bytes_of_records(16, &one.record()),
             crate::advanced_cache::Overflow::EvictOldest,
             &given,
         );
@@ -6492,11 +6498,13 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
         for v in 1..=long {
             let mut reply = reply(u32::from(v), v);
             if let InboundReplyBody::Put {
+                payload: bytes,
                 source_info,
                 timestamp,
                 ..
             } = &mut reply.body
             {
+                *bytes = payload(v);
                 *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
                 if !numbered {
                     *source_info = None;
