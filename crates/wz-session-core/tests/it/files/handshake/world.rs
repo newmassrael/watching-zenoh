@@ -307,6 +307,18 @@ impl BoxedLinkDriver for LifecycleRecordingDriver {
     }
 }
 
+/// A `Frame` that carries one put. A repeat of its number is a repeat of what it carries, where an
+/// empty reliable one under an old number is a datagram link's keep-alive.
+pub(super) fn frame_of_a_put(sn: u64, reliable: bool) -> Vec<u8> {
+    let push = wz_codecs::lent::Push {
+        header: 0x1D,
+        ..Default::default()
+    };
+    let mut frame = wz_session_wire_fixtures::craft_frame_wire(sn, reliable);
+    frame.extend(wz_codecs_test_support::with_empty_inline_put(push).encode_to_vec());
+    frame
+}
+
 /// What a link reads, in order; a link that read it all is closed by its peer.
 pub(super) struct QueueDriver(VecDeque<LinkEvent>);
 
