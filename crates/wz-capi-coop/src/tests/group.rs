@@ -2361,11 +2361,11 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
 /// place and is sent once it is let go of: no such hold drops a put. So it is behind another put,
-/// which waits for no room with the place held; in a build whose sends wait there (`wz_put_marks`)
-/// the pico profile drops it at once and tells its caller, as pico's try of its held transmit lock
-/// fails. Each put is made on a thread of its own while this thread holds the place; its finding
-/// the place held is the witness that the hold is let go of only after. CONTROL: a put with the
-/// place free is sent. Turned red by a droppable put dropped at a held place
+/// for the put's own wait at most (`tests::group_congested::turns`); in a build whose sends to a
+/// link wait there (`wz_put_marks`) the pico profile drops it at once and tells its caller, as
+/// pico's try of its held transmit lock fails. Each put is made on a thread of its own while this
+/// thread holds the place; its finding the place held is the witness that the hold is let go of
+/// only after. CONTROL: a put with the place free is sent. Turned red by a droppable put dropped at a held place
 /// (`Session::place_in_turn`), or, where sends wait in place, by one that does not read the row's
 /// mark (`Session::behind_held_place`) or a put's send that leaves the row unmarked (`PutOnRow`).
 #[cfg(all(feature = "threads", feature = "std", wz_face_places))]
