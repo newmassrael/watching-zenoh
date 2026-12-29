@@ -339,11 +339,10 @@ where
     }
 
     fn leaves_request(&mut self, wire: usize) -> bool {
-        let handle = &*self.handle;
-        let mut peers = handle.peers().borrow_mut();
+        let mut peers = self.handle.peers().borrow_mut();
         peers
             .queries
-            .leaves_request(wire, || handle.takes_answer_now())
+            .leaves_request(wire, || self.handle.takes_answer_now())
     }
 }
 
