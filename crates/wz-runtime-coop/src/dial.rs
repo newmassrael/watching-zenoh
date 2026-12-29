@@ -392,6 +392,7 @@ mod tests {
     use super::{step_over, walk_addresses, Walk};
     use super::{Begun, DialOver, LinkPlan, NamedHost, HOST_ADDRESSES};
     use crate::session_drive::{begin_in_place, KeepDial, LinkProto, Locator};
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
     use wz_session_core::transport_refusal::DialRefused;
     use wz_session_core::transport_refusal::LinkOpenError;
     use wz_session_core::transport_refusal::Refusal;
@@ -513,7 +514,9 @@ mod tests {
     fn a_host_of_no_address_is_refused_as_not_taken() {
         let plan = LinkPlan::new(HOST, true, false);
         let (begun, asked) = dialled(&plan, &[], 0, &[Ok(())]);
-        assert_eq!(begun.err(), Some(Refusal::Link(LinkOpenError::Refused)));
+        let nameless =
+            LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::NameNotFound, 0));
+        assert_eq!(begun.err(), Some(Refusal::Link(nameless)));
         assert!(asked.begun.borrow().is_empty());
     }
 
