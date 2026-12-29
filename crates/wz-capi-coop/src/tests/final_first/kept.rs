@@ -302,8 +302,7 @@ fn a_put_kept_as_its_link_ends_is_counted_lost() {
             sim.end_stream_at(STAND_IN_AT);
             drop(late);
             sim.steps_with_time(&engine, 1, "the link to be lost", || engine.faces_up() == 1);
-            #[cfg(feature = "link-facts")]
-            assert_eq!(lost_of(&engine), 2, "{case}");
+            sim.rest(&engine);
             let back =
                 sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::Held);
             sim.steps_with_time(&engine, 1, "the end of the declarations", || {
@@ -325,7 +324,16 @@ fn a_put_kept_as_its_link_ends_is_counted_lost() {
             let told = [&puts[..], &[after.clone()]].concat();
             assert!(world.heard(&[after], &told), "{case}");
             #[cfg(feature = "link-facts")]
-            assert_eq!(lost_of(&world.engine), 2, "{case}: once each");
+            {
+                let (_, _, facts) = (world.engine)
+                    .face_link_facts_at(world.late_place)
+                    .expect("the link's facts");
+                let lost = (
+                    facts.messages_lost_this_life,
+                    facts.messages_lost_every_life,
+                );
+                assert_eq!(lost, (Some(0), Some(2)), "{case}: once each");
+            }
         }
     });
 }
