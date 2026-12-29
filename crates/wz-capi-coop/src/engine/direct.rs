@@ -2128,12 +2128,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         if let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) {
             let place = held.0.faces.get_mut(at);
-            if let Some((place, (heir, whole))) = place.zip(group.notes.heir_of(&lost.peer)) {
-                let mut rows = place.row.peer.remote_mut();
-                if rows.hand_over(lost.sender, heir, whole) {
+            if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
+                if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
                     group.notes.note_unread(heir);
-                } else if !whole {
-                    group.notes.note_owed(heir);
                 }
             }
         }
@@ -2322,7 +2319,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if answered != 0 {
             use wz_session_core::multicast_member_scope::MemberRows;
-            self.retract_rows(MemberRows::unheard_of(answered.into()));
+            // What its node said at another address it stands at and did not say again is no more either.
+            let mut next = Some(answered.into());
+            let mut after = 0;
+            while let Some(member) = next {
+                self.retract_rows(MemberRows::unheard_of(member));
+                #[cfg(feature = "threads")]
+                self.let_go();
+                let held = self.engine.live();
+                let group = self.group.as_ref().filter(|_| held.is_some());
+                next = group.and_then(|group| group.notes.next_beside(answered.into(), after));
+                after = next.unwrap_or_default();
+                drop(held);
+            }
         }
     }
 
