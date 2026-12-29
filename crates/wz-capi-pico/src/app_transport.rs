@@ -1284,4 +1284,285 @@ mod tests {
         // SAFETY: the test's transport, dropped once.
         unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
+
+    /// Two sessions whose program carries one multicast group between them, each over a transport
+    /// of its own: what one sends on the group is handed in on the other's link.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    mod group_port {
+        use super::*;
+        use crate::abi::z_moved_bytes_t;
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        use crate::session::{engine_held, session_handle};
+        use crate::{
+            z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
+            z_config_move, z_declare_subscriber, z_open, z_open_options_default, z_open_options_t,
+            z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
+            z_owned_subscriber_t, z_put, z_session_drop, z_session_loan, z_session_move,
+            z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+            z_view_keyexpr_t, zp_config_insert,
+        };
+        use alloc::sync::Arc;
+        use core::ffi::CStr;
+        use std::sync::Mutex;
+
+        /// The group on a port the config names, and on one it leaves to the program's stack.
+        const NAMED: &CStr = c"udp/239.1.2.3:7447#iface=wire0";
+        const UNNAMED: &CStr = c"udp/239.1.2.3:0#iface=wire0";
+
+        /// How a config names the group its session joins.
+        #[derive(Clone, Copy, Debug)]
+        enum By {
+            /// The locator it listens on.
+            Listen,
+            /// A group row of its own.
+            #[cfg(feature = "session-groups")]
+            Row,
+        }
+
+        /// The program's stack: the transport of each of the two nodes and its link of the group.
+        #[derive(Default)]
+        struct Wire {
+            ends: Mutex<[Option<(usize, zext_link_t)>; 2]>,
+            /// The transports' own statement of what every group datagram is handed in with.
+            facts: zext_datagram_facts_t,
+        }
+
+        /// What a node's transport is called with.
+        struct Side {
+            wire: Arc<Wire>,
+            node: usize,
+            /// The program's reference to the node's transport, as an address.
+            transport: usize,
+        }
+
+        unsafe extern "C" fn join(
+            context: *mut c_void,
+            link: zext_link_t,
+            kind: zext_link_kind_t,
+            _locator: *const c_char,
+        ) -> zext_link_result_t {
+            // SAFETY: the node's side, which stands for the test.
+            let side = unsafe { &*context.cast::<Side>() };
+            assert_eq!(kind, ZEXT_LINK_GROUP);
+            side.wire.ends.lock().unwrap()[side.node] = Some((side.transport, link));
+            ZEXT_LINK_OK
+        }
+
+        unsafe extern "C" fn send(
+            context: *mut c_void,
+            _link: zext_link_t,
+            data: *const u8,
+            len: usize,
+            written: *mut usize,
+        ) -> zext_link_result_t {
+            // SAFETY: as in `join`.
+            let side = unsafe { &*context.cast::<Side>() };
+            let far = side.wire.ends.lock().unwrap()[1 - side.node];
+            let stated = side.wire.facts & ZEXT_DATAGRAM_FACT_DESTINATION != 0;
+            if let Some((transport, link)) = far {
+                let meta = zext_datagram_meta_t {
+                    struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+                    source: [c"udp/192.0.2.1:40001", c"udp/192.0.2.2:40002"][side.node].as_ptr(),
+                    // The port the stack gave the group, whichever the config named.
+                    destination: if stated {
+                        c"udp/239.1.2.3:7447".as_ptr()
+                    } else {
+                        core::ptr::null()
+                    },
+                    iface: core::ptr::null(),
+                };
+                // SAFETY: the far node's transport, which stands for the test, and `len` bytes at
+                // `data` valid for the call.
+                let taken = unsafe {
+                    let loan = zext_transport_loan(transport as *const zext_owned_transport_t);
+                    zext_transport_received_meta(loan, link, data, len, &meta)
+                };
+                assert_eq!(taken, Z_OK, "the far node's link takes the datagram");
+            }
+            // SAFETY: the session's out-parameter for the call.
+            unsafe { *written = len };
+            ZEXT_LINK_OK
+        }
+
+        unsafe extern "C" fn leave(context: *mut c_void, _link: zext_link_t) {
+            // SAFETY: as in `join`.
+            let side = unsafe { &*context.cast::<Side>() };
+            side.wire.ends.lock().unwrap()[side.node] = None;
+        }
+
+        unsafe extern "C" fn heard(_: *const crate::z_loaned_sample_t, context: *mut c_void) {
+            // SAFETY: the test's counter, alive for the test.
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
+
+        /// The transport of `node` on `wire`, which stands for the test process.
+        fn transport_on(wire: &Arc<Wire>, node: usize) -> *mut zext_owned_transport_t {
+            let this = Box::into_raw(Box::new(zext_owned_transport_t::null_value()));
+            let side = Box::into_raw(Box::new(Side {
+                wire: Arc::clone(wire),
+                node,
+                transport: this as usize,
+            }));
+            let calls = zext_transport_t {
+                struct_size: core::mem::size_of::<zext_transport_t>(),
+                context: side.cast(),
+                open: Some(join),
+                send: Some(send),
+                close: Some(leave),
+                drained: None,
+                drop: None,
+                datagram_facts: wire.facts,
+                reserved: 0,
+            };
+            // SAFETY: a writable slot, a storage nothing else is given and a whole table.
+            assert_eq!(unsafe { zext_transport_new(this, storage(), &calls) }, Z_OK);
+            this
+        }
+
+        /// A peer's session that joins the group `locator` names over `transport` and does nothing
+        /// but at its steps, or what its open answered.
+        fn joined(
+            transport: *const zext_owned_transport_t,
+            by: By,
+            locator: &CStr,
+        ) -> Result<z_owned_session_t, ZResult> {
+            // SAFETY: every pointer is to a live value of this frame or the test's transport, and
+            // the open consumes the config.
+            unsafe {
+                let mut config: z_owned_config_t = core::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                let stated = z_config_loan_mut(&mut config);
+                let code = match by {
+                    By::Listen => zp_config_insert(stated, Z_CONFIG_LISTEN_KEY, locator.as_ptr()),
+                    #[cfg(feature = "session-groups")]
+                    By::Row => {
+                        let mode = crate::config::Z_CONFIG_MODE_KEY;
+                        assert_eq!(zp_config_insert(stated, mode, c"peer".as_ptr()), Z_OK);
+                        crate::session_groups::zext_config_group(
+                            stated,
+                            core::ptr::null(),
+                            locator.as_ptr(),
+                            core::ptr::null(),
+                        )
+                    }
+                };
+                assert_eq!(code, Z_OK, "the config takes the group");
+                let loan = zext_transport_loan(transport);
+                assert_eq!(zext_config_set_transport(stated, loan), Z_OK);
+                let mut options: z_open_options_t = core::mem::zeroed();
+                z_open_options_default(&mut options);
+                #[cfg(feature = "multi-thread")]
+                {
+                    options.auto_start_read_task = false;
+                }
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                match z_open(&mut session, z_config_move(&mut config), &options) {
+                    Z_OK => Ok(session),
+                    code => Err(code),
+                }
+            }
+        }
+
+        /// One step of `session`, waiting for nothing.
+        fn step(session: &z_owned_session_t) {
+            // SAFETY: the test's open session.
+            let handle = unsafe { session_handle(z_session_loan(session)) };
+            let handle = handle.expect("the session is open");
+            assert_eq!(engine_held(handle).step_once(0), Ok(()));
+        }
+
+        /// Whether two nodes that join the group `locator` names over transports stating `facts`
+        /// open, and how many samples of one put on the second the first hears.
+        fn spoken(facts: zext_datagram_facts_t, by: By, locator: &CStr) -> Result<usize, ZResult> {
+            let wire = Arc::new(Wire {
+                facts,
+                ..Wire::default()
+            });
+            let transports = [0, 1].map(|node| transport_on(&wire, node));
+            let first = joined(transports[0], by, locator)?;
+            let second = joined(transports[1], by, locator)?;
+            let mut nodes = [first, second];
+            let count = AtomicUsize::new(0);
+            // SAFETY: every pointer is to a live value of this frame; the subscriber goes before its
+            // counter and the sessions, each dropped once.
+            unsafe {
+                let mut key: z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                let context = core::ptr::from_ref(&count).cast_mut().cast();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(heard), None, context),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&nodes[0]),
+                        &mut subscriber,
+                        z_view_keyexpr_loan(&key),
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                for _ in 0..4 {
+                    nodes.iter().for_each(step);
+                }
+                let mut payload = z_moved_bytes_t {
+                    _this: z_owned_bytes_t::null_value(),
+                };
+                let bytes = &mut payload._this;
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_buf(bytes, b"v".as_ptr(), 1),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_put(
+                        z_session_loan(&nodes[1]),
+                        z_view_keyexpr_loan(&key),
+                        &mut payload,
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                for _ in 0..4 {
+                    nodes.iter().for_each(step);
+                }
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                for node in &mut nodes {
+                    z_session_drop(z_session_move(node));
+                }
+            }
+            for transport in transports {
+                // SAFETY: the program's own reference, dropped once.
+                unsafe { zext_transport_drop(zext_transport_move(transport)) };
+            }
+            Ok(count.into_inner())
+        }
+
+        /// A group whose port a config leaves to the program's stack is joined over the program's
+        /// transport and carries what its members say, whether the transport states the destination of
+        /// each datagram or not, and whichever way the config names the group. CONTROL: the same on
+        /// the port named.
+        #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+        )]
+        fn a_group_on_port_0_is_joined_and_carries_over_the_programs_transport() {
+            let ways = [
+                By::Listen,
+                #[cfg(feature = "session-groups")]
+                By::Row,
+            ];
+            let both = ZEXT_DATAGRAM_FACT_DESTINATION;
+            for by in ways {
+                for facts in [0, both] {
+                    let case = format!("{by:?}, facts {facts}");
+                    assert_eq!(spoken(facts, by, NAMED), Ok(1), "CONTROL: {case}");
+                    assert_eq!(spoken(facts, by, UNNAMED), Ok(1), "{case}");
+                }
+            }
+        }
+    }
 }

@@ -245,12 +245,6 @@ impl<'cfg> ReadEndpoints<'cfg> {
         // An address not read here, a group's or a client build's, is none known to be `tcp/`.
         #[cfg(feature = "app-transport")]
         let mut all_tcp = group.is_none() && (open.listen.is_none() || cfg!(feature = "peer"));
-        // A build without the multicast transport refuses every group for its scheme.
-        if let (true, Some(joined)) = (cfg!(feature = "multicast-transport"), group) {
-            if let Err(code) = crate::endpoint::group_judged(joined) {
-                self.refuse(joined, code);
-            }
-        }
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -311,8 +305,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// endpoint in the log.
     #[cold]
     fn refuse(&mut self, endpoint: &str, code: ZResult) {
-        let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
-        wz_session_core::diag_warn!("open: the endpoint {shown} is refused: {code}");
+        tell_refused(endpoint, code);
         self.refused = self.refused.or(Some(code));
     }
 
@@ -327,6 +320,13 @@ impl<'cfg> ReadEndpoints<'cfg> {
         self.dials = DialViews::new_static();
         self.dialled = Default::default();
     }
+}
+
+/// Name in the log the endpoint `code` refuses the open for.
+#[cold]
+fn tell_refused(endpoint: &str, code: ZResult) {
+    let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
+    wz_session_core::diag_warn!("open: the endpoint {shown} is refused: {code}");
 }
 
 #[cfg(test)]
@@ -1649,6 +1649,29 @@ fn rides_transport(cfg: &ConfigState, locator: &str) -> bool {
     }
 }
 
+/// Whether the link of `locator` is the program's: `cfg` is handed a transport, and the link rides
+/// it.
+#[cfg(any(feature = "multicast-transport", all(unix, feature = "link-udp")))]
+fn is_programs(cfg: &ConfigState, locator: &str) -> bool {
+    #[cfg(feature = "app-transport")]
+    return cfg.transport.is_some() && rides_transport(cfg, locator);
+    #[cfg(not(feature = "app-transport"))]
+    {
+        let _ = (cfg, locator);
+        false
+    }
+}
+
+/// Whether the address of `group`, the one the config's keys name to join, is one the stack that
+/// carries it joins ([`crate::endpoint::group_judged`]), or the code the open is refused with. The
+/// address of a group a row names is read by the row's door, which takes numbers alone
+/// (`crate::session_groups::GroupRow::judged`).
+#[cfg(feature = "multicast-transport")]
+fn judged_group(cfg: &ConfigState, group: &str) -> Result<(), ZResult> {
+    crate::endpoint::group_judged(group, is_programs(cfg, group))
+        .inspect_err(|code| tell_refused(group, *code))
+}
+
 /// Why the open refuses a config whose zid is derived from an address it does not give, in the
 /// words of the open's log and of the door that describes the open, each of which writes it after
 /// its own opening.
@@ -2362,6 +2385,10 @@ fn judge_open<'cfg>(
         open_persistence(cfg, reading.open.dial_whatami, reading.policy.get()),
         OpenRefused::Persistence
     );
+    #[cfg(feature = "multicast-transport")]
+    if let Some(group) = reading.group {
+        or_refuse!(judged_group(cfg, group), OpenRefused::Endpoint);
+    }
     or_refuse!(
         judged_endpoints(reading.group, reading.open.dial_whatami, reading.endpoints),
         |refused| refused
@@ -2388,13 +2415,9 @@ fn judged_interfaces(cfg: &ConfigState, reading: &OpenReading<'_, '_>) -> Result
     use wz_session_core::group_locator::IFACE_KEY;
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::locator_grammar::{config_value, endpoint_config, last_config_value};
-    let _ = cfg;
     let on_sockets = |endpoint: &str| {
-        #[cfg(feature = "app-transport")]
-        let programs = cfg.transport.is_some() && rides_transport(cfg, endpoint);
-        #[cfg(not(feature = "app-transport"))]
-        let programs = false;
-        !programs && matches!(read_endpoint(endpoint).scheme, Scheme::Udp | Scheme::Reth)
+        !is_programs(cfg, endpoint)
+            && matches!(read_endpoint(endpoint).scheme, Scheme::Udp | Scheme::Reth)
     };
     let of_none = |endpoint: &str, group: bool| {
         let config = endpoint_config(endpoint);
@@ -9562,14 +9585,22 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost => {
             crate::result::Z_ERR_SCOUT_NO_RESULTS
         }
-        // A node the lookup found whose locators name no link this build carries: the endpoints a
-        // config states are judged before the open (`crate::endpoint::checked`), so only
-        // a found one reaches the walk so, and pico's open answers it as it answers a stated one
-        // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
+        // A node the lookup found whose locators name no link this build carries, or no address: the
+        // endpoints a config states are judged before the open (`crate::endpoint::checked`), so only
+        // a found one reaches the walk so, and pico's open answers it as it answers a stated one,
+        // its validators leaving an address with no host or no port to no link
+        // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`),
+        // and a host no resolver finds to the link of the scheme
+        // (`crate::endpoint::address_judged`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        Refusal::Locator(wz_session_core::transport_refusal::DialRefused::Unsupported) => {
-            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
-        }
+        Refusal::Locator(
+            wz_session_core::transport_refusal::DialRefused::Unsupported
+            | wz_session_core::transport_refusal::DialRefused::BadAddress,
+        ) => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        // One past what the resolver's buffer holds is met here by a stated endpoint too.
+        Refusal::Locator(wz_session_core::transport_refusal::DialRefused::NoHost {
+            as_it_opens: false,
+        }) => Z_ERR_GENERIC,
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -9991,9 +10022,9 @@ mod coop_open_refusal_tests {
     }
 
     /// An open whose lookup found no node answers pico's code for a scout with no result, and one
-    /// whose found node names no link the build carries pico's unknown scheme; another refusal of
-    /// the first dial stays a failed transport (the CONTROL). Turned red by either arm left to the
-    /// arm of every other refusal.
+    /// whose found node names no link the build carries, or no address, pico's unknown scheme;
+    /// another refusal of the first dial stays a failed transport (the CONTROL). Turned red by any
+    /// arm left to the arm of every other refusal.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
     fn a_lookups_refusals_are_answered_as_picos_open_answers_them() {
@@ -10024,6 +10055,27 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::Locator(DialRefused::Unsupported)),
             crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+        );
+        assert_eq!(
+            first(Refusal::Locator(DialRefused::BadAddress)),
+            crate::endpoint::checked_endpoint("tcp/127.0.0.1")
+                .expect_err("an address with no port"),
+            "the code of the same endpoint stated"
+        );
+        for (as_it_opens, code) in [
+            (false, crate::result::Z_ERR_GENERIC),
+            (true, Z_ERR_TRANSPORT_OPEN_FAILED),
+        ] {
+            assert_eq!(
+                first(Refusal::Locator(DialRefused::NoHost { as_it_opens })),
+                code,
+                "a host no resolver finds, looked up as its link opens: {as_it_opens}"
+            );
+        }
+        assert_eq!(
+            crate::endpoint::checked_endpoint("tcp/[::zz]:7447"),
+            Err(crate::result::Z_ERR_GENERIC),
+            "the code of the same endpoint stated"
         );
     }
 

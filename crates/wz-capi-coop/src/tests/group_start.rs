@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use wz_capi_port::group::GroupDeclarations;
 use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, SessionDrive, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -158,6 +159,77 @@ fn asks_of(network: &Network, member: u8) -> usize {
         });
     }
     asks
+}
+
+/// The end of a token tells a member that never held it, for having joined after it was declared or
+/// lost its declaration, of none come alive, in either form of the engine's calls: of the end alone
+/// in a build that tells one of a token not held (`unheld-token-retraction`), and of nothing in any
+/// other. The CONTROLs are that nothing was told of it before, and a token declared next, told alive.
+/// Turned red by a member that takes what is said of an entity ahead of its end for news
+/// (`DirectSink::on_declare`). Run under each seed of `SEEDS`.
+#[test]
+fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
+    use LivelinessSampleKind::{Delete, Put};
+    for lost in [false, true] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].declarations = GroupDeclarations::Mapped;
+                let session = turns.open(&network, member, config);
+                session.expect("the member joins")
+            };
+            let declare = |session: &WorldMember, key: &str| {
+                let token = ListenerAsk::token(());
+                session
+                    .declare_entity_on_wire(key, WireKey::literal(), None, token)
+                    .expect("the engine has liveliness")
+                    .id
+            };
+            let told: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+            let join = || {
+                let second = open(2);
+                turns.for_ms(200);
+                let into = Arc::clone(&told);
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    let of = (sample.kind, sample.keyexpr.to_owned());
+                    into.lock().unwrap().push(of);
+                });
+                let ask = ListenerAsk::liveliness_subscriber(false, sink);
+                second
+                    .declare_entity_on_wire("demo/alive/**", WireKey::literal(), None, ask)
+                    .expect("the engine has liveliness");
+                turns.for_ms(200);
+                second
+            };
+            let first = open(1);
+            let (second, token) = if lost {
+                let second = join();
+                network.unheard.lock().unwrap().push((1, 2));
+                let token = declare(&first, "demo/alive/0");
+                network.unheard.lock().unwrap().clear();
+                (second, token)
+            } else {
+                let token = declare(&first, "demo/alive/0");
+                (join(), token)
+            };
+            turns.for_ms(200);
+            assert_eq!(*told.lock().unwrap(), [], "CONTROL: lost {lost}");
+            first.undeclare_entity(token);
+            turns.for_ms(200);
+            declare(&first, "demo/alive/new");
+            turns.for_ms(200);
+            let mut expected = vec![(Put, "demo/alive/new".to_owned())];
+            if cfg!(feature = "unheld-token-retraction") {
+                expected.insert(0, (Delete, "demo/alive/0".to_owned()));
+            }
+            assert_eq!(*told.lock().unwrap(), expected, "lost {lost}");
+            for member in [second, first] {
+                SessionDrive::close(&*member);
+            }
+        });
+    }
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
@@ -494,8 +566,10 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 /// each, and each ask is answered whole behind it: the three ask under one id for different keys. A
 /// member that says its JOIN again without opening anew is answered by none, and one that opens once
 /// the storm is over is answered as the first was. So it is beside a program that puts all the
-/// while, whose puts take the JOIN ahead, and of nodes that have another id each time. The CONTROL
-/// is one that opens alone, long after the last JOIN, met with one at once. Turned red by a debt
+/// while, whose puts take the JOIN ahead, and of nodes that have another id each time. A build that
+/// keeps no ask to answer later (no `interest-answer`) says a JOIN ahead of each answer, and no more
+/// of them than there are asks. The CONTROL is one that opens alone, long after the last JOIN, met
+/// with one at once. Turned red by a debt
 /// whose interval does not widen (`multicast_dispatch::JoinDebt::widen`) or never narrows again
 /// (`JoinDebt::rest`), by a node of another id at a known address held for one never met
 /// (`MulticastDispatcher::meet_join_seated`), by one for each put (`GroupTx::join_met`), by an
@@ -577,16 +651,26 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 turns.for_ms(TURN_MS);
                 left_ms.extend((before..joins()).map(|_| now_ms));
             }
-            let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
-            // The interval doubles from the shortest to the widest.
-            let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
-            assert!(
-                apart
-                    .iter()
-                    .skip(widens)
-                    .all(|apart| *apart >= JOIN_APART_MS),
-                "JOINs at {left_ms:?}"
-            );
+            if cfg!(feature = "interest-answer") {
+                let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
+                // The interval doubles from the shortest to the widest.
+                let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
+                assert!(
+                    apart
+                        .iter()
+                        .skip(widens)
+                        .all(|apart| *apart >= JOIN_APART_MS),
+                    "JOINs at {left_ms:?}"
+                );
+            } else {
+                // No more in one turn than there were asks in it.
+                assert!(
+                    left_ms
+                        .windows(STOCKS.len() + 1)
+                        .all(|joins| joins[0] < joins[STOCKS.len()]),
+                    "JOINs at {left_ms:?}"
+                );
+            }
             assert!(
                 left_ms.len() as u64 >= lasts_ms / (JOIN_APART_MS + 2 * TURN_MS),
                 "CONTROL: each interval has its JOIN, at {left_ms:?}"
