@@ -46,6 +46,7 @@ use wz_capi_pico::advanced::{
     ze_owned_advanced_subscriber_t, ze_undeclare_advanced_subscriber,
 };
 use wz_capi_pico::entity::{z_entity_global_id_eid, z_entity_global_id_t};
+use wz_capi_pico::result::Z_ERR_TRANSPORT_TX_FAILED;
 use wz_capi_pico::sample_miss::{ze_closure_miss, ze_closure_miss_move, ze_miss_t};
 use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
@@ -179,18 +180,25 @@ unsafe fn answer(
     for Kept(mut query) in asked {
         let eid = asked_of(z_query_loan(&query));
         if !gone(eid) {
-            let mut info = numbered(session, eid, SKIPPED);
-            let mut options: z_query_reply_options_t = std::mem::zeroed();
-            z_query_reply_options_default(&mut options);
-            options.source_info = &mut info;
-            let key = key_of(KEY);
-            let replied = z_query_reply(
-                z_query_loan(&query),
-                z_view_keyexpr_loan(&key),
-                z_bytes_move(&mut payload()),
-                &options,
-            );
-            assert_eq!(replied, Z_OK);
+            // A session its program steps waits for no room, so a reply past the link's is refused, and
+            // is made again once a step has written what went ahead of it.
+            world.until("the link to have room for a reply", || {
+                let mut info = numbered(session, eid, SKIPPED);
+                let mut options: z_query_reply_options_t = std::mem::zeroed();
+                z_query_reply_options_default(&mut options);
+                options.source_info = &mut info;
+                let replied = z_query_reply(
+                    z_query_loan(&query),
+                    z_view_keyexpr_loan(&key_of(KEY)),
+                    z_bytes_move(&mut payload()),
+                    &options,
+                );
+                assert!(
+                    matches!(replied, Z_OK | Z_ERR_TRANSPORT_TX_FAILED),
+                    "the publisher {eid}: {replied}"
+                );
+                replied == Z_OK
+            });
         }
         z_query_drop(z_query_move(&mut query));
     }
