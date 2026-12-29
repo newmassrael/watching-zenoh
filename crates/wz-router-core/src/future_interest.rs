@@ -189,7 +189,9 @@ impl InterestOrigin {
 /// What a face is to the store beside its interests and what it was told.
 #[derive(Debug, Clone, Copy)]
 struct AskingFace {
-    /// Whether the push paths may reach this face — see [`InterestOrigin`].
+    /// Whether the push paths may reach this face — see [`InterestOrigin`]. The role its interests
+    /// are held under; a face told all with nothing asked holds none, and is pushed to under the
+    /// role it is told by ([`FutureInterestStore::pushes_for_new_in`]).
     origin: InterestOrigin,
     /// Per-face monotonic decl-id source. Ids start at 1 (0 is a NON-future
     /// current-dump reply id and pico's declarations-propagation sentinel, so any
@@ -227,10 +229,6 @@ pub struct FutureInterestStore<V> {
     /// going down: the face holds each entry as a row until it is retracted, whether or not an
     /// interest still asks.
     told: DeclaredRows<Told<V>>,
-    /// Whether every face with an entry asks for everything declared, as each does of a node that
-    /// answers no Interest ([`ask_for_everything`](Self::ask_for_everything)): `interests` is
-    /// then empty.
-    asked_for_everything: bool,
 }
 
 impl<V> FutureInterestStore<V> {
@@ -240,7 +238,6 @@ impl<V> FutureInterestStore<V> {
             faces: AssignedKeyMap::default(),
             interests: DeclaredRows::new(keys),
             told: DeclaredRows::new(keys),
-            asked_for_everything: false,
         }
     }
 
@@ -283,34 +280,31 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
             .origin
     }
 
-    /// The replies the interests want for a newly-learned `new_ke`: each face, the reply keyexpr,
-    /// and whether it aggregates, in order. A key that one interest of a face aggregates and
-    /// another asks for as a resource is the aggregate, so that it is folded once.
+    /// The replies the faces the push paths may reach are owed for a newly-learned `new_ke`: each
+    /// face, the reply keyexpr, whether it aggregates, and the role the face is reached under, in
+    /// order. One of `told_all` is owed the key itself, whatever it asked for. A key that one
+    /// interest of a face aggregates and another asks for as a resource is the aggregate, so that
+    /// it is folded once.
     fn replies_for<'a>(
         &'a self,
         keys: &'a KeyTree,
         new_ke: &'a str,
-    ) -> Vec<(FaceId, &'a str, bool)> {
-        if self.asked_for_everything {
-            let mut faces: Vec<FaceId> = self.faces.iter().map(|(face, _)| *face).collect();
-            faces.sort_unstable();
-            return faces
-                .into_iter()
-                .map(|face| (face, new_ke, false))
-                .collect();
-        }
+        told_all: impl Iterator<Item = (FaceId, InterestOrigin)>,
+    ) -> Vec<(FaceId, &'a str, bool, InterestOrigin)> {
+        let mut replies: Vec<_> = told_all
+            .map(|(face, role)| (face, new_ke, false, role))
+            .collect();
         // Every declaration asks, and most nodes hold no future interest.
-        if self.interests.is_empty() {
-            return Vec::new();
+        if !self.interests.is_empty() {
+            for (target, holders) in self.interests.on(keys).keys_intersecting(new_ke) {
+                replies.extend(holders.declarations().filter_map(|(face, asked)| {
+                    let role = self.pushed_to(face)?;
+                    let reply_ke = if asked.aggregate { target } else { new_ke };
+                    Some((face, reply_ke, asked.aggregate, role))
+                }));
+            }
         }
-        let mut replies = Vec::new();
-        for (target, holders) in self.interests.on(keys).keys_intersecting(new_ke) {
-            replies.extend(holders.declarations().map(|(face, asked)| {
-                let reply_ke = if asked.aggregate { target } else { new_ke };
-                (face, reply_ke, asked.aggregate)
-            }));
-        }
-        replies.sort_unstable();
+        replies.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         replies.dedup_by(|again, kept| {
             let same = (again.0, again.1) == (kept.0, kept.1);
             if same {
@@ -419,8 +413,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
 
     /// Drop the entry of a face left with no interest and nothing told.
     fn drop_if_idle(&mut self, face: FaceId) {
-        if !self.asked_for_everything && !self.interests.declares(face) && !self.told.declares(face)
-        {
+        if !self.interests.declares(face) && !self.told.declares(face) {
             self.faces.remove(&face);
         }
     }
@@ -442,14 +435,6 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         }
         self.interests
             .insert(keys, face, interest_id, target, Asked { aggregate });
-    }
-
-    /// Hold `face`, whose role is `origin`, as one that asks for everything declared from now on,
-    /// until it goes: what a node that answers no Interest tells the faces it tells what they ask
-    /// for. Such a node keeps no interest of any face, so every face held here asks so.
-    pub fn ask_for_everything(&mut self, face: FaceId, origin: InterestOrigin) {
-        self.asked_for_everything = true;
-        self.face_entry(face).origin = origin;
     }
 
     /// Record a CLIENT face's FUTURE interest for `target` (a resolved literal; a
@@ -594,6 +579,9 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// region a face is in, so that a declaration made in a region served by the peer hat is
     /// not pushed to another face of it, and which faces a derived declaration of one region
     /// is meant for.
+    ///
+    /// `told_all` are the faces told every declaration with nothing asked, each once and with the
+    /// role it is told by, which the router's table of its faces says and this store does not.
     pub fn pushes_for_new_in<
         R: Fn(FaceId, InterestOrigin) -> bool,
         F: Fn(&KeyTree, &str, FaceId, bool) -> V,
@@ -602,19 +590,17 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         keys: &mut KeyTree,
         new_ke: &str,
         origin: Option<FaceId>,
+        told_all: impl Iterator<Item = (FaceId, InterestOrigin)>,
         reaches: R,
         value_of: F,
     ) -> Vec<(FaceId, String, u64, V)> {
         // Read: the reply kes each asking face wants and the value each would carry, kept only
         // where interning would push (a new reply ke or a changed value).
         let mut to_push: Vec<(FaceId, String, V)> = Vec::new();
-        for (face, reply_ke, aggregate) in self.replies_for(keys, new_ke) {
+        for (face, reply_ke, aggregate, role) in self.replies_for(keys, new_ke, told_all) {
             if origin == Some(face) {
                 continue; // never echo a declaration back to the face that sourced it
             }
-            let Some(role) = self.pushed_to(face) else {
-                continue;
-            };
             if !reaches(face, role) {
                 continue;
             }
@@ -954,7 +940,8 @@ mod tests {
             origin: Option<FaceId>,
             value_of: F,
         ) -> Vec<(FaceId, String, u64, V)> {
-            self.pushes_for_new_in(keys, new_ke, origin, |_, _| true, value_of)
+            let told_all = core::iter::empty();
+            self.pushes_for_new_in(keys, new_ke, origin, told_all, |_, _| true, value_of)
         }
     }
 
@@ -973,27 +960,48 @@ mod tests {
         assert!(keys.is_empty());
     }
 
-    /// A face that asks for everything is pushed each key once under the id 0, held with nothing
-    /// told, and pushed to no more once it goes. Turned red by a store that reads its interests
-    /// alone (`replies_for`), or that forgets a face told nothing (`drop_if_idle`).
+    /// A face told all with nothing asked is pushed each key once, holds nothing here before the
+    /// first and nothing once the last is withdrawn, and one that asked is pushed what it asked for
+    /// beside it. Turned red by a store that reads its interests alone, or that takes each face it
+    /// holds for one told all (`replies_for`).
     #[test]
     fn a_face_that_asks_for_everything_is_pushed_every_key() {
         let mut keys = KeyTree::new(keys());
         let mut store = FutureSubStore::new(&mut keys);
-        store.ask_for_everything(face(1), InterestOrigin::Client);
-        store.ask_for_everything(face(2), InterestOrigin::PeerHat);
+        store.store_interest(&mut keys, face(3), 7, "demo/*".to_owned(), false);
         let pushed = |store: &mut FutureSubStore, keys: &mut KeyTree, key: &str| {
-            let pushes = store.pushes_for_new(keys, key, Some(face(2)), |_, _, _, _| ());
-            let to: Vec<_> = pushes.into_iter().map(|(to, key, ..)| (to, key)).collect();
+            let told_all = [
+                (face(2), InterestOrigin::PeerHat),
+                (face(1), InterestOrigin::Client),
+            ];
+            let from = Some(face(2));
+            let any = |_, _| true;
+            let all = told_all.into_iter();
+            let pushes = store.pushes_for_new_in(keys, key, from, all, any, |_, _, _, _| ());
+            let to: Vec<_> = pushes.into_iter().map(|(to, ..)| to).collect();
             to
         };
-        for key in ["demo/a", "other/b"] {
-            let to = pushed(&mut store, &mut keys, key);
-            assert_eq!(to, [(face(1), key.to_string())], "all but the declarer");
+        assert_eq!(store.face_count(), 1, "the face that asked alone");
+        for (key, to) in [
+            ("demo/a", &[face(1), face(3)][..]),
+            ("other/b", &[face(1)][..]),
+        ] {
+            assert_eq!(
+                pushed(&mut store, &mut keys, key),
+                to,
+                "all but the declarer"
+            );
             assert!(pushed(&mut store, &mut keys, key).is_empty(), "told once");
         }
-        store.purge_face(&mut keys, face(1));
-        assert!(pushed(&mut store, &mut keys, "demo/c").is_empty(), "gone");
+        for key in ["demo/a", "other/b"] {
+            store.forgets_for_withdrawn(&mut keys, key, |_, _, _, _| false);
+        }
+        assert_eq!(
+            store.face_count(),
+            1,
+            "nothing is kept of a face told nothing"
+        );
+        store.assert_faces();
     }
 
     /// The rows the store holds are its interests, one per face and id whatever the role it is

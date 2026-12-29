@@ -2360,6 +2360,9 @@ struct RouterFaceState {
     /// Whether the far end told this node a link-state list since the face came up, one of no
     /// entry among them ([`FaceRouter::list_told`]).
     list_told: bool,
+    /// The role the face is reached under where it is told all the node holds with nothing asked
+    /// ([`OnTables::tell_unasked`]); `None` for one told what it asks for.
+    told_unasked: Option<InterestOrigin>,
     /// How often the aliases above changed ([`OnTables::absorb_keyexpr_declaration`]): the legs the
     /// face keeps for them ([`AliasRoutes`]) are of one count alone.
     aliases_changed: u64,
@@ -11961,6 +11964,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.runtime.tier);
         let faces = &tables.faces;
@@ -11968,6 +11972,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
+            faces.told_unasked(answers),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces.get(&face).map(|s| s.runtime.tier) != origin_tier
@@ -12013,6 +12018,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         // A face of a south peer-hat region is offered every registration of a token another
         // region holds, whether or not what self advertises into its region moved, and is told
         // the token if it asked and was not told it yet: the pin propagates each registration to
@@ -12039,6 +12045,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
+            faces.told_unasked(answers),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces
@@ -12080,6 +12087,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.runtime.tier);
@@ -12088,6 +12096,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             new_ke,
             Some(origin),
+            faces.told_unasked(answers),
             |face, role| {
                 role != InterestOrigin::PeerHat
                     || faces.get(&face).map(|s| s.runtime.tier) != origin_tier
@@ -12548,12 +12557,14 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
+            faces.told_unasked(answers),
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |_, _, _, _| (),
         );
@@ -12585,6 +12596,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let (faces, hats, mode) = (&tables.faces, &tables.hats, tables.node_mode);
@@ -12592,6 +12604,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
+            faces.told_unasked(answers),
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |keys, reply_ke, dest, aggregate| {
                 if aggregate {
@@ -12673,12 +12686,14 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        let answers = self.answers_interests();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             None,
+            faces.told_unasked(answers),
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |_, _, _, _| (),
         );
@@ -17191,6 +17206,7 @@ impl<
                 named_before: None,
                 initial_final: false,
                 list_told: false,
+                told_unasked: None,
                 aliases_changed: 0,
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
