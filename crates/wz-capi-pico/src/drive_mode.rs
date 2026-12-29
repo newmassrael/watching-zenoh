@@ -1962,13 +1962,13 @@ mod shared_transport_tests {
                 reserved: 0,
             };
             let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
-            let mut this = zext_owned_transport_t::null_value();
-            // SAFETY: a writable slot, a storage nothing else is given and a whole table.
-            assert_eq!(
-                unsafe { zext_transport_new(&mut this, storage, &calls) },
-                Z_OK
-            );
-            this
+            // SAFETY: a slot whose zeroes are its null, a storage nothing else is given and a whole
+            // table.
+            unsafe {
+                let mut this: zext_owned_transport_t = core::mem::zeroed();
+                assert_eq!(zext_transport_new(&mut this, storage, &calls), Z_OK);
+                this
+            }
         }
 
         /// A session of the group `locator` names, over `transport`, that this thread drives.
