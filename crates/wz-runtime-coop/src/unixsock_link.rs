@@ -275,6 +275,17 @@ mod tests {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }
+
+        fn open_listener_for(
+            &self,
+            _at: Locator,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            Err(crate::session_drive::listen_row_tests::answer(
+                endpoint, row,
+            ))
+        }
     }
 
     crate::ip_link::places_behind_tables!(
@@ -290,6 +301,15 @@ mod tests {
 
     fn links(open: &TestOpen) -> UnixsockLinks<NoLinks, TestOpen> {
         UnixsockLinks::new(NoLinks::default(), open.clone())
+    }
+
+    /// A port of the stack beside is asked for by its endpoint's text and row. Turned red by a stack
+    /// that drops either.
+    #[test]
+    fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
+        crate::session_drive::listen_row_tests::the_stack_beside_is_handed_the_row(&links(
+            &TestOpen::default(),
+        ));
     }
 
     /// The texts a link reports as its own end and the one it writes to.
