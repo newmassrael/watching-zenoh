@@ -1079,7 +1079,8 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// A key is alive while one link says a token on it: the end of a link tells a liveliness subscriber
 /// nothing of a key another link says, whichever of the two came up first, whether one node or two
 /// are at their far ends, and however each named the key; the key is told gone once, as the last
-/// link that said it ends, in one turn with the others or after them. Where the other link says
+/// link that said it ends, in one turn with the others or after them. A token one node says over
+/// both links is told alive once, and two nodes' tokens each. Where the other link says
 /// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
 /// are the faces the listener holds and what was heard before the first end. Turned red by a
 /// retraction that asks no other face (`still_said`), one that asks whether the far end is
@@ -1121,7 +1122,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the new link ends and the old one stays",
@@ -1129,7 +1130,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[4]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the old link ends before the new one comes up",
@@ -1145,7 +1146,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3], &[4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "both links end in one turn",
@@ -1153,7 +1154,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3, 4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "the node opened again says no token",

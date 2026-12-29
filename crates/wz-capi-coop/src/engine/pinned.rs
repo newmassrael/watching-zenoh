@@ -238,10 +238,10 @@ pub(super) fn still_said<
 /// or by a link and a group, tells each of its tokens over both under the one id it gave it, and
 /// zenoh-pico keeps a session's remote tokens by that id alone, a repeat telling nothing
 /// (`vendor/zenoh-pico/src/session/liveliness.c` @
-/// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). A token that comes is news to the rows that
-/// hear none of these; one its node takes back it takes back everywhere, so its rows over them say
-/// nothing from here on (`TableViewMut::take_back`), and its going is news once to each row that
-/// hears any.
+/// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). A token that
+/// comes is news to the rows that hear none of these; one its node takes back it takes back
+/// everywhere, so its rows over them say nothing from here on (`TableViewMut::take_back`), and its
+/// going is news once to each row that hears any.
 // Out of line: a token whose key nothing else holds, which nearly every one is, ends at the count.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
 #[inline(never)]
