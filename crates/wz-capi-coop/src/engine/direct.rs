@@ -10349,6 +10349,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 generation,
             );
             state.bring_up_with(at, now_us);
+            // No send picks the link before this hold ends, so no query under a wider id goes to it.
+            #[cfg(feature = "query")]
+            super::tables_mut(&mut state.app).keep_requests_to(records.actions.request_id_bits());
             // Named by now, under the lock a take keeps a put for the link under.
             #[cfg(wz_kept_reports)]
             if let Some(place) = state.faces.face(at) {
