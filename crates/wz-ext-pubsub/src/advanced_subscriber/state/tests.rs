@@ -901,7 +901,9 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     let [JobOut::Start(word)] = started[..] else {
         panic!("one start for the source met, under the history: {started:?}");
     };
-    assert!(seq_mut(&mut state, &src(&[0x02], 7)).job);
+    assert!(seq_mut(&mut state, &src(&[0x02], 7))
+        .marks
+        .has(SourceState::JOB));
 
     state.finish_history();
     assert_eq!(
@@ -921,7 +923,9 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     let _ = state.ingest(other, true, NOW);
     assert!(matches!(jobs.lock().unwrap()[3..], [JobOut::Start(_)]));
     assert!(
-        !seq_mut(&mut state, &src(&[0x03], 7)).job,
+        !seq_mut(&mut state, &src(&[0x03], 7))
+            .marks
+            .has(SourceState::JOB),
         "a start the host did not take is no job"
     );
 }

@@ -42,7 +42,7 @@ use super::port::{
     catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
     z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
-    PutLinks, TimeBaseLoan, ALONE_ASKS_NO_POLICY, HEARS_OTHERS_ALONE, POLICY_OFF,
+    PutLinks, TimeBaseLoan, HEARS_OTHERS_ALONE, POLICY_OFF,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
@@ -133,9 +133,6 @@ struct Shared {
     endpoint: ThreadsMutex<*const ThreadsMutex<State>>,
     /// What the drive puts with, and the lock that makes one drive at a time.
     out: ThreadsMutex<Out>,
-    /// Whether a piece put to the key that some of its links had no room for can be put to their
-    /// nodes alone.
-    addresses: bool,
     times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
     session: z_loaned_session_t,
@@ -470,7 +467,6 @@ pub(super) unsafe fn bind(
                 bytes: vec![0; sample_bytes],
                 links: PutLinks::default(),
             }),
-            addresses: ALONE_ASKS_NO_POLICY || facts.targeted_publication,
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
@@ -562,10 +558,9 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
             let mut each = links
                 .each()
                 .map(|(node, outcome)| (node.as_ref().map(node_of), outcome));
-            let addresses = shared.addresses;
             locked(state)
                 .endpoint
-                .settle_links(outcome, addresses, &mut each, now_ms);
+                .settle_links(outcome, &mut each, now_ms);
         }
         if !next_ms.is_null() {
             *next_ms = locked(state)
