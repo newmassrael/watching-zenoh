@@ -338,13 +338,9 @@ const AMID_SHIFT: u32 = 11 + 3 * cfg!(feature = "replay-cache") as u32;
 const AMID_SHIFT: u32 = 9;
 /// The bit of a face's mark set while its link owes its peer the end of the declarations it is
 /// told as it comes up (`Session::hold_chains_of`). Apart from `OWES`: its link has room, and it
-/// ends with the replay's turns. No bit in a build whose links hold nothing for that end.
-#[cfg(any(wz_owes_answers, wz_holds_chains))]
-const AMID: MarkWord = if cfg!(wz_holds_chains) {
-    1 << AMID_SHIFT
-} else {
-    0
-};
+/// ends with the replay's turns. A build whose links hold nothing for that end has no such bit.
+#[cfg(wz_holds_chains)]
+const AMID: MarkWord = 1 << AMID_SHIFT;
 /// The read left an answer where its link holds it, there being no room for the answer to wait for
 /// the running call of its get ([`OwesMark::leave_answer`]). Apart from [`LEFT`], whose Request
 /// waits for the peer to read what it is owed: this one waits for the program alone, so what the
@@ -590,7 +586,10 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn requests_wait(self) -> bool {
-        owes_in(self.0) || self.0 & AMID != 0
+        let waits = owes_in(self.0);
+        #[cfg(wz_holds_chains)]
+        let waits = waits || self.amid();
+        waits
     }
 
     /// Whether the face's link owed its peer the end of the declarations

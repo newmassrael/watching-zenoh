@@ -56,13 +56,13 @@ extern "C" {
  * pair of nodes, one that dials and one that listens (RFC 9257, section 6), and
  * is made of at least 128 bits of randomness, never of a password.
  *
- * z_open answers _Z_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
+ * z_open answers ZEXT_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
  * psk_identity without the other; for either beside a certificate, a private
  * key or enable_mtls of the same locator; for a dtls/ endpoint with no key; for
  * a value outside the ones above; and for min_tls_version without a key, of a
  * dtls/ link, or of 1.2 in a library without link-tls-psk-legacy-suite. A
  * transport of dtls in a library without link-dtls is
- * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
+ * ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
  *
  * A peer of another key, or of another identity, is refused at once by a tls/
  * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
