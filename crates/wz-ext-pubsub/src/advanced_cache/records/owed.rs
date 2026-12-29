@@ -172,3 +172,6 @@ impl RecordQueue {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

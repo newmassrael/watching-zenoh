@@ -59,7 +59,7 @@ host-sync = [
 # each cache's samples there or in bytes a program lends (`CacheMemory`).
 cache-heap = []
 # What is left of an answer a cache's queryable gave no further for want of its link's room, kept in
-# the cache's memory (`advanced_cache::AnswerLeft`) until the host is told of room and goes on with it. For
+# the cache's memory until the host is told of room and goes on with it. For
 # a host whose engine tells it so (`SessionApi::after_answer`); off, a sample refused is warned about and
 # the answer goes on to the next, as upstream's does.
 owed-answers = []
@@ -268,3 +268,6 @@ workspace = true
 when = ["advanced-publisher", "advanced-subscriber"]
 one-of = ["std", "host-sync"]
 says = "the advanced publisher and subscriber take a lock"
+
+[package.metadata.wz.basis]
+owed-answers = "use: A subscriber on a slow link is given the whole of what a cache keeps for it, the answer going on as its link has room."
