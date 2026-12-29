@@ -4356,6 +4356,11 @@
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 std" = ""
 
+# What a get's report says of the one link of a session that takes no other (no `listen`), whose
+# request waits by a plan's write: the legs above that report hold `listen`. NOT YET MEASURED.
+"wz-capi-coop:tests::lost_in_a_wait::a_waiting_gets_report:434cc4d3" = "wz-capi-coop|hook|tests::lost_in_a_wait::a_waiting_gets_report|"
+"wz-capi-coop:tests::lost_in_a_wait::a_waiting_gets_report:434cc4d3 link-report" = ""
+
 # The same in a build whose reads are a team's (`read-team`): what a link's read kept of the
 # peer's naming is forgotten once a second link joined the face, though it went again.
 "wz-capi-coop:tests::multilink_join:::366ac4a4" = "wz-capi-coop|hook|tests::multilink_join::|"
