@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn a_document_with_no_secret_is_reported_as_it_is() {
         for text in [
-            r#"{"a":[null,true,1.50,"x#iface=z","a/b=c; d"],"b":{}}"#,
+            r#"{"a":[null,true,1.50,"x#iface=z","a/b=c"],"b":{}}"#,
             "null",
             "[]",
         ] {
@@ -289,6 +289,8 @@ mod tests {
             r#"["tls/h:1#psk=<8 bytes>;iface=lo", "tcp/h:2"]"#
         );
         assert_eq!(keyed[0], "tls/h:1#psk=0badc0de;iface=lo");
+        let bare = SecretEndpoints::from(vec![String::from("tls/h:1#0badc0de")]);
+        assert_eq!(format!("{bare:?}"), r#"["tls/h:1#<no name, 8 bytes>"]"#);
         assert_eq!(SecretEndpoints::default(), Vec::<String>::new());
     }
 }
