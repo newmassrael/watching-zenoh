@@ -1944,9 +1944,10 @@ pub trait EventSink {
     }
 
     /// Whether the host leaves an answer to a get unread now, having no place for it till the get may
-    /// be handed it: a message of at most `wire` bytes that begins with `head`
-    /// ([`crate::network_message::answered_by`]). Asked where [`Self::leaves_request`] is, of each
-    /// Response and each Declare made for an Interest, before it is read, counted or admitted, and of
+    /// be handed it, or a Declare, having none for what it tells the program: a message of at most
+    /// `wire` bytes that begins with `head` ([`crate::network_message::answered_by`],
+    /// [`crate::network_message::declares`]). Asked where [`Self::leaves_request`] is, of each
+    /// Response and each Declare, before it is read, counted or admitted, and of
     /// one in fragments before its last; and a host that leaves one says so of [`Self::reads_on`].
     /// Defaults to `false`.
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
