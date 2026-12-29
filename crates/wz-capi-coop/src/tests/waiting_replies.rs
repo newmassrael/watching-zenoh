@@ -1134,10 +1134,11 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
                 ..tx_queue
             };
             let (engine, told) = answering_by(&waits, REPLIES, &sim, &[STAND_IN_AT, beside]);
-            // The next callback, of the same query: the peer is read no further once it is owed.
+            // The next callback, of the same query: the peer is read no further once it is owed. Its replies
+            // are others: two of the same bytes are one made twice (`FinalHolds::say_refused`).
             let (into, clock) = (told.clone(), sim.clock());
             declare(&engine, "demo/long/*", move |engine, query, row| {
-                for number in 0..REPLIES {
+                for number in REPLIES..2 * REPLIES {
                     let came = reply_own(engine, query, row, &[number; LONG]);
                     into.lock().unwrap().push((came, clock.now_us()));
                 }
