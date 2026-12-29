@@ -2032,7 +2032,12 @@ impl Reserved {
     }
 
     /// The pools of the context held, or `None`.
-    #[cfg(any(test, feature = "object-pool", feature = "config-document"))]
+    #[cfg(any(
+        test,
+        feature = "object-pool",
+        feature = "config-document",
+        all(feature = "query", not(feature = "multi-thread"))
+    ))]
     fn pools(&self) -> Option<&Pools> {
         let context = self.context?;
         // SAFETY: a context held is laid and lives until it is taken from here, and is reached
