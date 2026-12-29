@@ -738,8 +738,8 @@ fn main() {
     }
     // Whether a send of the calling thread may wait for its links' room
     // (`Session::waits_for_no_room`): asked by every send that waits for room with nothing held,
-    // by a queryable's reply and by a put.
-    if !in_place && ((send_waits && !one_link) || pushes || owes_answers) {
+    // by a queryable's reply, by a put, and by a get on the one link of one thread.
+    if !in_place && ((send_waits && !one_link) || pushes || owes_answers || (queries && one_link)) {
         println!("cargo:rustc-cfg=wz_room_asks");
     }
     // A flush or a stop of a client waits after its step for what its link still owes its stack

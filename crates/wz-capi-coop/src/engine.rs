@@ -12808,7 +12808,7 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // session makes of its own, a read's answers among them, and the program's sends inside a
         // callback wait for nothing, as they
         // do where the link answers at once; the program's own name the wait as they are made
-        // (`Session::on_dial`).
+        // (`Session::on_dial`, and a get's as its leg is sent).
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
         // A session its program drives is one sender, which drops nothing for room: the link's
@@ -24180,8 +24180,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     let place = core.faces.face(at);
                     let wire = place.and_then(|place| FaceRec::up_wire(place));
-                    #[cfg(not(wz_request_passes))]
+                    #[cfg(not(any(wz_request_passes, all(wz_one_link, not(wz_in_place)))))]
                     let sent = wire.and_then(|link| legs.own(at, &link, &mut entry));
+                    // One thread's one link: nothing runs beside the send, so the link waits for its
+                    // room in place within the request's own deadline, as it does for a put
+                    // (`Session::on_dial`), and the way is named back before the take ends.
+                    #[cfg(all(wz_one_link, not(wz_in_place)))]
+                    let sent = wire.and_then(|link| {
+                        use wz_session_core::session_actions::RoomAsk;
+                        let before = link.set_room_ask(if self.waits_for_no_room() {
+                            RoomAsk::Tries
+                        } else {
+                            RoomAsk::Waits
+                        });
+                        let sent = legs.own(at, &link, &mut entry);
+                        link.set_room_ask(before);
+                        sent
+                    });
                     // Sent under the take, and owed to the face past it where its link had no room.
                     #[cfg(wz_request_passes)]
                     let sent = wire.map(|link| {
