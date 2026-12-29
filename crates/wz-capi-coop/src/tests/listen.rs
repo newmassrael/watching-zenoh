@@ -2754,8 +2754,7 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
         let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
         sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
         sim.turns_to_rest();
-        let lost = |peer: &IpEngine| wz_capi_port::SessionApi::session_link_counts(peer).links_lost;
-        assert_eq!(lost(&peer), 0, "CONTROL: the link stands");
+        assert_eq!(peer.faces_up(), 1, "CONTROL: the link stands");
 
         sim.refuse_next_datagram_of(host(3), PAST, ENDED);
         let found = Rc::new(Cell::new(None));
@@ -2774,7 +2773,7 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
                 return true;
             }
             // The next rest: of the same wait where the put did not end it.
-            out.set(Some((lost(&putting), clock.now_us() - put_us)));
+            out.set(Some((putting.faces_up(), clock.now_us() - put_us)));
             false
         });
         assert!(
@@ -2783,8 +2782,8 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
         );
         assert_eq!(
             found.get(),
-            Some((1, 0)),
-            "links lost by the read's next rest, and how long after the put it came (seed {seed:#x})"
+            Some((0, 0)),
+            "links up at the read's next rest, and how long after the put it came (seed {seed:#x})"
         );
     });
 }
