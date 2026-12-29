@@ -201,7 +201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of what was taken for an answer and not used, with the session's lock let go of first.
     #[inline(always)]
-    fn let_go_answer(&mut self) {
+    pub(super) fn let_go_answer(&mut self) {
         if self.records.answers.taken.is_some() {
             cold_path();
             self.let_go();

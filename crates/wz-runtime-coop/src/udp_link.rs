@@ -257,6 +257,20 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Size this socket's two kernel buffers as `buffers` states, before it connects: what its
+    /// endpoint's `so_sndbuf` and `so_rcvbuf` ask for, a size past the system's own maximum held to
+    /// it as a stream's is. `None`, the provided answer, for a stack that sizes no socket: a link
+    /// that states a size there is refused, where its datagrams would be lost past the buffer it
+    /// asked to have widened.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), Self::Error>> {
+        let _ = buffers;
+        None
+    }
+
     /// Whether a dial connects its socket to the peer it dials ([`Self::connect`]), as zenoh's
     /// UDP link does (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
     /// `socket.connect(dst_addr).await.map_err(|e| {`): the stack then hands the link only its
@@ -879,7 +893,9 @@ pub fn endpoint_interface(endpoint: &str) -> Option<&str> {
 ///
 /// Where the endpoint names the address the socket is bound to (`link-socket-place`,
 /// [`SocketPlace::dialled`]) it is bound there in place of [`dial_bind`]'s, and where it states a
-/// mark the socket's packets carry it ([`DatagramSocket::mark_packets`]).
+/// mark the socket's packets carry it ([`DatagramSocket::mark_packets`]). Where it states a buffer
+/// of the socket (`stream-socket-buffers`) the socket is sized before it connects
+/// ([`DatagramSocket::size_buffers`]).
 pub fn dial_socket<S: DatagramSocket>(
     net: &S::Net,
     local: IpAddr,
@@ -902,6 +918,7 @@ pub fn dial_socket<S: DatagramSocket>(
     if let (Some(iface), true) = (iface, by_device) {
         socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
     }
+    size_socket(&socket, endpoint)?;
     mark_socket(&socket, &place, peer)?;
     if S::CONNECTS {
         socket.connect(peer).map_err(bind_refused::<S>)?;
@@ -917,7 +934,8 @@ pub fn dial_socket<S: DatagramSocket>(
 /// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
 /// `return _z_udp_unicast_listen(&self->_socket._udp._sock, self->_socket._udp._rep, tout);`). A
 /// failed bind is the stack's refusal ([`bind_refused`]). A mark the endpoint states
-/// (`link-socket-place`) is carried by every packet the port sends.
+/// (`link-socket-place`) is carried by every packet the port sends, and the buffers it states
+/// (`stream-socket-buffers`) are the port's, which all its peers' datagrams share.
 pub fn listen_socket<S: DatagramSocket>(
     net: &S::Net,
     at: SocketAddr,
@@ -935,6 +953,7 @@ pub fn listen_socket<S: DatagramSocket>(
     {
         socket.bind_to_device(iface).map_err(refused)?;
     }
+    size_socket(&socket, endpoint)?;
     mark_socket(&socket, &place, at)?;
     Ok(socket)
 }
@@ -956,6 +975,35 @@ pub fn placed_socket<S: DatagramSocket>(
     }
     mark_socket(&socket, place, at)?;
     Ok(socket)
+}
+
+/// Size `socket`'s buffers as `endpoint` states, for good refused on a stack that sizes no socket and
+/// for a size the platform refuses, as a stream's dial refuses it
+/// ([`crate::stream_link::refuse_stated_options`]): a key the endpoint states is never left unapplied.
+#[cfg(feature = "stream-socket-buffers")]
+fn size_socket<S: DatagramSocket>(
+    socket: &S,
+    endpoint: &str,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+    let buffers = crate::stream_link::endpoint_buffers(endpoint)?;
+    if buffers == wz_session_core::locator_grammar::StreamBuffers::NONE {
+        return Ok(());
+    }
+    match socket.size_buffers(buffers) {
+        Some(Ok(())) => Ok(()),
+        Some(Err(_)) | None => Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported),
+    }
+}
+
+/// See the form of this function with `stream-socket-buffers`: a build that sizes no socket reads no
+/// endpoint's buffers.
+#[cfg(not(feature = "stream-socket-buffers"))]
+#[inline(always)]
+fn size_socket<S: DatagramSocket>(
+    _socket: &S,
+    _endpoint: &str,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
+    Ok(())
 }
 
 /// Mark the packets of `socket`, of `at`'s family, as `place` states: refused for good on a stack
@@ -2227,6 +2275,19 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
         }
     }
 
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), Self::Error>> {
+        match self {
+            Self::Own(socket) => socket
+                .size_buffers(buffers)
+                .map(|sized| sized.map_err(PortPeerError::Socket)),
+            Self::Port(share) => share.size_buffers(buffers),
+        }
+    }
+
     #[cfg(feature = "link-socket-place")]
     fn mark_packets(&self, class: u32) -> Option<Result<bool, Self::Error>> {
         match self {
@@ -2509,6 +2570,8 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::link::UDP_LINK_MTU;
     use wz_session_core::link::{LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome};
+    #[cfg(feature = "stream-socket-buffers")]
+    use wz_session_core::locator_grammar::StreamBuffers;
     use wz_session_core::qos::Priority;
     use wz_session_core::reliability::Reliability;
 
@@ -4161,6 +4224,53 @@ mod tests {
     /// The loop of a stack whose dial does not connect its socket.
     type Loop = LoopOf<false>;
 
+    /// A `udp/` dial and a `udp/` port size their sockets as their endpoint states, the dial's before
+    /// it connects; an endpoint that states no buffer (the CONTROL) sizes none, and a stack that sizes
+    /// no socket, a size the platform refuses and one that is no number refuse the link for good.
+    /// Turned red by a dial or a port that drops the buffers (`size_socket`), or opens a link whose
+    /// buffers it could not give.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_udp_link_sizes_its_socket_as_its_endpoint_says() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let by = UdpInterfaceBind::Address;
+        let dial = |config: &str| {
+            let endpoint = alloc::format!("udp/10.0.0.1:7447{config}");
+            dial_socket::<ConnectingLoop>(&(), node, peer, &endpoint, by)
+        };
+        assert_eq!(dial("").expect("CONTROL").sized.get(), None, "CONTROL");
+        assert_eq!(dial("#tout=5").expect("CONTROL").sized.get(), None);
+        let near = dial("#so_rcvbuf=65536").expect("a dial");
+        let wide = StreamBuffers {
+            send: None,
+            receive: Some(65_536),
+        };
+        assert_eq!(near.sized.get(), Some((wide, false)), "before it connects");
+        assert_eq!(near.connected.get(), Some(peer), "CONTROL: it did connect");
+        for config in ["#so_rcvbuf=2097152", "#so_rcvbuf=big"] {
+            assert_eq!(
+                dial(config).err(),
+                Some(LinkOpenError::Unsupported),
+                "{config}"
+            );
+        }
+        let at = SocketAddr::from(([0, 0, 0, 0], 7447));
+        let text = "udp/0.0.0.0:7447#so_sndbuf=8192;so_rcvbuf=65536";
+        let port = listen_socket::<Loop>(&(), at, text, by).expect("a listener");
+        let both = StreamBuffers {
+            send: Some(8_192),
+            ..wide
+        };
+        assert_eq!(port.sized.get(), Some((both, false)));
+        assert_eq!(
+            listen_socket::<Lending>(&(), at, text, by).err(),
+            Some(LinkOpenError::Unsupported),
+            "a stack that sizes no socket"
+        );
+    }
+
     /// A `udp/` dial binds its socket to the address its endpoint names in place of the node's own,
     /// whatever `udp-interface-bind` says, and both ends mark their packets as theirs states; a
     /// family with no option for the mark goes on unmarked, and a mark the stack refuses, a stack
@@ -4290,6 +4400,9 @@ mod tests {
         bound: Option<SocketAddr>,
         #[cfg(feature = "link-socket-place")]
         marked: Cell<Option<u32>>,
+        /// The buffers the socket was given (`size_buffers`), and whether it had a peer by then.
+        #[cfg(feature = "stream-socket-buffers")]
+        sized: Cell<Option<(StreamBuffers, bool)>>,
         /// The peer a dial connected the socket to (`ConnectingLoop`), and whether it refuses to.
         connected: Cell<Option<SocketAddr>>,
         refuses_connect: bool,
@@ -4374,6 +4487,17 @@ mod tests {
                 bound: Some(at),
                 ..LoopState::default()
             }))
+        }
+
+        // The test's host has no buffer of more than a mebibyte, and refuses one.
+        #[cfg(feature = "stream-socket-buffers")]
+        fn size_buffers(&self, buffers: StreamBuffers) -> Option<Result<(), Refused>> {
+            if buffers.receive.is_some_and(|bytes| bytes > 1 << 20) {
+                return Some(Err(Refused::Failed));
+            }
+            self.sized
+                .set(Some((buffers, self.connected.get().is_some())));
+            Some(Ok(()))
         }
 
         // The test's host marks its IPv4 sockets, with a class of one octet, and no IPv6 one.

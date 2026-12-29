@@ -1529,7 +1529,7 @@ mod enforcement {
 
     /// `MAX_REPLY_PAYLOAD_BYTES` with nothing stated: a reply one byte past the build's value is
     /// written on the heap, which never bounded it, as it was, and refused as too large on a
-    /// fixed backing, which holds the build's value.
+    /// fixed backing, which holds the build's value, an Err written in its place.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_reply_payload_bytes_with_nothing_stated_admits_what_the_build_admitted() {
@@ -1551,7 +1551,10 @@ mod enforcement {
         let fixed = crate::bounded::ENFORCES_CAPACITY;
         assert_eq!(
             answered(&mut observer, &queries(0..1)),
-            (usize::from(!fixed), finals_of(1))
+            (
+                usize::from(!fixed || cfg!(feature = "query-reply-err")),
+                finals_of(1)
+            )
         );
         let answer = if fixed {
             Err(ReplyError::PayloadTooLarge)
@@ -1566,7 +1569,7 @@ mod enforcement {
     }
 
     /// `MAX_REPLY_PAYLOAD_BYTES` stated as two: a reply of three bytes is refused to the handler
-    /// as too large and counted, and writes nothing, while a reply of two is written; an
+    /// as too large and counted, an Err written in its place, while a reply of two is written; an
     /// attachment of three is refused the same. The writer a runtime answers one query with apart
     /// from the observer, held to the observer's bounds, is held the same.
     #[cfg(feature = "query-queryable")]
@@ -1595,8 +1598,11 @@ mod enforcement {
                 });
                 assert_eq!(
                     answered(&mut observer, &queries(0..1)),
-                    (1, finals_of(1)),
-                    "the refusal wrote nothing"
+                    (
+                        1 + usize::from(cfg!(feature = "query-reply-err")),
+                        finals_of(1)
+                    ),
+                    "the reply within the bound, and an Err for the other"
                 );
                 assert_eq!(
                     *answers.lock().expect("not poisoned"),
@@ -1633,7 +1639,10 @@ mod enforcement {
                     );
                     pass.refusals()
                 };
-                assert_eq!(written, 1);
+                assert_eq!(
+                    written,
+                    1 + 2 * usize::from(cfg!(feature = "query-reply-err"))
+                );
                 assert_eq!(refusals.payload_too_large, 2);
             },
         );
@@ -2887,47 +2896,39 @@ mod tests {
         assert_eq!(stated.pico_unicast_batch_bytes(), bound);
     }
 
-    /// The pending gets are held in two layers in a zenoh preset's build: the build's value, 1,024,
-    /// is the most a session may state, and one that states nothing opens at the default every other
-    /// build has, so no session reserves what it did not ask for. Turned red by a preset that opens
-    /// every session at its most, or by a domain that ends at what a session opens at.
+    /// A host's session that states nothing has room for 1,024 gets waiting at once, 1,000 publishers
+    /// and 4,096 declared key expressions, and a build whose rows are memory from the open on, a
+    /// microcontroller's or one of its fixed tables, for the 24, 100 and 332 it had. A build that
+    /// states a number holds that one, and is not this test's subject. Turned red by a default a host's
+    /// program is refused at, or by one that sizes a microcontroller's tables for a host.
     #[test]
-    fn a_session_opens_at_the_default_gets_and_states_up_to_the_builds() {
-        let (most, opened) = (
-            caps::MAX_PENDING_QUERIES,
-            caps::MAX_PENDING_QUERIES_UNRAISED,
-        );
-        assert!(opened <= most);
-        if option_env!("WZ_LIMIT_MAX_PENDING_QUERIES").is_none() {
-            let raised = cfg!(all(
-                feature = "limits-zenoh",
-                not(feature = "bounded-heapless")
-            ));
-            assert_eq!((opened, most), (24, if raised { 1024 } else { 24 }));
-        }
-        let lent = MaxPendingQueries::CAPACITY.is_some();
-        assert_eq!(
-            SessionLimits::BUILD.max_pending_queries(),
-            if lent {
-                Quota::at_most(opened)
-            } else {
-                Quota::UNBOUNDED
+    fn a_hosts_session_has_room_for_the_gets_publishers_and_keys_of_a_program() {
+        let small = cfg!(any(target_os = "none", feature = "bounded-heapless"));
+        let of = |stated: Option<&str>, built: usize, host: usize, fixed: usize, id: &str| {
+            if stated.is_none() {
+                assert_eq!(built, if small { fixed } else { host }, "{id}");
             }
+        };
+        of(
+            option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
+            caps::MAX_PENDING_QUERIES,
+            1024,
+            24,
+            "MAX_PENDING_QUERIES",
         );
-        if !lent || MaxPendingQueries::DOMAIN.is_singleton() {
-            return;
-        }
-        let mut stated = SessionLimits::defaults();
-        for value in [most, 1] {
-            stated
-                .select_max_pending_queries(Quota::at_most(value))
-                .expect("up to the build's");
-            assert_eq!(stated.max_pending_queries(), Quota::at_most(value));
-        }
-        let past = stated.select_max_pending_queries(Quota::at_most(most + 1));
-        assert_eq!(
-            past.unwrap_err().why,
-            Outside::OverCapacity { capacity: most }
+        of(
+            option_env!("WZ_LIMIT_MAX_PUBLISHERS"),
+            caps::MAX_PUBLISHERS,
+            1000,
+            100,
+            "MAX_PUBLISHERS",
+        );
+        of(
+            option_env!("WZ_LIMIT_MAX_DECLARED_KEYEXPRS"),
+            caps::MAX_DECLARED_KEYEXPRS,
+            4096,
+            332,
+            "MAX_DECLARED_KEYEXPRS",
         );
     }
 

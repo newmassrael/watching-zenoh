@@ -22,10 +22,14 @@ use core::ptr::NonNull;
 use wz_heap::tlsf::GRANULE;
 use wz_session_core::cache_arena::{table_bytes, CacheLate};
 use wz_session_core::publish_options::PublishError;
+#[cfg(feature = "owed-answers")]
+use wz_session_core::query_sink::QueryRow;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{SourceRef, TimestampHint};
 
 use super::records::{self, CacheTable};
+#[cfg(feature = "owed-answers")]
+use super::{Answer, Owes};
 use super::{CacheConfig, CacheRoom, CacheRows, SampleBody, TimeFilter};
 use crate::sync::Mutex;
 
@@ -239,6 +243,85 @@ impl CacheIn {
             self.rows
                 .answer(table, keyexpr, view, out, now_ntp64, filter);
         });
+    }
+
+    /// [`Self::answer`], which stops at a sample the query's link has no room for: `keep` then keeps the
+    /// query past its callback, and what is left of its answer is kept in the cache's memory until it was
+    /// sent ([`Self::go_on`]) or let go of ([`Self::owes_no_more`]). Kept before a put may let a sample
+    /// go, so the places of what is left are those the walk read. `now` is the wall clock's reading, and
+    /// `stands` whether the cache's publisher has not let go of it, asked under the memory's lock.
+    #[cfg(feature = "owed-answers")]
+    pub fn answer_owing<F: TimeFilter>(
+        &self,
+        stands: &dyn Fn() -> bool,
+        keyexpr: &str,
+        view: &QueryRef<'_>,
+        out: &mut dyn ReplyOut,
+        now: (u64, &F),
+        keep: &dyn Fn() -> Option<QueryRow>,
+    ) -> Answer {
+        self.while_standing(stands, |table| {
+            self.rows.answer_owing(table, keyexpr, view, out, now, keep)
+        })
+        .unwrap_or(Answer::Whole)
+    }
+
+    /// Go on with what the cache owes the query `row` names, every sample on `keyexpr`, as far as its link
+    /// has room; `None` where it owes that query nothing. Without `stops`, for a query nothing tells the
+    /// room of, each sample refused is passed over as [`Self::answer`] does, and nothing is owed after.
+    ///
+    /// # Safety
+    /// Every answer of the cache that stopped ([`Self::answer_owing`]) was read by this `F`.
+    #[cfg(feature = "owed-answers")]
+    pub unsafe fn go_on<F: TimeFilter>(
+        &self,
+        stands: &dyn Fn() -> bool,
+        keyexpr: &str,
+        row: QueryRow,
+        out: &mut dyn ReplyOut,
+        stops: bool,
+    ) -> Option<Owes> {
+        // SAFETY: the caller's.
+        self.while_standing(stands, |table| unsafe {
+            self.rows.go_on::<F>(table, keyexpr, row, out, stops)
+        })?
+    }
+
+    /// A query the cache owes whose link may have room since it was refused last, answered once for each
+    /// time room came: with `came`, room came just now for one of them, whichever.
+    #[cfg(feature = "owed-answers")]
+    pub fn next_ready(&self, stands: &dyn Fn() -> bool, came: bool) -> Option<QueryRow> {
+        self.while_standing(stands, |table| self.rows.queue().next_ready(table, came))?
+    }
+
+    /// Let go of what the cache owes the query `row` names: whether it owed any.
+    #[cfg(feature = "owed-answers")]
+    pub fn owes_no_more(&self, stands: &dyn Fn() -> bool, row: QueryRow) -> bool {
+        self.while_standing(stands, |table| self.rows.queue().owes_no_more(table, row))
+            .unwrap_or(false)
+    }
+
+    /// Let go of what the cache owes one query and answer it, for the host to end its answer; `None` once
+    /// it owes none. Asked until then by the publisher that retracts the cache next, which says by `ends`,
+    /// under the memory's lock, that the cache stands no more: it owes no other from there on.
+    #[cfg(feature = "owed-answers")]
+    pub fn owed_at_end(&self, ends: &dyn Fn()) -> Option<QueryRow> {
+        self.memory.get().with_table(|table| {
+            ends();
+            self.rows.queue().owed_at_end(table)
+        })?
+    }
+
+    /// Call `with` with the arena under its lock while the cache stands in it, as `stands` answers there.
+    #[cfg(feature = "owed-answers")]
+    fn while_standing<R>(
+        &self,
+        stands: &dyn Fn() -> bool,
+        with: impl FnOnce(&mut CacheTable) -> R,
+    ) -> Option<R> {
+        self.memory
+            .get()
+            .with_table(|table| stands().then(|| with(table)))?
     }
 
     /// How many samples the cache holds.

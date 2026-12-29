@@ -15066,10 +15066,9 @@ Close early.
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
     expect("the declaration's zenoh preset opens upstream's own batch and waits upstream's own "
-           "interest timeout, each read from its configuration, and lets a session state more gets",
+           "interest timeout, each read from its configuration",
            zenoh_build_defaults(load_decl()["limits"])
-           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535,
-               "MAX_PENDING_QUERIES": 1024})
+           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535})
     # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
     raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
                             'reason = "Nine hold what upstream holds."\n')

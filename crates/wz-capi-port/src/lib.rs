@@ -137,8 +137,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    EngineHolder, FilterLinks, GetOf, GetOrder, RedeclareRefusal, Retraction, SessionApi, Tickers,
-    TokenState,
+    EngineHolder, FilterLinks, GetOf, GetOrder, OpeningNode, RedeclareRefusal, Retraction,
+    SessionApi, Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -146,8 +146,8 @@ pub use peers::{
 };
 pub use query::{
     answer_as, answer_query, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal,
-    GetOutcome, GetsOwner, MadeReply, PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback,
-    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
+    GetOutcome, GetsOwner, MadeReply, OwnerEnd, PortReply, QblId, QueryRow, QueryableSink,
+    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;

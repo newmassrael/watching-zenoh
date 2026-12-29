@@ -791,7 +791,8 @@ fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
         world.turns_until(c"the link lost", || {
             put_plain(z_session_loan(sender.session), READY) != Z_OK
         });
-        sender.send_to(&message(50), z_id_t { id: [0; 16] });
+        let whole = message(50);
+        sender.send_to(&whole, z_id_t { id: [0; 16] });
         sender.drive();
         assert_eq!(receiver_ends(&sender), [ZEXT_TRANSFER_END_GONE]);
         sender.end(&world);
@@ -846,7 +847,8 @@ fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
             world.turns_until(c"the link lost", || {
                 has_no_link(z_session_loan(sender.session))
             });
-            sender.send_to(&message(50), z_id_t { id: [0; 16] });
+            let whole = message(50);
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
             sender.drive();
             assert_eq!(
                 receiver_ends(&sender),
@@ -885,7 +887,8 @@ fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
                 assert_eq!(world.close(receiver.session), Z_OK);
                 world.turns_until(c"the link lost", || has_no_link(own));
             }
-            sender.send_to(&message(50), z_id_t { id: [0; 16] });
+            let whole = message(50);
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
             sender.drive();
             let end = match linked {
                 true => ZEXT_TRANSFER_END_SENT,

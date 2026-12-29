@@ -162,10 +162,7 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
             settle(&sim, &router, &engine, declares(1, "demo/held"));
             assert_eq!(warnings::take(), [""; 0], "CONTROL: {named}, held");
             settle(&sim, &router, &engine, declares(2, "demo/past"));
-            told(
-                false,
-                &format!("kept no row of a {named} the peer declared"),
-            );
+            told(false, &format!("kept no row of a peer's {named} ("));
             settle(&sim, &router, &engine, declares(3, "demo/past/more"));
             told(false, "; 2 so far");
             settle(&sim, &router, &engine, declares(4, "demo/past/again"));
@@ -288,8 +285,8 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
         assert!(past > OWN_ROWS, "key {past} is refused a row kept for it");
         assert_eq!(warned.len(), 1, "{warned:?}");
         for named in [
-            "kept no row of a key the peer declared by an id",
-            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
+            "kept no row of a peer's key id (",
+            " SESSION_MAX_PEER_KEYEXPR_ALIASES, ",
         ] {
             assert!(warned[0].contains(named), "{warned:?}");
         }
@@ -406,13 +403,17 @@ fn a_put_past_the_longest_rejoined_is_told_and_counted_and_one_within_is_heard()
     });
 }
 
-/// A reply longer than the longest the session rejoins is told and counted as a put is, and its get
-/// ends with none; one just within it answers its get. Turned red by a reply dropped in silence.
-#[test]
-fn a_reply_past_the_longest_rejoined_is_told_and_its_get_ends_with_none() {
+/// What the get of a session `opened` is told of a reply just within [`LONGEST`] and of one past it,
+/// which `said` checks was said and counted: the first alone answers its get, and the get of the
+/// second is told that a reply is missing, once, before its end.
+fn told_of_a_long_reply(
+    opened: impl Fn(&Sim) -> (StandIn, EngineHold<SimEngine>),
+    said: impl Fn(&EngineHold<SimEngine>),
+) {
+    use wz_session_core::reply_sink::ReplyKind;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened_with(&sim, bounded);
+        let (router, engine) = opened(&sim);
         for (key, value) in [("demo/within", &WITHIN[..]), ("demo/past", &PAST[..])] {
             settle(&sim, &router, &engine, Command::Answer(key, value));
         }
@@ -420,16 +421,55 @@ fn a_reply_past_the_longest_rejoined_is_told_and_its_get_ends_with_none() {
             let (issued, leg) = ask(&engine, key, &remote_get(), None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
             sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
-            let replies = leg.lock().unwrap().replies.len();
+            let replies = core::mem::take(&mut leg.lock().unwrap().replies);
             replies
         };
-        assert_eq!(answers("demo/within"), 1, "CONTROL: rejoined");
+        let whole = answers("demo/within");
+        assert!(
+            matches!(&whole[..], [(ReplyKind::Put, _, value)] if value[..] == WITHIN),
+            "CONTROL: rejoined"
+        );
         assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
         counted(&engine, 0);
-        assert_eq!(answers("demo/past"), 0, "the reply dropped");
-        told_overlong(&engine, 1);
+        assert_eq!(
+            answers("demo/past"),
+            [(ReplyKind::Err, String::new(), b"Reply lost".to_vec())]
+        );
+        said(&engine);
         answers_on(&sim, &engine);
     });
+}
+
+/// A reply longer than the longest the session rejoins is told in the log and counted as a put is,
+/// and its get is told that a reply was lost before it ends; one just within it answers its get.
+/// Turned red by a reply dropped in silence (`PeerRejoin::fragment` reading nothing of what it
+/// drops), or a get told of nothing (`DirectSink::answer_lost`).
+#[test]
+fn a_reply_past_the_longest_rejoined_is_told_to_its_get_and_in_the_log() {
+    told_of_a_long_reply(
+        |sim| opened_with(sim, bounded),
+        |engine| told_overlong(engine, 1),
+    );
+}
+
+/// [`told_of_a_long_reply`] where the session's faces rejoin in Routers, which end the message at the
+/// fragment that takes it past the bound. Turned red by a Router that hands nothing of what it ends
+/// (`ReassemblyDispatcher::overrun`).
+#[cfg(feature = "reassembly-router")]
+#[test]
+fn a_reply_past_the_longest_a_router_rejoins_is_told_to_its_get() {
+    told_of_a_long_reply(
+        |sim| {
+            let mut config = sim.config();
+            bounded(&mut config);
+            let policy = super::in_routers(crate::engine::resolve_policy(&config));
+            opened_under(sim, config, policy)
+        },
+        |engine| {
+            assert_eq!(warnings::take().len(), 1, "the Router's own line");
+            counted(engine, 1);
+        },
+    );
 }
 
 /// A get of a peer whose request is longer than the longest the session rejoins asks no queryable and

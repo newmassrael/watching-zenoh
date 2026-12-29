@@ -45,20 +45,6 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     }
 }
 
-/// The most a session may state of a limit a zenoh preset raises: `zenoh` in a session core
-/// built with `limits-zenoh`, but where its tables lie by value in the session
-/// (`bounded-heapless`), which would hold that many rows whatever it states; else `own`.
-const fn zenoh_most_or(zenoh: usize, own: usize) -> usize {
-    if cfg!(all(
-        feature = "limits-zenoh",
-        not(feature = "bounded-heapless")
-    )) {
-        zenoh
-    } else {
-        own
-    }
-}
-
 /// The default of a limit zenoh-pico bounds itself (`pico_preset`): that bound in a session core
 /// that serves the pico ABI alone, as its Kconfig defaults to it, else the declared `own`.
 const fn pico_or(pico: usize, own: usize) -> usize {
@@ -133,16 +119,10 @@ pub(super) const LINK_TX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_TX_BA
 pub(super) const LINK_RX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_RX_BATCHES"), 1);
 pub(super) const MAX_HISTORY_QUERYABLES: usize =
     limit(option_env!("WZ_LIMIT_MAX_HISTORY_QUERYABLES"), 0);
-// A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
-// `zenoh_preset` value: upstream has no such bound.
 pub(super) const MAX_PENDING_QUERIES: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
-    zenoh_most_or(1024, 24),
+    no_os_or(24, 1024),
 );
-// The value a session opens at: `MAX_PENDING_QUERIES` with no zenoh preset, which raises the most
-// a session may state.
-pub(super) const MAX_PENDING_QUERIES_UNRAISED: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"), 24);
 pub(super) const LINK_NOTED_REQUESTS: usize =
     limit(option_env!("WZ_LIMIT_LINK_NOTED_REQUESTS"), 16);
 pub(super) const MAX_DECL_OBSERVERS: usize = limit(option_env!("WZ_LIMIT_MAX_DECL_OBSERVERS"), 8);
@@ -152,7 +132,8 @@ pub(super) const MAX_LIVELINESS_SUBSCRIPTIONS: usize = limit(
 );
 pub(super) const MAX_LOCAL_TOKENS: usize =
     limit(option_env!("WZ_LIMIT_MAX_LOCAL_TOKENS"), no_os_or(8, 100));
-pub(super) const MAX_PUBLISHERS: usize = limit(option_env!("WZ_LIMIT_MAX_PUBLISHERS"), 100);
+pub(super) const MAX_PUBLISHERS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_PUBLISHERS"), no_os_or(100, 1000));
 pub(super) const MAX_QUERIERS: usize = limit(option_env!("WZ_LIMIT_MAX_QUERIERS"), 16);
 pub(super) const MAX_MATCHING_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_MATCHING_LISTENERS"), 16);
@@ -164,7 +145,7 @@ pub(super) const MAX_LINK_EVENTS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_LINK_EVENTS_LISTENERS"), 4);
 pub(super) const MAX_DECLARED_KEYEXPRS: usize = limit(
     option_env!("WZ_LIMIT_MAX_DECLARED_KEYEXPRS"),
-    no_os_or(332, 516),
+    no_os_or(332, 4096),
 );
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
 pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
