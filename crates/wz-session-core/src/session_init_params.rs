@@ -551,14 +551,14 @@ impl KeepAliveConf {
 }
 
 /// How long a DROPPABLE message waits for room on its conduit's link before it is dropped, in
-/// microseconds, where nothing of the session states it: the build's
+/// microseconds, where no session is there to state it: the build's
 /// ([`crate::caps::WAIT_BEFORE_DROP_US`]), which is upstream's default
 /// `transport/link/tx/queue/congestion_control/drop/wait_before_drop` unless the build states another
 /// (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`).
 pub const WAIT_BEFORE_DROP_US: u64 = crate::caps::WAIT_BEFORE_DROP_US as u64;
 
 /// How long a BLOCKING message waits for room before the session is closed as unresponsive, in
-/// microseconds, where nothing of the session states it: the build's
+/// microseconds, where no session is there to state it: the build's
 /// ([`crate::caps::WAIT_BEFORE_CLOSE_US`]), which is upstream's default
 /// `transport/link/tx/queue/congestion_control/block/wait_before_close` unless the build states
 /// another (`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`).
@@ -725,22 +725,21 @@ pub const MAX_WAIT_BEFORE_DROP_FRAGMENTS_US: u64 = 50_000;
 
 /// The `tx-no-progress-deadline` policy of `policy`, in the form [`TxQueueConf::no_progress_us`]
 /// carries it: the window of `TX_NO_PROGRESS_WINDOW_US` as `limits` holds it when the policy is
-/// on, and none (upstream's behaviour) when it is off. A window no shorter than the build's total
-/// wait ends with it, so a build that states a shorter wait and no window opens
+/// on, and none (upstream's behaviour) when it is off. A window no shorter than the total wait of
+/// `limits` ends with it, so a session that states a shorter wait and no window opens
 /// ([`TxQueueConf::validate`]), and one that waits for nothing has no window.
 const fn no_progress_us(policy: &SessionPolicy, limits: &SessionLimits) -> Option<u64> {
-    /// The window's most, the end of its declared range.
-    const MOST_US: u64 = 5_000_000;
     if !policy.tx_no_progress_deadline() {
         return None;
     }
     let window_us = limits.tx_no_progress_window_us() as u64;
-    if WAIT_BEFORE_CLOSE_US >= MOST_US || window_us <= WAIT_BEFORE_CLOSE_US {
+    let total_us = limits.wait_before_close_us() as u64;
+    if window_us <= total_us {
         Some(window_us)
-    } else if WAIT_BEFORE_CLOSE_US == 0 {
+    } else if total_us == 0 {
         None
     } else {
-        Some(WAIT_BEFORE_CLOSE_US)
+        Some(total_us)
     }
 }
 
@@ -795,10 +794,13 @@ impl TxQueueConf {
     /// (`tx-no-progress-deadline`, `tx-expiry-keeps-session`, `close-tells-peers`, `droppable`) as
     /// `policy` holds them: the queue a
     /// creator builds beside the snapshots it hands the session in [`SessionInitParams::policy`]
-    /// and [`SessionInitParams::limits`], whose `TX_NO_PROGRESS_WINDOW_US` is the window.
+    /// and [`SessionInitParams::limits`], whose `TX_NO_PROGRESS_WINDOW_US` is the window and whose
+    /// `WAIT_BEFORE_DROP_US` and `WAIT_BEFORE_CLOSE_US` are the two waits.
     pub const fn of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
         Self {
             no_progress_us: no_progress_us(policy, limits),
+            wait_before_drop_us: limits.wait_before_drop_us() as u64,
+            wait_before_close_us: limits.wait_before_close_us() as u64,
             expiry_keeps_session: policy.tx_expiry_keeps_session(),
             tells_its_end: policy.close_tells_peers(),
             droppable: crate::policy_binding::Bound::inside(policy.droppable()),
@@ -865,15 +867,15 @@ impl TxQueueConf {
     /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs,
     /// `query-replies-with-final`, which decides whether replies wait for their `Final`,
     /// `close-tells-peers`, which decides whether a close is told, and `droppable`, which decides what may be dropped for want of room, are taken from
-    /// `policy`, and the queue size and the window of
+    /// `policy`, and the queue size, the wait (`WAIT_BEFORE_CLOSE_US`) and the window of
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
         Self {
             sizes: [pico_queue_size(limits); crate::qos::Priority::NUM],
-            wait_before_drop_us: WAIT_BEFORE_CLOSE_US,
+            wait_before_drop_us: limits.wait_before_close_us() as u64,
             max_wait_before_drop_fragments_us: 0,
-            wait_before_close_us: WAIT_BEFORE_CLOSE_US,
+            wait_before_close_us: limits.wait_before_close_us() as u64,
             no_progress_us: no_progress_us(policy, limits),
             expiry_keeps_session: policy.tx_expiry_keeps_session(),
             batching: true,
@@ -1889,6 +1891,54 @@ mod no_progress_tests {
             assert_eq!(queue.validate(), Ok(()));
         }
         assert_eq!(crate::link::TxPipeline::DEFAULT.write_wait_us, close_us);
+    }
+
+    /// The queue of a session waits as its limits say, whatever the build's are, and a window of
+    /// `tx-no-progress-deadline` no shorter than the total wait ends with it; the queue no session
+    /// holds keeps the build's. A build that keeps the build's values alone refuses the statements.
+    /// Turned red by a queue that takes a wait of the build beside its session's.
+    #[test]
+    fn the_queue_of_a_session_waits_as_its_limits_say() {
+        use crate::policy::TxNoProgressDeadline;
+        const DROP_US: u64 = 20_000;
+        const CLOSE_US: u64 = 300_000;
+        let mut limits = SessionLimits::defaults();
+        if limits.select_wait_before_drop_us(DROP_US as usize).is_err()
+            || limits
+                .select_wait_before_close_us(CLOSE_US as usize)
+                .is_err()
+        {
+            return;
+        }
+        let policy = SessionPolicy::defaults();
+        let mut on = SessionPolicy::defaults();
+        let windowed = on
+            .select_tx_no_progress_deadline(TxNoProgressDeadline::On)
+            .is_ok();
+        for (queue_of, drop_us) in [
+            (
+                TxQueueConf::of_snapshot as fn(&SessionPolicy, &SessionLimits) -> TxQueueConf,
+                DROP_US,
+            ),
+            (TxQueueConf::pico_of_snapshot, CLOSE_US),
+        ] {
+            let queue = queue_of(&policy, &limits);
+            assert_eq!(
+                (queue.wait_before_drop_us, queue.wait_before_close_us),
+                (drop_us, CLOSE_US)
+            );
+            if windowed {
+                let queue = queue_of(&on, &limits);
+                let window_us = limits.tx_no_progress_window_us() as u64;
+                assert_eq!(queue.no_progress_us, Some(window_us.min(CLOSE_US)));
+                assert_eq!(queue.validate(), Ok(()));
+            }
+        }
+        assert_eq!(
+            TxQueueConf::upstream().wait_before_close_us,
+            WAIT_BEFORE_CLOSE_US,
+            "CONTROL"
+        );
     }
 
     /// `PICO_TX_QUEUE_SIZE` with nothing stated: the pico queue holds the build's size for every

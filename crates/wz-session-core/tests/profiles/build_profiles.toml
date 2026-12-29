@@ -29,3 +29,11 @@ reply-err-key = "empty" # the one policy it changes
 # one that does not.
 [profile.when-built]
 concurrent-reads = "off"
+
+[[profile]]
+id = "brisk-harbour"
+help = "Waits a short time for a peer that takes nothing."
+
+[profile.limits]
+WAIT_BEFORE_DROP_US = 40000
+WAIT_BEFORE_CLOSE_US = 300000
