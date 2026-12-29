@@ -7,6 +7,8 @@
 use wz_capi_port::{ListenerAsk, LivelinessSink};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
+use crate::tests::ByNumber;
+
 use super::*;
 
 /// How long the clock moves between two looks at the world.
@@ -97,6 +99,19 @@ fn loses_a_frame(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
     sim.rest(engine);
 }
 
+/// `peer` numbers [`KEY`] and declares the subscriber 2 on it by that number, both lost, then shows
+/// the loss, and from now on answers each Interest with the subscriber by the number alone.
+fn loses_a_numbered_key(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
+    peer.send(Command::SkipReliable);
+    peer.send(Command::SkipReliable);
+    peer.send(Command::AnswersByNumber(ByNumber {
+        subscribers: &[(2, 1)],
+        tokens: &[],
+    }));
+    peer.send(Command::DeclareSubscriber(3, "demo/another"));
+    sim.rest(engine);
+}
+
 /// Whether a put through `filter` was sent to `peer`.
 fn put_goes(sim: &Sim, engine: &IpEngine, peer: &StandIn, filter: wz_capi_port::FilterId) -> bool {
     let before = peer.seen(|seen| seen.pushes);
@@ -158,6 +173,27 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
             assert_eq!(engine.faces_up(), 1, "{what}");
             SessionDrive::close(&*engine);
         }
+    });
+}
+
+/// A subscriber whose key's number the link lost with it stands: its peer names the number alone in
+/// each answer, so an answer that names it is not whole and lets go of nothing. Turned red by an
+/// answer read as whole for its end alone.
+#[test]
+fn an_answer_that_names_a_number_the_link_lost_lets_go_of_nothing() {
+    each_seed(|seed| {
+        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        let (_, told) = filtered(&engine);
+        declares(&sim, &engine, &peer, &[(1, "demo/other")]);
+        assert_eq!(*told.lock().unwrap(), [], "CONTROL: (seed {seed:#x})");
+        loses_a_numbered_key(&sim, &engine, &peer);
+        assert_eq!(*told.lock().unwrap(), [true], "(seed {seed:#x})");
+        passes(&sim, &engine, LONG_MS);
+        assert_eq!(*told.lock().unwrap(), [true], "(seed {seed:#x})");
+        let (_, late) = filtered(&engine);
+        sim.rest(&engine);
+        assert_eq!(*late.lock().unwrap(), [true], "a late one (seed {seed:#x})");
+        SessionDrive::close(&*engine);
     });
 }
 

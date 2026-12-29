@@ -629,6 +629,17 @@ enum Command {
         tokens: &'static [(u64, &'static str)],
         whole: bool,
     },
+    /// From now on answer each Interest with these entities, each key named by the number it was
+    /// given before and said no more, as zenoh does.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness"
+    ))]
+    AnswersByNumber(ByNumber),
     /// Close the session and stop, as a router that goes away does.
     Close,
     /// Ask a query of request id `.0` on the key.
@@ -1657,6 +1668,17 @@ struct StandInSession<C: ClockSource + 'static> {
     /// ([`Command::StrayToken`]).
     #[cfg(feature = "liveliness-get")]
     stray: StrayCell,
+    /// What each Interest is answered with, if anything but what the session core says
+    /// ([`Command::AnswersByNumber`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness"
+    ))]
+    numbered: std::rc::Rc<std::cell::Cell<Option<ByNumber>>>,
     /// The id each Push that reaches the stand-in is answered on at once
     /// ([`Command::AnswerPushes`]).
     #[cfg(all(feature = "threads", feature = "push"))]
@@ -1736,6 +1758,61 @@ fn request_publication(
     }))
 }
 
+/// The entities a stand-in declares, each by its id and the number its key was given on the link.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity",
+    feature = "liveliness"
+))]
+#[derive(Clone, Copy)]
+struct ByNumber {
+    subscribers: &'static [(u64, wz_session_core::wire_id::ExprId)],
+    tokens: &'static [(u64, wz_session_core::wire_id::ExprId)],
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity",
+    feature = "liveliness"
+))]
+impl ByNumber {
+    /// Answer `interest` over `actions` as zenoh answers one once it numbered the keys on the link:
+    /// each entity of a kind it asks for by the number alone, the key said no more
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `if let Some(expr_id) = ctx.local_expr_id {`), then the end. The end of an Interest is
+    /// answered with nothing.
+    fn answer<C: ClockSource + 'static>(
+        self,
+        actions: &SessionHandle<C>,
+        interest: &wz_codecs::interest::InterestView<'_>,
+    ) {
+        use wz_session_core::response_sink::DeclareReplySink as _;
+        use wz_session_core_test_support as fx;
+        let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
+        else {
+            return;
+        };
+        let say = |declare| {
+            let declare = fx::answering(fx::stamped(declare), interest.interest_id);
+            let declare = NetworkMessage::Declare(Box::new(declare));
+            let _ = actions.send_network_message(declare, true, false);
+        };
+        for &(id, number) in self.subscribers.iter().filter(|_| body.su()) {
+            say(fx::declare(fx::decl_subscriber(id, number, None)));
+        }
+        for &(id, number) in self.tokens.iter().filter(|_| body.to()) {
+            say(fx::declare(fx::decl_token(id, number, None)));
+        }
+        let _ = actions.send_declare_final_reply(interest.interest_id);
+    }
+}
+
 /// The token a stand-in answers each Interest with besides those it asks for.
 #[cfg(feature = "liveliness-get")]
 type StrayCell = std::rc::Rc<std::cell::Cell<Option<(u64, &'static str)>>>;
@@ -1802,6 +1879,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let stray: StrayCell = std::rc::Rc::new(std::cell::Cell::new(None));
         #[cfg(feature = "liveliness-get")]
         let (strayed, stray_sink) = (stray.clone(), actions.clone());
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity",
+            feature = "liveliness"
+        ))]
+        let numbered = std::rc::Rc::new(std::cell::Cell::new(None::<ByNumber>));
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity",
+            feature = "liveliness"
+        ))]
+        let (by_number, number_sink) = (numbered.clone(), actions.clone());
         #[cfg(feature = "liveliness")]
         {
             let declared = seen.clone();
@@ -2271,6 +2366,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if silenced.get() && record.request().is_some() {
                         return;
                     }
+                    #[cfg(all(
+                        feature = "push",
+                        feature = "udp-listen",
+                        feature = "query",
+                        feature = "queryable",
+                        feature = "connectivity",
+                        feature = "liveliness"
+                    ))]
+                    if let (Some(entities), Some(interest)) = (by_number.get(), record.interest()) {
+                        entities.answer(&number_sink, interest);
+                        return;
+                    }
                     #[cfg(any(
                         feature = "liveliness-get",
                         all(feature = "std", feature = "push", feature = "declare")
@@ -2312,6 +2419,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             muted: muting,
             #[cfg(feature = "liveliness-get")]
             stray,
+            #[cfg(all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity",
+                feature = "liveliness"
+            ))]
+            numbered,
             #[cfg(all(feature = "threads", feature = "push"))]
             echo,
         }
@@ -2960,6 +3076,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     let _ = self.actions.send_declare_final_reply(ask);
                 }
             }
+            #[cfg(all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity",
+                feature = "liveliness"
+            ))]
+            Command::AnswersByNumber(entities) => self.numbered.set(Some(entities)),
             Command::Close => {
                 self.actions.send_close_with_reason(CloseReason::Generic);
                 self.local.run_until_idle();
