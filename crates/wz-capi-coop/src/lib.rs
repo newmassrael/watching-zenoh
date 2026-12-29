@@ -479,7 +479,6 @@ pub use engine::LeaseTask;
 #[cfg(feature = "app-transport")]
 pub use engine::LeftPlace;
 /// Why a session's fragments cannot be paced in this build ([`OpenError::FragmentPacing`]).
-#[cfg(feature = "fragment-pacing")]
 pub use engine::PacingRefused;
 /// Why a session runs no task a path asks ([`OpenError::PathTasks`]).
 #[cfg(feature = "link-settings")]
