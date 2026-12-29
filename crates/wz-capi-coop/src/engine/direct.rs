@@ -10750,6 +10750,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         why
     }
 
+    #[cfg(feature = "call-cause")]
+    fn handshake_told(
+        &mut self,
+        _state: &EngineState<L, C, Abi>,
+        _at: usize,
+    ) -> wz_session_core::transport_refusal::HandshakeTold {
+        records_of(self.slot)
+            .map(|records| records.actions.handshake_told())
+            .unwrap_or_default()
+    }
+
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     // Out of line, for the stack, as `Self::join`: the peer's facts lie in this frame.
@@ -11174,7 +11185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 && matches!(refused.why, Refusal::Link(link)
                     if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared));
         if let Some(place) = state.faces.get_mut(at) {
-            place.up.refusal.put(why);
+            place.up.keep_refused(why);
             if !retries {
                 place.life.end_retry();
             }
@@ -21857,7 +21868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     _ => Refused::Endpoint,
                 };
                 if let Some(place) = state.faces.get_mut(face.at()) {
-                    place.up.refusal.put(refused);
+                    place.up.keep_refused(refused);
                 }
                 LinkInput::HandshakeRefused(why)
             }
@@ -22646,6 +22657,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(Err(refused)) => refused,
                 },
             };
+            #[cfg(feature = "call-cause")]
+            core.engine.note_port_refused(&refused);
             let retry = core.after_open();
             if core.port_refused(refused, retry).is_err() {
                 self.end_with_links();

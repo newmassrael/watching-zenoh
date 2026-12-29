@@ -677,6 +677,10 @@ pub mod locality;
 // no_std + no_alloc clean (one machine word); unconditional. The module documents itself from
 // inside, so its links resolve against its own items.
 pub mod link_restriction;
+// What came of each endpoint of a session (`call-cause`): how often it was tried and why the last
+// try came to no link, a row for each of the slots its links are named by.
+#[cfg(feature = "call-cause")]
+pub mod endpoint_tries;
 
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
