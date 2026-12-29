@@ -13,6 +13,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 
 use super::listen::{counting, world_client, world_listener_under};
@@ -38,6 +39,12 @@ fn found_held(session: &IpEngine) -> usize {
     session.takes.puts_found_held.load(Ordering::SeqCst)
 }
 
+/// How many messages the links of `session` say they lost.
+#[cfg(feature = "link-facts")]
+fn lost(session: &IpEngine) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
+}
+
 /// A listener under `held-publish-drop = drop` that waits `wait_us` before it drops, with the
 /// clients linked to it and what each heard on [`DOWN`].
 struct Linked {
@@ -48,14 +55,26 @@ struct Linked {
 
 impl Linked {
     fn up(sim: &Sim, clients: u8, drop: HeldPublishDrop, wait_us: Option<u64>) -> Self {
+        Self::up_under(sim, clients, drop, |queue| {
+            if let Some(wait_us) = wait_us {
+                queue.wait_before_drop_us = wait_us;
+            }
+        })
+    }
+
+    /// [`Self::up`], the listener's queue as `queue` leaves it.
+    fn up_under(
+        sim: &Sim,
+        clients: u8,
+        drop: HeldPublishDrop,
+        queue: impl FnOnce(&mut TxQueueConf),
+    ) -> Self {
         let (engine, endpoint) = world_listener_under(
             sim,
             SESSION_HOST,
             |config| {
                 config.max_faces = clients.into();
-                if let Some(wait_us) = wait_us {
-                    config.tx_queue.wait_before_drop_us = wait_us;
-                }
+                queue(&mut config.tx_queue);
             },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
@@ -273,6 +292,116 @@ mod searches {
                 "CONTROL: a schedule in which the put was dropped"
             );
         }
+    }
+
+    /// A droppable put beside a send that finds one of two links full and waits there for its room is
+    /// heard by both where it waits behind that send, in every order of the two threads; where
+    /// it is dropped there at once, the peer that did not hear it is one the link counts, and the
+    /// put is answered as sent, the other having it. CONTROL: an order in which it was dropped.
+    /// Turned red by a put dropped behind a wait whatever its queue states, or by a drop there that
+    /// no link counts.
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn a_droppable_put_beside_a_wait_for_room_is_heard_or_counted() {
+        use wz_session_core::session_init_params::HeldDrop;
+
+        const ROOM_AFTER_NS: u64 = 10_000_000;
+        for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
+            let (missed, counts) = counted();
+            drawn_schedules(move |sim| {
+                let world = Linked::up_under(sim, 2, HeldPublishDrop::HeldFaces, |queue| {
+                    queue.held_drop = held_drop;
+                });
+                let listener: &IpEngine = &world.listener;
+                let own = scope(|threads| {
+                    let other = threads.spawn(|| {
+                        listener
+                            .holding_then_waiting_on(0, || {
+                                Parker::new().park_timeout_ns(ROOM_AFTER_NS)
+                            })
+                            .expect("a client's face holds its link at the first place");
+                    });
+                    let own = put(listener, CongestionControl::Drop);
+                    other.join();
+                    own
+                });
+                assert!(
+                    own.is_ok(),
+                    "{held_drop:?}: the other link took it: {own:?}"
+                );
+                let lost = lost(listener);
+                if held_drop.waits() {
+                    assert_eq!(lost, 0, "{held_drop:?}");
+                }
+                let first = 1 - usize::try_from(lost).expect("one put is lost once");
+                assert_eq!(world.heard(sim), [first, 1], "{held_drop:?}");
+                counts.fetch_add(1 - first, Ordering::SeqCst);
+            });
+            assert_eq!(
+                missed.load(Ordering::SeqCst) > 0,
+                !held_drop.waits(),
+                "CONTROL: {held_drop:?}: an order in which the put was dropped"
+            );
+        }
+    }
+
+    /// A droppable put that finds the places of two links held, each until it answered, is held by
+    /// both for one wait before a drop and a look, and not for one each: it is lost on the two,
+    /// counted there, and its caller told. Turned red by a turn of a whole wait of its own
+    /// (`Session::turn_left_us`).
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn a_droppable_put_waits_for_its_turns_once_in_all() {
+        const WAIT_MS: u64 = 10;
+        const MS_NS: u64 = 1_000_000;
+        drawn_schedules(|sim| {
+            let world = Linked::up_under(sim, 2, HeldPublishDrop::HeldFaces, |queue| {
+                queue.wait_before_drop_us = WAIT_MS * 1_000;
+            });
+            let listener: &IpEngine = &world.listener;
+            let clock = sim.clock();
+            let (first_taken, second_taken) = (Parker::new(), Parker::new());
+            let (first_ends, second_ends) = (Parker::new(), Parker::new());
+            let (own, held_ns) = scope(|threads| {
+                let first = threads.spawn(|| {
+                    listener
+                        .holding_the_send_place_of(0, || {
+                            first_taken.unpark();
+                            // The put waits on this place by now: its wait goes by on the
+                            // session's clock as it does on the host's.
+                            Parker::new().park_timeout_ns(MS_NS);
+                            clock.advance_ms(WAIT_MS);
+                            first_ends.park();
+                        })
+                        .expect("a client's face holds its link at the first place");
+                });
+                let second = threads.spawn(|| {
+                    listener
+                        .holding_the_send_place_of(1, || {
+                            second_taken.unpark();
+                            second_ends.park();
+                        })
+                        .expect("a client's face holds its link at the second place");
+                });
+                first_taken.park();
+                second_taken.park();
+                let from_ns = wz_host_sync::monotonic_ns();
+                let own = put(listener, CongestionControl::Drop);
+                let held_ns = wz_host_sync::monotonic_ns() - from_ns;
+                first_ends.unpark();
+                second_ends.unpark();
+                first.join();
+                second.join();
+                (own, held_ns)
+            });
+            assert_eq!(own, Err(FanoutError::HeldConduit), "told, and not sent");
+            assert!(
+                (WAIT_MS * MS_NS..=(WAIT_MS + 1) * MS_NS).contains(&held_ns),
+                "held {held_ns} ns"
+            );
+            assert_eq!(lost(listener), 2);
+            assert_eq!(world.heard(sim), [0, 0]);
+        });
     }
 
     /// A droppable put's wait for its turn ends at its own wait before a drop, the place still

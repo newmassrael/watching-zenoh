@@ -19,7 +19,9 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, room_again, room_for_one_write, IpEngine, Sim, StandIn, STAND_IN_AT};
+use super::sim::{
+    each_seed, room_again, room_for_one_write, speak_beside, IpEngine, Sim, StandIn, STAND_IN_AT,
+};
 use super::{CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -125,6 +127,29 @@ fn a_close_writes_the_puts_it_accepted_told_or_not() {
             );
         }
     });
+}
+
+/// A close reads out a peer that speaks without pause, and so ends each wait for its input early,
+/// for the whole linger of the session's clock, whether the session may have one link or many.
+/// Turned red by a close that counts such a wait as what it asked for: the close of a session of one
+/// link does so where it leaves the peer to the link's drop, which reads no clock
+/// (`Session::let_go_links`).
+#[test]
+fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
+    const SPOKEN_US: u64 = 100;
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (router, engine) = opened(&sim, true, WhatAmI::Client);
+    sim.reset_takes_unread();
+    router.freeze();
+    let clock = sim.clock();
+    let from_us = clock.now_us();
+    let beside = clock.clone();
+    sim.beside_stream_waits(move || {
+        beside.advance_us(SPOKEN_US);
+        speak_beside(STAND_IN_AT);
+    });
+    SessionDrive::close(&*engine);
+    assert_eq!(clock.now_us() - from_us, LINGER_US);
 }
 
 /// A close whose stream never has room again ends within the link's linger, told or not: the close waits for a slow peer and not for one that

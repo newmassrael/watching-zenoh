@@ -4263,7 +4263,7 @@ pub(crate) struct Takes {
     pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
     /// The rounds a thread that let go of the links of a closed session waited for their peers in
     /// (`Session::let_go_links`): a driver's turn waits in none (`Session::driven_close`).
-    #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
+    #[cfg(feature = "std")]
     pub(crate) read_out_waits: core::sync::atomic::AtomicUsize,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
@@ -5712,10 +5712,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let _ = (core, lock);
     }
 
-    /// Let the lock go, wait on `changed` until told, and hold the lock again: the hold made
-    /// again as a take makes it, its thread's marks kept across the wait.
+    /// Let the lock go, wait on `changed` until told, and hold the lock again.
     #[cfg(feature = "threads")]
     fn wait(self, changed: &os::monitor::Condvar) -> Self {
+        self.waited(|guard| (changed.wait(guard), ())).0
+    }
+
+    /// [`Self::wait`] for at most `ms` milliseconds of the host's time, and whether they ran out:
+    /// it may end early with neither.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    fn wait_ms(self, changed: &os::monitor::Condvar, ms: u64) -> (Self, bool) {
+        self.waited(|guard| changed.wait_timeout_ms(guard, ms))
+    }
+
+    /// The lock let go for the length of `wait`, which is handed its guard and hands it back: the
+    /// hold made again as a take makes it, its thread's marks kept across the wait.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn waited<T>(
+        self,
+        wait: impl FnOnce(SessionGuard<'a, ()>) -> (SessionGuard<'a, ()>, T),
+    ) -> (Self, T) {
         let this = core::mem::ManuallyDrop::new(self);
         this.0.publish_verdicts(this.lock.published());
         // Written whether or not what it is read off moved: a wait blocks, so a comparison would
@@ -5732,7 +5749,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 core::ptr::read(&this._rank),
             )
         };
-        Self::taken(changed.wait(guard), lock, held, rank)
+        let (guard, ended) = wait(guard);
+        (Self::taken(guard, lock, held, rank), ended)
     }
 
     /// The proof that this hold holds the lock that guards the session's key arena, for as long as
@@ -6399,52 +6417,59 @@ const EVERY_FACE_ALLOWED: bool =
 /// nothing of the session held (`LinkRooms::waiting`): each such face is answered as behind a
 /// send that holds it (`LinkRooms::for_held`). Pico's profile drops the send on it at once and
 /// tells the caller, as pico's put fails when the transmit lock a blocking put holds drops it;
-/// zenoh's asks that face for room within the send's `wait_before_drop`, spent once whatever the
-/// number of faces, and within no more than the wait the face's link states for its messages, and
-/// drops it there when none comes, as zenoh's queue drops a droppable message it held behind a
-/// blocking one. The other faces are sent it as ever.
+/// zenoh's asks that face for room within what is left of the send's `wait_before_drop`, spent
+/// once whatever the number of faces and whatever it waits for after (`room_wait::DropWait`), and
+/// within no more than the wait the face's link states for its messages, and drops it there when
+/// none comes, as zenoh's queue drops a droppable message it held behind a blocking one. The other
+/// faces are sent it as ever.
 #[cfg(wz_behind_waiters)]
-struct BehindWaiters {
+struct BehindWaiters<'w> {
     droppable: bool,
-    left_us: u64,
+    /// The send's one wait; `None` for a send that waits nowhere else, whose wait is whole here.
+    wait: Option<&'w room_wait::DropWait>,
     dropped: bool,
     told: bool,
 }
 
 #[cfg(wz_behind_waiters)]
-impl BehindWaiters {
-    /// What a send that may be dropped when `droppable`, out of `wait_us` in all, meets.
-    const fn new(droppable: bool, wait_us: u64) -> Self {
+impl<'w> BehindWaiters<'w> {
+    /// What a send that may be dropped when `droppable`, and whose wait is `wait`, meets.
+    const fn new(droppable: bool, wait: Option<&'w room_wait::DropWait>) -> Self {
         Self {
             droppable,
-            left_us: wait_us,
+            wait,
             dropped: false,
             told: false,
         }
     }
 
-    /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there,
-    /// `at_most` bounding what is left of its wait by what the face's link states
-    /// (`Session::at_most_stated`).
+    /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there, asked
+    /// for room within what `left_us` answers of its wait, asked itself under a profile that waits
+    /// alone. A link so asked in vain is told to `in_vain`, handed how long it was.
     fn drops<W: LinkWaits>(
         &mut self,
         rooms: &LinkRooms<W>,
         held_drop: HeldDrop,
         at: usize,
-        at_most: impl FnOnce(u64) -> u64,
+        left_us: impl FnOnce(Option<&room_wait::DropWait>) -> u64,
+        in_vain: impl FnOnce(u64),
     ) -> bool {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
         let holder = Holder::Sending(wz_session_core::face_send::mark_of_place(at));
-        let asked_us = at_most(self.left_us);
+        let asked_us = if held_drop.waits() {
+            left_us(self.wait)
+        } else {
+            0
+        };
         let dropped = match rooms.for_held(held_drop, holder, asked_us, Some(at)) {
             Room::Held(_) => {
                 self.told = true;
                 true
             }
             Room::Congested(_) => {
-                self.left_us = self.left_us.saturating_sub(asked_us);
+                in_vain(asked_us);
                 self.told |= held_drop.tells();
                 true
             }
@@ -8172,6 +8197,23 @@ fn tables_mut<Abi: EngineCallbacks>(app: &mut App<Abi>) -> &mut CoopTables<Abi> 
     &mut app.tables
 }
 
+/// End the session's gets whose deadline passed by `now_us` (`SessionState::time_out_gets`), the
+/// nodes that left an advanced subscriber's owing an answer said in the log first.
+#[cfg(feature = "query")]
+#[inline(always)]
+fn time_out_gets<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    now_us: u64,
+) {
+    #[cfg(feature = "advanced")]
+    if wz_session_core::dropped::DroppedLog::WRITES
+        && core.next_get_deadline().is_some_and(|due| due <= now_us)
+    {
+        dropped::tell_unanswered(core, now_us);
+    }
+    core.time_out_gets(now_us);
+}
+
 /// The row of the subscriber the port names by `row`, while it stands: what a column is attached
 /// to and walked through. `None` for a row of another table or kind, and for one that went.
 // Out of line: a column's attach and each of its walks read the row by this one body.
@@ -9306,6 +9348,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
+    /// Whether a walk that lets a closed session's rows go sleeps on the session's wake, or was
+    /// woken off it and has not told the others yet: they wait on `Session::changed` meanwhile
+    /// (`Session::wait_for_a_holder`).
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    walk_led: bool,
     /// What the session's links came to so far, read for whether it holds a transport
     /// ([`transport_under`]).
     links_so_far: LinksSoFar,
@@ -18292,6 +18339,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             left_empty(addr_of_mut!((*at).engine.released));
+            #[cfg(all(wz_leaders, wz_close_waits_place))]
+            left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
             left_empty(addr_of_mut!((*at).engine.standing));
             left_empty(addr_of_mut!((*at).engine.links_so_far));
@@ -18461,6 +18510,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
+                        #[cfg(all(wz_leaders, wz_close_waits_place))]
+                            walk_led: _,
                         links_so_far: _,
                         #[cfg(feature = "listen")]
                             links_unplaced: _,
@@ -21668,7 +21719,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "query", feature = "router"))]
     fn time_out_due_gets(&self, session: &mut EngineState<L, C, Abi>) {
         let now_us = session.now_us();
-        session.time_out_gets(now_us);
+        time_out_gets(session, now_us);
     }
 
     /// End every standing get as one whose deadline passed and hand the ends out on this thread, as a
@@ -22088,7 +22139,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut outcome = Ok(0);
         // Only a put may be dropped, and only behind another sender's wait (`wz_behind_waiters`).
         #[cfg(wz_behind_waiters)]
-        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(fan.droppable, fan.wait.map(SendWait::began));
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
         let mut from = 0;
@@ -22102,9 +22153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = to.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_behind_waiters)]
-            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
-                self.at_most_stated(Some(at), left_us)
-            }) {
+            if self.dropped_behind(&mut behind, at) {
                 continue;
             }
             // Found by its place once, and what it owes its link read off it from here on.
@@ -29535,7 +29584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "threads"))]
         let wait = &mut direct::HoldersWait::none();
-        // Its one link's own due bounds what its drop reads.
+        // Its one link's own due bounds how long its peer is read out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.let_go_link(u64::MAX, wait);
         #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
@@ -29600,10 +29649,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let drain = CloseDrain {
             waits: self.rooms.waits(),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
+            clock: wz_runtime_coop::session_drive::CloseClock::begun_at(self.due.now_us()),
         };
-        let began_us = self.due.now_us();
-        wz_runtime_coop::faces::drain_closes(drain, |waited_us, on| {
-            let now = self.due.since_us(began_us, waited_us);
+        wz_runtime_coop::faces::drain_closes(drain, |clock, on| {
+            let now = clock.at(self.due.now_us());
             let turn = {
                 #[cfg(all(wz_send_lock, wz_in_place))]
                 let _send = self.send_held();
