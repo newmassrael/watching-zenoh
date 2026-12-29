@@ -548,8 +548,10 @@ impl SendWait {
         self.drops_past_its_wait()
     }
 
-    /// The message's one wait where it may be dropped, begun or not.
-    #[cfg(all(feature = "push", any(wz_face_writes, wz_dial_alone)))]
+    /// The message's one wait where it may be dropped, begun or not: asked by every walk that may find
+    /// another send's wait before it, whatever lock the faces share, and by each that waits for its
+    /// turn on a face's own place.
+    #[cfg(any(wz_behind_waiters, all(feature = "push", wz_face_places)))]
     pub(super) const fn began(&self) -> &DropWait {
         &self.began
     }
@@ -1698,7 +1700,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How long a message that may be dropped, whose one wait is `wait`, may still wait for room: all
     /// of its `wait_before_drop` where that wait has not begun, which begins it, and none on a closed
     /// session.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
     fn drop_left_us(&self, wait: &DropWait) -> u64 {
         #[cfg(any(feature = "listen", feature = "group"))]
         let now_us = Some(self.due.now_us());
@@ -1722,7 +1724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a message that may be dropped is dropped on the face at place `at` for another's wait
     /// for its room (`BehindWaiters::drops`), asked with nothing of the session or the face held: at
     /// once where the link's peer is behind still with what it had as it was last waited for.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
     pub(super) fn drops_behind(&self, behind: &mut BehindWaiters<'_>, at: usize) -> bool {
         behind.drops(
             &self.rooms,
@@ -1748,7 +1750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::drops_behind`], the drop counted on the face's link.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
     pub(super) fn dropped_behind(&self, behind: &mut BehindWaiters<'_>, at: usize) -> bool {
         let dropped = self.drops_behind(behind, at);
         #[cfg(feature = "link-facts")]
@@ -1761,7 +1763,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Count a message dropped on the face at place `at` before its link was asked for room, on that
     /// link, or on the lives of the face where it holds none by now: a link that is asked counts
     /// what it does not send. One that comes back is dropped nowhere.
-    #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
+    #[cfg(all(
+        feature = "link-facts",
+        not(wz_one_lock),
+        any(wz_behind_waiters, wz_face_writes)
+    ))]
     #[cold]
     #[inline(never)]
     pub(super) fn count_dropped_on(&self, at: usize) {

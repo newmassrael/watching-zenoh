@@ -325,6 +325,224 @@ fn a_reply_waiting_in_a_callback_reads_the_group_on() {
     }
 }
 
+/// Values a member puts while the callbacks run leave the session no longer silent in its group than
+/// the interval of its KeepAlives and one callback: a KeepAlive that came due in a callback leaves
+/// before the next begins, whether the next value came with the last one, waits in the group's
+/// socket or comes as the callback ends, and whether the read takes what the socket holds or waits
+/// in the group's receive before each datagram (`Read::Run`). The session sends two KeepAlives in a
+/// lease, each paced after its last send, and hears a value each `gap_ms`, the first at any place in
+/// the interval. CONTROL: the values wait behind one another where they come faster than their
+/// callbacks run, and the group hears the session speak. Turned red by a callback begun with no look
+/// at the group's KeepAlive (`Session::keep_groups`), by a run that reads on past a wait untold
+/// (`wz_session_core::group_step::StepReads::take_run`), or by a look the session's lock held
+/// again keeps from being made (`DirectSink::goes_on_held`).
+#[cfg(all(wz_keeps_between, feature = "keep-alive-after-send"))]
+#[test]
+fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
+    use std::sync::Mutex;
+
+    use super::sim::{addressed_beside, SetClock, SimUdpSocket};
+    use super::world_group::GROUP_AT;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::KeepAlivePace;
+
+    const COUNT: usize = 24;
+    const LEASE_MS: u64 = 1_000;
+    const INTERVAL_MS: u64 = 500;
+
+    /// How the test has the session read.
+    #[derive(Clone, Copy, Debug)]
+    enum Read {
+        Step,
+        All,
+        One,
+        /// One run of waits in the group's receive, as a host's read waits there.
+        #[cfg(all(feature = "threads", feature = "app-transport"))]
+        Run,
+    }
+
+    /// The other member, which puts the values as their time comes, and what the group heard of
+    /// the session: how often it spoke, when last, and the longest silence at a callback's end.
+    struct Watched {
+        clock: SetClock,
+        other: EngineHold<MemberEngine>,
+        hears: SocketAddr,
+        from_us: u64,
+        gap_ms: u64,
+        put: usize,
+        /// The datagrams the group carried when the session's were last told from the others'.
+        carried: usize,
+        spoke: usize,
+        spoke_us: u64,
+        silent_us: u64,
+        waited: usize,
+    }
+
+    impl Watched {
+        /// What left since the group was last looked at, but for the other member, is the
+        /// session's.
+        fn notes_speech(&mut self) {
+            let carried = addressed_beside(self.hears);
+            if carried != self.carried {
+                self.spoke += carried - self.carried;
+                (self.carried, self.spoke_us) = (carried, self.clock.now_us());
+            }
+        }
+
+        /// Turn the other member, which puts the values whose time came: how many it put so far.
+        fn puts(&mut self) -> usize {
+            self.notes_speech();
+            let now_us = self.clock.now_us();
+            while self.put < COUNT && self.from_us + self.put as u64 * self.gap_ms * 1_000 <= now_us
+            {
+                put(&self.other, KEY);
+                self.put += 1;
+            }
+            turn_beside();
+            self.carried = addressed_beside(self.hears);
+            self.put
+        }
+    }
+
+    let spoken =
+        |seed, several: bool, (first_ms, callback_ms, gap_ms, by): (u64, u64, u64, Read)| {
+            let sim = Sim::new(seed);
+            let own = open_member_under(
+                &sim,
+                SESSION_HOST,
+                OWN,
+                |config| {
+                    config.lease_ms = LEASE_MS;
+                    config.groups[0].profile.lease_ms = LEASE_MS;
+                    config.groups[0].profile.join_interval_ms = 600_000;
+                    config
+                        .limits
+                        .select_pico_keepalives_per_lease(2)
+                        .expect("a session states its own count");
+                },
+                |policy| {
+                    read_alone(policy);
+                    policy
+                        .select_keep_alive_pace(KeepAlivePace::AfterLastSend)
+                        .expect("a build of keep-alive-after-send holds after-last-send");
+                    #[cfg(not(wz_leaders))]
+                    let _ = several;
+                    #[cfg(wz_leaders)]
+                    policy
+                        .select_concurrent_reads(if several {
+                            wz_session_core::policy::ConcurrentReads::On
+                        } else {
+                            wz_session_core::policy::ConcurrentReads::Off
+                        })
+                        .expect("a build with concurrent reads admits either");
+                },
+            );
+            let other = member(&sim, 4, OTHER, (60_000, 600_000), |_| {});
+            let _handed = sim.beside(&other);
+            sim.reads_until(&own, "the members to know each other", || {
+                holds_it(&other) && own.group_member_zids() == [vec![OTHER; 4]]
+            });
+            // A host of the group that hears it and says nothing.
+            let hears = SocketAddr::new(host(5), GROUP_AT.port());
+            let hearer = SimUdpSocket::bind(hears).expect("a port nothing holds");
+            hearer.receive_group(GROUP_AT);
+            let clock = sim.clock();
+            let watched = Arc::new(Mutex::new(Watched {
+                clock: clock.clone(),
+                other,
+                hears,
+                from_us: u64::MAX,
+                gap_ms,
+                put: 0,
+                carried: 0,
+                spoke: 0,
+                spoke_us: 0,
+                silent_us: 0,
+                waited: 0,
+            }));
+            let called = Arc::<AtomicUsize>::default();
+            {
+                let (clock, watched, called) = (clock.clone(), watched.clone(), called.clone());
+                subscribe(&own, KEY, move |_| {
+                    let mut watched = watched.lock().unwrap();
+                    watched.notes_speech();
+                    clock.advance_ms(callback_ms);
+                    let silent_us = clock.now_us() - watched.spoke_us;
+                    watched.silent_us = watched.silent_us.max(silent_us);
+                    let calls = called.fetch_add(1, Ordering::SeqCst) + 1;
+                    let put = watched.puts();
+                    watched.waited = watched.waited.max(put - calls);
+                });
+            }
+            sim.rest(&own);
+            {
+                let mut watched = watched.lock().unwrap();
+                watched.carried = addressed_beside(hears);
+                watched.spoke_us = clock.now_us();
+                watched.from_us = clock.now_us() + first_ms * 1_000;
+            }
+            while called.load(Ordering::SeqCst) < COUNT {
+                if watched.lock().unwrap().puts() == called.load(Ordering::SeqCst) {
+                    clock.advance_ms(1);
+                }
+                match by {
+                    Read::Step => drop(SessionDrive::step_once(&*own, 0)),
+                    Read::All => drop(SessionDrive::read(&*own, false)),
+                    Read::One => drop(SessionDrive::read(&*own, true)),
+                    #[cfg(all(feature = "threads", feature = "app-transport"))]
+                    Read::Run => {
+                        let (watched, called) = (watched.clone(), called.clone());
+                        own.reading_a_group_run(move || {
+                            watched.lock().unwrap().puts() > called.load(Ordering::SeqCst)
+                        })
+                        .expect("the member's group holds its session");
+                    }
+                }
+                // What the read sent, it sent by now.
+                watched.lock().unwrap().notes_speech();
+            }
+            SessionDrive::close(&*own);
+            let watched = watched.lock().unwrap();
+            (watched.spoke, watched.silent_us, watched.waited)
+        };
+    each_seed(|seed| {
+        for several in [false, cfg!(wz_leaders)] {
+            for (callback_ms, gap_ms) in [
+                (200, 50),
+                (300, 100),
+                (400, 100),
+                (450, 200),
+                (300, 300),
+                (400, 400),
+            ] {
+                for first_ms in [0, 100, 200, 300, 400] {
+                    for by in [
+                        Read::Step,
+                        Read::All,
+                        Read::One,
+                        #[cfg(all(feature = "threads", feature = "app-transport"))]
+                        Read::Run,
+                    ] {
+                        let scene = (first_ms, callback_ms, gap_ms, by);
+                        let (spoke, silent_us, waited) = spoken(seed, several, scene);
+                        let shape = format!(
+                            "a callback of {callback_ms} ms, a value each {gap_ms} ms, the first \
+                             {first_ms} ms after the group was heard, by {by:?}, read by several: \
+                             {several} (seed {seed:#x})"
+                        );
+                        assert!(spoke >= 4, "CONTROL: spoke {spoke} times: {shape}");
+                        assert!(gap_ms == callback_ms || waited > 3, "CONTROL: {shape}");
+                        assert!(
+                            silent_us <= (INTERVAL_MS + callback_ms + 2) * 1_000,
+                            "silent for {silent_us} us: {shape}"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// The group's own sends made between two callbacks are those its step would have made: a group
 /// whose callbacks take no time sends as many JOINs and KeepAlives in the same stretch as one read
 /// with nothing to hear, neither fewer nor one twice. Turned red by a step that sends again what
@@ -392,6 +610,107 @@ fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
                 "a JOIN each {join_ms} ms (seed {seed:#x})"
             );
         }
+    });
+}
+
+/// A session no thread ran for longer than its lease is one its group let go of, and what it puts
+/// next is heard all the same, the first put of all: a JOIN leaves ahead of it, or at the step it
+/// makes before the put, whose KeepAlive alone would leave it unknown until its next beacon. The
+/// CONTROL is the other member, which let go of it. Turned red by a put that reads no clock
+/// (`GroupTx::join_if_let_go`), and by a step that ends its tick with a KeepAlive however late
+/// (`GroupStep::own_sends`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn the_first_put_after_a_silence_past_the_lease_is_heard() {
+    /// The lease, the time between two JOINs and the silence, in milliseconds: one just past a
+    /// lease shorter than that time, whose next JOIN is far, and one past a lease of several such
+    /// times, whose JOIN is due with the first put.
+    const SILENCES: [((u64, u64), u64); 2] = [((1_000, 2_500), 1_100), ((10_000, 2_500), 11_000)];
+    each_seed(|seed| {
+        for ((terms, silent_ms), steps_first, after_last_send) in SILENCES
+            .into_iter()
+            .flat_map(|scene| [(scene, false), (scene, true)])
+            .flat_map(|(scene, first)| [(scene, first, false), (scene, first, true)])
+        {
+            let sim = Sim::new(seed);
+            let own = member(&sim, 2, OWN, terms, |policy| {
+                read_alone(policy);
+                #[cfg(feature = "keep-alive-after-send")]
+                if after_last_send {
+                    policy
+                        .select_keep_alive_pace(
+                            wz_session_core::policy::KeepAlivePace::AfterLastSend,
+                        )
+                        .expect("a build of keep-alive-after-send holds after-last-send");
+                }
+                #[cfg(not(feature = "keep-alive-after-send"))]
+                let _ = after_last_send;
+            });
+            let other = member(&sim, 4, OTHER, terms, |_| {});
+            let _handed = sim.beside(&other);
+            sim.reads_until(&own, "the members to know each other", || {
+                holds_it(&other) && own.group_member_zids() == [vec![OTHER; 4]]
+            });
+            let heard = Arc::<AtomicUsize>::default();
+            let into = heard.clone();
+            subscribe(&other, OUT, move |_| {
+                into.fetch_add(1, Ordering::SeqCst);
+            });
+            sim.advance_ms(silent_ms);
+            turn_beside();
+            assert!(!holds_it(&other), "CONTROL: the lease ran out");
+            if steps_first {
+                sim.rest(&own);
+                turn_beside();
+                assert!(holds_it(&other), "met again by the step's JOIN");
+            }
+            put(&own, OUT);
+            put(&own, OUT);
+            sim.reads_until(&own, "both puts after the silence", || {
+                heard.load(Ordering::SeqCst) == 2
+            });
+            SessionDrive::close(&*own);
+        }
+    });
+}
+
+/// A session no thread ran for longer than its lease hears what its members sent meanwhile, each of
+/// them, and holds them still: it reads what waits at its socket before it judges them silent.
+/// Turned red by a step that judges its members after the first datagram, which lets go of every
+/// member but the one that sent it and drops what they put (`StepReads::judge_owed`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_session_held_past_the_lease_hears_what_its_members_put_meanwhile() {
+    const LEASE_MS: u64 = 1_000;
+    const TICK_MS: u64 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let own = member(&sim, 2, OWN, (LEASE_MS, 600_000), read_alone);
+        let others = [(4, OTHER), (5, 0xa2)]
+            .map(|(last, id)| member(&sim, last, id, (LEASE_MS, 600_000), |_| {}));
+        let _handed = others.each_ref().map(|other| sim.beside(other));
+        sim.reads_until(&own, "the members to know each other", || {
+            own.group_member_zids().len() == 2
+                && (others.iter()).all(|other| other.group_member_zids().len() == 2)
+        });
+        let heard = Arc::<AtomicUsize>::default();
+        let into = heard.clone();
+        subscribe(&own, KEY, move |_| {
+            into.fetch_add(1, Ordering::SeqCst);
+        });
+        sim.rest(&own);
+        for _ in 0..2 * LEASE_MS / TICK_MS {
+            sim.advance_ms(TICK_MS);
+            turn_beside();
+        }
+        for other in &others {
+            put(other, KEY);
+        }
+        turn_beside();
+        sim.rest(&own);
+        assert_eq!(heard.load(Ordering::SeqCst), 2, "a put of each member");
+        assert_eq!(own.group_member_zids().len(), 2, "each a member still");
+        SessionDrive::close(&*own);
     });
 }
 

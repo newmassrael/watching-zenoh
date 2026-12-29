@@ -13,8 +13,6 @@
 //! (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `const IS_RELIABLE: bool = false;`), as the
 //! link kind does here.
 
-use std::time::{Duration, Instant};
-
 use wz_capi_port::{FilteredPut, FilteredWrite};
 use wz_session_core::publish_options::PublishOptions;
 
@@ -101,16 +99,7 @@ fn a_datagram_links_loss_is_what_its_receivers_socket_dropped() {
     let dropped = || socket_drops(router.port) - dropped_before;
     // Heard and dropped, between them, reach `want`: the socket holds none of them unread.
     let settled = |want: usize, what: &str| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while heard() as u64 + dropped() < want as u64 {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}: {} heard and {} dropped of {want} sent",
-                heard(),
-                dropped()
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wz_host_test_support::stall::until(what, || heard() as u64 + dropped() >= want as u64);
     };
     put();
     settled(1, "the first put");

@@ -1143,11 +1143,13 @@ impl OwedAnswers {
         self.set(mark, LATE);
     }
 
-    /// Set `bit` of `mark`, its face counted, where it is not set already.
-    fn set(&self, mark: &OwesMark, bit: usize) {
-        if mark.word.load(Ordering::Acquire) & bit == 0 {
+    /// Set `bit` of `mark`, its face counted, where it is not set already: whether it was not.
+    fn set(&self, mark: &OwesMark, bit: usize) -> bool {
+        let clear = mark.word.load(Ordering::Acquire) & bit == 0;
+        if clear {
             self.marking(|| mark.note(bit));
         }
+        clear
     }
 
     /// Take `bit` of `mark`, its face counted no more where it owes nothing else: whether it was
@@ -1180,10 +1182,10 @@ impl OwedAnswers {
 
     /// Mark `mark`'s face as asked for its room by a program that goes on with an answer over it,
     /// counted as owing as the answers' bits are. A bit found set is left alone: every program that
-    /// waits looks once it is taken.
+    /// waits looks once it is taken. Whether this call set it.
     #[cfg(feature = "replay-cache")]
-    pub(super) fn ask_room(&self, mark: &OwesMark) {
-        self.set(mark, ROOM);
+    pub(super) fn ask_room(&self, mark: &OwesMark) -> bool {
+        self.set(mark, ROOM)
     }
 
     /// Take the ask for the room of `mark`'s face, by the sender of the place's answers with the

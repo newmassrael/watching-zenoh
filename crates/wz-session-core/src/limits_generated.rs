@@ -5040,17 +5040,16 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: PackedNames<53, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+pub static CAPACITY_LIMITS: PackedNames<52, { packed_len(&CAPACITY_LIMIT_IDS) }> =
     PackedNames::new(CAPACITY_LIMIT_IDS);
 
 /// The words [`CAPACITY_LIMITS`] packs, in its order.
-const CAPACITY_LIMIT_IDS: [&str; 53] = [
+const CAPACITY_LIMIT_IDS: [&str; 52] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "LINK_TX_BATCHES",
     "LINK_RX_BATCHES",
     "HELD_SESSIONS",
-    "CALLBACK_THREADS",
     "ENGINE_ROWS",
     "HELD_SAMPLES",
     "HELD_REPLIES",
@@ -5103,11 +5102,16 @@ const CAPACITY_LIMIT_IDS: [&str; 53] = [
 /// Every limit that is a constant of the build, by its id: a number the code runs with that
 /// sizes no storage and only the build decides, so neither snapshot holds it, a document that
 /// states it is refused by name, and no reading of what the build reserves counts it.
-pub static BUILD_CONSTANT_LIMITS: PackedNames<2, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }> =
+pub static BUILD_CONSTANT_LIMITS: PackedNames<4, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }> =
     PackedNames::new(BUILD_CONSTANT_LIMIT_IDS);
 
 /// The words [`BUILD_CONSTANT_LIMITS`] packs, in its order.
-const BUILD_CONSTANT_LIMIT_IDS: [&str; 2] = ["HELD_COMMITTED_SLOTS", "LINK_CLOSE_LINGER_US"];
+const BUILD_CONSTANT_LIMIT_IDS: [&str; 4] = [
+    "HELD_COMMITTED_SLOTS",
+    "WAIT_BEFORE_DROP_US",
+    "WAIT_BEFORE_CLOSE_US",
+    "LINK_CLOSE_LINGER_US",
+];
 
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
