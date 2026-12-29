@@ -11904,40 +11904,36 @@ pub(crate) fn listening_on_loopback() -> z_owned_session_t {
     listening_on_loopback_with(|_| {})
 }
 
-/// What `open` answers for a listen locator on a loopback port the host has just given back
-/// (`wz_host_test_support::free_port`), asked again on another where the open could not bind it
-/// (`_Z_ERR_TRANSPORT_OPEN_FAILED`), as another process taking the port between the two answers:
-/// the one way a test listens on a port of the host's choosing, which a session of zenoh-pico's own
-/// `listen-port-zero` does not bind for a port of 0. A few times, then the last answer.
+/// What `open` answers for a listen locator on a loopback port of the host's choosing, which the
+/// kernel keeps for the test until the open is answered (`wz_host_test_support::kept_port`), so no
+/// other process is there before it: the one way a test listens on such a port, which a session of
+/// zenoh-pico's own `listen-port-zero` does not bind for a port of 0. A kernel that lets no second
+/// socket bind a kept port is asked for one no bind of 0 is handed and no other test takes.
 #[cfg(all(
     test,
     feature = "peer",
     any(feature = "link-tcp", feature = "device-requires")
 ))]
-pub(crate) fn on_a_free_port(mut open: impl FnMut(&str) -> ZResult) -> ZResult {
-    const TRIES: usize = 8;
-    let mut code = crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
-    for _ in 0..TRIES {
-        let port = wz_host_test_support::free_port();
-        code = open(&format!("tcp/127.0.0.1:{port}"));
-        if code != crate::result::Z_ERR_TRANSPORT_OPEN_FAILED {
-            break;
-        }
-    }
-    code
+pub(crate) fn on_a_kept_port(open: impl FnOnce(&str) -> ZResult) -> ZResult {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let kept = wz_host_test_support::kept_port::KeptPort::take();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let port = kept.port();
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let port = wz_host_test_support::free_port();
+    open(&format!("tcp/127.0.0.1:{port}"))
 }
 
 /// [`listening_on_loopback`] from a config `amend` wrote to before the open, as a program states
-/// what its session opens under, its limits among them; `amend` writes to each config an open on
-/// another port is asked of ([`on_a_free_port`]).
+/// what its session opens under, its limits among them.
 #[cfg(all(test, feature = "peer"))]
 #[cfg(feature = "link-tcp")]
 pub(crate) fn listening_on_loopback_with(
-    mut amend: impl FnMut(*mut crate::abi::z_loaned_config_t),
+    amend: impl FnOnce(*mut crate::abi::z_loaned_config_t),
 ) -> z_owned_session_t {
     use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
     let mut session = z_owned_session_t::null_value();
-    let code = on_a_free_port(|endpoint| {
+    let code = on_a_kept_port(|endpoint| {
         let endpoint = std::ffi::CString::new(endpoint).expect("a locator holds no NUL");
         // SAFETY: every pointer is to a live owned value of this frame, and the open consumes the
         // config.
