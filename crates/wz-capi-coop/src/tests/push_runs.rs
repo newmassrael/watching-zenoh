@@ -1716,8 +1716,8 @@ pub(super) fn listed_ids_take_turns(
     turn(&mut told, &last);
 }
 
-/// The list a session is handed at its open is one whose ids are kept so. Its ids are none its peer declared
-/// and none of the build's table.
+/// The list a session is handed at its open is one whose ids are kept so, its peer announcing the same.
+/// Its ids are none its peer declared and none of the build's table.
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once() {
@@ -1740,10 +1740,11 @@ fn the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once() {
     ];
     each_seed(|seed| {
         let sim = Sim::new(seed);
+        let list = KeyIds::new(ids).expect("a valid list");
+        sim.stand_ins_hold(list.clone());
         let router = sim.stand_in(CatchAll::None);
         let config = sim.config();
         let policy = crate::engine::resolve_policy(&config);
-        let list = KeyIds::new(ids).expect("a valid list");
         let engine = sim
             .open_ip_keyed(
                 super::sim::SESSION_HOST,
