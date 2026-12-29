@@ -44,6 +44,8 @@ use crate::bounded::Storage;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 use crate::row_callback::{ListenerKind, RowCallback};
+#[cfg(feature = "shared-key-ids")]
+use crate::shared_key_ids::KeysTold;
 use crate::slot_map::{Entry, Handle, RawHandle};
 
 use super::{
@@ -117,10 +119,10 @@ impl<const WORDS: usize> FaceBits<WORDS> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToldOn {
     links: RowLinks,
-    /// Of the declaration of a key the dictionary every node holds names, under the dictionary's
-    /// id for it: a peer that names keys by those ids learns nothing from it.
+    /// Of a key expression's declaration, whether the dictionary every node holds names the key
+    /// under the id it is declared by; `None` for any other declaration.
     #[cfg(feature = "shared-key-ids")]
-    in_dictionary: bool,
+    of_key: Option<bool>,
 }
 
 impl From<RowLinks> for ToldOn {
@@ -128,7 +130,7 @@ impl From<RowLinks> for ToldOn {
         Self {
             links,
             #[cfg(feature = "shared-key-ids")]
-            in_dictionary: false,
+            of_key: None,
         }
     }
 }
@@ -137,9 +139,9 @@ impl ToldOn {
     /// The same, of a key expression's declaration, `in_dictionary` whether every node holds it
     /// under the id it is declared by.
     #[cfg(feature = "shared-key-ids")]
-    pub(super) const fn of_dictionary(self, in_dictionary: bool) -> Self {
+    pub(super) const fn of_key(self, in_dictionary: bool) -> Self {
         Self {
-            in_dictionary,
+            of_key: Some(in_dictionary),
             ..self
         }
     }
@@ -153,7 +155,7 @@ impl ToldOn {
     pub const fn held_by_all(self) -> bool {
         #[cfg(feature = "shared-key-ids")]
         {
-            self.in_dictionary
+            matches!(self.of_key, Some(true))
         }
         #[cfg(not(feature = "shared-key-ids"))]
         {
@@ -168,10 +170,9 @@ impl ToldOn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToldFace {
     link: FaceLink,
-    /// Whether its link names keys by the ids every node holds
-    /// (`SessionLinkActions::names_by_shared_ids`).
+    /// Which of the session's keys its peer is told (`SessionLinkActions::keys_told`).
     #[cfg(feature = "shared-key-ids")]
-    names_by_shared_ids: bool,
+    keys: KeysTold,
 }
 
 impl ToldFace {
@@ -180,26 +181,25 @@ impl ToldFace {
         Self {
             link,
             #[cfg(feature = "shared-key-ids")]
-            names_by_shared_ids: false,
+            keys: KeysTold::Every,
         }
     }
 
-    /// The same face, `by_shared_ids` whether its link names keys by the ids every node holds.
+    /// The same face, its peer told the keys `keys` says.
     #[cfg(feature = "shared-key-ids")]
-    pub const fn naming(self, by_shared_ids: bool) -> Self {
-        Self {
-            names_by_shared_ids: by_shared_ids,
-            ..self
-        }
+    pub const fn told(self, keys: KeysTold) -> Self {
+        Self { keys, ..self }
     }
 
     /// Whether the face is told a row told on `on`: its links admit the face, and the face's peer
-    /// does not hold it already.
+    /// does not hold it already and reads it.
     #[inline(always)]
     pub const fn hears(self, on: ToldOn) -> bool {
         #[cfg(feature = "shared-key-ids")]
-        if on.in_dictionary && self.names_by_shared_ids {
-            return false;
+        if let Some(in_dictionary) = on.of_key {
+            if !self.keys.tells(in_dictionary) {
+                return false;
+            }
         }
         on.links.admits(self.link)
     }
@@ -576,7 +576,7 @@ impl MadeSays {
         }
         let on = ToldOn::from(self.links);
         #[cfg(feature = "shared-key-ids")]
-        let on = on.of_dictionary(own.in_dictionary);
+        let on = on.of_key(own.in_dictionary);
         Some((on, X::keyexpr(own.id, key.get(..own.covers)?)))
     }
 

@@ -354,12 +354,19 @@ fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
         });
     assert_eq!(inside.id, 7, "CONTROL: the dictionary's own id");
     let row = DeclaredRow::of(inside.handle);
-    let by_ids = FACE.naming(true);
+    let by_ids = FACE.told(crate::shared_key_ids::KeysTold::Outside);
+    let silent = FACE.told(crate::shared_key_ids::KeysTold::None);
     assert!(tables.told_on(row).is_some_and(ToldOn::held_by_all));
     for other in [apart.handle, outside.handle] {
         let on = tables.told_on(DeclaredRow::of(other)).expect("a key's row");
         assert!(!on.held_by_all() && by_ids.hears(on));
+        assert!(!silent.hears(on), "a face told no key");
     }
+    assert!(!tables.tells(row, silent));
+    assert!(
+        silent.hears(RowLinks::ANY.into()),
+        "CONTROL: any other declaration is told"
+    );
     assert!(!tables.tells(row, by_ids) && !tables.owes_row(0, by_ids, row));
     assert_eq!(said_on(&tables, 0, Owed::Declared(row), by_ids), None);
     assert!(

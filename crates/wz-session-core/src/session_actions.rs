@@ -7440,14 +7440,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_peer_whatami(|slot| *slot)
     }
 
-    /// Whether this link names keys to its peer by the ids every node holds
-    /// (`LinkKeys::names_by_ids`): such a peer is told no declaration of a key the dictionary
-    /// names. Settled once the handshake told the peer's role.
+    /// Which of the session's key expressions this link's peer is told (`LinkKeys::keys_told`).
+    /// Settled once the handshake told the peer's role and dictionary.
     #[cfg(feature = "shared-key-ids")]
-    pub fn names_by_shared_ids(&self) -> bool {
+    pub fn keys_told(&self) -> crate::shared_key_ids::KeysTold {
         self.with_facts(|facts| {
             let to_router = facts.handshake.peer_whatami == Some(0);
-            facts.link_keys.names_by_ids(to_router).is_some()
+            facts.link_keys.keys_told(to_router)
         })
     }
 
@@ -18463,7 +18462,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::diag_warn!(
             target: crate::diag::LINK_TARGET,
             "{} declared a key of its own under an id of the dictionary: the link reads no id in \
-             the dictionary and names its keys whole",
+             the dictionary",
             crate::diag::PeerId(self.peer_session_zid().as_deref())
         );
         Some(self.key_table_reading())
@@ -18518,21 +18517,100 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `key` as this link names it, by the link's key-wire form (`key-wire-forms`): the declared
     /// form keeps it as the session names it, the literal form names it whole, the shared form
     /// by the dictionary's id whose entry begins it and the rest after the entry, and `on-use` as
-    /// the session names it once the link was told the declaration (`Self::named_on_use`).
+    /// the session names it once the link was told the declaration (`Self::named_on_use`). An entry
+    /// of the dictionary the link's peer is to be told first is sent first (`Self::tell_entry`), and
+    /// the key goes whole where it cannot be. Called only by a send that names the key next.
     #[cfg(feature = "key-wire-forms")]
     pub fn named_on_link<'k>(
         &self,
         key: crate::named_key::NamedKey<'k>,
     ) -> crate::named_key::NamedKey<'k> {
-        let known = self.known_on_link(key);
+        if let Some(known) = self.known_on_link(key) {
+            return known;
+        }
+        #[cfg(feature = "shared-key-ids")]
+        if let (_, Some(owed)) = self.wire_and_owed(key.text(), Self::whole_id(key)) {
+            return self
+                .tell_entry(owed)
+                .then(|| self.known_on_link(key))
+                .flatten()
+                .or_else(|| crate::named_key::NamedKey::literal(key.text()))
+                .unwrap_or(key);
+        }
         #[cfg(feature = "keyexpr-declare-on-use")]
-        return known.unwrap_or_else(|| self.named_on_use(key));
+        return self.named_on_use(key);
         #[cfg(not(feature = "keyexpr-declare-on-use"))]
-        known.unwrap_or(key)
+        key
+    }
+
+    /// The id `key` is named whole by, 0 where it goes by none: an id with a rest names a prefix of
+    /// the key, which a longer entry of the dictionary may name instead.
+    #[cfg(feature = "key-wire-forms")]
+    fn whole_id(key: crate::named_key::NamedKey<'_>) -> crate::wire_id::ExprId {
+        match key.wire().suffix() {
+            None => key.wire().id(),
+            Some(_) => 0,
+        }
+    }
+
+    /// How this link names `text`, which the session names whole by the id `named`, and the entry
+    /// of the dictionary its peer is to be told before a message names the key so
+    /// (`LinkKeys::owes_entry`).
+    #[cfg(feature = "shared-key-ids")]
+    fn wire_and_owed<'k>(
+        &self,
+        text: &'k str,
+        named: crate::wire_id::ExprId,
+    ) -> (
+        crate::shared_key_ids::KeyWire<'k>,
+        Option<crate::wire_id::ExprId>,
+    ) {
+        self.with_facts(|facts| {
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            let wire = facts.link_keys.key_wire_under(text, named, to_router);
+            (wire, facts.link_keys.owed_first(wire, named, to_router))
+        })
+    }
+
+    /// Send this link's peer the declaration of the dictionary's entry `id`, ahead of the message
+    /// that names a key by it: whether it went. It asks the link for room once, so a message that
+    /// may be dropped waits for none in it, and one it is refused leaves nothing owed: the message
+    /// names its key whole, and the next one asks again.
+    // Out of line: each send that names a key asks, and an entry is told once on a link.
+    #[cfg(feature = "shared-key-ids")]
+    #[cold]
+    #[inline(never)]
+    fn tell_entry(&self, id: crate::wire_id::ExprId) -> bool {
+        #[cfg(feature = "declare-keyexpr")]
+        {
+            let ids = self.with_facts(|facts| facts.link_keys.ids().cloned());
+            let Some((mapping_id, suffix)) =
+                core::num::NonZero::new(id).zip(ids.as_ref().and_then(|ids| ids.key_of(id)))
+            else {
+                return false;
+            };
+            let before = self.set_room_ask(RoomAsk::Tries);
+            let sent = self.dispatch_written(
+                crate::lent_control::LentDeclaration::Keyexpr { mapping_id, suffix }
+                    .written_as(self.declare_form()),
+                None,
+            );
+            self.set_room_ask(before);
+            if sent.is_ok() {
+                self.with_facts(|facts| facts.link_keys.told_entry(id));
+            }
+            sent.is_ok()
+        }
+        #[cfg(not(feature = "declare-keyexpr"))]
+        {
+            let _ = id;
+            false
+        }
     }
 
     /// [`Self::named_on_link`] with nothing sent: `None` where the link owes its peer the
-    /// declaration `key` is named by first, which only a send made then can pay (`on-use`). What
+    /// declaration `key` is named by first, which only a send made then can pay (`on-use`, and an
+    /// entry of the dictionary a peer that announced none was not told yet). What
     /// every put of the key names it by on this link until the link is told otherwise, so what a
     /// plan of those puts asks.
     #[cfg(feature = "key-wire-forms")]
@@ -18549,10 +18627,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return told.then_some(crate::shared_key_ids::KeyWire::Declared);
             }
             let to_router = facts.handshake.peer_whatami == Some(0);
-            // An id with a rest names a prefix of the key, which a longer entry may name instead.
-            let whole = key.wire().suffix().is_none();
-            let named = if whole { key.wire().id() } else { 0 };
-            Some(facts.link_keys.key_wire_under(text, named, to_router))
+            let named = Self::whole_id(key);
+            let wire = facts.link_keys.key_wire_under(text, named, to_router);
+            #[cfg(feature = "shared-key-ids")]
+            if facts.link_keys.owed_first(wire, named, to_router).is_some() {
+                return None;
+            }
+            Some(wire)
         })?;
         Some(match wire {
             crate::shared_key_ids::KeyWire::Declared => key,
@@ -18579,7 +18660,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// names its key and `whole` the key whole: named by the link's key-wire form as
     /// [`Self::named_on_link`] named its declaration, so the peer reads it by what it was told.
     /// The declared form keeps `names`, the literal form names the key whole, and the shared form
-    /// by the dictionary's id and the rest after its entry. Under `on-use` `names` is kept: a
+    /// by the dictionary's id and the rest after its entry, or whole where the peer was not told
+    /// that entry: a retraction declares nothing. Under `on-use` `names` is kept: a
     /// retraction declares nothing, and one whose declaration the link was not told is named
     /// whole where it is sent (`Self::retraction_key`).
     #[cfg(all(
@@ -18604,7 +18686,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.declares_on_use() {
             return names;
         }
-        match self.key_wire_on_link(whole) {
+        #[cfg(feature = "shared-key-ids")]
+        let wire = match self.wire_and_owed(whole, 0) {
+            (_, Some(_)) => crate::shared_key_ids::KeyWire::Literal,
+            (wire, None) => wire,
+        };
+        #[cfg(not(feature = "shared-key-ids"))]
+        let wire = self.key_wire_on_link(whole);
+        match wire {
             crate::shared_key_ids::KeyWire::Declared => names,
             crate::shared_key_ids::KeyWire::Literal => (0, whole),
             crate::shared_key_ids::KeyWire::Shared { id, suffix } => (id, suffix.unwrap_or("")),
@@ -18750,7 +18839,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// How this link names `keyexpr` to its peer, by its key-wire form: as the caller would
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told
-    /// the declared form under `shared`.
+    /// the declared form under `shared`. Called only by a send that names the key next: an entry the
+    /// peer is to be told first is sent first (`Self::tell_entry`), and the key goes whole where it
+    /// cannot be.
     ///
     /// Out of line: every send that names a key on a link asks it, so a build with the key ids
     /// holds the choice once rather than at each send path.
@@ -18762,6 +18853,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "key-wire-forms")]
     #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            let (wire, owed) = self.wire_and_owed(keyexpr, 0);
+            if owed.is_none_or(|id| self.tell_entry(id)) {
+                return wire;
+            }
+            crate::shared_key_ids::KeyWire::Literal
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
         self.with_facts(|facts| {
             let to_router = facts.handshake.peer_whatami == Some(0);
             facts.link_keys.key_wire(keyexpr, to_router)
@@ -21862,6 +21962,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // The next peer holds none of the session's declarations until the replay
                 // tells it each.
                 f.own_keyexprs.reopened();
+                #[cfg(feature = "shared-key-ids")]
+                f.link_keys.reopened();
                 f.handshake.inbound_cookie = None;
                 #[cfg(feature = "session-unicast-accept")]
                 {

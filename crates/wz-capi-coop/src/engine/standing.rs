@@ -18,8 +18,8 @@ use wz_session_core::bounded::ZeroOption;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FacesStanding {
     count: u16,
-    /// How many of them name keys to their peer otherwise than by the dictionary's ids
-    /// (`UpFacts::names_by_shared_ids`), so a declaration asks no face for it.
+    /// How many of them tell their peer the dictionary's keys (`UpFacts::keys_told`), so a
+    /// declaration asks no face for it.
     #[cfg(feature = "shared-key-ids")]
     apart: u16,
 }
@@ -46,7 +46,7 @@ impl FacesStanding {
         usize::from(self.count)
     }
 
-    /// Whether some face stands and each that does names keys to its peer by the dictionary's ids.
+    /// Whether some face stands and none that does tells its peer the dictionary's keys.
     #[cfg(feature = "shared-key-ids")]
     pub(super) fn all_share_ids(&self) -> bool {
         self.count != 0 && self.apart == 0
@@ -66,7 +66,7 @@ impl FacesStanding {
     fn went(&mut self, was: Option<&UpFacts>) {
         self.apart = self
             .apart
-            .wrapping_sub(was.map_or(0, |facts| u16::from(!facts.names_by_shared_ids)));
+            .wrapping_sub(was.map_or(0, |facts| u16::from(facts.keys_told.tells(true))));
     }
 
     /// Count how the `facts` that stand from now on name keys.
@@ -74,7 +74,7 @@ impl FacesStanding {
     fn came(&mut self, facts: &UpFacts) {
         self.apart = self
             .apart
-            .wrapping_add(u16::from(!facts.names_by_shared_ids));
+            .wrapping_add(u16::from(facts.keys_told.tells(true)));
     }
 }
 

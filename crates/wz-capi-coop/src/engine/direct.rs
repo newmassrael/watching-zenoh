@@ -3315,8 +3315,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// What a key the peer of a link declared says of the dictionary its link is read in
     /// (`RecordActions::hear_key_declared`): where it says that the peer numbers keys of its own, the
-    /// face's tables read the records after it so, and the puts kept with a key named by the
-    /// dictionary are forgotten, as every put kept is by a write of the faces' tables.
+    /// face's tables read the records after it so.
     #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
     fn hear_key_declared(
         &self,
