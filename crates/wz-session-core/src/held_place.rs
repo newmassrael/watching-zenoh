@@ -734,7 +734,8 @@ mod tests {
         assert_eq!(taken, whole / SAMPLE, "its own bytes first");
         assert!(arena.borrowed(at(3)).is_some(), "the last place first");
         assert!(arena.borrowed(at(2)).is_none());
-        assert!(arena.free_bytes() > HOLD_BACK_BYTES - 2 * SAMPLE);
+        let free = arena.free_bytes();
+        assert!(free > HOLD_BACK_BYTES - 2 * SAMPLE, "{free} free");
         while arena.take(SAMPLE).is_some() {}
         assert!(arena.borrowed(at(2)).is_some() && arena.borrowed(at(1)).is_none());
         // SAFETY: as above.
