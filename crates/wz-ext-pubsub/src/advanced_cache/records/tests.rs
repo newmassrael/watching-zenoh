@@ -143,6 +143,76 @@ fn a_cache_filling_the_arena_leaves_another_caches_samples_standing() {
     assert_eq!(table.free_bytes(), 0);
 }
 
+/// Of caches that put in turn, those whose samples all fit their share keep every one, whatever the
+/// others put, and those put more keep their newest without a hole, each no less than its share. Turned
+/// red by a cache that finds no room beside others that filled the arena, by one that loses a sample
+/// within its share, or by a room taken from a sample that is not its cache's oldest.
+#[test]
+fn caches_within_their_share_keep_all_whatever_the_others_put() {
+    const PUTS: u32 = 600;
+    let sizes = [41_944, 41_944, 1_000, 100];
+    let mut span = Span::new(4 << 20);
+    let mut table = span.table();
+    let queues = sizes.map(|_| RecordQueue::declare(&mut table, 600).expect("a free block"));
+    let share = table.free_bytes() / sizes.len();
+    for sn in 0..PUTS {
+        for (queue, size) in queues.iter().zip(sizes) {
+            keep(
+                queue,
+                &mut table,
+                put(&vec![5; size]),
+                sn,
+                Overflow::EvictOldest,
+            )
+            .expect("a sample far below a share is kept");
+        }
+    }
+    for (queue, size) in queues.iter().zip(sizes) {
+        let block = block_of(2 + size);
+        let kept = numbers(queue, &table);
+        let newest: Vec<u32> = (PUTS - kept.len() as u32..PUTS).collect();
+        assert_eq!(kept, newest, "{size} bytes: the newest without a hole");
+        if PUTS as usize * block <= share {
+            assert_eq!(kept.len(), PUTS as usize, "{size} bytes: within its share");
+        } else {
+            assert!((kept.len() + 1) * block > share, "{size} bytes: its share");
+        }
+    }
+    let borrowed: usize = queues.iter().map(|queue| queue.len(&table)).take(2).sum();
+    assert!(
+        borrowed * block_of(2 + 41_944) > 2 * share,
+        "what others leave"
+    );
+}
+
+/// Caches within their share keep every sample where the bytes free lie in no one block: the samples
+/// are moved together for a put longer than any hole, none let go of. Turned red by a cache that
+/// lets go of its own there.
+#[test]
+fn a_cache_within_its_share_lets_none_go_for_holes_that_lie_apart() {
+    let mut span = Span::of_blocks(3 * LEAST_BLOCK + 9 * BLOCK);
+    let mut table = span.table();
+    let evict = Overflow::EvictOldest;
+    let [own, other, third] =
+        [(); 3].map(|()| RecordQueue::declare(&mut table, 10).expect("a free block"));
+    keep(&own, &mut table, put(b"o"), 0, evict).expect("room");
+    for sn in 0..3 {
+        keep(&other, &mut table, put(b"x"), sn, evict).expect("room");
+        keep(&third, &mut table, put(b"y"), sn, evict).expect("room");
+    }
+    keep(&other, &mut table, put(b"x"), 3, evict).expect("room");
+    for _ in 0..2 {
+        assert!(other.evict_oldest(&mut table));
+    }
+    assert_eq!(table.free_bytes(), 3 * BLOCK, "CONTROL: a block each");
+    let long = vec![7; 2 * BLOCK - TAIL - OWN_STAMPS - 2];
+    keep(&own, &mut table, put(&long), 1, evict).expect("two blocks, its share");
+    keep(&other, &mut table, put(b"x"), 4, evict).expect("one block, its share");
+    assert_eq!(numbers(&own, &table), [0, 1]);
+    assert_eq!(numbers(&other, &table), [2, 3, 4]);
+    assert_eq!(numbers(&third, &table), [0, 1, 2]);
+}
+
 /// Declaring and retracting caches between two that stay, keeping and withdrawing in each, leaves
 /// the arena as it was every time. Turned red by a retraction or a withdrawal that does not give
 /// its blocks back.
