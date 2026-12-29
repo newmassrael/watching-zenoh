@@ -3758,10 +3758,12 @@ help = "A group's join the stack has not answered by the open's timeout is given
 
 # A member's answer the group's socket refused part of, kept in the group's row and gone on with
 # from the refused reply (wz-capi-coop's feature of the same name). Off in a build that names
-# nothing, as in the zenoh-pico preset: zenoh-pico's answer on its multicast transport stops at the
-# send that failed (`vendor/zenoh-pico/src/session/interest.c` @
-# `if (ret == _Z_RES_OK && _Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_SUBSCRIBERS)) {`), with no Final. A
-# behaviour of a group's answers, not a door.
+# nothing, as in the zenoh-pico preset, whose group send waits on a full socket
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`), so a
+# full socket cuts no answer of its own: one is cut where a group keeps what its socket refuses
+# (multicast-send-hold) or the program's transport refuses it. What a cut answer left out is then
+# declared to the group again, with no Final. A behaviour of a group's answers, not a door.
 [[capability]]
 id = "group-answer-resume"
 kconfig = "WZ_CAP_GROUP_ANSWER_RESUME"
@@ -3770,7 +3772,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept."
+help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply: what was written stays written, no Final follows, and what the answer left out is declared to the group again, answering no Interest, once the socket has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused for room, and is answered whole either way."
 
 # The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
 # wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico

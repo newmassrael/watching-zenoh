@@ -3388,8 +3388,8 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
 
 # A member's answer the group's socket refused part of, without `group-answer-resume` (a default
-# of the crate) and with the send socket's hold, as the zenoh-pico preset answers: the answer stops
-# at the refused reply with no Final (`tests::group_congested::owed::`). The crate's other
+# of the crate) and with the send socket's hold, as the zenoh-pico preset builds it: the answer stops
+# at the refused reply with no Final, and what it left out is declared to the group again (`tests::group_congested::owed::`). The crate's other
 # defaults the module reads are named, so the resume is the one switch the row leaves out.
 # NOT YET MEASURED.
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb" = "wz-capi-coop|hook|tests::group_congested::owed::|"

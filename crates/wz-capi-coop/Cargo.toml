@@ -1092,9 +1092,10 @@ group-port-kept = []
 group-join-retry = []
 # `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused,
 # its Final not sent, kept in the group's row and gone on with from that reply by the row's walks
-# until it is written whole. Off, as zenoh-pico's answer on its multicast transport, the answer
-# stops at the refused reply: what was written stays written, no Final follows and nothing of it
-# is kept. It changes nothing in a build that joins no group.
+# until it is written whole. Off, the answer stops at the refused reply: what was written stays
+# written, no Final follows, and what it left out is declared to the group again once the socket
+# has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused
+# for room. It changes nothing in a build that joins no group.
 group-answer-resume = []
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-runtime-posix`'s feature of the same name), which this feature puts in the policy's domain

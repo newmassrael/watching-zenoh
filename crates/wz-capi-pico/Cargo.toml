@@ -1329,7 +1329,7 @@ group-join-retry = ["wz-capi-coop?/group-join-retry"]
 # `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused
 # kept and gone on with from there (`wz-capi-coop`'s feature of the same name). Off in a build that
 # names nothing and in the zenoh-pico preset: the answer stops at the refused reply with no Final,
-# as zenoh-pico's answer on its multicast transport stops at the send that failed.
+# and what it left out is declared to the group again.
 group-answer-resume = ["wz-capi-coop?/group-answer-resume"]
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in the
