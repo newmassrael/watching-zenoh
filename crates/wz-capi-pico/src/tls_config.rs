@@ -828,6 +828,8 @@ fn tls_endpoints<'r, 'a>(
 /// endpoint that leaves a key out reads the session's of it with its own ([`endpoint_material`]),
 /// which refuses as it does here.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+// Out of line: the locator each endpoint is read into is let go before the caller reads on.
+#[inline(never)]
 fn session_ends<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
@@ -950,11 +952,8 @@ fn each_own_endpoint<'a, E>(
 /// The keys whose values, of those the session states, a link of the session `cfg` opens is made of
 /// ([`key_bit`]): one that stands at an end the key is read for, of an endpoint that leaves the key
 /// out. A key none is made of protects nothing: a certificate where no listener is sealed, a
-/// client's pair with no mutual TLS, `enable_mtls` where every link is of a pre-shared key.
-///
-/// Where it `tells`, the log is told each key an endpoint of `open` states and its link is not made
-/// of, by its name, and the session's `enable_mtls` at each endpoint of a pre-shared key, whose link
-/// asks its peer for that key and for no certificate.
+/// client's pair with no mutual TLS, `enable_mtls` where every link is of a pre-shared key. A
+/// session that states none of the twelve is asked of no endpoint.
 #[cfg(all(
     feature = "log-sink",
     any(
@@ -963,49 +962,89 @@ fn each_own_endpoint<'a, E>(
         feature = "tls-mbedtls"
     )
 ))]
-// One body for the two walks of an open, which are of a config that states material alone.
-#[inline(never)]
 pub(crate) fn session_keys_read<'a>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+) -> u16 {
+    if Keys::stating(cfg).is_none() {
+        return 0;
+    }
+    let (mut ends, finds) = session_ends(cfg, open, read);
+    ends.dial |= finds;
+    let session = Keys::of_session(cfg).read_at(ends);
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    let session = session | endpoints_keys_read(cfg, open, read, false);
+    session
+}
+
+/// Tell the log each key an endpoint of `open` states and its link is not made of, by its name,
+/// and the session's `enable_mtls` at each endpoint of a pre-shared key, whose link asks its peer
+/// for that key and for no certificate.
+#[cfg(all(
+    feature = "log-sink",
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
+    )
+))]
+pub(crate) fn tell_keys_passed_over<'a>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+) {
+    // No locator but a `tls/` link's states such a key.
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    if tls_endpoints(open, read).next().is_some() {
+        endpoints_keys_read(cfg, open, read, true);
+    }
+    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
+    let _ = (cfg, open, read);
+}
+
+/// The keys [`session_keys_read`] answers of the endpoints of material of their own, which fill the
+/// keys they leave out from the session's. Where it `tells`, the log is told what
+/// [`tell_keys_passed_over`] says.
+#[cfg(all(
+    feature = "log-sink",
+    any(feature = "transport-link-tls", feature = "tls-mbedtls")
+))]
+// Out of line: the locator each endpoint is read into is on no frame of an open that states no key
+// of such a link. One body for the two walks.
+#[inline(never)]
+fn endpoints_keys_read<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
     tells: bool,
 ) -> u16 {
-    let (mut ends, finds) = session_ends(cfg, open, read);
-    ends.dial |= finds;
-    let session = Keys::of_session(cfg).read_at(ends);
-    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    let session = {
-        let mut session = session;
-        let walked = each_own_endpoint(open, read, |role, _, own| {
-            let keys = Keys::of_endpoint(cfg, own);
-            let of_link = keys.read_at(Ends::of(role));
-            let stated = own.stated_keys();
-            let unread = if own.merges() {
-                session |= of_link & !stated;
-                stated & !of_link
-            } else {
-                // One the locator states on is refused beside the pre-shared key.
-                let mutual = if keys.mutual() { MUTUAL & !stated } else { 0 };
-                (stated & !MUTUAL) | mutual
-            };
-            if tells && unread != 0 {
-                let view = read_endpoint(own.endpoint);
-                for (slot, key) in TLS_MATERIAL.iter().enumerate() {
-                    if unread.rotate_right(slot as u32) & 1 != 0 {
-                        view.tell_passed_over(key.name());
-                    }
+    let mut session = 0;
+    let walked = each_own_endpoint(open, read, |role, _, own| {
+        let keys = Keys::of_endpoint(cfg, own);
+        let of_link = keys.read_at(Ends::of(role));
+        let stated = own.stated_keys();
+        let unread = if own.merges() {
+            session |= of_link & !stated;
+            stated & !of_link
+        } else {
+            // One the locator states on is refused beside the pre-shared key.
+            let mutual = if keys.mutual() { MUTUAL & !stated } else { 0 };
+            (stated & !MUTUAL) | mutual
+        };
+        if tells && unread != 0 {
+            let view = read_endpoint(own.endpoint);
+            for (slot, key) in TLS_MATERIAL.iter().enumerate() {
+                if unread.rotate_right(slot as u32) & 1 != 0 {
+                    view.tell_passed_over(key.name());
                 }
             }
-            Ok::<(), core::convert::Infallible>(())
-        });
-        match walked {
-            Ok(()) => session,
         }
-    };
-    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
-    let _ = tells;
-    session
+        Ok::<(), core::convert::Infallible>(())
+    });
+    match walked {
+        Ok(()) => session,
+    }
 }
 
 /// Whether `cfg` states a key of a TLS link's material.
