@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 80d6ab934870de5986fd0961acc798120daee398d17840da2fb3428796548107
+// source-hash: c93de2540aebbadd3e5aed1cb7d6a929a6ea3252110355aa8e9a6efe6518d6df
 // source: undecl_queryable.scxml
 // SCE-MAP: undecl_queryable.scxml:28 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x80d6ab934870de59;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xc93de2540aebbadd;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -543,12 +543,12 @@ impl UndeclQueryableWire {
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };

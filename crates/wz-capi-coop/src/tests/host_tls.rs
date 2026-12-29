@@ -6,7 +6,8 @@
 //! session stepped by its read task, as an ABI's session is. What is read is how the listener's
 //! read waits while its port is open.
 
-use std::net::{Ipv4Addr, TcpStream};
+use std::convert::Infallible;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::ops::Deref;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -14,7 +15,12 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_host_test_support::stall::until;
+use wz_platform::secret_bytes::SecretBytes;
 use wz_platform::tls_material::CapiTlsConfig;
+use wz_runtime_coop::stream_link::{StreamDial, StreamListen, Taken};
+use wz_runtime_coop::tls_stream::{
+    ChannelError, ChannelPolicy, DialName, PolicyError, Refused, Role,
+};
 use wz_runtime_posix::host;
 use wz_session_core::credential_identity::zid_from_wire;
 use wz_session_core::link_life::LinkPhase;
@@ -24,8 +30,9 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
-use super::{client_config, config_zid, tls_material};
-use crate::tls::HostTls;
+use super::sim::{Sim, SimTcpDial, SESSION_HOST};
+use super::{client_config, config_zid, tls_material, warnings};
+use crate::tls::{DefaultChannel, HostChannel, HostTls, HostTlsError};
 use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The host's links with their `tls/` links over the secure channel of the build.
@@ -516,9 +523,8 @@ fn a_found_nodes_dial_is_refused_alone() {
     use wz_platform::tls_material::{SessionDial, SessionTls};
     use wz_runtime_coop::stream_link::StreamDial;
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|port| port.local_addr())
-        .expect("a port nothing listens on once this is read");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let to = port.local_addr().expect("its address");
     let dialled = |session: &CapiTlsConfig, dial| {
         let tls = SessionTls {
             session: session.clone(),
@@ -532,7 +538,7 @@ fn a_found_nodes_dial_is_refused_alone() {
             &host::Clock,
         )
         .ok()
-        .map(|made| made.dial(closed).map(drop))
+        .map(|made| made.dial_started(to).map(drop))
     };
     let refused = Some(Err(LinkOpenError::Unsupported));
     let broken = CapiTlsConfig {
@@ -543,9 +549,99 @@ fn a_found_nodes_dial_is_refused_alone() {
     assert_eq!(dialled(&broken, SessionDial::Stated), None, "CONTROL");
     assert_eq!(dialled(&broken, SessionDial::Found), refused);
     let reached = dialled(&tls_material(), SessionDial::Found);
-    assert!(
-        matches!(reached, Some(Err(why)) if why != LinkOpenError::Unsupported),
-        "CONTROL: {reached:?}"
-    );
+    assert_eq!(reached, Some(Ok(())), "CONTROL");
     assert_eq!(dialled(&tls_material(), SessionDial::Unread), refused);
+}
+
+/// A secure channel whose library has no memory for a session.
+struct Full;
+
+/// [`Full`]'s policy: it opens no session.
+#[derive(Clone)]
+struct NoRoom;
+
+impl ChannelPolicy for NoRoom {
+    type Channel = <<DefaultChannel as HostChannel>::Policy as ChannelPolicy>::Channel;
+
+    fn open(
+        &self,
+        _role: Role,
+        _name: Option<DialName<'_>>,
+    ) -> Result<Self::Channel, Refused<PolicyError<Self>>> {
+        Err(Refused::Channel(
+            <PolicyError<Self> as ChannelError>::OUT_OF_MEMORY,
+        ))
+    }
+
+    fn pinned(&self) -> bool {
+        false
+    }
+}
+
+impl HostChannel for Full {
+    type Error = ();
+    type Material = Infallible;
+    type Identity = ();
+    type Roots = ();
+    type Policy = NoRoom;
+
+    fn start() -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn identity(_chain: &[u8], _key: &SecretBytes) -> Result<(), HostTlsError<()>> {
+        Ok(())
+    }
+
+    fn roots(_roots: &[u8]) -> Result<&'static (), HostTlsError<()>> {
+        Ok(&())
+    }
+
+    fn public_roots() -> Result<Option<&'static ()>, HostTlsError<()>> {
+        Ok(None)
+    }
+
+    fn chain(
+        _identity: Option<()>,
+        _roots: Option<&'static ()>,
+        _mutual: bool,
+        _verify_name: bool,
+    ) -> Result<NoRoom, HostTlsError<()>> {
+        Ok(NoRoom)
+    }
+
+    fn state_the_time(_roots: &'static ()) {}
+
+    #[cfg(feature = "event-ring")]
+    fn drop_reason(_error: PolicyError<NoRoom>) -> (u64, u32) {
+        (wz_node_time::observation::events::TLS_DROP_NO_ROOM, 0)
+    }
+}
+
+/// A connection a `tls/` port takes and has no memory for is told in the library's log, once, and
+/// the port stands. The CONTROL is an accept that takes none, which tells nothing. Turned red by a
+/// drop only the event log is told of, or by one told at every accept after it (`Timed::accept`).
+#[test]
+fn a_connection_dropped_for_want_of_memory_is_told_in_the_log_once() {
+    warnings::keep();
+    let sim = Sim::new(1);
+    let host = SimTcpDial::on(SESSION_HOST);
+    let tls = HostTls::<_, _, Full>::from_config(host, &tls_material(), 1_000, &sim.clock())
+        .expect("the channel is made of its material");
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    let listener = tls
+        .listen(at)
+        .unwrap_or_else(|_| panic!("the port is free"));
+    let accepts = || {
+        let mut stream = None;
+        let taken = listener.accept(&mut stream);
+        assert!(stream.is_none(), "no stream is handed on");
+        (taken, warnings::take_of_links())
+    };
+    drop(warnings::take_of_links());
+    assert_eq!(accepts(), (Taken::Nothing, vec![]), "CONTROL");
+    let _peer = host.dial(at).unwrap_or_else(|_| panic!("the port answers"));
+    let told = "tls: a connection was dropped: no memory for its session".to_owned();
+    assert_eq!(accepts(), (Taken::NoRoom, vec![told]));
+    assert_eq!(accepts(), (Taken::Nothing, vec![]), "told once");
 }

@@ -22,11 +22,14 @@ bx's integrator installs it in its clone as `merge.bx-land-<name>` with a line o
 `.gitattributes`, which names the same merge `wz-<name>`, registered under that name with the
 declared command and a second half,
 
-    <command> || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }
+    <command> || { [ $? -eq 2 ] && { git merge-file --marker-size=%L %A %O %B; <a word on stderr>; }; false; }
 
 because git runs the program of our side's tree, and one from before the program took these
-arguments refuses them with status 2 and writes nothing: the second half gives that merge git's
-text merge. Each driver's --merge itself ends 0 or 1. A merge `.gitattributes` names nowhere
+arguments refuses them with status 2 and writes nothing: the second half writes git's text merge
+there for a person to read, and ends 1 whether it had conflicts or not. A text merge can be clean
+and still wrong for a file that has a driver, so a merge whose driver did not run stops with the
+path unmerged. %L keeps the conflicts of git's inner merge of two merge bases inside the outer one.
+Each driver's --merge itself ends 0 or 1. A merge `.gitattributes` names nowhere
 (the atomic store's) is the integrator's alone: a session's clone merges that path as text.
 
 ## Modes
@@ -76,7 +79,13 @@ SESSION_PREFIX = "wz-"
 #: The integrator's name for it (bx: `land::early::merge_driver_name`).
 INTEGRATOR_PREFIX = "bx-land-"
 #: The second half of a session's registration (module docstring, "The declaration").
-FALLBACK = " || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }"
+FALLBACK = (" || { [ $? -eq 2 ] && { git merge-file --marker-size=%L %A %O %B; "
+            'echo "merge_drivers: the driver of "%P" refused its arguments; the text merge is left to read" >&2; }; '
+            "false; }")
+#: The second half before that one, which made a clean text merge pass. A clone that holds it is let by, since
+#: the clone is registered from a tree on main and a landing is judged before its tree is there; it goes, with
+#: the case of the selftest that names it, once the clones that land are registered again.
+FALLBACK_BEFORE = " || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }"
 #: The git config key that marks the landing queue integrator's clone (pre-push gate 0p).
 INTEGRATOR_MARK = "wz.land-integrator"
 INSTALL = "python3 scripts/lib/merge_drivers.py --install"
@@ -295,7 +304,7 @@ def clone_findings(root: Path, rev: str, integrator: bool | None = None) -> list
         elif integrator and command not in value:
             out.append(f"merge.{want}.driver does not run {command!r}, the command [land.merge.{merge}] "
                        f"of {rev} declares")
-        elif not integrator and value != session_driver(command):
+        elif not integrator and value not in (session_driver(command), command + FALLBACK_BEFORE):
             out.append(f"merge.{want}.driver is {value!r}, not what [land.merge.{merge}] of {rev} "
                        f"declares, {session_driver(command)!r} ({INSTALL})")
     return out
@@ -339,11 +348,6 @@ def selftest() -> int:
             raise AssertionError(f"merge_drivers selftest: {name} FAILED {detail}")
         cases += 1
 
-    command = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
-    # Red when the second half is dropped, or no longer gives git's text merge for status 2 alone.
-    expect("a session registers the command and git's text merge for status 2",
-           session_driver(command) == command
-           + " || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }")
     expect("every merge= of an attributes text is read, a quoted pattern too",
            attribute_names('# merge=wz-no\na merge=wz-a\n"b c" text merge=wz-b\n[attr]m merge=wz-m\nd -merge\n')
            == [(2, "wz-a"), (3, "wz-b")], attribute_names('a merge=wz-a\n"b c" text merge=wz-b\n'))
@@ -379,6 +383,12 @@ def selftest() -> int:
                len(found) == 1 and found[0].startswith("merge.wz-a.driver is 'da %O %A %B', not")
                and INSTALL in found[0], found)
         expect("the check of a stale clone ends 1", judge(root, base, True, None)[0] == 1)
+        _run(root, "config", "merge.wz-a.driver", "da %O %A %B" + FALLBACK_BEFORE)
+        # Red when a landing that changes the second half is refused by the clone its tree has not reached, or
+        # when an install leaves the second half before in place.
+        expect("a registration with the second half before passes, and an install writes the one that stops",
+               clone_findings(root, base, integrator=False) == [] and install(root) == ["wz-a"]
+               and registered(root)["wz-a"] == session_driver("da %O %A %B"), registered(root))
         install(root)
         _run(root, "config", "merge.wz-gone.driver", "gone %O %A %B")
         # Red when a registration another worktree's tree may declare is refused.
@@ -454,6 +464,42 @@ def selftest() -> int:
         found = clone_findings(root, base)
         expect("an integrator's clone with no registration of a merge is refused, the merge named",
                len(found) == 1 and found[0].startswith("merge.bx-land-store.driver is not registered"), found)
+
+    # A merge of two sides that change one line each, far apart: git's text merge of it is clean.
+    lines = [f"{n}\n" for n in range(12)]
+    ours, theirs = ["ours\n", *lines[1:]], [*lines[:-1], "theirs\n"]
+    text = "".join(["ours\n", *lines[1:-1], "theirs\n"])
+
+    def merged(command: str) -> tuple[int, str, str, str]:
+        """The exit of a real `git merge` by the session's registration of `command`, the paths it
+        leaves unmerged, the file's text after it, and what it said."""
+        with Fixture() as fx:
+            base = fx.commit({".gitattributes": "a.txt merge=wz-a\n",
+                              "a.txt": "".join(lines)})
+            other = fx.commit({"a.txt": "".join(theirs)})
+            _run(fx.root, "checkout", "-q", base)
+            fx.commit({"a.txt": "".join(ours)})
+            _run(fx.root, "config", "merge.wz-a.driver", session_driver(command))
+            done = subprocess.run(["git", "-C", str(fx.root), "-c", "user.name=t", "-c", "user.email=t@t",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                                   "merge", "-q", "--no-edit", other],
+                                  capture_output=True, text=True, env=clean_env(), check=False)
+            unmerged = _run(fx.root, "diff", "--name-only", "--diff-filter=U").decode().strip()
+            return done.returncode, unmerged, (fx.root / "a.txt").read_text(encoding="utf-8"), done.stderr
+
+    # Red when a merge whose driver did not run is made by git's text merge and passes.
+    rc, unmerged, held, said = merged("(exit 2)")
+    expect("a driver that refuses its arguments stops the merge, the clean text merge left to read",
+           rc != 0 and unmerged == "a.txt" and held == text and "refused its arguments" in said,
+           (rc, unmerged, held, said))
+    # Red when a driver's own refusal is written over by the text merge, or passes.
+    rc, unmerged, held, said = merged("(exit 1)")
+    expect("a driver that ends 1 stops the merge with what it left",
+           rc != 0 and unmerged == "a.txt" and held == "".join(ours) and "refused its arguments" not in said,
+           (rc, unmerged, held, said))
+    rc, unmerged, held, _ = merged("(cat %B > %A)")
+    expect("CONTROL: a driver that ends 0 makes the merge", (rc, unmerged, held) == (0, "", "".join(theirs)),
+           (rc, unmerged, held))
 
     print(f"merge_drivers: selftest PASS ({cases} cases)")
     return 0
