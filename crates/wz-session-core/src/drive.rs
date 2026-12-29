@@ -823,8 +823,9 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
     }
     // The reason of a Close that ends the handshake, which the machine's event does not carry, is
-    // kept for the program that asks why the endpoint is no link.
-    #[cfg(all(feature = "call-cause", feature = "codec-close"))]
+    // kept for the owner of the dial, which goes on past one that ends a try alone, and for the
+    // program that asks why the endpoint is no link.
+    #[cfg(feature = "codec-close")]
     if let crate::inbound::ControlFacts::Close { reason, .. } = facts {
         if !read_for.actions.is_established() {
             read_for.actions.note_peer_close(*reason);
