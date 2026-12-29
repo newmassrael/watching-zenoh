@@ -1633,13 +1633,16 @@ def upstream_default_findings(data: dict) -> list[str]:
 def kconfig_policy_findings(data: dict) -> list[str]:
     """Each policy, of a declaration whose policies are well formed, that a Kconfig build that
     names nothing runs at another value than the Kconfig's original's own build
-    (`kconfig_original`): its capabilities at their Kconfig default (`kconfig_default_on`), as
+    (`kconfig_original`), or than its `default` where the owner ruled that apart
+    (`OWNER_DEFAULT_KEY`): its capabilities at their Kconfig default (`kconfig_default_on`), as
     `kconfig_policy_default` resolves the policy."""
     out: list[str] = []
     original = kconfig_original()
     caps_on = {cap["id"] for cap in data["capability"] if kconfig_default_on(cap)}
     for pol in data.get("policy", []):
         have, own = kconfig_policy_default(pol, caps_on), own_build_policy_value(pol, original, caps_on)
+        if OWNER_DEFAULT_KEY in pol:
+            own = built_default(pol, "capability" not in pol or pol["capability"] in caps_on)
         if have != own:
             out.append(f"policy {pol['id']}: a Kconfig build that names nothing runs it {have}, and "
                        f"{original}'s own build runs it {own}: every default of the Kconfig is the "
@@ -3264,7 +3267,7 @@ ON_NODE_KEY = "on_node"
 ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
+               "original_default", "defect", "owner_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
                ON_NODE_KEY}
 
 # The crates whose sources are the router: a policy one of them reads is the router's
@@ -3429,6 +3432,14 @@ ORIGINAL_DEFAULT_KEY = "original_default"
 # table is read (`capi_pico_differential.py --check`), so a row moves no build's inputs.
 DEFECT_KEY = "defect"
 _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
+# The owner's ruling that gives a policy a `default` apart from zenoh-pico's own value where no cell
+# judges that value a defect: the ruling's date and one line of why. zenoh-pico's value stays in
+# `ORIGINAL_DEFAULT_KEY` and in what is built or opened as zenoh-pico itself: its defconfig, the
+# drop-in of its header, a library that holds its own values and the profile named by it. A
+# ruling covers the policies it names, and no other states its date.
+OWNER_DEFAULT_KEY = "owner_default"
+_OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
+OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace")}
 
 
 # The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
@@ -3457,10 +3468,19 @@ def original_own_value(pol: dict, original: str) -> str:
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
 
 
-def original_policy_default(pol: dict, original: str) -> str:
-    """The value a build that stands in for `original` gives `pol`: that original's own
+def original_built_value(pol: dict, original: str) -> str:
+    """The value what is built or opened as `original` itself gives `pol`: that original's own
     (`original_own_value`), but where zenoh-pico's own is a defect (`DEFECT_KEY`) the `default`."""
     return pol["default"] if DEFECT_KEY in pol and original == "zenoh-pico" else original_own_value(pol, original)
+
+
+def original_policy_default(pol: dict, original: str) -> str:
+    """The value a build that stands in for `original`, and states none, gives `pol`:
+    `original_built_value`, but the `default` where the owner ruled it apart from zenoh-pico's
+    (`OWNER_DEFAULT_KEY`)."""
+    if OWNER_DEFAULT_KEY in pol and original == "zenoh-pico":
+        return pol["default"]
+    return original_built_value(pol, original)
 
 
 def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
@@ -3497,7 +3517,7 @@ def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
 
 def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
     """The value a build of `original`'s own, whose capabilities on are `caps_on`, runs `pol` at:
-    its own value (`original_policy_default`), except a policy carried by a capability the build
+    its own value (`original_built_value`), except a policy carried by a capability the build
     lacks, which has only the value that runs none of its code there (`built_default`), and one
     a capability of the build brings
     (`brought_by`), which the original's switch of that capability turns on in every session. zenoh-pico refuses empty TLS roots, and its default
@@ -3507,7 +3527,7 @@ def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
         return built_default(pol, False)
     if caps_on & set(pol.get("brought_by", ())):
         return "on"
-    return original_policy_default(pol, original)
+    return original_built_value(pol, original)
 
 
 def header_policy_value(pol: dict, features: list[str]) -> str:
@@ -3516,7 +3536,7 @@ def header_policy_value(pol: dict, features: list[str]) -> str:
     capability on and nothing in the build selects the policies after it
     (`POLICY_SELECTION_CAPS`), as zenoh-pico built with that switch behaves and as the Kconfig
     resolves the same choices (`policy_kconfig`); every other policy is zenoh-pico's own
-    (`original_policy_default`), except a carried one whose capability the header leaves off,
+    (`original_built_value`), except a carried one whose capability the header leaves off,
     which a build without its code runs at its default (`own_build_policy_value`)."""
     cap = pol.get("capability")
     if cap is not None and cap in features and not set(POLICY_SELECTION_CAPS) & set(features):
@@ -3873,7 +3893,8 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`); and zenoh's or zenoh-c's not the `default`; a value of a carried
+    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`) or the
+    owner ruled the default apart from it (`owner_default_problems`); and zenoh's or zenoh-c's not the `default`; a value of a carried
     policy other than its first, which a build without the capability runs (`built_default`),
     only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
@@ -3882,8 +3903,9 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     if DEFECT_KEY in pol and (not isinstance(defect, str) or not _DEFECT_CELL.fullmatch(defect)):
         return [f"{where}: `{DEFECT_KEY}` is {defect!r}, not the key of a cell that judges zenoh-pico "
                 "the defective side (deploy/capi-pico-differential)"]
-    if ORIGINAL_DEFAULT_KEY not in pol:
-        return []
+    ruled = owner_default_problems(pid, pol)
+    if ruled or ORIGINAL_DEFAULT_KEY not in pol:
+        return ruled
     first = "off" if pol.get("kind") == "bool" else (pol.get("choices") or [None])[0]
     if DEFECT_KEY in pol and "capability" in pol and first != pol.get("default"):
         return [f"{where}: a build without capability {pol['capability']!r} has its first value {first!r} alone, "
@@ -3906,16 +3928,52 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
         elif value == pol.get("default") and DEFECT_KEY in pol and original == "zenoh-pico":
             out.append(f"{where}: its `default` is zenoh-pico's own value {value!r}, which the cell of "
                        f"its `{DEFECT_KEY}` judges a defect; the default is what upstream runs")
-        elif value != pol.get("default") and DEFECT_KEY not in pol and original == "zenoh-pico":
+        elif (value != pol.get("default") and original == "zenoh-pico"
+              and DEFECT_KEY not in pol and OWNER_DEFAULT_KEY not in pol):
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
                        "original that runs another states it here; where a cell judges zenoh-pico's "
-                       f"value a defect, the policy names it in `{DEFECT_KEY}`")
+                       f"value a defect, the policy names it in `{DEFECT_KEY}`, and where the owner "
+                       f"ruled another default, the ruling in `{OWNER_DEFAULT_KEY}`")
         elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
             out.append(f"{where}: {original}'s value is {value}, and capability "
                        f"{pol['capability']!r} does not reach its ABI ({BASE_ABI[original]})")
     return out
+
+
+def owner_default_problems(pid: str, pol: dict) -> list[str]:
+    """What is wrong with a policy's `OWNER_DEFAULT_KEY`: it is the date of a ruling that names the
+    policy (`OWNER_DEFAULT_RULINGS`) and one line of why; the policy names no `DEFECT_KEY`, whose
+    default is ruled already; its `default` is not zenoh-pico's own value, which the table states;
+    and a build of zenoh-pico's own without the capability the policy turns on, which has the
+    first value alone, has zenoh-pico's."""
+    if OWNER_DEFAULT_KEY not in pol:
+        return []
+    where = f"policy `{pid}`"
+    said = pol[OWNER_DEFAULT_KEY]
+    ruling = _OWNER_DEFAULT.fullmatch(said) if isinstance(said, str) else None
+    if ruling is None:
+        return [f"{where}: `{OWNER_DEFAULT_KEY}` is {said!r}, not the date of the owner's ruling, a colon "
+                "and one line of why"]
+    if pid not in OWNER_DEFAULT_RULINGS.get(ruling.group(1), ()):
+        return [f"{where}: no ruling of {ruling.group(1)} gives it a default of its own "
+                "(`OWNER_DEFAULT_RULINGS`)"]
+    if DEFECT_KEY in pol:
+        return [f"{where}: it names both `{DEFECT_KEY}` and `{OWNER_DEFAULT_KEY}`: a judged defect gives the "
+                "default without a ruling of its own"]
+    own = pol.get(ORIGINAL_DEFAULT_KEY)
+    pico = own.get("zenoh-pico") if isinstance(own, dict) else None
+    if pico is None:
+        return [f"{where}: `{OWNER_DEFAULT_KEY}` is stated beside zenoh-pico's own value in "
+                f"`[policy.{ORIGINAL_DEFAULT_KEY}]`, which zenoh-pico's own build keeps"]
+    if pico == pol.get("default"):
+        return [f"{where}: its `default` is zenoh-pico's own value {pico!r}, so there is no default "
+                f"for `{OWNER_DEFAULT_KEY}` to state"]
+    if "capability" in pol and policy_values(pol)[0] != pico:
+        return [f"{where}: zenoh-pico's own build without capability {pol['capability']!r} has the first value "
+                f"{policy_values(pol)[0]!r} alone, and zenoh-pico's is {pico!r}"]
+    return []
 
 
 # A code span of a policy's `upstream` note, and an original named in the note's prose. A name is
@@ -3972,7 +4030,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
 
 
 PROFILE_KEYS = {"id", "help", "policies", "basis"}
-# The profile that states every policy at its `default`, zenoh-pico's own value.
+# The profile that states every policy at its `default`.
 STANDARD_PROFILE = "standard"
 # The version of the document's format the readers read, and the values of `zext/transport`, the
 # first the one a document that states none opens on: `DOCUMENT_VERSION` and `DocumentTransport`
@@ -4038,8 +4096,8 @@ def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
             for pid, value in stated.items():
                 pol = by_id.get(pid)
                 if pol is not None and value != pol.get("default"):
-                    out.append(f"{where}: states `{pid}` = {value!r}, and its default, "
-                               f"zenoh-pico's own value, is {pol.get('default')!r}")
+                    out.append(f"{where}: states `{pid}` = {value!r}, and its default "
+                               f"is {pol.get('default')!r}")
     return out
 
 
@@ -7505,7 +7563,7 @@ def emit_rust_conformance_items(decl: dict) -> str:
     out += [
         "",
         "/// Each policy, the environment name a build states it by, the values it may take (`off`",
-        "/// and `on` for a bool), and its declared default, zenoh-pico's own value.",
+        "/// and `on` for a bool), and its declared default.",
         "pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[",
     ]
     out += rust_tuple_rows([
@@ -7919,9 +7977,8 @@ def emit_rust_policies(decl: dict) -> str:
         "",
         "//! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the",
         "//! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are",
-        "//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,",
-        "//! zenoh-pico's own value, where it states none, and a test names another value with the",
-        "//! field's `select_*`.",
+        "//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default",
+        "//! where it states none, and a test names another value with the field's `select_*`.",
         "//!",
         "//! A reader that names a policy by its id, as the open-stage document does, dispatches on the",
         "//! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document",
@@ -8640,7 +8697,7 @@ def build_place_rust(pol: dict) -> str:
 
 def original_profiles_rust(pols: list[dict]) -> list[str]:
     """The profile of each original (`BASE_ABI`), named by its id, which states every policy a
-    document may state at that original's own value (`original_policy_default`); and every policy's
+    document may state at that original's own value (`original_built_value`); and every policy's
     value in each original's own build beside the build's default of it (`OWN_*`), which the build
     compiles into whether it holds each profile, and why not where it does not
     (`ORIGINAL_PROFILES`, `departure`); each preceded by a blank line. Only a held profile
@@ -8648,7 +8705,7 @@ def original_profiles_rust(pols: list[dict]) -> list[str]:
     out: list[str] = []
     stated = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     for original in BASE_ABI:
-        own = [(pol, original_policy_default(pol, original)) for pol in pols]
+        own = [(pol, original_built_value(pol, original)) for pol in pols]
         out += ["", *rust_doc(f"The value `{original}`'s own build gives each policy, and the place "
                               f"of this build's default among the policy's values.", "")]
         head = f"const {own_values_const(original)}: [OwnValue; {len(own)}] ="
@@ -9257,14 +9314,16 @@ def emit_defconfig(decl: dict, original: str) -> str:
 
 def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
     """The value the Kconfig gives `pol` when nothing assigns it, in a configuration whose
-    capabilities on are `caps_on` (`policy_kconfig`): a bool carried by a capability is off where
-    that capability is not, and on where it is and the Kconfig's original's own value is on, or
+    capabilities on are `caps_on` (`policy_kconfig`): a policy carried by a capability is at its
+    first value where that capability is not on, as `resolved_policy` reads it, and a bool on where it is and the Kconfig's original's own value is on, or
     either a capability that brings it (`brought_by`) is too or nothing selects a policy after
     the build (`POLICY_SELECTION_CAPS`); off elsewhere; any other policy is the Kconfig's original's own (`kconfig_original`). A defconfig states a policy exactly where its
     original's own value differs from this, so the value a capability turns on follows the
     capability, and a capability its original's ABI does not reach still has that original's value
     of the policy it carries."""
     cap = pol.get("capability")
+    if cap is not None and cap not in caps_on:
+        return built_default(pol, False)
     if pol["kind"] != "bool" or cap is None:
         return original_policy_default(pol, kconfig_original())
     if cap in caps_on and original_policy_default(pol, kconfig_original()) == "on":
@@ -13735,6 +13794,56 @@ Close early.
            and own_build_policy_value(flawed_pol, "zenoh-pico", set()) == "on"
            and own_defaults(flawed_pol) == {}
            and kconfig_policy_default(flawed_pol, set()) == "on")
+    # A default the owner ruled apart from zenoh-pico's own value (`OWNER_DEFAULT_KEY`).
+    ruled_day, ruled_pid = "2026-12-29", "held-publish-drop"
+    ruled_pol = {"id": ruled_pid, "kind": "choice", "choices": ["every-face", "held-faces"], "default": "held-faces",
+                 "binding": "open", "kconfig": "WZ_POLICY_HELD_PUBLISH_DROP",
+                 ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "every-face"}, OWNER_DEFAULT_KEY: f"{ruled_day}: why"}
+
+    def ruled_refused(words: str, pid: str = ruled_pid, **change: object) -> bool:
+        pol = {k: v for k, v in {**ruled_pol, **change}.items() if v is not None}
+        return any(words in p for p in original_default_problems(pid, pol, {"a": ["pico"]}))
+
+    expect("a policy whose default the owner ruled apart from zenoh-pico's own value is accepted, and refused "
+           "without the ruling",
+           original_default_problems(ruled_pid, ruled_pol, {}) == []
+           and ruled_refused("the default is zenoh-pico's own value", **{OWNER_DEFAULT_KEY: None}))
+    expect("a ruling is a date, a colon and one line of why",
+           all(ruled_refused("not the date of the owner's ruling", **{OWNER_DEFAULT_KEY: said})
+               for said in ("", 3, ruled_day, f"{ruled_day}: ", "why", f"{ruled_day}: why\nand how")))
+    expect("a ruling gives a default to the policies it names alone, and a date of none gives none",
+           ruled_refused(f"no ruling of {ruled_day}", pid="wire-mode")
+           and ruled_refused("no ruling of 2026-12-30", **{OWNER_DEFAULT_KEY: "2026-12-30: why"}))
+    expect("a ruled default that is zenoh-pico's own value, or stated beside none of zenoh-pico's or beside a "
+           "judged defect, is refused",
+           ruled_refused("there is no default", default="every-face")
+           and ruled_refused("beside zenoh-pico's own value", **{ORIGINAL_DEFAULT_KEY: None})
+           and ruled_refused("beside zenoh-pico's own value", **{ORIGINAL_DEFAULT_KEY: {"zenoh": "every-face"}})
+           and ruled_refused("names both", **{DEFECT_KEY: judged}))
+    expect("a ruled policy a capability carries has zenoh-pico's own value first, which a build without the "
+           "capability has alone",
+           original_default_problems(ruled_pid, {**ruled_pol, "capability": "a"}, {"a": ["pico"]}) == []
+           and ruled_refused("has the first value 'held-faces' alone", capability="a",
+                             choices=["held-faces", "every-face"]))
+    expect("a build that states none runs the ruled default, and what is built or opened as zenoh-pico itself "
+           "runs zenoh-pico's own value",
+           original_policy_default(ruled_pol, "zenoh-pico") == "held-faces"
+           and kconfig_policy_default(ruled_pol, set()) == "held-faces"
+           and own_defaults(ruled_pol) == {}
+           and original_built_value(ruled_pol, "zenoh-pico") == "every-face"
+           and own_build_policy_value(ruled_pol, "zenoh-pico", set()) == "every-face"
+           and header_policy_value(ruled_pol, []) == "every-face"
+           and [emit_defconfig({**declared, "policies": [ruled_pol]}, o).count(
+               "CONFIG_WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE=y\n") for o in ("zenoh-pico", "zenoh")] == [1, 0]
+           and any('"every-face"' in line for line in original_profiles_rust([ruled_pol])))
+    ruled_carried = {**ruled_pol, "capability": "a"}
+    expect("a ruled default whose capability the build lacks folds to zenoh-pico's own value, for the Kconfig as "
+           "for zenoh-pico's own build",
+           [kconfig_policy_default(ruled_carried, on) for on in (set(), {"a"})] == ["every-face", "held-faces"]
+           and [own_build_policy_value(ruled_carried, "zenoh-pico", on) for on in (set(), {"a"})]
+           == ["every-face", "every-face"])
+    expect("a Kconfig build that names nothing runs a ruled default, or what is left of it without its capability",
+           kconfig_policy_findings({"capability": [], "policy": [ruled_pol, ruled_carried]}) == [])
     expect("a note says zenoh-pico runs its own value of a policy, a defect too",
            note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says nothing: `off`."}) == []
            and note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says so: `on`."}) != [])
@@ -14371,8 +14480,8 @@ Close early.
                            "leaves out wire-mode"))
     expect("the standard profile that states a policy off its default is refused",
            profile_refused('wire-mode = "os-default"', 'wire-mode = "on"',
-                           "profile `standard`: states `wire-mode` = 'on', and its default, "
-                           "zenoh-pico's own value, is 'os-default'"))
+                           "profile `standard`: states `wire-mode` = 'on', and its default "
+                           "is 'os-default'"))
     expect("the standard profile leaves out a policy only the build decides, and validates",
            validate_decl(read_decl_toml(with_profile.replace(
                'binding = "open"\nmutability = "fixed"\n', 'binding = "build"\nmutability = "fixed"\n')

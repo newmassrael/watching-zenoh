@@ -9525,9 +9525,10 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
 
 # A policy is behaviour one upstream original has and another has not; it is declared with what
-# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15), so
-# a build that states nothing behaves as zenoh-pico, and an original whose own value differs
-# states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
+# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15),
+# unless a judged defect (`defect`) or a ruling of the owner's (`owner_default`: its date and one
+# line of why) gives it another, so a build that states nothing behaves as zenoh-pico in every other
+# policy, and an original whose own value differs states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
 # them the default). Each is a field of `SessionPolicy` (crates/wz-session-core/src/policy_generated.rs,
 # generated) and a Kconfig symbol; a build states it as `WZ_POLICY_<NAME>`. A policy enters in its
 # own change, with a pair of tests that name each of its values.
@@ -13762,17 +13763,18 @@ on = "upstream: zenoh sends a link's keep-alives from a task apart from the one 
 # Every profile states every policy a document may state, so a document that names one opens the
 # same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
 # declared later is stated in each profile in the change that declares it. `standard` states each
-# at its `default`, zenoh-pico's own value, so a document that names it behaves as the core's
+# at its `default`, so a document that names it behaves as the core's
 # default build; `wz_config.py --check` holds every profile to every policy and `standard` to
 # every default; every other profile states `standard`'s value of each policy it does not set
 # apart, so it moves with the core's defaults.
 [[profile]]
 id = "standard"
 help = '''
-Every policy at its default, zenoh-pico's own value, stated explicitly, so a
-document that names it behaves as the core's default build whatever the build
-states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-one wz had before the policy existed.
+Every policy at its default, stated explicitly, so a document that names it
+behaves as the core's default build whatever the build states as its defaults.
+A default is zenoh-pico's own value, or what the policy says of itself where it
+has another; where zenoh-pico has no such behaviour, it is the one wz had before
+the policy existed.
 '''
 
 [profile.policies]
