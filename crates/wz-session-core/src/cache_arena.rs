@@ -13,6 +13,7 @@ use wz_heap::late_commit::LateRows;
 use wz_heap::tlsf::{Tlsf, GRANULE, LEAST_BLOCK};
 
 use crate::diag::Doublings;
+use crate::held_place::SpareAt;
 
 /// The allocator an arena of kept samples cuts its blocks with. The far keys', the payloads' and the
 /// TLS library's arenas are of the same form, so an image carries one body of it.
@@ -45,7 +46,9 @@ impl CacheLate {
 /// lent a cache or a subscriber.
 #[derive(Debug)]
 pub struct CacheTable {
-    blocks: Blocks,
+    pub(crate) blocks: Blocks,
+    /// The places of its session's subscribers its samples may lie in too (`crate::held_place`).
+    pub(crate) spare: Option<SpareAt>,
     /// The samples its caches lost for want of room.
     lost: Doublings,
     /// The samples no cache had room to keep at all.
@@ -99,6 +102,7 @@ impl CacheTable {
         };
         let table = Self {
             blocks,
+            spare: None,
             lost: Doublings::new(),
             unkept: Doublings::new(),
             #[cfg(wz_rows_late)]
@@ -145,8 +149,30 @@ impl CacheTable {
     }
 
     /// A block of at least `bytes` bytes and the bytes it has, the pages it lies in committed first
-    /// where they wait; `None` where the arena has none so long free or the system no page to give.
+    /// where they wait; `None` where the arena has none so long free or the system no page to give. An
+    /// arena that has none borrows the places of its session's subscribers nobody holds until it does.
     pub fn take(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        let taken = self.take_unborrowed(bytes);
+        if taken.is_some() || self.spare.is_none() {
+            return taken;
+        }
+        self.take_borrowing(bytes)
+    }
+
+    /// [`Self::take`] of an arena that has no block of `bytes` as it is.
+    #[inline(never)]
+    fn take_borrowing(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        while self.borrow(bytes) {
+            let taken = self.blocks.take(bytes);
+            if taken.is_some() {
+                return taken;
+            }
+        }
+        None
+    }
+
+    /// [`Self::take`] of what the arena has already.
+    pub(crate) fn take_unborrowed(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
         #[cfg(wz_rows_late)]
         if self.late.waiting() != 0 {
             return self.take_reaching(bytes);
@@ -177,27 +203,30 @@ impl CacheTable {
         None
     }
 
-    /// The bytes of the arena's blocks, those not committed yet among them.
+    /// The bytes of the arena's own blocks, those not committed yet among them.
     #[cfg(wz_rows_late)]
     fn whole_bytes(&self) -> usize {
         let start = self.column_start().as_ptr() as usize;
-        let past = (self.blocks.area().as_ptr() as usize).wrapping_sub(start);
-        self.column.1.saturating_sub(past)
+        let own = (self.blocks.area().as_ptr() as usize).wrapping_add(self.below_own());
+        self.column.1.saturating_sub(own.wrapping_sub(start))
     }
 
     /// The bytes of the arena no block has reached, those not committed yet among them.
     #[cfg(wz_rows_late)]
     fn tail_bytes(&self) -> usize {
         self.whole_bytes()
+            .saturating_add(self.below_own())
             .saturating_sub(self.blocks.reached_bytes())
     }
 
-    /// How many bytes of the arena's blocks are free, those not committed yet among them.
+    /// How many bytes of the arena's blocks are free, those not committed yet among them and, of the
+    /// places it may borrow, those it has.
     pub fn free_bytes(&self) -> usize {
         let free = self.blocks.free_bytes();
         #[cfg(wz_rows_late)]
         let free = free
             .saturating_add(self.whole_bytes())
+            .saturating_add(self.below_own())
             .saturating_sub(self.blocks.area_bytes());
         free
     }
