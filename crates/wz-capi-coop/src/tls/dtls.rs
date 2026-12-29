@@ -34,7 +34,8 @@ pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
 use super::{EndpointOwn, HostChannel, HostTlsError, MbedTls};
 
 /// How many peers' sessions a host's port holds at once, their handshakes done or under way: past
-/// it the session heard from longest ago gives way to a new peer's ([`DtlsPort`]).
+/// it the session heard from longest ago gives way to a new peer's once that one's handshake is
+/// done ([`DtlsPort`]).
 pub const PORT_SESSIONS: usize = 32;
 
 /// The socket of a host's `dtls/` port over the datagram sockets `U`, whose memory is a box of
