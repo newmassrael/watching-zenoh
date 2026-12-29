@@ -7578,7 +7578,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Count `messages` lost on the link that were refused for want of its room, each a message of its
     /// own its sender was told to send again and will not
     /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(feature = "alloc")]
     pub fn count_refused_lost(&self, messages: u32) {
         #[cfg(all(feature = "link-loss-count", wz_data_send))]
         self.count_lost(
