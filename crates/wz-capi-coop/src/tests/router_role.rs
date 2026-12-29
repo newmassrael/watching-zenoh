@@ -4637,9 +4637,67 @@ mod routed_shared_memory {
 
     /// A buffer of the host's holding [`IN_BUFFER`].
     fn in_buffer() -> Arc<IssuedBuffer> {
-        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
-        issued.write(IN_BUFFER);
+        buffer_of(IN_BUFFER)
+    }
+
+    /// A buffer of the host's holding `bytes`.
+    fn buffer_of(bytes: &[u8]) -> Arc<IssuedBuffer> {
+        let mut issued = IssuedBuffer::alloc(bytes.len()).expect("the host gives a buffer");
+        issued.write(bytes);
         Arc::new(issued)
+    }
+
+    /// Puts of the hub's own whose payloads are buffers of shared memory, longer than a batch and
+    /// sent to wait for room, reach C, which reads none, whole and in order though its link has no
+    /// room until some time into them: such a put waits as one of plain bytes does
+    /// (`super::the_nodes_own_blocking_puts_wait_for_a_face_with_no_room`). The CONTROL is that the
+    /// clock reached the time C's room came back at. Turned red by a put of a buffer sent with the
+    /// router's tables read, which asks its link for room once.
+    #[test]
+    fn the_nodes_own_blocking_puts_of_a_buffer_wait_for_a_face_with_no_room() {
+        use wz_runtime_coop::ClockSource as _;
+
+        // Well within a put's wait and a link's lease.
+        const ROOM_AFTER_US: u64 = 10_000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) =
+                handed_hub(&sim, sim.open_ip_on(hub_host(), offering(short_lanes())));
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let at_c = hearing(&c, SENT);
+            sim.turns_to_rest();
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            sim.room_again_at(to_c, sim.clock().now_us().saturating_add(ROOM_AFTER_US));
+            let blocking = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block);
+            for n in 0..LONG_PUTS {
+                let buffer = buffer_of(&long_payload(n)).send_handle();
+                hub.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &blocking)
+                    .unwrap_or_else(|why| panic!("put {n} of a buffer: {why:?}"));
+            }
+            assert_eq!(
+                sim.rooms_on_the_clock(),
+                0,
+                "CONTROL: a put waited for C's room"
+            );
+            sim.turns_until("C to hear every long put", || {
+                at_c.lock().unwrap().len() == LONG_PUTS
+            });
+            assert!(
+                (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+                "C hears each put whole, in order"
+            );
+        });
     }
 
     /// What B and C kept into `kept` once the world of `sim` rests, and whether the owner of
