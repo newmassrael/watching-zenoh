@@ -96,8 +96,21 @@ unsafe fn others(
 }
 
 unsafe fn put(publisher: &ze_owned_advanced_publisher_t, len: usize) -> i32 {
+    put_at(publisher, len, None)
+}
+
+/// [`put`], the value stamped with `stamp` where one is given: the time a publisher stamps by
+/// itself is the host's, which the world's turns do not move.
+unsafe fn put_at(
+    publisher: &ze_owned_advanced_publisher_t,
+    len: usize,
+    mut stamp: Option<z_timestamp_t>,
+) -> i32 {
     let mut options: ze_advanced_publisher_put_options_t = std::mem::zeroed();
     ze_advanced_publisher_put_options_default(&mut options);
+    if let Some(stamp) = &mut stamp {
+        options.put_options.timestamp = stamp;
+    }
     let mut payload = std::mem::zeroed();
     let bytes = vec![7u8; len];
     assert_eq!(
@@ -257,8 +270,14 @@ fn what_the_cache_let_go_of_while_the_link_was_down_is_told_once() {
 }
 
 /// The publisher's session of [`a_publisher_whose_session_started_again_is_heard_from_its_first_value`],
-/// which opens under the one id each time, its advanced publisher and the `puts` values it makes.
-unsafe fn one_life(world: &World, streams: &std::sync::Arc<Streams>, puts: usize, at_once: bool) {
+/// which opens under the one id each time, its advanced publisher and the `puts` values it makes,
+/// each a second of its clock after the last from `first_second` on.
+unsafe fn one_life(
+    world: &World,
+    streams: &std::sync::Arc<Streams>,
+    (first_second, puts): (u64, u64),
+    at_once: bool,
+) {
     let mut cfg = config(false);
     let named = zp_config_insert(
         z_config_loan_mut(&mut cfg),
@@ -287,8 +306,12 @@ unsafe fn one_life(world: &World, streams: &std::sync::Arc<Streams>, puts: usize
     if !at_once {
         world.for_ms(2_000);
     }
-    for _ in 0..puts {
-        assert_eq!(put(&publisher, 32), i32::from(Z_OK));
+    for second in first_second..first_second + puts {
+        let mut stamp: z_timestamp_t = std::mem::zeroed();
+        stamp.valid = true;
+        stamp.id.id = [5; 16];
+        stamp.time = second << 32;
+        assert_eq!(put_at(&publisher, 32, Some(stamp)), i32::from(Z_OK));
         world.for_ms(10);
     }
     world.for_ms(15_000);
@@ -338,8 +361,8 @@ fn a_publisher_whose_session_started_again_is_heard_from_its_first_value() {
                 ze_closure_miss_move(&mut closure),
             );
             assert_eq!(declared, Z_OK);
-            one_life(&world, &streams, 9, at_once);
-            one_life(&world, &streams, 4, at_once);
+            one_life(&world, &streams, (100, 9), at_once);
+            one_life(&world, &streams, (200, 4), at_once);
             let missed = told.missed.lock().unwrap().clone();
             let delivered = told.delivered.lock().unwrap().clone();
             let undeclared =
