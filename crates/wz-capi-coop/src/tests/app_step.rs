@@ -1570,6 +1570,7 @@ fn short(session: &Driven, steps: usize) -> [usize; 2] {
 /// port held through its handshake and let go of after it (`Links::hold_ports`), in a build that
 /// takes one handshake at once, and the wait gathered anew. No more than [`LOOKS`], or the
 /// session never rests.
+#[cfg(any(feature = "time-base", feature = "threads"))]
 fn looks_stand(session: &Driven) {
     const LOOKS: usize = 4;
     assert!(
