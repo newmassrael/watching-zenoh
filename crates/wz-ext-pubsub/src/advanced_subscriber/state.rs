@@ -4439,13 +4439,14 @@ impl State {
 
     /// The history the subscriber asked for came short, its end not heard: one more is counted lost,
     /// as nothing tells how many samples it left out, however many gets asked for it. Counted no
-    /// more once the numbers of every source it began to come of tell ([`Self::numbers_tell`]).
+    /// more once the numbers of every source it began to come of tell ([`Self::numbers_tell`]). None
+    /// where what went for the room alone was asked for: each of those is counted as it does not come.
     #[cfg(feature = "engine-host")]
     pub(super) fn count_unheard(&mut self) {
         if self.unheard.has(Self::UNHEARD) {
             return;
         }
-        let (mut numbered, mut timed) = (false, false);
+        let (mut numbered, mut timed, mut rest) = (false, false, false);
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
@@ -4454,9 +4455,15 @@ impl State {
                     state.went.set(SourceState::UNHEARD, true);
                     numbered = true;
                 }
-                SourceKey::Timestamped(_) if came => timed = true,
+                SourceKey::Timestamped(_) if came => {
+                    timed = true;
+                    rest |= state.marks.has(SourceState::ASKED_REST);
+                }
                 _ => {}
             }
+        }
+        if rest {
+            return;
         }
         self.unheard = Self::UNHEARD;
         self.unheard.set(Self::NUMBERED, numbered && !timed);
