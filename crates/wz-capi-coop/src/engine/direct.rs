@@ -5824,7 +5824,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
 
     /// The word of the thread that claims the row `at`, zero while none does.
     #[cfg(wz_replies_wait)]
-    fn claimed_by(&self, at: usize) -> Option<&AtomicUsize> {
+    fn claimed_by(&self, at: usize) -> Option<&crate::atomic::AtomicUsize> {
         // SAFETY: the word is reached by shared references alone, whichever thread holds the claim
         // beside it, and lies in the arena, whose memory reads zero until it is written.
         self.place(at).map(|place| unsafe { &(*place.as_ptr()).by })
@@ -5845,7 +5845,7 @@ struct ClaimPlace<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Eng
     claim: core::mem::MaybeUninit<Claim<'s, L, C, Abi>>,
     /// The thread that claims the row, as a word, zero while none does.
     #[cfg(wz_replies_wait)]
-    by: AtomicUsize,
+    by: crate::atomic::AtomicUsize,
 }
 
 /// The faces a read that led a pass claimed for its turns (`Session::lead`), made in the

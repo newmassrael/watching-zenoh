@@ -2252,8 +2252,14 @@ pub(super) fn room_again(peer: SocketAddr) {
 #[cfg(all(
     wz_replies_wait,
     wz_runtime_link_owes,
+    wz_owners,
+    feature = "driven-reader",
     feature = "listen",
-    feature = "push"
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
 ))]
 pub(super) fn unread_from(peer: SocketAddr) -> usize {
     let net = WORLD.with(World::net);
