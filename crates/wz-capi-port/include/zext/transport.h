@@ -214,8 +214,9 @@ typedef uint8_t zext_link_address_family_t;
  * program's stack gave it. A datagram that no open group link keeps (another
  * group, another text, a link not open yet or closing) is dropped and the call
  * answers Z_OK. A #iface= value in a locator on a program's transport is the
- * program's to interpret: the session passes it on unread, and compares it
- * with the interface a datagram is handed with where both name one. A socket
+ * program's to interpret, auto among them: the session passes it on unread, and
+ * compares it with the interface a datagram is handed with where both name one.
+ * A socket
  * layer whose receive gives no destination can still hand one: a socket of
  * each group link bound to the group's own address receives that group's
  * datagrams alone, so the program hands that link's group as each datagram's

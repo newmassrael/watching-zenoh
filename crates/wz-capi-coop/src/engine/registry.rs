@@ -1998,9 +1998,12 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             if let Answers::Interest(interest, kind, id) = answers {
                 core::hint::cold_path();
                 let link = super::link_sets::face_link(set);
+                let aggregates = !set.tells_as_asked;
                 (set.peer.remote_mut()).mark_answer(kind, id, &|key| {
-                    app.tables.asks_peers_for(Some(interest), kind, key, link)
+                    (app.tables).asks_peers_for(Some(interest), kind, key, link, aggregates)
                 });
+            } else if set.tells_as_asked && hold_as_asked(app, set, declare, &others) {
+                came = came | DeclareCame::MOVED;
             }
             miss_number(set, declare, came);
             // The end of a face's answer to a write filter's Interest: from here on the filter holds
@@ -2217,7 +2220,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     pub(super) fn let_go_answers(&mut self, face: HeldFace) {
         let mut went = false;
         self.with_face(face, false, |app, _, set, _, others| {
-            went = app.let_go_answers_among(&mut set.peer, &others);
+            went = app.let_go_answers_among(&mut set.peer, &others, !set.tells_as_asked);
         });
         if went {
             self.matching.wrote();
@@ -2235,7 +2238,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 #[cfg(feature = "declare")]
 enum Answers {
     /// Nothing the session asks for by a write filter's Interest, or an entity the peer said unasked
-    /// too: it stands until the peer's own retraction.
+    /// too: it stands until the peer's own retraction, but of a peer that tells as it is asked
+    /// ([`hold_as_asked`]).
     Nothing,
     /// The Interest of a write filter, with entity `.2` of kind `.1`.
     Interest(
@@ -2293,6 +2297,38 @@ fn answer_of<Abi: EngineCallbacks>(
         return Answers::Nothing;
     }
     Answers::Interest(interest, kind, id)
+}
+
+/// What the peer of the face `set` is of, one that tells a declaration only where an Interest of the
+/// session's asks for it (`FaceRow::tells_as_asked`), said by `record`: a subscriber or a queryable
+/// it names no Interest with stands with the write filters that ask for it, as an answer to one does.
+/// One that none asks for came past the end of its Interest, which the peer read after it said this
+/// and let go of it by, so it goes at once; a build that routes asks by the router's ids too, which
+/// are not told of here. Whether anything went.
+#[cfg(feature = "declare")]
+#[cold]
+#[inline(never)]
+fn hold_as_asked<Abi: EngineCallbacks>(
+    app: &mut App<Abi>,
+    set: &mut FaceRow,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    others: &OtherFaces<'_>,
+) -> bool {
+    use wz_session_core::declare::remote::{declared_id, DeclKind};
+    let declare = record.view();
+    let kind = DeclKind::named_by(&declare.body).filter(|&kind| kind != DeclKind::Token);
+    let Some((kind, id)) = kind.zip(declared_id(declare).filter(|&id| id != 0)) else {
+        return false;
+    };
+    let link = super::link_sets::face_link(set);
+    let unasked = core::cell::Cell::new(false);
+    set.peer.remote_mut().mark_answer(kind, id, &|key| {
+        unasked.set(!app.tables.asks_peers_for(None, kind, key, link, false));
+        true
+    });
+    !cfg!(feature = "router")
+        && unasked.get()
+        && app.let_go_answers_among(&mut set.peer, others, false)
 }
 
 /// Tell the ask of the face `set` is of, where one is under way, that its peer declared `record`: one
@@ -4131,7 +4167,6 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         let mut after = last.after.filter(|_| place == last.place);
         let tokens = set.peer.tokens();
         while let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
-            #[cfg(wz_counts_others)]
             if !tokens.said_alone(token) && read_before(faces, known, (place, token), key) {
                 after = Some(token);
                 continue;
@@ -4164,6 +4199,14 @@ fn read_before(
             return true;
         }
     }
+    false
+}
+
+/// See the form of a build that adds faces: a session of its dial role's face alone reads each token
+/// at one place, and none before it.
+#[cfg(all(feature = "liveliness", not(wz_counts_others)))]
+#[inline(always)]
+fn read_before(_: &impl FaceSets, _: KnownTokens<'_>, _: (usize, u64), _: &str) -> bool {
     false
 }
 

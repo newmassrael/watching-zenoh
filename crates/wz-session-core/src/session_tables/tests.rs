@@ -3888,7 +3888,8 @@ fn a_filter_asks_the_peers_for_what_its_interest_names() {
     let quiet = declare("quiet/*", None);
     let id = |filter| tables.write_filters().get(filter).unwrap().named.spent();
     let ids = [plain, aggregated].map(|filter| id(filter).unwrap());
-    let asks = |interest, kind, key| tables.asks_peers_for(interest, kind, key, FaceLink::UNNAMED);
+    let asks =
+        |interest, kind, key| tables.asks_peers_for(interest, kind, key, FaceLink::UNNAMED, true);
     for interest in [None, Some(ids[0])] {
         assert!(asks(interest, Subscriber, "demo/a"));
         assert!(!asks(interest, Queryable, "demo/a"));
@@ -3897,12 +3898,15 @@ fn a_filter_asks_the_peers_for_what_its_interest_names() {
     assert!(asks(Some(ids[1]), Subscriber, "agg/*"));
     assert!(!asks(Some(ids[1]), Subscriber, "agg/a"));
     assert!(!asks(Some(ids[1]), Subscriber, "demo/a"));
+    let apart = |key| tables.asks_peers_for(None, Subscriber, key, FaceLink::UNNAMED, false);
+    assert!(apart("agg/a"), "of a peer that aggregates no answer");
+    assert!(!apart("other/a"));
     assert!(!asks(None, Subscriber, "quiet/a"));
     assert!(ids.iter().all(|&id| tables.asks_under(id)));
     assert!(id(quiet).is_none_or(|id| !tables.asks_under(id)));
     let _ = tables.undeclare(DeclaredRow::of(plain), None, Going::Told, false);
     assert!(!tables.asks_under(ids[0]));
-    assert!(!tables.asks_peers_for(None, Subscriber, "demo/a", FaceLink::UNNAMED));
+    assert!(!tables.asks_peers_for(None, Subscriber, "demo/a", FaceLink::UNNAMED, true));
 }
 
 #[test]

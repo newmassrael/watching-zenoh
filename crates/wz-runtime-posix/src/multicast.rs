@@ -3335,6 +3335,7 @@ mod tests {
             up,
             running: up,
             multicast,
+            loopback: name == "lo",
             address: Some(address.parse().expect("an address")),
         };
         let table = InterfaceTable::from_rows(alloc::vec![

@@ -618,6 +618,14 @@ pub trait DatagramSocket: Sized {
         false
     }
 
+    /// Whether a read began a timer [`Self::step_due_ms`] names since this was last asked: a wait
+    /// made before it knows none of it, so the port over the socket is asked again where a link's
+    /// read began one (`UdpPort::pump`). The provided answer is a socket with no timer.
+    #[cfg(feature = "dtls")]
+    fn began_timer(&self) -> bool {
+        false
+    }
+
     /// Whether the socket carries the session's datagrams yet: a socket whose own layer makes the
     /// link first (a DTLS dial, whose handshake comes before the session's first message) steps
     /// that making here without waiting, `Ok(false)` while it is under way and the failure once
@@ -2338,7 +2346,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     /// whether the read left what the socket may still hold: it stopped for no room, or the socket
     /// was another reader's.
     fn pump(&self, reader: Option<u32>) -> Result<bool, S::Error> {
-        self.try_with_reads(|reads| -> Result<bool, S::Error> {
+        let pumped = self.try_with_reads(|reads| -> Result<bool, S::Error> {
             let mut next = None;
             if S::LENT_CAPACITY.is_some() {
                 // A socket that lends each datagram where it queued it has no copying receive:
@@ -2372,8 +2380,14 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
                 self.sort(got, reads, &mut next, reader);
             }
             Ok(true)
-        })
-        .unwrap_or(Ok(true))
+        });
+        // A timer the socket's layer began in a link's read is in no wait the port was asked for,
+        // and no wait on the socket finds what began it: the port is asked again, as for a source.
+        #[cfg(feature = "dtls")]
+        if self.socket.began_timer() && reader.is_some() {
+            self.fresh.store(true, Ordering::Release);
+        }
+        pumped.unwrap_or(Ok(true))
     }
 
     /// Whether the port can hold one more datagram: a slot for its bytes, which `next` holds from

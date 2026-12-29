@@ -1318,6 +1318,10 @@ pub struct StepReport {
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
+    /// How many datagrams were lost since the last report, made off the thread that drives the
+    /// session on a link over the program's transport that does not hold them
+    /// ([`LinkWaits::take_sends_not_made`]).
+    pub sends_not_made: u32,
 }
 
 /// What a read the program made came to ([`Session::read_took`]), which zenoh-pico's read answers
@@ -15753,6 +15757,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     #[cold]
     #[inline(never)]
     fn let_go_answers(&mut self) {
+        // Once a router speaks for the session, its peers are asked for what others attached to it
+        // ask for too, which no write filter says.
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return;
+        }
         for at in 0..self.faces.places() {
             let Some(place) = self.faces.face(at) else {
                 continue;
@@ -17099,6 +17109,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 apart,
             )
         });
+        // A session that is a peer meets a router as one south of it, which tells it what it asks for
+        // (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). A client's router
+        // retracts what it told past the Interest's end
+        // (`zenoh/src/net/routing/hat/broker/interests.rs` @ `fn unregister_interest(`).
+        place.row.tells_as_asked = self.engine.config.whatami == WhatAmI::Peer
+            && (place.facts.get())
+                .is_some_and(|facts| facts.whatami == Some(WhatAmI::Router.to_wire()));
         // The link has named its node here, so its node's statement is read over its endpoint's
         // whichever end made the link.
         #[cfg(feature = "link-write-filter")]
@@ -20636,6 +20653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             next_due_ms,
             faces_up: faces_up.unwrap_or(0),
             writes_not_sent: self.take_writes_not_sent(),
+            sends_not_made: self.rooms.waits().take_sends_not_made(),
         })
     }
 
