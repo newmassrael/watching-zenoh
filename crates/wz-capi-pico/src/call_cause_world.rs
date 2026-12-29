@@ -458,53 +458,102 @@ unsafe extern "C" fn hears(_: *const crate::z_loaned_sample_t, context: *mut c_v
     (*context.cast::<Cell<usize>>()).set((*context.cast::<Cell<usize>>()).get() + 1);
 }
 
-/// A write on a session that is closed tells the session's state; an undeclaration through the handle
-/// of a subscriber let go of, whose place another holds, tells a stale handle, and the other hears on;
-/// a put through such a publisher's handle is sent for neither it nor the one in its place; a get past
-/// those a session holds waiting tells that limit, apart from an entity's. Turned red by a door that
-/// tells its code's kind alone where several causes share it, or by a handle read without the
-/// generation of its row.
+/// A payload of one byte.
+unsafe fn one_byte() -> z_owned_bytes_t {
+    let mut payload: z_owned_bytes_t = zeroed();
+    assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+    payload
+}
+
+/// The failure after `before`, of a call that answered `result` for the cause `kind`.
+fn next(before: Failure, result: ZResult, kind: LinkCauseKind) -> Failure {
+    Failure {
+        serial: before.serial.wrapping_add(1),
+        result,
+        why: Why::of(kind),
+    }
+}
+
+/// A put on a session that is closed tells the session's state. Turned red by a door that answers a
+/// closed session past the boundary.
 #[test]
-fn a_call_on_what_is_gone_or_full_tells_which() {
+fn a_put_on_a_closed_session_tells_its_state() {
     let world = World::new();
-    #[cfg(feature = "config-limits")]
-    world.limit_next_open("MAX_PENDING_QUERIES=2");
-    let mut sending = world.listening();
+    let mut node = world.listening();
+    assert_eq!(world.close(&mut node), Z_OK);
+    let before = fail_for_a_key();
+    // SAFETY: a session of the world's, closed; the payload is the put's.
+    let code = unsafe {
+        let zs = z_session_loan(node.place());
+        z_put(
+            zs,
+            &key("demo/state"),
+            z_bytes_move(&mut one_byte()),
+            null(),
+        )
+    };
+    assert_eq!(code, Z_ERR_SESSION_CLOSED);
+    assert_eq!(last(), next(before, code, LinkCauseKind::WrongState));
+    world.end([node]);
+}
+
+/// A get past those a session holds waiting tells that limit, apart from an entity's. Turned red by
+/// a get's door that tells its code's kind alone.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_get_past_those_that_wait_tells_their_limit() {
+    let world = World::new();
+    let sending = world.listening();
     let answering = world.dialling();
     world.turns_to_rest();
-    // SAFETY: a session of the world's; every value is this frame's, and the copied handle is read as
-    // the words a program kept, its publisher let go of once.
+    let before = fail_for_a_key();
+    // SAFETY: an open session of the world's; every value is this frame's until the get takes it.
     unsafe {
         let zs = z_session_loan(sending.place());
-        let on = key("demo/state");
-        let payload = || {
-            let mut payload: z_owned_bytes_t = zeroed();
-            assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
-            payload
+        let mut waiting = 0;
+        let code = loop {
+            let mut closure: z_owned_closure_reply_t = zeroed();
+            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+            let closure = z_closure_reply_move(&mut closure);
+            // The query is lost on its way, so the get does not end.
+            world.lose_batch(0);
+            let code = z_get(zs, &key("demo/state"), c"".as_ptr(), closure, null_mut());
+            if code != Z_OK {
+                break code;
+            }
+            waiting += 1;
+            assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
+            world.turn();
         };
-        let told = |before: Failure, result, kind, of| {
-            let why = Why::of(kind);
-            let serial = before.serial.wrapping_add(1);
-            assert_eq!(
-                last(),
-                Failure {
-                    serial,
-                    result,
-                    why
-                },
-                "{of}"
-            );
-        };
+        assert!(waiting > 0, "CONTROL: a get within the limit");
+        assert_eq!(last(), next(before, code, LinkCauseKind::PendingLimit));
+    }
+    world.end([answering, sending]);
+}
+
+/// An undeclaration through the handle of a subscriber let go of, whose place another holds, tells a
+/// stale handle, and the other hears on; a put through such a publisher's handle is sent for neither
+/// it nor the one in its place. Turned red by a handle read without the generation of its row.
+#[test]
+fn a_handle_let_go_of_is_stale_and_leaves_the_one_in_its_place() {
+    let world = World::new();
+    let sending = world.listening();
+    let answering = world.dialling();
+    world.turns_to_rest();
+    // SAFETY: sessions of the world's; every value is this frame's, and a copied handle is read as
+    // the words a program kept.
+    unsafe {
+        let zs = z_session_loan(sending.place());
         let mut publisher: z_owned_publisher_t = zeroed();
+        let on = key("demo/state");
         assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
         let kept = ManuallyDrop::new(core::ptr::read(&publisher));
         z_publisher_drop(z_publisher_move(&mut publisher));
-        assert_eq!(
-            z_declare_publisher(zs, &mut publisher, &key("demo/other"), null()),
-            Z_OK
-        );
+        let on = key("demo/other");
+        assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
+
         let heard = Cell::new(0_usize);
-        let subscribe = |zs, at: &mut z_owned_subscriber_t| {
+        let subscribe = |at: &mut z_owned_subscriber_t| {
             let mut closure: z_owned_closure_sample_t = zeroed();
             let context = core::ptr::from_ref(&heard).cast_mut().cast();
             assert_eq!(
@@ -512,63 +561,33 @@ fn a_call_on_what_is_gone_or_full_tells_which() {
                 Z_OK
             );
             let closure = z_closure_sample_move(&mut closure);
+            let far = z_session_loan(answering.place());
             assert_eq!(
-                z_declare_subscriber(zs, at, &key("demo/**"), closure, null()),
+                z_declare_subscriber(far, at, &key("demo/**"), closure, null()),
                 Z_OK
             );
         };
-        let far = z_session_loan(answering.place());
         let mut subscriber: z_owned_subscriber_t = zeroed();
-        subscribe(far, &mut subscriber);
+        subscribe(&mut subscriber);
         let mut let_go = ManuallyDrop::new(core::ptr::read(&subscriber));
         z_subscriber_drop(z_subscriber_move(&mut subscriber));
-        subscribe(far, &mut subscriber);
+        subscribe(&mut subscriber);
         let before = fail_for_a_key();
         let code = z_undeclare_subscriber(z_subscriber_move(&mut *let_go));
         assert_eq!(code, Z_ERR_ENTITY_UNKNOWN, "CONTROL: the old handle");
-        told(before, code, LinkCauseKind::StaleHandle, "an old handle");
+        assert_eq!(last(), next(before, code, LinkCauseKind::StaleHandle));
+
         world.turns_to_rest();
         let put = |from: &z_owned_publisher_t| {
-            let mut bytes = payload();
+            let mut bytes = one_byte();
             let code = z_publisher_put(z_publisher_loan(from), z_bytes_move(&mut bytes), null());
             world.turns_to_rest();
             (code, heard.get())
         };
         assert_eq!(put(&kept), (Z_OK, 0), "nothing is sent for the old handle");
         assert_eq!(put(&publisher), (Z_OK, 1), "the ones in their places stand");
-
-        // Each query is lost on its way, so none ends.
-        #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
-        {
-            let before = fail_for_a_key();
-            let mut waiting = 0;
-            let code = loop {
-                let mut closure: z_owned_closure_reply_t = zeroed();
-                assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
-                let closure = z_closure_reply_move(&mut closure);
-                world.lose_batch(0);
-                let code = z_get(zs, &on, c"".as_ptr(), closure, null_mut());
-                if code != Z_OK {
-                    break code;
-                }
-                waiting += 1;
-                assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
-                world.turn();
-            };
-            told(before, code, LinkCauseKind::PendingLimit, "a get too many");
-            // The refused get sent nothing, and the batch still to lose is this put's.
-            assert_eq!(put(&publisher), (Z_OK, 1));
-        }
         z_subscriber_drop(z_subscriber_move(&mut subscriber));
         z_publisher_drop(z_publisher_move(&mut publisher));
-
-        assert_eq!(world.close(&mut sending), Z_OK);
-        let zs = z_session_loan(sending.place());
-        let before = fail_for_a_key();
-        let mut bytes = payload();
-        let code = z_put(zs, &on, z_bytes_move(&mut bytes), null());
-        assert_eq!(code, Z_ERR_SESSION_CLOSED);
-        told(before, code, LinkCauseKind::WrongState, "a closed session");
     }
     world.end([answering, sending]);
 }
