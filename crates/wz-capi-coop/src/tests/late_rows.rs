@@ -38,6 +38,8 @@ struct Asked {
     commits: Vec<usize>,
     /// The commits answered before every later one is refused; `None`, none is refused.
     answers: Option<usize>,
+    /// The commits it refused.
+    refused: usize,
 }
 
 std::thread_local! {
@@ -80,7 +82,10 @@ impl Guarded {
     /// The door: the pages made readable and writable, unless the test refuses this commit.
     unsafe fn commit(at: NonNull<u8>, bytes: usize) -> bool {
         let answered = ASKED.with_borrow_mut(|asked| match asked.answers.as_mut() {
-            Some(0) => false,
+            Some(0) => {
+                asked.refused += 1;
+                false
+            }
             Some(left) => {
                 *left -= 1;
                 true
@@ -441,7 +446,7 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 
 /// A receive buffer the links share past the first two has its pages committed as a link first holds it:
 /// each of several links that took part of a batch holds one. Where the memory has no page for the next,
-/// that link's input waits in its stream and the others go on, and it is read once the memory answers.
+/// that link's input waits in its stream and the others go on, and it is read once one of theirs is free.
 /// Run over as many links as the build holds, up to a few. Turned red by a buffer lent before its pages
 /// are committed (the test ends), by an open that commits them all, or by a link the refusal ends.
 #[cfg(all(
@@ -526,6 +531,8 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     answer(Some(0));
     speak(refused, &CLOSE[..PART]);
     assert_eq!(read(), 0);
+    let found_none = ASKED.with_borrow(|asked| asked.refused);
+    assert!(found_none > 0, "CONTROL: a link asked for a page");
     speak(&held[..1], &CLOSE[PART..]);
     assert_eq!(read(), 0);
     assert!(
@@ -537,7 +544,6 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     }
 
     answer(None);
-    assert!(read() > 0, "a link that found none takes one");
     speak(&streams[1..], &CLOSE[PART..]);
     let _ = read();
     for stream in &streams {
