@@ -7048,7 +7048,10 @@ fn wait_owing<W: LinkWaits + ?Sized>(
 
 /// The longest a blocking send waits with nothing held between two looks of its own at its links
 /// (`Session::look_for_room`): a millisecond, a tick of the clocks the waits count in.
-#[cfg(any(wz_behind_waiters, all(wz_reads_on, feature = "threads")))]
+#[cfg(any(
+    wz_behind_waiters,
+    all(wz_reads_on, any(feature = "threads", feature = "group"))
+))]
 pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
 #[cfg(test)]

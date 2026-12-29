@@ -7,9 +7,10 @@
 //!
 //! A callback of a query runs on the session's reader, whose links would go unread while it waits, and
 //! two sessions whose readers wait on each other's would both stand. So a reply made there reads while it
-//! waits: the asker's own link always, and every other link no thread is left to read. What it reads it
-//! hands to nobody, as a callback is the program's and the program is inside one: it lies in each link's
-//! buffer, in its order, for the turn that comes once the callback returned. Nothing of the session or
+//! waits: the asker's own link always, and every other link and group no thread is left to read. What it
+//! reads it hands to nobody, as a callback is the program's and the program is inside one: it lies in each
+//! link's buffer, and past that in the session's store, in its order, for the turn that comes once the
+//! callback returned. Nothing of the session or
 //! of a face is held while it waits, and a chain of it goes on from the fragment that found no room.
 //!
 //! A reply the program makes outside a callback waits as every send of that thread does. In a form that

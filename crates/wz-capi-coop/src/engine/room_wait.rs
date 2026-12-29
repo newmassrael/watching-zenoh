@@ -1101,11 +1101,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
             #[cfg(not(wz_behind_waiters))]
             let slept = behind || waits_end;
-            // A thread that reads the links on looks at them as often as at the room.
-            #[cfg(all(wz_reads_on, feature = "threads", not(wz_behind_waiters)))]
-            let left_us = match wait.reads_on() {
-                Some(_) => left_us.min(super::ROOM_LOOK_MS.saturating_mul(1_000)),
-                None => left_us,
+            // A thread that reads the links on looks at them as often as at the room, where the wait names
+            // no input: under the read slots of a build of threads, and of a joined group's socket.
+            #[cfg(all(
+                wz_reads_on,
+                any(feature = "threads", feature = "group"),
+                not(wz_behind_waiters)
+            ))]
+            let left_us = {
+                #[cfg(feature = "group")]
+                let unnamed = cfg!(feature = "threads") || self.joins_groups;
+                #[cfg(not(feature = "group"))]
+                let unnamed = true;
+                match wait.reads_on() {
+                    Some(_) if unnamed => left_us.min(super::ROOM_LOOK_MS.saturating_mul(1_000)),
+                    _ => left_us,
+                }
             };
             if !slept && left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
@@ -1405,7 +1416,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Where threads call the session a link is read under its face's read slot, and the
                 // wait looks at it again in a while (`Self::read_on`).
                 #[cfg(all(wz_reads_on, not(feature = "threads")))]
-                let reads_on = wait.reads_on();
+                let reads = wait
+                    .reads_on()
+                    .map(|at| super::direct::WaitReads { engine: self, at });
+                #[cfg(all(wz_reads_on, not(feature = "threads")))]
+                let reads_on = reads
+                    .as_ref()
+                    .map(|reads| reads as &dyn wz_runtime_coop::faces::ReadsOn);
                 #[cfg(not(all(wz_reads_on, not(feature = "threads"))))]
                 let reads_on = None;
                 let waits = links.owing_waits(&core.0.faces, reads_on);
