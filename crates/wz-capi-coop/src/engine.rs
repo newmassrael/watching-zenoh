@@ -7815,6 +7815,9 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     #[cfg(not(feature = "liveliness"))]
     type LivelinessSubscriber = core::convert::Infallible;
     type Matching = ListenerRow<Abi::Matching>;
+    /// The session's clock counts microseconds.
+    #[cfg(feature = "advanced")]
+    const PATIENCE_TICKS: u64 = 1000;
     #[cfg(feature = "query")]
     type Reply = ReplySink<Abi>;
     #[cfg(not(feature = "query"))]

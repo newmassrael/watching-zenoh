@@ -891,6 +891,9 @@ pub struct ze_advanced_subscriber_options_t {
     pub subscriber_options: u8,
     pub history: ze_advanced_subscriber_history_options_t,
     pub recovery: ze_advanced_subscriber_recovery_options_t,
+    /// How long a query of the subscriber's, for a history or a recovery, waits with no answer: from
+    /// the last one that came, so one that goes on coming is heard whole however long it takes. A
+    /// program's `z_get` is over at its own timeout all the same.
     pub query_timeout_ms: u64,
     pub subscriber_detection: bool,
     pub subscriber_detection_metadata: *const z_loaned_keyexpr_t,
@@ -2273,7 +2276,8 @@ pub struct zext_advanced_subscriber_losses_t {
     /// on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The samples of no source lost since the subscriber was declared, and of holes no miss listener
-    /// was told of yet. Saturates.
+    /// was told of yet, and one for each history of the subscriber's that came short, where no numbers
+    /// tell what it left out. Saturates.
     pub unattributed: u64,
 }
 
@@ -2294,6 +2298,11 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
 /// gave again, or that the engine could no longer hand on, and those of a sequenced source's hole met
 /// while no miss listener stood, until the first declared after is told them. wz's own door, declared
 /// in `zext.h`.
+///
+/// One history of the subscriber's that came short counts one, and not one for each query that asked
+/// for it. Where the numbers of its publishers tell all that is missing, the miss listeners are told
+/// and this counts none. One asked for later, of a late publisher or of a link that is back, that comes
+/// short too is another, and counts one more.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
 /// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
