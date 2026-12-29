@@ -733,6 +733,11 @@ pub(super) fn publish_error(
             publication.key
         )
         .into(),
+        FanoutError::EntityGone => zerror!(
+            "the publication on {} was not sent: its publisher is undeclared",
+            publication.key
+        )
+        .into(),
         FanoutError::NoPush => zerror!(
             "the publication on {} was not sent: the engine was built without the Push",
             publication.key

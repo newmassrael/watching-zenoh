@@ -21632,13 +21632,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut from = 0;
             while let Some(waited) = faces.next_from(from) {
                 from = waited.saturating_add(1);
-                #[cfg(any(wz_face_places, wz_send_lock))]
-                let went = self.none_stands(|at, face| {
-                    at == waited && SessionRow::reached_by(face, faces, at)
-                });
-                #[cfg(not(any(wz_face_places, wz_send_lock)))]
-                let went = self.none_stands(|at, _| at == waited);
-                if went {
+                if self.link_went(waited, faces) {
                     return true;
                 }
             }
@@ -21650,6 +21644,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = faces;
             !self.told_link_up()
         }
+    }
+
+    /// Whether the link a message waited on at the place `waited` of `faces` is gone, whether or not
+    /// its place holds another by now, where the face's row tells the two apart.
+    #[cfg(all(
+        wz_puts_let_go,
+        any(
+            all(wz_owes_answers, feature = "replay-cache"),
+            all(feature = "call-cause", wz_waits_find_lost)
+        )
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn link_went(&self, waited: usize, faces: &DroppedOn) -> bool {
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        let stands = |at, face: &DirectFace<L, C, Abi>| {
+            at == waited && SessionRow::reached_by(face, faces, at)
+        };
+        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        let stands = {
+            let _ = faces;
+            |at, _: &DirectFace<L, C, Abi>| at == waited
+        };
+        self.none_stands(stands)
     }
 
     /// Give up the chain each link of `faces` may keep of a put that is not made again: its sender
@@ -26093,13 +26111,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // no room had decided it.
                 Ok(None) if !first_pass => {
                     let sent = send(FaceTx { wire: None });
+                    let mut dial = DroppedOn::none(0);
+                    dial.insert(0);
                     #[cfg(feature = "link-facts")]
-                    {
-                        let mut dial = DroppedOn::none(0);
-                        dial.insert(0);
-                        self.count_lost_waiting(1, &dial);
-                    }
-                    self.lost_in_wait(wait, Some(0));
+                    self.count_lost_waiting(1, &dial);
+                    self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
                     return sent;
                 }
                 Ok(None) => return Ok(0),
