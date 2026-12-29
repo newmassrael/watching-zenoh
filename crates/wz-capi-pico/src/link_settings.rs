@@ -2307,6 +2307,22 @@ mod tests {
             SessionStacks::System
         );
 
+        // The program's interfaces have names of its own, so one no interface of the host may have is
+        // the program's to read, until its link is stated onto the sockets.
+        #[cfg(all(unix, feature = "link-udp", feature = "udp-listen"))]
+        {
+            let named = c"udp/192.0.2.8:7447#iface=an-interface-of-the-program";
+            let mut cfg = config(false);
+            assert_eq!(
+                cfg.insert(Z_CONFIG_CONNECT_KEY, named.to_str().unwrap()),
+                Z_OK
+            );
+            handed(&mut cfg);
+            assert_eq!(read(&cfg), Ok(()));
+            assert_eq!(state(&mut cfg, named, &system), Z_OK);
+            assert!(matches!(read(&cfg), Err(OpenRefused::NoInterface(_))));
+        }
+
         // A config handed a transport that states nothing rides the transport alone.
         let mut cfg = config(true);
         handed(&mut cfg);

@@ -126,6 +126,8 @@ fn refused(why: OpenRefused) -> Refused {
             "it lists an endpoint that is no address of a link this \
              build opens, or more to connect to than the build dials"
         }
+        #[cfg(all(unix, feature = "link-udp"))]
+        OpenRefused::NoInterface(_) => "an endpoint names an interface (#iface=) no host may have",
         OpenRefused::Listens => {
             if cfg!(feature = "listen-set") {
                 "it states more locators to listen on than the build's MAX_ADMIN_LOCATORS"
