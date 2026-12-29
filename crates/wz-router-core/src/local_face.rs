@@ -353,6 +353,9 @@ pub struct RoutedQuery {
     source_info: Option<wz_session_core::sample::SourceInfo>,
     qos: wz_session_core::sample::QosLevel,
     requester: Option<[u8; 16]>,
+    /// The node at the far end of the link it came over; `None` for a query of none of the
+    /// session's links, and in a build whose queries name none.
+    link_peer: Option<SessionZid>,
     reply: RoutedReply,
 }
 
@@ -387,6 +390,7 @@ impl RoutedQuery {
                 .map(wz_session_core::sample::SourceRef::to_info),
             qos: query.qos,
             requester: query.requester,
+            link_peer: query.stated_link_peer(),
             reply,
         }
     }
@@ -427,6 +431,7 @@ impl RoutedQuery {
             requester: self.requester,
             ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
         }
+        .stating_link_peer(self.link_peer)
     }
 }
 

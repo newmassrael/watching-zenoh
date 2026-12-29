@@ -441,7 +441,7 @@ fn a_query_the_session_has_out_is_answered_to_it_and_keeps_its_number() {
         )),
     );
     assert!(
-        matches!(told.lock().unwrap()[..], [LocalFaceEvent::Reply(_)]),
+        matches!(told.lock().unwrap()[..], [LocalFaceEvent::Reply { .. }]),
         "the reply reaches the session"
     );
     bring(FaceId(0), end());

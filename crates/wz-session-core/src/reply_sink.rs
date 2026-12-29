@@ -162,6 +162,23 @@ impl<'a> ReplyRef<'a> {
         }
     }
 
+    /// The same reply as one that came over the link of `peer`: unchanged in a build whose replies
+    /// carry none (`link-peer`).
+    pub const fn stating_link_peer(self, peer: Option<crate::session_zid::SessionZid>) -> Self {
+        #[cfg(feature = "link-peer")]
+        {
+            Self {
+                link_peer: peer,
+                ..self
+            }
+        }
+        #[cfg(not(feature = "link-peer"))]
+        {
+            let _ = peer;
+            self
+        }
+    }
+
     /// The reply with no timestamp and every other field its own: what a querier that did not opt
     /// in to timestamps is handed (`timestamp_visibility`).
     #[cfg(feature = "storage-profile")]
@@ -1679,6 +1696,11 @@ mod link_peer_tests {
             ..base
         };
         assert_eq!(linked.link_peer, Some(node(3)));
+        assert_eq!(
+            base.stating_link_peer(Some(node(3))).link_peer,
+            Some(node(3))
+        );
+        assert_eq!(linked.stating_link_peer(None).link_peer, None);
         assert_eq!(
             (linked.rid, linked.keyexpr, linked.kind, linked.payload),
             (

@@ -133,6 +133,39 @@ impl ShownQuery for QueryRef<'_> {
     }
 }
 
+impl QueryRef<'_> {
+    /// The node at the far end of the link the query came over, as its engine states it: none
+    /// where it states none, and in a build whose queries carry none (`link-peer`). For a keeper
+    /// of queries, which is built whether they carry one or not.
+    pub const fn stated_link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        #[cfg(feature = "link-peer")]
+        {
+            self.link_peer
+        }
+        #[cfg(not(feature = "link-peer"))]
+        {
+            None
+        }
+    }
+
+    /// The same query as one that came over the link of `peer`, as [`Self::stated_link_peer`]
+    /// answered it: unchanged in a build whose queries carry none.
+    pub const fn stating_link_peer(self, peer: Option<crate::session_zid::SessionZid>) -> Self {
+        #[cfg(feature = "link-peer")]
+        {
+            Self {
+                link_peer: peer,
+                ..self
+            }
+        }
+        #[cfg(not(feature = "link-peer"))]
+        {
+            let _ = peer;
+            self
+        }
+    }
+}
+
 #[cfg(feature = "storage-profile")]
 impl<'a> QueryRef<'a> {
     /// The query `rid` under `keyexpr`, arrived at `qos`, carrying nothing else: no value,
@@ -1606,6 +1639,12 @@ mod link_peer_tests {
             ..base
         };
         assert_eq!(linked.link_peer, Some(node(1)));
+        assert_eq!(linked.stated_link_peer(), Some(node(1)));
+        assert_eq!(
+            base.stating_link_peer(Some(node(1))).link_peer,
+            Some(node(1))
+        );
+        assert_eq!(linked.stating_link_peer(None).link_peer, None);
         assert_eq!(linked.keyexpr, "a/b");
         assert_eq!(linked.parameters, Some(&b"x=1"[..]));
         assert_eq!(linked.rid, 42);

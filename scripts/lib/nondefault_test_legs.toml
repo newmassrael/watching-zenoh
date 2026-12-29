@@ -3824,6 +3824,13 @@
 "wz-capi-coop:tests::link_peer:::0a35d6ac query" = ""
 "wz-capi-coop:tests::link_peer:::0a35d6ac queryable" = ""
 
+# What a peer's router hands its session once a client made it a node (`link-peer` with `router`).
+"wz-capi-coop:tests::link_peer::a_message_through_a_nodes_router_names_the_far_end_of_its_link:ed2a8049" = "wz-capi-coop|hook|tests::link_peer::a_message_through_a_nodes_router_names_the_far_end_of_its_link|"
+"wz-capi-coop:tests::link_peer::a_message_through_a_nodes_router_names_the_far_end_of_its_link:ed2a8049 link-peer" = ""
+"wz-capi-coop:tests::link_peer::a_message_through_a_nodes_router_names_the_far_end_of_its_link:ed2a8049 query" = ""
+"wz-capi-coop:tests::link_peer::a_message_through_a_nodes_router_names_the_far_end_of_its_link:ed2a8049 queryable" = ""
+"wz-capi-coop:tests::link_peer::a_message_through_a_nodes_router_names_the_far_end_of_its_link:ed2a8049 router" = ""
+
 # A token, a liveliness subscriber and a liveliness get on a set of links (`tests::link_sets::`),
 # in the build of `engine::replay::tests::`, which holds `liveliness-get` for them.
 "wz-capi-coop:tests::link_sets:::76067d0d" = "wz-capi-coop|hook|tests::link_sets::|"

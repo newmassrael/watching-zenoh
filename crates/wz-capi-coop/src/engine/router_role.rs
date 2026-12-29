@@ -374,7 +374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
         router.attach_local_face(Arc::new(move |event: LocalFaceEvent| match event {
             LocalFaceEvent::Changed => changed.owe(),
             #[cfg(feature = "query")]
-            LocalFaceEvent::Reply(_)
+            LocalFaceEvent::Reply { .. }
             | LocalFaceEvent::ReplyRead { .. }
             | LocalFaceEvent::ReplyFinal { .. } => {
                 told.tell(event);
@@ -388,7 +388,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
                 changed.rouse.rouse();
             }
             #[cfg(not(feature = "query"))]
-            LocalFaceEvent::Reply(_)
+            LocalFaceEvent::Reply { .. }
             | LocalFaceEvent::ReplyRead { .. }
             | LocalFaceEvent::ReplyFinal { .. } => {}
             #[cfg(not(feature = "liveliness"))]
@@ -1538,13 +1538,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             while let Some(event) = role.local.next_told() {
                 match event {
                     #[cfg(feature = "query")]
-                    LocalFaceEvent::Reply(response) => {
-                        self.hand_routed_reply(role, &response, None)
-                    }
+                    LocalFaceEvent::Reply {
+                        response,
+                        link_peer,
+                    } => self.hand_routed_reply(role, &response, None, link_peer),
                     #[cfg(feature = "query")]
-                    LocalFaceEvent::ReplyRead { response, payload } => {
-                        self.hand_routed_reply(role, &response, Some(payload));
-                    }
+                    LocalFaceEvent::ReplyRead {
+                        response,
+                        payload,
+                        link_peer,
+                    } => self.hand_routed_reply(role, &response, Some(payload), link_peer),
                     #[cfg(feature = "query")]
                     LocalFaceEvent::ReplyFinal { request_id } => self.end_routed_leg(request_id),
                     #[cfg(feature = "liveliness")]
@@ -1696,13 +1699,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `response`, a reply the router routed to the session's get its id names, to that get's
     /// row, read as a face's reply is, its Put value `read` where the router read it out of shared
-    /// memory; the get's callback is called with nothing held.
+    /// memory, and naming `link_peer` as the node at the far end of the link it came over; the
+    /// get's callback is called with nothing held.
     #[cfg(feature = "query")]
     fn hand_routed_reply(
         &self,
         role: &RouterRole<L, C, Abi>,
         response: &wz_session_core::wire::ResponseOwned,
         read: Option<wz_session_core::link::RxBytes>,
+        link_peer: Option<wz_session_core::session_zid::SessionZid>,
     ) {
         let aliases = wz_router_core::router_forward::local_face_aliases();
         let Some(mut held) = self.live() else {
@@ -1722,7 +1727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_held(held);
             return;
         };
-        let reply = inbound.record();
+        let reply = inbound.record().stating_link_peer(link_peer);
         // The router recorded its routing as it handed the reply to the session's face, as
         // upstream's dispatcher does (`zenoh/src/net/routing/dispatcher/queries.rs` @
         // `interception_point::ROUTE,`), so the session's arrival records its receive alone, as

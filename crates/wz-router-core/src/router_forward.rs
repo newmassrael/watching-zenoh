@@ -3354,7 +3354,13 @@ pub enum LocalFaceEvent {
     )]
     InterestFinal { interest: u64 },
     /// A reply to a query the face asked, carrying the request id the face gave it.
-    Reply(Box<ResponseOwned>),
+    Reply {
+        response: Box<ResponseOwned>,
+        /// The node at the far end of the link the reply came over; `None` for one that came over
+        /// no link: a queryable of the session itself, or the node's own word that the query
+        /// timed out.
+        link_peer: Option<SessionZid>,
+    },
     /// A reply to a query the face asked whose value went through shared memory, read already by
     /// the node's session: `payload` is the buffer the session reads the value as, holding a
     /// reference of its own. The face takes the value from here and not from the reply, whose
@@ -3362,6 +3368,8 @@ pub enum LocalFaceEvent {
     ReplyRead {
         response: Box<ResponseOwned>,
         payload: wz_session_core::link::RxBytes,
+        /// As [`LocalFaceEvent::Reply`]'s.
+        link_peer: Option<SessionZid>,
     },
     /// The end of the replies to the query the face asked under `request_id`: every queryable
     /// has ended, the query timed out, or nothing was left to ask.
@@ -3406,11 +3414,21 @@ pub fn local_face_aliases() -> hashbrown::HashMap<u64, String> {
     hashbrown::HashMap::new()
 }
 
+/// `zid`, a node of the routing graph, as a session's records name a link's peer: `None` for the
+/// one no session's handshake gives, of no significant byte.
+fn wire_zid(zid: Zid) -> Option<SessionZid> {
+    SessionZid::new(zid.as_slice()).ok()
+}
+
 /// The event a message for the `Local` face is, or `None` for one the face does not act on (a
-/// declaration of another plane, a final that names no interest).
-fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
+/// declaration of another plane, a final that names no interest). `link_peer` is the node at the
+/// far end of the link the message came over, which a reply names.
+fn local_face_event(msg: NetworkMessage, link_peer: Option<SessionZid>) -> Option<LocalFaceEvent> {
     match msg {
-        NetworkMessage::Response(response) => Some(LocalFaceEvent::Reply(response)),
+        NetworkMessage::Response(response) => Some(LocalFaceEvent::Reply {
+            response,
+            link_peer,
+        }),
         NetworkMessage::ResponseFinal(response_final) => Some(LocalFaceEvent::ReplyFinal {
             request_id: response_final.request_id,
         }),
@@ -3964,6 +3982,8 @@ struct QueryJob<L: RouterLocks> {
     /// nothing protects, or the node's own session): what the queryable is told of who asks
     /// (decision D12), so that a lifecycle verb asked in band is judged by its commander.
     requester: Option<[u8; 16]>,
+    /// The node at the far end of the asking face's link, `None` for the node's own session.
+    link_peer: Option<SessionZid>,
     reliable: bool,
 }
 
@@ -5554,6 +5574,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             record,
             inbound,
             requester,
+            link_peer,
             reliable,
         } = job;
         let relative = if record.namespaced {
@@ -5578,7 +5599,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let view = wz_session_core::query_sink::QueryRef {
             requester,
             ..view.record()
-        };
+        }
+        .stating_link_peer(link_peer);
         // Each reply leaves as the handler makes it, under the tables taken for reading for that
         // send alone: nothing is held between two replies, so no count of rows bounds how many
         // one query has, as zenoh-pico's queryable sends each at the call.
@@ -10953,7 +10975,11 @@ impl<
         // block terminates the Put in-process: nothing leaves, so there is nothing to
         // duplicate, and gating it would mean a router that is not master for a
         // keyexpr silently ignores what it was told over its own admin space.
-        self.dispatch_local_subscribers(reliable, &stamp, &keyexpr);
+        let link_peer = match from.face {
+            InboundFace::Held(s) => s.runtime.peer_zid,
+            InboundFace::SourceOnly | InboundFace::Gone => None,
+        };
+        self.dispatch_local_subscribers(reliable, &stamp, &keyexpr, link_peer);
         // Client-sourced mesh re-injection, into both meshes (R2879: the router leg
         // is no longer master-gated; a broker hat has no gateway view). A multicast
         // ingress is not a client's Put and never takes this path: it is a Put from
@@ -13913,11 +13939,15 @@ impl<
     /// ([`enqueue_self_echo`](Self::enqueue_self_echo), [`drain_self_echo`](Self::drain_self_echo)).
     /// It became reachable when a node could publish ([`publish`](Self::publish)): a hosted
     /// subscriber that publishes echoes into its own pattern.
+    ///
+    /// `link_peer` is the node at the far end of the link the Put came over, which the sample
+    /// names (`SampleRef::stating_link_peer`): `None` for one of no face the node holds.
     fn dispatch_local_subscribers(
         &self,
         reliable: bool,
         stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
+        link_peer: Option<Zid>,
     ) {
         // Cheap exit before any payload work: the overwhelmingly common case is a
         // router hosting no subscribers at all.
@@ -13927,9 +13957,9 @@ impl<
         // A build that reads neither a Put nor a Del makes no sample of a push
         // (`wz_session_core::pubsub::sample_of_push`), so its hosted subscribers are handed none.
         #[cfg(not(any(feature = "pubsub-put", feature = "pubsub-delete")))]
-        let _ = (reliable, stamp, keyexpr);
+        let _ = (reliable, stamp, keyexpr, link_peer);
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-        self.deliver_routed_push_to_hosted(reliable, stamp, keyexpr);
+        self.deliver_routed_push_to_hosted(reliable, stamp, keyexpr, link_peer);
     }
 
     /// The node's own session is a destination of the route of a Push only when one of the
@@ -13941,6 +13971,7 @@ impl<
         reliable: bool,
         stamp: &ForwardStamp<'_, '_>,
         keyexpr: &str,
+        link_peer: Option<Zid>,
     ) {
         if !self.hosts_a_subscriber_of(keyexpr) {
             return;
@@ -13953,7 +13984,7 @@ impl<
         else {
             return;
         };
-        self.deliver_push_to_hosted(reliable, &push, keyexpr);
+        self.deliver_push_to_hosted(reliable, &push, keyexpr, link_peer);
     }
 
     /// Whether a subscriber this router hosts is handed a publication of `keyexpr` that a face
@@ -13972,7 +14003,13 @@ impl<
     /// The delivery half of [`dispatch_local_subscribers`](Self::dispatch_local_subscribers): the
     /// sample of `push` to each hosted subscriber that matches `keyexpr`.
     #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-    fn deliver_push_to_hosted(&self, reliable: bool, push: &PushOwned, keyexpr: &str) {
+    fn deliver_push_to_hosted(
+        &self,
+        reliable: bool,
+        push: &PushOwned,
+        keyexpr: &str,
+        link_peer: Option<Zid>,
+    ) {
         // The body a host subscriber sees: a Put's payload raw, a Del as the Del
         // kind with an empty payload. Upstream hands its admin subscriber the whole
         // body, so delivering only Puts would be a limit of this plane, not a policy.
@@ -14039,11 +14076,15 @@ impl<
                 &mut payload_of,
             )
         });
+        let link_peer = link_peer.and_then(wire_zid);
         // A publication of a face reaches the subscribers that admit a remote origin.
         self.deliver_to_hosted_subscribers(
             false,
-            &sample.record(),
-            relative.as_ref().map(Sample::record).as_ref(),
+            &sample.record().stating_link_peer(link_peer),
+            relative
+                .as_ref()
+                .map(|relative| relative.record().stating_link_peer(link_peer))
+                .as_ref(),
         );
     }
 
@@ -14803,11 +14844,9 @@ impl<
         let whole = &view;
         // Who asks, as the key of the asking face's link proved it (decision D12); the node's own
         // session proves nobody.
-        let requester = self
-            .tables
-            .faces
-            .get(&inbound)
-            .and_then(|face| face.runtime.actions.verified_peer_zid());
+        let asker = self.tables.faces.get(&inbound);
+        let requester = asker.and_then(|face| face.runtime.actions.verified_peer_zid());
+        let link_peer = asker.and_then(|face| wire_zid(face.runtime.peer_zid?));
         for (namespaced, queryable, handler) in &matched {
             let view = if *namespaced {
                 match &relative_view {
@@ -14843,6 +14882,7 @@ impl<
                 record,
                 inbound,
                 requester,
+                link_peer,
                 reliable,
             }));
         }
@@ -16135,6 +16175,7 @@ impl<
         // registry negotiates nothing and would refuse the descriptor.
         #[cfg(feature = "transport-shm")]
         if to.face == LOCAL_FACE {
+            let link_peer = self.link_peer_of(inbound);
             let read = {
                 let descriptors =
                     wz_session_core::response_build::response_shm_descriptors(&carrier);
@@ -16143,14 +16184,33 @@ impl<
             if let Some(read) = read {
                 // A value the session cannot read is not handed over as no value.
                 if let Some(payload) = read {
-                    self.tell_local_face_read_reply(carrier, payload, true);
+                    self.tell_local_face_read_reply(carrier, payload, true, link_peer);
                 }
                 return;
             }
         }
+        // The node's own face is told which link the reply came over, as a face with a session of
+        // its own reads it off that link.
+        if to.face == LOCAL_FACE {
+            self.tell_local_face_from(
+                NetworkMessage::Response(Box::new(carrier)),
+                true,
+                self.link_peer_of(inbound),
+            );
+            return;
+        }
         self.send_to_face(to.face, reliable, || {
             NetworkMessage::Response(Box::new(carrier.clone()))
         });
+    }
+
+    /// The node at the far end of the link of face `face`: `None` for a face the node holds no
+    /// more, and for one no single node is behind.
+    fn link_peer_of(&self, face: FaceId) -> Option<SessionZid> {
+        match classify_inbound(&self.tables.faces, face) {
+            InboundFace::Held(s) => wire_zid(s.runtime.peer_zid?),
+            InboundFace::SourceOnly | InboundFace::Gone => None,
+        }
     }
 
     /// `carrier`, a reply relayed to the querier `to` on the key `reply`, with that key named as
@@ -16310,7 +16370,17 @@ impl<
     /// was a sink. `routed` says the node routed the message on its way, so that the routing is
     /// recorded on the stack of an instrumented one: a message another face sent, or a reply of
     /// an instrumented query.
-    fn tell_local_face(&self, mut msg: NetworkMessage, routed: bool) -> bool {
+    fn tell_local_face(&self, msg: NetworkMessage, routed: bool) -> bool {
+        self.tell_local_face_from(msg, routed, None)
+    }
+
+    /// [`Self::tell_local_face`] for a message that came over the link of `link_peer`.
+    fn tell_local_face_from(
+        &self,
+        mut msg: NetworkMessage,
+        routed: bool,
+        link_peer: Option<SessionZid>,
+    ) -> bool {
         let Some(sink) = &self.tables.local_face_sink else {
             return false;
         };
@@ -16325,7 +16395,7 @@ impl<
         }
         #[cfg(not(feature = "pubsub-ts-stack"))]
         let _ = routed;
-        if let Some(event) = local_face_event(msg) {
+        if let Some(event) = local_face_event(msg, link_peer) {
             sink(event);
         }
         true
@@ -16334,13 +16404,14 @@ impl<
     /// [`Self::tell_local_face`] for a reply whose value the node's session holds already as
     /// `payload`, read from a chunk of shared memory as it was routed or handed over by a
     /// queryable of the session itself: the face is told the reply with the value it reads, as
-    /// [`LocalFaceEvent::ReplyRead`]. `routed` is [`Self::tell_local_face`]'s.
+    /// [`LocalFaceEvent::ReplyRead`]. `routed` and `link_peer` are [`Self::tell_local_face_from`]'s.
     #[cfg(feature = "transport-shm")]
     fn tell_local_face_read_reply(
         &self,
         response: ResponseOwned,
         payload: wz_session_core::link::RxBytes,
         routed: bool,
+        link_peer: Option<SessionZid>,
     ) {
         let Some(sink) = &self.tables.local_face_sink else {
             return;
@@ -16356,7 +16427,11 @@ impl<
         #[cfg(not(feature = "pubsub-ts-stack"))]
         let _ = routed;
         if let NetworkMessage::Response(response) = msg {
-            sink(LocalFaceEvent::ReplyRead { response, payload });
+            sink(LocalFaceEvent::ReplyRead {
+                response,
+                payload,
+                link_peer,
+            });
         }
     }
 
@@ -16459,7 +16534,7 @@ impl<
                 self.fwd.put_under_namespace(&mut resp);
             }
             match handle.receiver_view() {
-                Some(payload) => self.tell_local_face_read_reply(resp, payload, false),
+                Some(payload) => self.tell_local_face_read_reply(resp, payload, false, None),
                 None => {
                     self.tell_local_face(NetworkMessage::Response(Box::new(resp)), false);
                 }
@@ -27465,7 +27540,7 @@ mod tests {
         .expect("response");
         forward_one(&fwd, FaceId(1), NetworkMessage::Response(Box::new(reply)));
         match told.lock().unwrap().first() {
-            Some(LocalFaceEvent::Reply(response)) => {
+            Some(LocalFaceEvent::Reply { response, .. }) => {
                 assert_eq!(literal_key(&response.keyexpr), "zenoh/g");
             }
             other => panic!("expected a reply, got {other:?}"),
@@ -34761,7 +34836,7 @@ mod tests {
         let heard = heard.lock().unwrap();
         assert_eq!(heard.len(), 2, "a reply and its end: {heard:?}");
         match &heard[0] {
-            LocalFaceEvent::Reply(response) => {
+            LocalFaceEvent::Reply { response, .. } => {
                 assert_eq!(response.request_id, 77, "under the id the face gave");
             }
             other => panic!("expected a reply, got {other:?}"),
@@ -34929,7 +35004,7 @@ mod tests {
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let into = heard.clone();
         fwd.attach_local_face(Arc::new(move |event: LocalFaceEvent| {
-            if let LocalFaceEvent::Reply(response) = event {
+            if let LocalFaceEvent::Reply { response, .. } = event {
                 into.lock().unwrap().push(err_of(&response));
             }
         }));
@@ -35156,7 +35231,7 @@ mod tests {
         let heard = heard.lock().unwrap();
         assert_eq!(heard.len(), 2, "the timeout, then the end: {heard:?}");
         match &heard[0] {
-            LocalFaceEvent::Reply(response) => {
+            LocalFaceEvent::Reply { response, .. } => {
                 assert_eq!(response.request_id, 9, "under the id the face gave");
             }
             other => panic!("expected the timeout reply, got {other:?}"),
@@ -35670,7 +35745,7 @@ mod tests {
         );
         {
             let heard = heard.lock().unwrap();
-            let [LocalFaceEvent::Reply(told), LocalFaceEvent::ReplyFinal { request_id: 7 }] =
+            let [LocalFaceEvent::Reply { response: told, .. }, LocalFaceEvent::ReplyFinal { request_id: 7 }] =
                 &heard[..]
             else {
                 panic!("the node's own face hears why and its end: {heard:?}");
