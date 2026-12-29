@@ -113,7 +113,11 @@ pub fn write_entity_adv_ke(
     eid: Option<u32>,
     meta: Option<&str>,
 ) {
-    let source = Source { contract, zid, eid };
+    let source = Source {
+        contract,
+        zid,
+        eid: eid.into(),
+    };
     write_chunks(
         out,
         base,
@@ -123,12 +127,28 @@ pub fn write_entity_adv_ke(
     );
 }
 
-/// The source a key names by its zid, in its contract's text, and its `<eid>` chunk,
-/// [`KE_ADV_UHLC`] for none.
+/// The source a key names by its zid, in its contract's text, and its `<eid>` chunk.
 struct Source<'a> {
     contract: AdvancedContract,
     zid: &'a [u8],
-    eid: Option<u32>,
+    eid: Eid,
+}
+
+/// The chunk after a source's zid.
+#[derive(Clone, Copy)]
+enum Eid {
+    /// An entity's id.
+    Of(u32),
+    /// [`KE_ADV_UHLC`].
+    Timestamped,
+    /// None: the key names every source of the node.
+    Every,
+}
+
+impl From<Option<u32>> for Eid {
+    fn from(eid: Option<u32>) -> Self {
+        eid.map_or(Self::Timestamped, Self::Of)
+    }
 }
 
 /// `<base>/@adv/<kind>`, the source's two chunks when the key names one, and `tail`, the last
@@ -151,10 +171,13 @@ fn write_chunks(
     if let Some(Source { contract, zid, eid }) = source {
         out.push_str("/");
         contract.write_zid(zid, out);
-        out.push_str("/");
+        if !matches!(eid, Eid::Every) {
+            out.push_str("/");
+        }
         match *eid {
-            Some(eid) => out.push_u64(u64::from(eid)),
-            None => out.push_str(KE_ADV_UHLC),
+            Eid::Of(eid) => out.push_u64(u64::from(eid)),
+            Eid::Timestamped => out.push_str(KE_ADV_UHLC),
+            Eid::Every => {}
         }
     }
     if let Some(tail) = tail {
@@ -212,18 +235,35 @@ pub fn recovery_get_ke(base: &str, zid_hex: &str, eid: u32) -> String {
 }
 
 /// [`recovery_get_ke`] written into `out`, the source named by its zid's bytes in `contract`'s
-/// text, with no memory of its own: the key a host that asks its gets from fixed memory sends.
+/// text, with no memory of its own: the key a host that asks its gets from fixed memory sends. No
+/// `eid` names the node's timestamped source.
 pub fn write_recovery_get_ke(
     out: &mut dyn TextOut,
     contract: AdvancedContract,
     base: &str,
     zid: &[u8],
-    eid: u32,
+    eid: Option<u32>,
 ) {
     let source = Source {
         contract,
         zid,
-        eid: Some(eid),
+        eid: eid.into(),
+    };
+    write_chunks(out, base, "*", Some(&source), Some("**"));
+}
+
+/// The key of a get of every cache of one node, `<base>/@adv/*/<zid>/**`, the node named by its
+/// zid's bytes in `contract`'s text, written into `out` with no memory of its own.
+pub fn write_node_get_ke(
+    out: &mut dyn TextOut,
+    contract: AdvancedContract,
+    base: &str,
+    zid: &[u8],
+) {
+    let source = Source {
+        contract,
+        zid,
+        eid: Eid::Every,
     };
     write_chunks(out, base, "*", Some(&source), Some("**"));
 }
@@ -287,8 +327,8 @@ mod tests {
     use super::{entity_adv_ke, KE_ADV_SUB, KE_ADV_UHLC};
     use super::{
         history_get_ke, publisher_adv_ke, publisher_detection_ke, recovery_get_ke,
-        subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke, write_publisher_detection_ke,
-        write_recovery_get_ke, KE_ADV_PUB,
+        subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke, write_node_get_ke,
+        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB,
     };
     use crate::advanced_contract::AdvancedContract;
 
@@ -390,12 +430,33 @@ mod tests {
     fn a_written_recovery_key_under_zenohs_contract_is_the_owned_one() {
         for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
             let mut written: FixedText<128> = FixedText::new();
-            write_recovery_get_ke(&mut written, AdvancedContract::Zenoh, "demo/data", zid, 7);
+            write_recovery_get_ke(
+                &mut written,
+                AdvancedContract::Zenoh,
+                "demo/data",
+                zid,
+                Some(7),
+            );
             assert_eq!(
                 written.finish(),
                 Ok(recovery_get_ke("demo/data", &zid_to_zenoh_hex(zid), 7).as_str())
             );
         }
+    }
+
+    /// The key of every cache of a node ends in its zid, and the one of its timestamped source names
+    /// that. Turned red by a node's key that names an entity, or by a source with none that names
+    /// the first.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+    #[test]
+    fn a_nodes_key_and_its_timestamped_sources_name_no_entity() {
+        let contract = AdvancedContract::Zenoh;
+        let mut written: FixedText<128> = FixedText::new();
+        write_node_get_ke(&mut written, contract, "demo", &[0xAB]);
+        assert_eq!(written.finish(), Ok("demo/@adv/*/ab/**"));
+        let mut written: FixedText<128> = FixedText::new();
+        write_recovery_get_ke(&mut written, contract, "demo", &[0xAB], None);
+        assert_eq!(written.finish(), Ok("demo/@adv/*/ab/uhlc/**"));
     }
 
     /// Every key a door of `contract` writes for the zid `[0x02]` spells it `text`.
@@ -416,7 +477,7 @@ mod tests {
             Ok(publisher_adv_ke("demo", text, "7", None).as_str())
         );
         let mut written: FixedText<128> = FixedText::new();
-        write_recovery_get_ke(&mut written, contract, "demo", &zid, 7);
+        write_recovery_get_ke(&mut written, contract, "demo", &zid, Some(7));
         assert_eq!(
             written.finish(),
             Ok(recovery_get_ke("demo", text, 7).as_str())

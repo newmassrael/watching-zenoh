@@ -634,8 +634,9 @@ where
                             whatami,
                         }));
                     }
+                    let table = dispatcher.get(on_event.hold());
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
-                        && dispatcher.get(on_event.hold()).asks_returned(src)
+                        && (table.asks_returned() || table.ends_ask())
                     {
                         on_event.event(IterationEvent::MulticastPeerReturned);
                     }
@@ -4806,7 +4807,7 @@ mod apart_request_tests {
             }
         }
 
-        fn leaves_request(&mut self) -> bool {
+        fn leaves_request(&mut self, _wire: usize) -> bool {
             self.leaves
         }
 

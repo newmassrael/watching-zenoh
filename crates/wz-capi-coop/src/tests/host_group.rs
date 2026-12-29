@@ -101,7 +101,21 @@ fn open_member_with(
     policy: SessionPolicy,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> EngineHold<Engine> {
-    let mut config = client_config()
+    let mut config = member_config_of(member, endpoint);
+    tune(&mut config);
+    Engine::open_stated_under(
+        member_links(&policy),
+        host::Clock,
+        host::Entropy,
+        config,
+        policy,
+    )
+    .expect("the member joins the group on the host's sockets")
+}
+
+/// The config of a peer of id `member` that dials nothing and joins `endpoint`.
+fn member_config_of(member: u8, endpoint: &str) -> crate::tests::Stated {
+    client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(member),
@@ -114,15 +128,16 @@ fn open_member_with(
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
-        }]);
-    tune(&mut config);
-    let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
+        }])
+}
+
+/// The host's links of a session that joins groups under `policy`.
+fn member_links(policy: &SessionPolicy) -> ClosedLinks {
+    host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
         .waited_by_owner()
-        .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
+        .with_groups(HostGroups::<host::UdpSocket>::of_policy(policy))
         .closed()
-        .drawing();
-    Engine::open_stated_under(links, host::Clock, host::Entropy, config, policy)
-        .expect("the member joins the group on the host's sockets")
+        .drawing()
 }
 
 /// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as the
@@ -208,14 +223,14 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         max_sessions: Some(members),
         ..pico
     };
+    let grows = <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS;
+    let rows = crate::arena::GROUP_MEMBERS;
     let refused = || {
         crate::OpenError::Group(crate::EndpointRefusal::new(
             crate::EndpointAt::Group(0),
-            crate::Refusal::GroupCapBeyondTable,
+            crate::Refusal::GroupCapBeyondTable { rows: rows as u32 },
         ))
     };
-    let grows = <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS;
-    let rows = crate::arena::GROUP_MEMBERS;
     for members in [1_000, rows, rows + 1] {
         assert_eq!(
             open(capped(members), GroupDeclarations::Entities, defaults),
@@ -225,7 +240,7 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
                 Err(refused())
             },
             "a cap of {members} opens where the member table grows or has as many of its {rows} \
-             rows, and is refused by its name where it does not"
+             rows, and is refused by its name and the rows it has where it does not"
         );
     }
 }
@@ -1061,7 +1076,7 @@ fn holds(heard: &Heard, payload: &[u8]) -> bool {
 /// Test 3 of the session-groups design over the host's sockets: a session in two groups on ONE
 /// port, beside a member of each, exchanges with each and carries nothing between them, each of
 /// its links keeping its own group's datagrams by the address they were sent to. The open admits
-/// the two groups because these links tell them apart (`HostGroups::tells_groups_apart`). Red
+/// the two groups because these links tell them apart (`HostGroups::groups_apart`). Red
 /// when a link reads the other group's datagrams, which the host hands it (Linux), or when the open
 /// refuses links that tell groups apart. Its CONTROL is the next test.
 #[cfg(all(feature = "threads", feature = "group-shared-port"))]
@@ -1173,6 +1188,309 @@ fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member()
     for engine in [&in_second, &in_first, &alone] {
         SessionDrive::close(&**engine);
     }
+}
+
+/// A session in two groups, each pinned to an interface of its own, sends to each group on that
+/// interface and hears it there alone. Two sessions join the first group on the loopback and the
+/// second on the other device, two join the same groups on the interfaces the other way round: each
+/// lists the one that joined as it did, and hears that one's put once for each group. The absence is
+/// read past a put of its own pair, which the host queued behind the other pair's on the same
+/// sockets. The CONTROL is that put, heard on both groups. A group on an interface the host has not
+/// is refused at the open. Turned red by a group sent to or joined on the system's interface, or by
+/// a socket that keeps a datagram of its group which another interface brought.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn each_group_of_a_session_is_sent_and_heard_on_its_own_interface_alone() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(each_group_of_a_session_is_sent_and_heard_on_its_own_interface_alone),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    groups_keep_to_their_interfaces(["239.255.77.61", "239.255.77.62"], ["lo", "wzhost0"]);
+    one_group_is_heard_on_each_of_two_interfaces("239.255.77.64", ["lo", "wzhost0"]);
+
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let config = member_config_of(5, "udp/239.255.77.63:0#iface=wzabsentif0");
+    assert!(
+        Engine::open_stated_under(
+            member_links(&policy),
+            host::Clock,
+            host::Entropy,
+            config,
+            policy
+        )
+        .is_err(),
+        "a group on an interface the host has not is refused at the open"
+    );
+}
+
+/// The same of IPv6 groups, which the host hands every socket that joined the group's address,
+/// whichever interface brought the datagram (Linux, `inet6_mc_check`): the two devices of the
+/// network each carry multicast of the family. Turned red by a link that reads its joined socket
+/// without the interface each datagram arrived on.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn each_ipv6_group_of_a_session_is_heard_on_its_own_interface_alone() {
+    if enter_network(
+        "scouting-interfaces",
+        &libtest_name!(each_ipv6_group_of_a_session_is_heard_on_its_own_interface_alone),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    groups_keep_to_their_interfaces(
+        ["[ff05::7a:7761]", "[ff05::7a:7762]"],
+        ["wzhost0", "wzbare0"],
+    );
+    one_group_is_heard_on_each_of_two_interfaces("[ff05::7a:7764]", ["wzhost0", "wzbare0"]);
+}
+
+/// Ports no other group of this host is on.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn free_ports<const N: usize>() -> [u16; N] {
+    [(); N]
+        .map(|()| UdpSocket::bind("0.0.0.0:0").expect("a free port"))
+        .map(|probe| probe.local_addr().expect("its address").port())
+}
+
+/// A session of `member` in each of `endpoints`, its read task running, whose sockets loop back.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn member_of_each(member: u8, endpoints: &[String]) -> EngineHold<Engine> {
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let [first, others @ ..] = endpoints else {
+        panic!("a session of no group");
+    };
+    let engine = open_member_with(member, first, policy, |config| {
+        for (after, endpoint) in others.iter().enumerate() {
+            let join = GroupJoin {
+                endpoint: endpoint.clone(),
+                slot: wz_session_core::link_restriction::LinkSlot::group(after + 1),
+                ..config.groups[0].clone()
+            };
+            config.groups.push(join);
+        }
+    });
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    engine
+}
+
+/// One session joins `group` on one port on each of `devices`, and a member stands on each device
+/// alone: the session lists each member in one of its groups and hears each one's put once, and
+/// neither member lists the other. The puts are read past a second of each, behind the first on the
+/// same sockets.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn one_group_is_heard_on_each_of_two_interfaces(group: &str, devices: [&str; 2]) {
+    let [port] = free_ports();
+    let on = devices.map(|device| format!("udp/{group}:{port}#iface={device}"));
+    let both = member_of_each(1, &on);
+    let alone = [member_of_each(2, &on[..1]), member_of_each(3, &on[1..])];
+    let sorted = |engine: &Engine| {
+        let mut zids = engine.group_member_zids();
+        zids.sort();
+        zids
+    };
+    until("the session to list the member on each device", || {
+        sorted(&both) == [vec![2u8; 4], vec![3u8; 4]]
+            && alone.iter().all(|member| sorted(member) == [vec![1u8; 4]])
+    });
+    for member in [2u8, 3] {
+        assert_eq!(both.groups_holding(&[member; 4]), 1, "member {member}");
+    }
+    let heard = subscribe_on_groups(&both);
+    for (member, payloads) in alone.iter().zip([[b"on-0", b"at-0"], [b"on-1", b"at-1"]]) {
+        for payload in payloads {
+            put_on_groups(member, payload);
+        }
+        until("the member's second put", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|heard| heard == payloads[1])
+        });
+        let heard = heard.lock().unwrap();
+        for payload in payloads {
+            assert_eq!(
+                heard.iter().filter(|heard| *heard == payload).count(),
+                1,
+                "a put heard by the group of another interface: {heard:?}"
+            );
+        }
+    }
+    for engine in alone.iter().chain([&both]) {
+        SessionDrive::close(&**engine);
+    }
+}
+
+/// Two pairs of sessions in the two `groups`, one pair on `devices` in their order and one on them
+/// the other way round: each hears its own pair alone, on both groups, the two groups on a port
+/// each and then on one they share.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn groups_keep_to_their_interfaces(groups: [&str; 2], devices: [&str; 2]) {
+    let [first_port, second_port, shared] = free_ports();
+    for ports in [[first_port, second_port], [shared; 2]] {
+        groups_on_ports_keep_to_their_interfaces(groups, ports, devices);
+    }
+}
+
+/// [`groups_keep_to_their_interfaces`], each group on its port of `ports`.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn groups_on_ports_keep_to_their_interfaces(
+    groups: [&str; 2],
+    [first_port, second_port]: [u16; 2],
+    devices: [&str; 2],
+) {
+    let on = |first: &str, second: &str| {
+        [
+            format!("udp/{}:{first_port}#iface={first}", groups[0]),
+            format!("udp/{}:{second_port}#iface={second}", groups[1]),
+        ]
+    };
+    let (straight, crossed) = (on(devices[0], devices[1]), on(devices[1], devices[0]));
+    let sessions = [
+        member_of_each(1, &straight),
+        member_of_each(2, &straight),
+        member_of_each(3, &crossed),
+        member_of_each(4, &crossed),
+    ];
+    let [straight_put, straight_hears, crossed_put, crossed_hears] = &sessions;
+    let listed = |engine: &Engine, member: u8| {
+        engine.group_member_zids().contains(&vec![member; 4])
+            && engine.groups_holding(&[member; 4]) == 2
+    };
+    until("each session to hear its pair in both groups", || {
+        listed(straight_put, 2)
+            && listed(straight_hears, 1)
+            && listed(crossed_put, 4)
+            && listed(crossed_hears, 3)
+    });
+    let heard = [straight_hears, crossed_hears].map(|engine| subscribe_on_groups(engine));
+    let hears = |heard: &GroupHeard, payload: &[u8]| {
+        let heard = heard.lock().unwrap();
+        heard.iter().filter(|heard| *heard == payload).count()
+    };
+    put_on_groups(straight_put, b"straight");
+    until("the straight pair's put on both groups", || {
+        hears(&heard[0], b"straight") == 2
+    });
+    put_on_groups(crossed_put, b"crossed");
+    until("the crossed pair's put on both groups", || {
+        hears(&heard[1], b"crossed") == 2
+    });
+    put_on_groups(straight_put, b"after");
+    until("a put of the straight pair after it", || {
+        hears(&heard[0], b"after") == 2
+    });
+    assert_eq!(
+        hears(&heard[1], b"straight"),
+        0,
+        "a put heard on an interface its group was not sent on"
+    );
+    assert_eq!(
+        hears(&heard[0], b"crossed"),
+        0,
+        "a put heard on an interface its group was not sent on"
+    );
+    let mut members = [1u8, 2, 3, 4]
+        .iter()
+        .zip(&sessions)
+        .map(|(own, engine)| (*own, engine.group_member_zids()))
+        .collect::<Vec<_>>();
+    members.sort();
+    assert_eq!(
+        members,
+        [(1u8, 2u8), (2, 1), (3, 4), (4, 3)].map(|(own, pair)| (own, vec![vec![pair; 4]])),
+        "a session heard on an interface its group was not joined on"
+    );
+    for engine in &sessions {
+        SessionDrive::close(&**engine);
+    }
+}
+
+/// What a subscriber on `demo/interfaces` heard.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+type GroupHeard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// A subscriber of `engine` on `demo/interfaces`, and what it hears.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn subscribe_on_groups(engine: &Engine) -> GroupHeard {
+    let heard = GroupHeard::default();
+    let into = Arc::clone(&heard);
+    engine
+        .declare_entity_on_wire(
+            "demo/interfaces",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                }),
+            ),
+        )
+        .expect("a session with ids left declares");
+    heard
+}
+
+/// A put of `engine` on `demo/interfaces`, for its peers alone.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn put_on_groups(engine: &Engine, payload: &[u8]) {
+    engine
+        .publish_on_wire_all(
+            "demo/interfaces",
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the groups carry");
 }
 
 /// The same two members in the form of one thread, each opened, called and read on a thread of its
@@ -1731,7 +2049,14 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     until("CONTROL: both groups' rows given to the pool", || {
         plain.takes.faces_owned.load(SeqCst) >= 2
     });
-    assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
+    // A session's own lease task is no path's.
+    let tasks = |session: &Engine| {
+        let doors = 0..session.path_task_count();
+        doors
+            .filter(|door| session.path_task_name(*door) != Some(c"lease"))
+            .count()
+    };
+    assert_eq!(tasks(&plain), 0, "CONTROL: no path, no task");
     SessionDrive::close(&*plain);
 
     let mut statements = LinkStatements::new();
@@ -1761,7 +2086,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     .expect("the member joins both groups on a path");
     pathed.use_pool(pool());
     SessionDrive::start_read_task(&*pathed).expect("the read task starts");
-    assert_eq!(pathed.path_task_count(), 1);
+    assert_eq!(tasks(&pathed), 1);
     let seen = || {
         (
             pathed.rows_of_path_task(0),

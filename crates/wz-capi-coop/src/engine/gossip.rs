@@ -873,7 +873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         locators: impl IntoIterator<Item = &'l str>,
     ) {
         let held = core.faces.placed().any(|(_, place)| {
-            FaceRec::facts(place)
+            FaceRec::sent_to(place)
                 .and_then(|facts| facts.peer.as_ref())
                 .is_some_and(|peer| peer.as_slice() == zid)
         });

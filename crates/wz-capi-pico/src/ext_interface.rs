@@ -523,7 +523,8 @@ const _: () = {
 /// `_Z_ERR_TRANSPORT_TX_FAILED`: it runs once the session looked at the query's link again and
 /// sent what it held for it, when the caller makes that reply again and asks again where it is
 /// refused, or once the answer is over. Refused with `Z_ERR_ENTITY_UNKNOWN`, no room is told of any
-/// more: the answer is over, or its link took nothing for as long as a send waits for room.
+/// more: the answer is over, or its link is gone. While one waits so, no clock ends what that link is
+/// owed, however long its peer takes nothing: the link's lease alone does.
 /// `ZEXT_AFTER_ANSWER_OVER_SHORT`: the end of the answer, which takes no reply from here, whether or
 /// not `after` is taken for it: its requester is told an error and then the final, each once the
 /// link has room, so it does not take the answer for the whole. No final leaves where the link or
@@ -536,9 +537,11 @@ const _: () = {
 /// run after it, which is sent nowhere. The run then returns, `after` stands, and it runs again once
 /// the session looked at that link again, or it is gone, first making the same put again, which goes
 /// to the links alone that did not take it and answers `ZEXT_ERR_BUSY` again where there is no room
-/// yet. Every other answer is that of a put made outside a run, and ends the put. One such
-/// `after` of a session is run at a time until it is through, and one the session's close runs is not
-/// run again.
+/// yet. Every other answer is that of a put made outside a run, and ends the put. A put past the 16th
+/// of a run answers `ZEXT_ERR_BUSY` too, though every link has room, so that a run with ever more to put
+/// holds up nothing the session reads: it runs again once the session looked at one of its links, and
+/// that put then goes as any other. One such `after` of a session is run at a time until it is
+/// through, and one the session's close runs is not run again.
 ///
 /// Since minor version 14 the run of an end is told how the answer went: `awaits` has
 /// `ZEXT_AFTER_ANSWER_CUT` set as `run` is called where no final left behind the whole answer (it was

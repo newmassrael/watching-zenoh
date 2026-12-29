@@ -139,6 +139,9 @@ pub struct TlsPsk {
     /// The identity a dial names the key by and a listener requires, 1 to
     /// [`Self::IDENTITY_MAX`] bytes.
     pub identity: Vec<u8>,
+    /// Whether a stream link of the key takes TLS 1.2 with a peer that speaks no TLS 1.3. A
+    /// channel that has no such exchange of a key refuses the material.
+    pub takes_tls12: bool,
 }
 
 #[cfg(feature = "tls-psk")]
@@ -157,6 +160,7 @@ impl core::fmt::Debug for TlsPsk {
         f.debug_struct("TlsPsk")
             .field("key", &format_args!("{} bytes", self.key.len()))
             .field("identity", &String::from_utf8_lossy(&self.identity))
+            .field("takes_tls12", &self.takes_tls12)
             .finish()
     }
 }
@@ -230,6 +234,22 @@ pub struct EndpointTls {
     pub handshake_timeout_ms: Option<u64>,
 }
 
+/// Whether a dial is made of the session's own material, and what becomes of the session where
+/// that material makes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionDial {
+    /// A dial of an endpoint the session is told to dial may be made of it: material that makes
+    /// none refuses the session.
+    #[default]
+    Stated,
+    /// Only a node the session finds, or is told of, is dialled with it: material that makes no
+    /// dial refuses that dial as it is made, and the session stands.
+    Found,
+    /// As [`Self::Found`], and the edge could not read the material: the dial is refused as it is
+    /// made, never made of other material in its place.
+    Unread,
+}
+
 /// The TLS material of a session's links: the session's own, and that of each endpoint whose
 /// locator states keys of its own.
 ///
@@ -243,6 +263,8 @@ pub struct SessionTls {
     /// The material the session's keys state: what a link of an endpoint without keys of its own
     /// is made of, and every link of an endpoint the session found rather than was told.
     pub session: CapiTlsConfig,
+    /// Whether a dial is made of [`Self::session`].
+    pub dial: SessionDial,
     /// The endpoints whose locator states keys of its own, each with its merged material.
     pub endpoints: Vec<EndpointTls>,
 }
@@ -281,7 +303,7 @@ impl From<CapiTlsConfig> for SessionTls {
     fn from(session: CapiTlsConfig) -> Self {
         Self {
             session,
-            endpoints: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -353,6 +375,7 @@ mod tests {
             psk: PskMaterial::of(TlsPsk {
                 key: b"SECRETSECRETSECR".to_vec().into(),
                 identity: b"wz-node".to_vec(),
+                takes_tls12: false,
             }),
             ..CapiTlsConfig::default()
         };
@@ -404,6 +427,7 @@ mod tests {
                 psk: PskMaterial::of(TlsPsk {
                     key: b"0123456789abcdef".to_vec().into(),
                     identity: b"wz-node".to_vec(),
+                    takes_tls12: false,
                 }),
                 ..CapiTlsConfig::default()
             },
@@ -424,6 +448,7 @@ mod tests {
                 dials: true,
                 handshake_timeout_ms: None,
             }],
+            ..SessionTls::default()
         };
         assert!(own.states_material(), "an endpoint with keys of its own");
     }
@@ -469,6 +494,7 @@ mod tests {
                 dials: true,
                 handshake_timeout_ms: None,
             }],
+            ..SessionTls::default()
         };
         let roots = |role, endpoint| tls.for_link(role, endpoint).root_ca_pem.as_deref().unwrap();
         assert_eq!(roots(TlsRole::Dial, "tls/127.0.0.1:7447"), b"own");
@@ -500,6 +526,7 @@ mod tests {
                 dials: true,
                 handshake_timeout_ms: None,
             }],
+            ..SessionTls::default()
         };
         let refused = |tls: &SessionTls| {
             [

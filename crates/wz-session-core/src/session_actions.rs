@@ -717,6 +717,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// Why the send that ended the link's sends failed, a word of
+    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
+    /// learns of the link's end is told, and no other send reads. Cleared by [`SessionLinkActions::reset_for_reopen`].
+    #[cfg(feature = "call-cause")]
+    send_ended: AtomicU64,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`) and the `lose-link` time of
     /// `declaration-sync-timeout`: `0` while it has sent none, and `u64::MAX` while no engine has
@@ -736,6 +741,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the link's timers with its other
     /// deadlines into the link's due, the one word a wait reads.
     app_wake_deadline_ms: AtomicU64,
+    /// When the peer last declared something while its sync was not over
+    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
+    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
+    #[cfg(feature = "alloc")]
+    peer_declared_ms: core::sync::atomic::AtomicU32,
+    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
+    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
+    #[cfg(feature = "log")]
+    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// R248 — monotonic outbound liveliness `token_id` allocator.
     /// Mirrors zenoh-pico's `_z_get_entity_id`
     /// (`vendor/zenoh-pico/src/net/liveliness.c:58` — the entity-id
@@ -1090,21 +1104,17 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
-    /// When the peer last declared something while its sync was not over
-    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
-    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
-    #[cfg(feature = "alloc")]
-    peer_declared_ms: core::sync::atomic::AtomicU32,
-    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
-    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
-    #[cfg(feature = "log")]
-    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// Whether the session's transport was closed whole rather than lost with its link
     /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
     /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
     /// ABI tells the two ends apart (`transport-closed-whole`) keeps it.
     #[cfg(feature = "transport-closed-whole")]
     closed_whole: core::sync::atomic::AtomicBool,
+    /// The slot the session's owner numbers the link by, and one, `0` for a link of none
+    /// ([`SessionLinkActions::name_link_slot`]): what a write the link did not take names it by.
+    /// Of the place the link is made in, so a reopen leaves it.
+    #[cfg(feature = "call-cause")]
+    link_slot: AtomicU8,
     /// Whether the peer's Init announced the key table the build was made with
     /// (`crate::extkeytable`): only then does a put name a key of the table by its id with nothing
     /// declared, and does the link's peer have an id of it read there. Written by the admission
@@ -1214,6 +1224,12 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
+    /// What a write filter answers of this link, stated for its endpoint in place of the
+    /// session's `write-filter-scope` ([`SessionLinkActions::state_write_filter`]); `None` for the
+    /// session's. An input of the link, as `stated_initial_sn` is, so a re-handshake does not reset
+    /// it.
+    #[cfg(feature = "link-write-filter")]
+    pub(crate) stated_write_filter: Option<crate::link_settings::LinkWriteFilter>,
     /// R311y578 — the NEGOTIATED protocol patch level for this session
     /// (zenoh `TransportConfigUnicast::patch`). Seeded at
     /// [`crate::extpatch::CURRENT_PATCH`] (wz's own announcement, R121f1)
@@ -2539,6 +2555,13 @@ impl<R: SessionRuntime> LinkState<R> {
 const HANDSHAKE_LOSS_SHIFT: u32 = 40;
 /// The bits of an end cause word the loss is held in.
 const HANDSHAKE_LOSS_MASK: u64 = 0b111 << HANDSHAKE_LOSS_SHIFT;
+/// Where the same word holds the reason the peer's Close of the handshake named, above the loss:
+/// its byte, then a bit that tells a reason of zero from none.
+#[cfg(feature = "call-cause")]
+const PEER_CLOSE_SHIFT: u32 = 48;
+/// The bit that says a reason is held.
+#[cfg(feature = "call-cause")]
+const PEER_CLOSE_HELD: u64 = 1 << (PEER_CLOSE_SHIFT + 8);
 
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
@@ -2988,11 +3011,13 @@ pub enum UnsentShared {
 macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
-        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
-        told: $told:expr, messages: $messages:expr $(,)?
+        asked: $asked:expr, lane_held: $lane_held:expr, of_group: $of_group:expr,
+        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(feature = "call-cause")]
+        crate::write_failure::no_room($asked);
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let of_group = $of_group;
         // Lost on the link it was for, whatever its sender is told: it may have left on another. A
@@ -3215,11 +3240,11 @@ impl<'k> KeyBeside<'k> {
     }
 }
 
-/// What the heads of a frame and of the two messages it holds ([`KeyBeside`]) take past their
-/// texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
+/// What the heads of a frame and of the two messages it holds
+/// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
 /// a queryable or an interest says past them).
-#[cfg(wz_key_beside)]
+#[cfg(wz_data_send)]
 const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
@@ -3319,7 +3344,7 @@ impl PushParts<'_> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Option<crate::lent_push::KeptHead> {
         self.form()?;
-        if !self.meta.carries_no_ts_stack() {
+        if !self.meta.outer_chain_is_qos_alone() {
             return None;
         }
         crate::lent_push::PutHead::on(key.wire(), push_qos(self.meta.qos))
@@ -4443,6 +4468,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
         }
+        #[cfg(all(feature = "shared-key-ids", feature = "declare-token"))]
+        if let Some(sent) =
+            self.answer_by_shared_id(DeclaredKind::Token, token_id, keyexpr, false, interest_id)
+        {
+            return sent;
+        }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
@@ -4502,6 +4533,16 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
         }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(sent) = self.answer_by_shared_id(
+            DeclaredKind::Subscriber,
+            subscriber_id,
+            keyexpr,
+            false,
+            interest_id,
+        ) {
+            return sent;
+        }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
@@ -4540,6 +4581,16 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
             return Ok(());
+        }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(sent) = self.answer_by_shared_id(
+            DeclaredKind::Queryable,
+            queryable_id,
+            keyexpr,
+            complete,
+            interest_id,
+        ) {
+            return sent;
         }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::QueryableReply {
             interest_id,
@@ -5208,6 +5259,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_initial_sn: None,
                         #[cfg(feature = "link-settings")]
                         stated_crossing: None,
+                        #[cfg(feature = "link-write-filter")]
+                        stated_write_filter: None,
                         #[cfg(feature = "link-times")]
                         stated_send_wait_us: None,
                         #[cfg(feature = "link-times")]
@@ -5328,6 +5381,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 unwritable_replies => crate::bounded::left_empty,
                 #[cfg(feature = "transport-closed-whole")]
                 closed_whole => crate::bounded::left_empty,
+                #[cfg(feature = "call-cause")]
+                link_slot => crate::bounded::left_empty,
+                #[cfg(feature = "call-cause")]
+                send_ended => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
                 peer_sync_bits => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
@@ -7011,6 +7068,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.sn_mask_for(peer)
     }
 
+    /// The size of a request id this link's two ends agreed on.
+    pub fn request_id_bits(&self) -> crate::wire_id::RequestIdBits {
+        let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
+        crate::wire_id::RequestIdBits::of_code(PeerInitCaps::negotiated_req_id_res(
+            self.params.req_id_res,
+            peer,
+        ))
+    }
+
     /// Make `peer` ready for the next link of this session: its gates admitting nothing yet, on
     /// the ring of this end's own capabilities, and its chains read under no markers, until the
     /// next admitted Open seeds them ([`crate::peer_row::PeerCommon::reopen`]).
@@ -7142,6 +7208,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let shape = self.tx_queue_shape();
         #[cfg(wz_held_answer)]
         self.release_handshake_answer();
+        #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+        if crate::sn::GAPS_ARE_REACTED_TO {
+            self.link.tx.facts().number_lane(self.lane_to_number());
+        }
         // Data sends are let through only now, with the limits above in place: upstream's
         // transport exists only once the Open exchange is over.
         self.link.tx.transport_available.open();
@@ -7175,8 +7245,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::tx_queue_shape`] over the batch `batch`, the link's negotiated one as read by the
-    /// caller. A write that waits for its stream to begin a frame waits within what the lease
-    /// leaves ([`Self::lease_left_us`]), as any blocking send does.
+    /// caller. A write that waits for its stream waits within what the lease leaves
+    /// ([`Self::lease_left_us`]), as any blocking send does.
     fn tx_queue_shape_over(&self, batch: usize) -> crate::link::TxQueueShape {
         let mut shape = self.params.tx_queue.shape(
             self.negotiated_qos(),
@@ -7184,8 +7254,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.params.effective_batch_size() as usize,
             self.keepalive_interval_ms().saturating_mul(1_000),
         );
-        let begin_wait_us = &mut shape.pipeline.begin_wait_us;
-        *begin_wait_us = self.lease_left_us().min(*begin_wait_us);
+        let write_wait_us = &mut shape.pipeline.write_wait_us;
+        *write_wait_us = self.lease_left_us().min(*write_wait_us);
         shape
     }
 
@@ -7578,7 +7648,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Count `messages` lost on the link that were refused for want of its room, each a message of its
     /// own its sender was told to send again and will not
     /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(feature = "alloc")]
     pub fn count_refused_lost(&self, messages: u32) {
         #[cfg(all(feature = "link-loss-count", wz_data_send))]
         self.count_lost(
@@ -7605,7 +7675,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `to` from here on: zero, the name of no sender, gives it up as [`Self::disown_chain`] does, and
     /// one given up is held again for the sender that says it comes back with its message, one of many
     /// messages ([`crate::tx_deadline::MANY_MESSAGES`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(all(
+        feature = "alloc",
+        any(feature = "replay-cache", feature = "tx-kept-chain")
+    ))]
     #[inline(never)]
     pub fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(feature = "tx-kept-chain")]
@@ -7618,7 +7691,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether a send place of this session keeps a chain under a name `of` answers for
     /// ([`Self::keeps_chain_for`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(feature = "alloc")]
     #[inline(never)]
     pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
         #[cfg(feature = "tx-kept-chain")]
@@ -7630,6 +7703,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = of;
             false
         }
+    }
+
+    /// A count that moves with each frame and fragment of a message the link takes, and wraps: what
+    /// says of a link whose stack counts nothing of its peer that the peer still reads.
+    #[inline(never)]
+    pub fn frames_numbered(&self) -> u32 {
+        // By way of the wire's word, one width in every build, as the count is of the build's.
+        crate::sn::to_wire(self.tx.conduits.numbered()) as u32
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -11262,6 +11343,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.rearm();
     }
 
+    /// Have this link's due read anew by its next step, the send that kept one of its steps out
+    /// ([`crate::driver_loop::EventSink::sends`]) having let the link go: what that step was to
+    /// write is owed still, and no deadline brings it before the next tick's.
+    pub fn due_as_let_in(&self) {
+        self.link.rearm();
+    }
+
     /// Whether a close has ever been asked of this session through
     /// [`Self::request_close`]: true from the first request on, whether or not
     /// the drive loop has raised it yet. A session the peer or a timeout closed
@@ -11459,6 +11547,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::Generic);
     }
 
+    /// Close this session for another to the same peer in its place, over which the peer says its keys
+    /// again ([`crate::reask::Turn::Reopen`]). The three steps of [`Self::close_for_capacity`], with
+    /// `GENERIC`: a peer that read no Close would hold the link until its lease and refuse the next.
+    pub fn close_to_reopen(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses
@@ -11653,6 +11748,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// This link leaves its node's books once it was told its end ([`Self::tell_link_end`]) and is
+    /// read on: they refuse a dial role's link beside one established to its node, and this one
+    /// carries nothing more to it. By a step of the link's own loop, which alone reaches the lease
+    /// while the link lives. A link whose writer a write found gone stays in them until it goes.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "session-unicast-accept",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn leave_books_told(&self) {
+        if self.link_end_owed() && self.end_cause().kind == crate::link::LinkCauseKind::ClosedHere {
+            self.release_link_admission();
+        }
+    }
+
     /// The node this link's admission was last asked about, whatever the answer: the remote of a
     /// link that was refused for it, which [`Self::peer_zid`] may not name yet (an initiator
     /// refused at the InitAck has not taken the Init that carried the zid). `None` before the
@@ -11824,13 +11934,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R311kc — initiator-side InitAck params admission, the dispatcher
     /// pre-classify twin of [`Self::cookie_valid`] /
-    /// [`Self::half_open_cap_available`]: every InitAck size parameter
-    /// must be `<=` our InitSyn advertisement (`self.params`), the
-    /// zenoh-pico `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION` rejection
-    /// condition (unicast/transport.c:123-140), the batch size only where the
-    /// ABI states zenoh-pico's rule for it (`link_rx.wider_init_ack_batch`,
-    /// [`crate::peer_init_caps::WiderInitAckBatch`]). `false` means the peer
-    /// ENLARGED a parameter and the session must be rejected — the
+    /// [`Self::half_open_cap_available`]: each resolution of the InitAck
+    /// must be `<=` our InitSyn advertisement (`self.params`)
+    /// ([`crate::peer_init_caps::init_ack_exceeds_advertisement`]). `false` means the peer
+    /// ENLARGED one and the session must be rejected — the
     /// dispatcher drives the FSM's `framing.error` arm (Closing with
     /// `CloseReason::Invalid`, the wire's "invalid parameters" close
     /// reason) instead of admitting `InitAckReceived`.
@@ -11839,16 +11946,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// body: the captured [`PeerInitCaps`] slot holds nothing of an Init that
     /// is not admitted yet.
     #[cfg(feature = "codec-init-body")]
-    pub fn init_ack_caps_acceptable(&self, s: Option<(u8, u16)>) -> bool {
+    pub fn init_ack_caps_acceptable(&self, sn_res: Option<u8>) -> bool {
         !crate::peer_init_caps::init_ack_exceeds_advertisement(
             self.params.seq_num_res.wire_code(),
             self.params.req_id_res,
-            // R311kj — compare against the EFFECTIVE advertisement,
-            // i.e. exactly the value the InitSyn put on the wire (0 =
-            // unset never reaches the wire), link-capped as it was sent.
-            self.own_batch_advertisement(),
-            self.params.link_rx.wider_init_ack_batch,
-            s,
+            sn_res,
         )
     }
 
@@ -11938,6 +12040,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-settings")]
     pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
+    }
+
+    /// States what a write filter answers of this link in place of the session's
+    /// `write-filter-scope`: the engine that makes the link calls it before the handshake starts,
+    /// for a link whose endpoint states one, and reads it back ([`Self::stated_write_filter`]) as
+    /// the link comes up.
+    #[cfg(feature = "link-write-filter")]
+    pub fn state_write_filter(&self, filter: crate::link_settings::LinkWriteFilter) {
+        self.with_facts(|facts| facts.handshake.stated_write_filter = Some(filter));
+    }
+
+    /// What this link's endpoint states of the write filters ([`Self::state_write_filter`]);
+    /// `None` for the session's. What the statement of the node it reached says is the engine's to
+    /// read over it, once the link names that node.
+    #[cfg(feature = "link-write-filter")]
+    pub fn stated_write_filter(&self) -> Option<crate::link_settings::LinkWriteFilter> {
+        self.with_facts(|facts| facts.handshake.stated_write_filter)
     }
 
     /// States that this link writes each message as a frame of its own, at once: no window opens on
@@ -12184,10 +12303,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         cause: crate::link::LinkCause,
         how: crate::transport_refusal::HandshakeLoss,
     ) {
+        self.note_end_word(cause, u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT);
+    }
+
+    /// The peer closed the handshake for `reason`, as its Close named it: the end the machine is
+    /// told of next, noted here with the reason, which its event does not carry.
+    #[cfg(all(feature = "call-cause", feature = "codec-close", wz_frame_admission))]
+    pub(crate) fn note_peer_close(&self, reason: u8) {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer;
+        self.note_end_word(
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT)
+                | (u64::from(reason) << PEER_CLOSE_SHIFT)
+                | PEER_CLOSE_HELD,
+        );
+    }
+
+    /// What the session's link was told of the end of its handshake: why it ended, and the reason
+    /// the peer's Close named (`Self::note_peer_close`).
+    #[cfg(feature = "call-cause")]
+    pub fn handshake_told(&self) -> crate::transport_refusal::HandshakeTold {
+        let word = self.end_cause.load(Ordering::Acquire);
+        crate::transport_refusal::HandshakeTold {
+            end: self.end_cause(),
+            peer_close: (word & PEER_CLOSE_HELD != 0).then_some((word >> PEER_CLOSE_SHIFT) as u8),
+        }
+    }
+
+    /// Keep `cause` as why the link ended with `beside`, what the word holds above the cause's own
+    /// bits, unless an end was told already.
+    #[inline(always)]
+    fn note_end_word(&self, cause: crate::link::LinkCause, beside: u64) {
         use crate::link::LinkCauseKind;
         let first = self.end_cause.compare_exchange(
             0,
-            cause.to_bits() | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
+            cause.to_bits() | beside,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -12195,6 +12346,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             cause.kind,
             LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
         );
+        // An end inside a frame is the peer's end of its stream too.
+        #[cfg(feature = "call-cause")]
+        let left = left || matches!(cause.kind, LinkCauseKind::MidFrame);
         if first.is_ok() && left {
             if let Some(link) = self.link.tx.hold() {
                 link.peer_gone();
@@ -12218,6 +12372,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         const SIZES_REFUSED: u8 = HandshakeLoss::SizesRefused as u8;
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
         const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
+        const OPEN_ACK_LOST: u8 = HandshakeLoss::OpenAckLost as u8;
         const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
@@ -12230,9 +12385,55 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 SIZES_REFUSED => HandshakeLoss::SizesRefused,
                 MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
                 PATCH_REFUSED => HandshakeLoss::PatchRefused,
+                OPEN_ACK_LOST => HandshakeLoss::OpenAckLost,
                 _ => HandshakeLoss::LinkLost,
             },
         )
+    }
+
+    /// The link is numbered by `slot`, or by none: told by the session's owner, which numbers its
+    /// links, as the link comes up.
+    #[cfg(feature = "call-cause")]
+    pub fn name_link_slot(&self, slot: Option<u8>) {
+        self.link_slot.store(
+            slot.map_or(0, |slot| slot.wrapping_add(1)),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The link did not take the calling thread's write, for `cause`: noted by the link's slot
+    /// ([`crate::write_failure::on_link`]).
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn note_unsent(&self, cause: crate::link::LinkCause) {
+        let slot = self.link_slot.load(Ordering::Relaxed).checked_sub(1);
+        crate::write_failure::on_link(slot, cause);
+    }
+
+    /// The link did not take the calling thread's write, whose send failed on it: noted for the
+    /// cause the link ended for, the one its stack gave the send where nothing told the link's end
+    /// yet or the link stands, and `otherwise` where neither says why. A send the link refuses once an
+    /// earlier one ended it is told what that one met.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn note_send_failed(&self, otherwise: crate::link::LinkCauseKind) {
+        use crate::link::LinkCause;
+        // Read first whichever is told, so a later write does not meet this one's.
+        let mut refused = crate::write_failure::refusal();
+        if !self.sends_open() {
+            match refused {
+                Some(cause) => self.send_ended.store(cause.to_bits(), Ordering::Relaxed),
+                None => refused = LinkCause::from_bits(self.send_ended.load(Ordering::Relaxed)),
+            }
+        }
+        let end = self.end_cause();
+        self.note_unsent(if end.is_stated() {
+            end
+        } else {
+            refused.unwrap_or(LinkCause::new(otherwise, 0))
+        });
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -12570,10 +12771,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, count.class());
-            // A link whose writer ended under its session, until the session's next read ends the
-            // link: its sender is answered as sent, so the message is the link's loss.
+            // A link whose writer ended under its session, or whose session ended under the sender:
+            // the message is the link's loss, whatever its sender is told.
             #[cfg(feature = "link-loss-count")]
-            if self.is_established() && !self.fails_unsent() {
+            if self.handshake_completed() {
                 self.count_lost(
                     u64::from(conduit.rides.messages()),
                     &self.route(),
@@ -13093,6 +13294,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     wire_reliability,
                     priority,
                     _count,
+                    asked: matches!(pushed, Pushed::Written(_)),
                     lane_held: held_dropped,
                     of_group: stage.is_group(),
                     droppable: droppable,
@@ -13802,7 +14004,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let owed = self.link.tx.is_paced();
         #[cfg(not(feature = "fragment-pacing"))]
         let owed = false;
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         let owed = owed || self.tx.conduits.kept();
         if owed {
             sink.sends(true, crate::thin_call::Step::new(&mut || self.offer_kept()));
@@ -13818,11 +14020,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
-    /// so since, and nothing in a build whose links' places keep no batch.
+    /// so since, and nothing in a build whose links' places keep no batch and whose sends end in
+    /// their call.
     pub fn offer_kept(&self) {
         #[cfg(feature = "fragment-pacing")]
         self.pace_link();
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         self.route().offer_kept();
     }
 
@@ -14896,6 +15099,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
     }
 
+    /// Whether the room the next frame of a message of `reliable` and `priority` needs is another
+    /// sender's now: a conduit's place keeps a chain that goes to its end, or the link, some of
+    /// whose room is `promised`, has none past its promises. A message sent then is refused with
+    /// nothing of its wait spent, since the other needs what this sender holds to use that room: so
+    /// a sender that waits lets go of it first, and asks again.
+    #[cfg(wz_group_promises)]
+    pub fn room_is_anothers(&self, reliable: bool, priority: Priority, promised: bool) -> bool {
+        #[cfg(wz_chain_to_end)]
+        if self
+            .tx
+            .conduits
+            .keeps_chain_to_end(self.conduit_priority(priority))
+        {
+            return true;
+        }
+        promised
+            && matches!(
+                self.try_reserve_wire_frames(reliable, priority, 1),
+                Ok(None)
+            )
+    }
+
     /// [`Self::send_promised_push`] for a Push its link is sent as the owned message `msg`, as the
     /// link's egress gate left it ([`Self::egress_judged_for_room`]), under the room
     /// [`Self::promise_frames`] promised it.
@@ -15572,16 +15797,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 return false;
             }
-            let class = crate::transport_tx::FrameClass::Reliable;
-            let (budget, _) = self.link.tx.limits.frame(class);
-            text.checked_add(BESIDE_HEADS)
-                .is_some_and(|both| both <= budget)
+            self.frame_holds(text)
         }
         #[cfg(not(wz_key_beside))]
         {
             let _ = text;
             false
         }
+    }
+
+    /// Whether one reliable frame of the link holds two messages whose texts take `text` bytes
+    /// together.
+    #[cfg(wz_data_send)]
+    pub fn frame_holds(&self, text: usize) -> bool {
+        let class = crate::transport_tx::FrameClass::Reliable;
+        let (budget, _) = self.link.tx.limits.frame(class);
+        text.checked_add(BESIDE_HEADS)
+            .is_some_and(|both| both <= budget)
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d
@@ -15908,9 +16140,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// under every ordering. The counter is a `RequestId` and wraps,
     /// as upstream's is and does
     /// (`zenoh/src/api/session.rs` @ `let qid = state.qid_counter.fetch_add(1, Ordering::SeqCst);`).
+    ///
+    /// Within the size of a request id the link's two ends agreed on ([`Self::request_id_bits`]).
     pub fn alloc_next_request_id(&self) -> crate::wire_id::RequestId {
         self.next_outbound_request_id
             .fetch_add(1, Ordering::Relaxed)
+            & self.request_id_bits().highest()
     }
 
     /// Tell the drive loop the earliest moment the application layer needs it awake, in this
@@ -16238,6 +16473,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             },
             None => (parts, send),
         };
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let mut bare = None;
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let parts = PushParts {
+            meta: self.numbered_meta(
+                (key.wire().id(), key.wire().suffix()),
+                parts.kind,
+                &parts.value,
+                parts.meta,
+                send.reliable,
+                &mut bare,
+            ),
+            ..parts
+        };
         let form = parts.form()?;
         if self.rewrites_originated_keys() {
             return None;
@@ -16272,6 +16521,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             encode,
         );
         Some(self.send_push_message(&message, send.express, ask))
+    }
+
+    /// `meta` as this link or group sends a publication of `key`, `kind` and `value` with it: without
+    /// the number of one sent both ways, where it would cost this way a frame
+    /// ([`crate::lent_push::numbered_within`]). One that is not open sends neither.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        feature = "codec-push",
+        feature = "alloc"
+    ))]
+    pub fn numbered_meta<'p>(
+        &self,
+        (mapping_id, suffix): (crate::wire_id::ExprId, Option<&str>),
+        kind: crate::sample::SampleKind,
+        value: &crate::byte_run::RunRef<'_>,
+        meta: &'p crate::metadata::PushMetadata<'p>,
+        reliable: bool,
+        bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
+    ) -> &'p crate::metadata::PushMetadata<'p> {
+        if meta.way_number.is_none() {
+            return meta;
+        }
+        let class = crate::reliability::Reliability::from_reliable_bool(reliable);
+        match self.negotiated_tx_limits_for(class) {
+            Some((mtu, _)) => {
+                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu, bare)
+            }
+            None => meta,
+        }
     }
 
     /// The class a Push of `kind` on `key`, `len` bytes of payload with `meta` beside them, is
@@ -18167,6 +18446,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Answer Interest `interest_id` with the entity `id` of `kind` on `keyexpr`, named by an id
+    /// of the dictionary as this link names it in a declaration (`Self::key_wire_on_link`): what
+    /// its send came to, and `None` with nothing sent where the link names it otherwise, whose
+    /// answer carries the key whole. An answer under any other name than the dictionary's would
+    /// ask its reader for a declaration it may not hold. A session whose namespace prefixes its
+    /// keys answers whole, as an id of the dictionary names the key without the prefix.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ),
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    #[inline(never)]
+    fn answer_by_shared_id(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        keyexpr: &str,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<crate::response_sink::ReplySent> {
+        if self.rewrites_originated_keys() {
+            return None;
+        }
+        let crate::shared_key_ids::KeyWire::Shared {
+            id: mapping_id,
+            suffix,
+        } = self.key_wire_on_link(keyexpr)
+        else {
+            return None;
+        };
+        let what = kind.declared(id, mapping_id, suffix, complete);
+        let written = what
+            .written_as(self.declare_form())
+            .in_interest(Some(interest_id));
+        Some(self.dispatch_written(written, None))
+    }
+
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
     /// rest with the mapping bit turned, when it answers a query kept by `note_request`
     /// on the key that query named; unchanged otherwise.
@@ -18329,6 +18649,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             _reliability,
             priority,
             message.count,
+            asked: false,
             lane_held: false,
             of_group: stage.is_group(),
             droppable: droppable,
@@ -18385,6 +18706,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::is_established`].
     pub fn handshake_completed(&self) -> bool {
         self.link.reached_session()
+    }
+
+    /// When this link last heard its peer, on the session's clock in milliseconds: its last receipt,
+    /// or its establishment where that is later. What the link's lease counts from, kept past the
+    /// session's end; `None` before the establishment.
+    pub fn heard_at_ms(&self) -> Option<u64> {
+        word_stamp(self.link.stamps.heard())
     }
 
     /// The lease this link is let go for once its peer is quiet, in milliseconds: the one the
@@ -18445,6 +18773,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             pace_word(node),
             core::sync::atomic::Ordering::Release,
         );
+    }
+
+    /// The lease the link advertises: the session's, or the one the statement it goes by names.
+    #[cfg(feature = "link-settings")]
+    pub fn own_lease_ms(&self) -> u64 {
+        self.lease_terms().own_ms
     }
 
     /// The keepalive interval in milliseconds: the session's
@@ -19413,6 +19747,77 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What paces the asks of the peer of this link for what it declares, where the link may have
+    /// lost some of it ([`Self::ask_declarations`]): `None` where it is not asked. The two are to
+    /// meet as peers, the only pair whose peer answers such an ask whole, and the link to carry both
+    /// the ask and its end.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn declarations_pace(&self) -> Option<crate::reask::Pace> {
+        use crate::extbound::InterestSent;
+        let asks = cfg!(all(feature = "declare-interest", feature = "alloc"))
+            && self.meets_remote_as_peer_hat() == Some(true)
+            && self.carries_interest(InterestSent::Final)
+            && self.carries_interest(InterestSent::Ask {
+                current: true,
+                future: true,
+                entities: true,
+                tokens: true,
+            });
+        asks.then(|| {
+            crate::reask::Pace::of_link(
+                self.keepalive_interval_ms(),
+                self.adopted_lease_ms(),
+                self.params.limits.declaration_sync_final_timeout_ms() as u64,
+            )
+        })
+    }
+
+    /// Ask the peer of this link for every subscriber, queryable and token it declares, on every
+    /// key, under `interest_id`, or, with `ends`, end that ask. What it asks it asks once: no
+    /// reconnect replays it, as a new link's peer tells all it declares by itself. CURRENT and
+    /// FUTURE together, as zenoh drops one that asks for the current entities alone
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `"Current interests may only refer to tokens (illegal)"`). An ask the link's egress gate
+    /// refuses is not sent.
+    #[cold]
+    #[inline(never)]
+    pub fn ask_declarations(&self, interest_id: u64, ends: bool) -> Result<(), SendWireError> {
+        #[cfg(all(feature = "declare-interest", feature = "alloc"))]
+        {
+            #[cfg(wz_egress_gate)]
+            if !ends && self.interest_refused(true, true, true, 0, None) {
+                return Err(SendWireError::EgressRefused);
+            }
+            let kinds =
+                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+            #[cfg(feature = "tx-lend-only")]
+            {
+                use crate::lent_control::{interest_exact, interest_final};
+                let interest = match ends {
+                    true => interest_final(interest_id),
+                    false => interest_exact(interest_id, kinds, true, true, None)?,
+                };
+                self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT, None)
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            {
+                use crate::interest_build::{build_interest_exact, build_interest_final};
+                let interest = match ends {
+                    true => build_interest_final(interest_id),
+                    false => build_interest_exact(interest_id, kinds, true, true, None)?,
+                };
+                self.dispatch_interest(interest, /*reliable=*/ true)
+            }
+        }
+        #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
+        {
+            let _ = (interest_id, ends);
+            Err(SendWireError::FeatureDisabled)
+        }
+    }
+
     /// Send a `Request(Query)` that asks nothing beyond its key, `(keyexpr_mapping_id,
     /// keyexpr_suffix)` as the wire names it: `Self::send_get_parts` with every slot of the
     /// query left out. The peer routes it into its queryables, answers with `Response`s naming
@@ -20286,6 +20691,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
+        // The end is this one's all the same, which a link read on after it is told by
+        // (`drive::told_end`).
+        #[cfg(feature = "session-unicast-accept")]
+        if self.link.reached_session() {
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
         self.link.tx.transport_available.close();
         // What is staged leaves ahead of an end that says nothing, as it leaves ahead of a Close.
         #[cfg(feature = "transport-batching")]
@@ -20344,34 +20758,80 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// body silently no-ops (the FSM cannot enter the keepalive cadence
     /// there, per the `start_keepalive_worker` gate).
     ///
+    /// It waits for its link's room as the session's other sends do, which the owed one does not
+    /// ([`Self::send_owed_keep_alive`]).
+    pub fn send_keep_alive(
+        &self,
+        sink: &mut dyn crate::driver_loop::EventSink,
+    ) -> Result<(), SendWireError> {
+        self.write_keep_alive(sink, true)
+    }
+
+    /// [`Self::send_keep_alive`], waiting for the link's room where `waits`: without, one whose link
+    /// is full as it is asked is not written, nor what lies in the open batches before it.
+    ///
     /// Out of line: the tick's judge, the owed KeepAlive's retry and the control plane's write
     /// each send through it, and a copy of the flush and the write inlined into each cost more
     /// than the call.
     #[inline(never)]
-    pub fn send_keep_alive(
+    fn write_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,
+        waits: bool,
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
             // Not waited for to the end: the send that holds the link may wait for a peer whose own
             // read waits likewise.
-            let mut sent = Err(SendWireError::HeldConduit);
-            sink.sends(
+            // One kept out by a send that has it due as it lets go is asked for no sooner, as one the
+            // link has no room for.
+            let mut sent = Err(SendWireError::NoRoom);
+            let done = sink.sends(
                 false,
                 crate::thin_call::Step::new(&mut || {
+                    if !waits && !self.link_has_room_now() {
+                        sent = Err(SendWireError::NoRoom);
+                        return;
+                    }
                     #[cfg(feature = "transport-batching")]
                     self.flush_open_batch();
+                    #[cfg(all(feature = "codec-frame", wz_data_send))]
+                    if crate::sn::GAPS_ARE_REACTED_TO {
+                        if let Some(repeated) = self.send_repeated_number() {
+                            sent = repeated;
+                            return;
+                        }
+                    }
                     sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
                 }),
             );
+            if !done {
+                sent = Err(SendWireError::HeldConduit);
+            }
             sent
         }
         #[cfg(not(feature = "transport-keepalive"))]
         {
-            let _ = sink;
+            let _ = (sink, waits);
             Ok(())
         }
+    }
+
+    /// Whether the link takes a frame now, asked under the hold its sends are made under. Asked of
+    /// no link but one whose sends end in their call: elsewhere no send waits.
+    #[cfg(feature = "transport-keepalive")]
+    #[inline(always)]
+    fn link_has_room_now(&self) -> bool {
+        use crate::link::{LinkRoom, RoomWait};
+        !R::SENDS_END_IN_CALL
+            || self.link.tx.hold().is_none_or(|link| {
+                let now = RoomWait::Drop { wait_us: 0 };
+                let (class, priority) = (
+                    crate::reliability::Reliability::Reliable,
+                    crate::qos::Priority::Control,
+                );
+                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+            })
     }
 
     /// Whether a KeepAlive whose tick ended while the link had no room for it, or was held, is owed
@@ -20381,6 +20841,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::runtime_cell::FlagCell::load(&self.link.tx.keep_alive_owed, Ordering::Relaxed)
     }
 
+    /// Whether the KeepAlive owed is one another send's hold of the link kept out of the last turn
+    /// that tried it: due at once, where one its link has no room for waits for that room.
+    #[cfg(feature = "transport-keepalive")]
+    pub(crate) fn keep_alive_kept_out(&self) -> bool {
+        self.owes_keep_alive()
+            && crate::runtime_cell::FlagCell::load(
+                &self.link.tx.keep_alive_kept_out,
+                Ordering::Relaxed,
+            )
+    }
+
     /// The KeepAlive a tick that ended silent owes, in the turn that ended it and, since its link
     /// had no room for it, at the link's next turns: none where the line spoke since, the frames that filled the link answering it as the batch
     /// upstream's tx task writes resets its keep-alive tracker
@@ -20388,7 +20859,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
     /// What became of it: `None` where none was owed or the line spoke since; one the link has
-    /// no room for, or that another send's hold kept out, stays owed. The debt is taken before it is
+    /// no room for, or that another send's hold kept out, stays owed. No room is waited for: the
+    /// read that sends it reads the session's other links behind it. The debt is taken before it is
     /// paid, so of two judges that find it (a pacer beside the drive loop) one sends.
     #[cfg(feature = "transport-keepalive")]
     pub fn send_owed_keep_alive(
@@ -20404,14 +20876,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if line.spoke() {
             return None;
         }
-        let sent = self.send_keep_alive(sink);
+        let sent = self.write_keep_alive(sink, false);
         // The KeepAlive's own hand-over is no speech in the next tick (zenoh-pico clears its flag
         // after its keep-alive).
         line.clear();
-        if matches!(
-            sent,
-            Err(SendWireError::NoRoom | SendWireError::HeldConduit)
-        ) {
+        let kept_out = matches!(sent, Err(SendWireError::HeldConduit));
+        if kept_out || matches!(sent, Err(SendWireError::NoRoom)) {
+            // Before the debt is stated again, so a reader that finds it finds why.
+            crate::runtime_cell::FlagCell::store(
+                &self.link.tx.keep_alive_kept_out,
+                kept_out,
+                Ordering::Relaxed,
+            );
             crate::runtime_cell::FlagCell::store(owed, true, Ordering::Relaxed);
         }
         Some(sent)
@@ -20433,8 +20909,88 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         class: crate::reliability::Reliability,
     ) -> Result<(), SendWireError> {
+        self.hand_keep_alive(&crate::handshake_encode::encode_keep_alive(), class)
+    }
+
+    /// The lane of this link's declarations, where its keep-alives are to repeat the lane's last
+    /// number ([`Self::send_repeated_number`]): the link may lose a datagram, and the session's
+    /// `reliable-gap-reconnect` reacts to a loss.
+    #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+    #[cold]
+    #[inline(never)]
+    fn lane_to_number(&self) -> Option<crate::qos::Priority> {
+        use crate::policy::ReliableGapReconnect as Mode;
+        use crate::qos::Priority;
+        if matches!(self.params.policy.reliable_gap_reconnect(), Mode::Off)
+            || self.link.brings_each_once()
+        {
+            return None;
+        }
+        // A keep-alive passes the frames a link still holds in a queue of its own, and a number told
+        // ahead of its frame would have the peer drop that one.
+        #[cfg(feature = "link-wire-reports")]
+        if self.link.tx.facts().reports_wire_writes() {
+            return None;
+        }
+        // A lean peer reads no frame.
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lowlatency() {
+            return None;
+        }
+        // The links of an aggregate share the numbers, and another may be carrying the last.
+        #[cfg(feature = "transport-multilink")]
+        if self.multilink_negotiated() {
+            return None;
+        }
+        Some(if self.negotiated_qos() {
+            Priority::Control
+        } else {
+            Priority::DEFAULT
+        })
+    }
+
+    /// The KeepAlive of a link whose lane is numbered ([`Self::lane_to_number`]): an empty reliable
+    /// frame under the number that lane used last, and what became of it. `None` where the link is
+    /// owed a plain one.
+    ///
+    /// A loss is found by the frame that comes behind it, and behind the last word of a node that
+    /// goes quiet comes none. A peer that read that word finds the number old and drops the frame,
+    /// having heard the line speak: wz, zenoh
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn verify_sn(`) and zenoh-pico
+    /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_sn_precedes(`) alike. One that did
+    /// not finds it new, and a frame that carries nothing under a new number is one whose first
+    /// sending was lost (`crate::drive`, `admit_repeated`). It takes no number of its own, so its own
+    /// loss leaves none unsaid.
+    #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+    fn send_repeated_number(&self) -> Option<Result<(), SendWireError>> {
+        let priority = self.link.tx.facts().numbered_lane()?;
+        // Tried: a sender may hold the conduit while it waits for room, and speaks next itself.
+        let ring = self.negotiated_sn_mask();
+        let sn = self.tx.conduits.take_conduit(priority, false, |batch| {
+            batch.place.last_left(ring, priority, true)
+        })??;
+        // The header, a number of at most nine bytes and the priority.
+        let mut room = [0u8; 13];
+        let mut out = crate::tx_buf::Layout::window(&mut room);
+        crate::frame_encode::begin_frame(
+            &mut out,
+            crate::sn::to_wire(sn),
+            crate::frame_encode::frame_flags(true),
+            (priority != crate::qos::Priority::DEFAULT).then_some(priority),
+        );
+        let len = out.stored().ok()?;
+        let bytes = room.get(..len)?;
+        Some(self.hand_keep_alive(bytes, crate::reliability::Reliability::Reliable))
+    }
+
+    /// Hand `bytes`, a KeepAlive, to the carriage that frames of `class` leave by.
+    #[cfg(feature = "transport-keepalive")]
+    fn hand_keep_alive(
+        &self,
+        bytes: &[u8],
+        class: crate::reliability::Reliability,
+    ) -> Result<(), SendWireError> {
         self.note_action(|t| t.send_keep_alive = t.send_keep_alive.saturating_add(1));
-        let bytes = crate::handshake_encode::encode_keep_alive();
         // R311y205 (transport-multilink) — a keepalive is PER-LINK: it must ride the physical
         // link this drive loop monitors (so that it is that link's line that speaks and its
         // peer's lease stays fresh), not the reliability-routed data link. R2919 — at
@@ -20444,7 +21000,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // ([`BoxedLinkDriver::send_urgent`]).
         if self
             .route()
-            .send_unframed(&bytes, crate::transport_tx::Unframed::KeepAlive(class))
+            .send_unframed(bytes, crate::transport_tx::Unframed::KeepAlive(class))
         {
             Ok(())
         } else if self.link.tx.transport_available.is_open() {
@@ -21044,6 +21600,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Why the closed transport's link ended is the closed transport's: the replacement's
             // next end is told anew.
             self.end_cause.store(0, Ordering::Release);
+            #[cfg(feature = "call-cause")]
+            self.send_ended.store(0, Ordering::Relaxed);
             #[cfg(feature = "transport-closed-whole")]
             self.closed_whole.store(false, Ordering::Release);
             #[cfg(any(

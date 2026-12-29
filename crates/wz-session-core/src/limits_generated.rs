@@ -308,9 +308,8 @@ impl LimitSpec for MaxPendingQueries {
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_QUERIES);
-    const DOMAIN: LimitDomain =
-        LimitDomain::of_opened_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
-    const DEFAULT: Quota = Quota::opened(Self::CAPACITY, caps::MAX_PENDING_QUERIES_UNRAISED);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
 
 const _: LimitDomain = MaxPendingQueries::DOMAIN;
@@ -1210,6 +1209,56 @@ const _: LimitDomain = QuerierMaxPendingQueries::DOMAIN;
 pub type QuerierMaxPendingQueriesHeld =
     Limited<QuerierMaxPendingQueries, { QuerierMaxPendingQueries::HELD }>;
 
+/// `WAIT_BEFORE_DROP_US`: How long, in microseconds, a message that may be dropped waits in
+/// all for room on the links of its peers before it is dropped on those that have none,
+/// where the session's document states no
+/// transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands over this
+/// whichever layer states it; a link that states its own wait is waited for as long as
+/// that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitBeforeDropUs;
+
+impl LimitSpec for WaitBeforeDropUs {
+    type Value = usize;
+    const LIMIT: &'static str = "WAIT_BEFORE_DROP_US";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::WAIT_BEFORE_DROP_US;
+}
+
+const _: LimitDomain = WaitBeforeDropUs::DOMAIN;
+
+/// How `WAIT_BEFORE_DROP_US` is held: in no byte when its domain is one value.
+pub type WaitBeforeDropUsHeld = Limited<WaitBeforeDropUs, { WaitBeforeDropUs::HELD }>;
+
+/// `WAIT_BEFORE_CLOSE_US`: How long, in microseconds, a message that may not be dropped (a
+/// blocking put, a get, a declaration, an answer made in its query's callback) waits for a
+/// peer that takes nothing before it is given up on that link, where the session's document
+/// states no transport/link/tx/queue/congestion_control/block/wait_before_close, which
+/// stands over this whichever layer states it; a link that states its own wait is waited
+/// for as long as that, and none longer than the session's lease leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitBeforeCloseUs;
+
+impl LimitSpec for WaitBeforeCloseUs {
+    type Value = usize;
+    const LIMIT: &'static str = "WAIT_BEFORE_CLOSE_US";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::WAIT_BEFORE_CLOSE_US;
+}
+
+const _: LimitDomain = WaitBeforeCloseUs::DOMAIN;
+
+/// How `WAIT_BEFORE_CLOSE_US` is held: in no byte when its domain is one value.
+pub type WaitBeforeCloseUsHeld = Limited<WaitBeforeCloseUs, { WaitBeforeCloseUs::HELD }>;
+
 /// `TX_NO_PROGRESS_WINDOW_US`: How long, in microseconds, a blocking message may wait with
 /// no progress when the tx-no-progress-deadline policy is on: no fragment of it going out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1257,6 +1306,32 @@ const _: LimitDomain = TxExpiryCloseAfter::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 #[cfg(feature = "tx-expiry-run")]
 pub type TxExpiryCloseAfterHeld = Limited<TxExpiryCloseAfter, { TxExpiryCloseAfter::HELD }>;
+
+/// `LINK_TX_NO_PROGRESS_MS`: How long, in milliseconds, a stream link may owe its peer
+/// bytes of which the peer takes none before the link is ended, as one whose peer fell
+/// silent for a whole lease is.
+#[cfg(feature = "reader-never-waits")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkTxNoProgressMs;
+
+#[cfg(feature = "reader-never-waits")]
+impl LimitSpec for LinkTxNoProgressMs {
+    type Value = usize;
+    const LIMIT: &'static str = "LINK_TX_NO_PROGRESS_MS";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::LINK_TX_NO_PROGRESS_MS;
+}
+
+#[cfg(feature = "reader-never-waits")]
+const _: LimitDomain = LinkTxNoProgressMs::DOMAIN;
+
+/// How `LINK_TX_NO_PROGRESS_MS` is held: in no byte when its domain is one value.
+#[cfg(feature = "reader-never-waits")]
+pub type LinkTxNoProgressMsHeld = Limited<LinkTxNoProgressMs, { LinkTxNoProgressMs::HELD }>;
 
 /// `DATAGRAM_FRAGMENT_BURST`: How many fragments of a message a UDP link's writer writes in
 /// a row when the datagram-fragment-pacing policy is on, before the next one waits for
@@ -1792,7 +1867,7 @@ impl LimitSpec for DeclarationSyncRxNoProgressMs {
     type Value = usize;
     const LIMIT: &'static str = "DECLARATION_SYNC_RX_NO_PROGRESS_MS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "declaration-sync-watch");
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
@@ -2224,9 +2299,13 @@ impl SessionLimits {
         limits.keep(&SessionMaxRemoteDeclsHeld::build_default());
         limits.keep(&SessionMaxInboundSubInterestsHeld::build_default());
         limits.keep(&QuerierMaxPendingQueriesHeld::build_default());
+        limits.keep(&WaitBeforeDropUsHeld::build_default());
+        limits.keep(&WaitBeforeCloseUsHeld::build_default());
         limits.keep(&TxNoProgressWindowUsHeld::build_default());
         #[cfg(feature = "tx-expiry-run")]
         limits.keep(&TxExpiryCloseAfterHeld::build_default());
+        #[cfg(feature = "reader-never-waits")]
+        limits.keep(&LinkTxNoProgressMsHeld::build_default());
         limits.keep(&DatagramFragmentBurstHeld::build_default());
         limits.keep(&DatagramFragmentGapUsHeld::build_default());
         limits.keep(&QueryParametersMaxBytesHeld::build_default());
@@ -3151,6 +3230,40 @@ impl SessionLimits {
         Ok(())
     }
 
+    /// `WAIT_BEFORE_DROP_US` as this snapshot holds it.
+    pub const fn wait_before_drop_us(&self) -> usize {
+        self.wait_before_drop_us_held().get()
+    }
+
+    /// `WAIT_BEFORE_DROP_US` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn wait_before_drop_us_held(&self) -> WaitBeforeDropUsHeld {
+        self.limit()
+    }
+
+    /// Selects `WAIT_BEFORE_DROP_US`, when the build's domain holds `value`.
+    pub fn select_wait_before_drop_us(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
+        self.keep(&WaitBeforeDropUsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `WAIT_BEFORE_CLOSE_US` as this snapshot holds it.
+    pub const fn wait_before_close_us(&self) -> usize {
+        self.wait_before_close_us_held().get()
+    }
+
+    /// `WAIT_BEFORE_CLOSE_US` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn wait_before_close_us_held(&self) -> WaitBeforeCloseUsHeld {
+        self.limit()
+    }
+
+    /// Selects `WAIT_BEFORE_CLOSE_US`, when the build's domain holds `value`.
+    pub fn select_wait_before_close_us(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
+        self.keep(&WaitBeforeCloseUsHeld::select(value)?);
+        Ok(())
+    }
+
     /// `TX_NO_PROGRESS_WINDOW_US` as this snapshot holds it.
     pub const fn tx_no_progress_window_us(&self) -> usize {
         self.tx_no_progress_window_us_held().get()
@@ -3188,6 +3301,29 @@ impl SessionLimits {
     #[cfg(feature = "tx-expiry-run")]
     pub fn select_tx_expiry_close_after(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&TxExpiryCloseAfterHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `LINK_TX_NO_PROGRESS_MS` as this snapshot holds it.
+    #[cfg(feature = "reader-never-waits")]
+    pub const fn link_tx_no_progress_ms(&self) -> usize {
+        self.link_tx_no_progress_ms_held().get()
+    }
+
+    /// `LINK_TX_NO_PROGRESS_MS` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    #[cfg(feature = "reader-never-waits")]
+    pub const fn link_tx_no_progress_ms_held(&self) -> LinkTxNoProgressMsHeld {
+        self.limit()
+    }
+
+    /// Selects `LINK_TX_NO_PROGRESS_MS`, when the build's domain holds `value`.
+    #[cfg(feature = "reader-never-waits")]
+    pub fn select_link_tx_no_progress_ms(
+        &mut self,
+        value: usize,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&LinkTxNoProgressMsHeld::select(value)?);
         Ok(())
     }
 
@@ -4019,8 +4155,20 @@ unsafe impl LimitField<SessionLimits> for QuerierMaxPendingQueries {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for TxNoProgressWindowUs {
+unsafe impl LimitField<SessionLimits> for WaitBeforeDropUs {
     const WORD: usize = word_after::<QuerierMaxPendingQueries, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for WaitBeforeCloseUs {
+    const WORD: usize = word_after::<WaitBeforeDropUs, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for TxNoProgressWindowUs {
+    const WORD: usize = word_after::<WaitBeforeCloseUs, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -4040,8 +4188,23 @@ const TX_EXPIRY_CLOSE_AFTER_WORD_END: usize = word_after::<TxNoProgressWindowUs,
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for DatagramFragmentBurst {
+#[cfg(feature = "reader-never-waits")]
+unsafe impl LimitField<SessionLimits> for LinkTxNoProgressMs {
     const WORD: usize = TX_EXPIRY_CLOSE_AFTER_WORD_END;
+}
+
+/// The word after those of `LINK_TX_NO_PROGRESS_MS` in [`SessionLimits`]: after the words
+/// it keeps where the build has reader-never-waits, and the word it would keep its value in
+/// where it does not.
+#[cfg(feature = "reader-never-waits")]
+const LINK_TX_NO_PROGRESS_MS_WORD_END: usize = word_after::<LinkTxNoProgressMs, SessionLimits>();
+#[cfg(not(feature = "reader-never-waits"))]
+const LINK_TX_NO_PROGRESS_MS_WORD_END: usize = TX_EXPIRY_CLOSE_AFTER_WORD_END;
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for DatagramFragmentBurst {
+    const WORD: usize = LINK_TX_NO_PROGRESS_MS_WORD_END;
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -4196,14 +4359,15 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 
 /// Whether the build has the capability of each limit of [`SESSION_LIMITS`] that belongs to one,
 /// in its order: a limit the build does not have is not there.
-const SESSION_LIMIT_CAPABILITIES: [bool; 3] = [
+const SESSION_LIMIT_CAPABILITIES: [bool; 4] = [
     cfg!(feature = "commit-rows"),
     cfg!(feature = "keyexpr-declare-on-interest"),
     cfg!(feature = "tx-expiry-run"),
+    cfg!(feature = "reader-never-waits"),
 ];
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 73 + count_set(&SESSION_LIMIT_CAPABILITIES);
+pub const SESSION_LIMIT_COUNT: usize = 75 + count_set(&SESSION_LIMIT_CAPABILITIES);
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4259,9 +4423,13 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "SESSION_MAX_REMOTE_DECLS",
     "SESSION_MAX_INBOUND_SUB_INTERESTS",
     "QUERIER_MAX_PENDING_QUERIES",
+    "WAIT_BEFORE_DROP_US",
+    "WAIT_BEFORE_CLOSE_US",
     "TX_NO_PROGRESS_WINDOW_US",
     #[cfg(feature = "tx-expiry-run")]
     "TX_EXPIRY_CLOSE_AFTER",
+    #[cfg(feature = "reader-never-waits")]
+    "LINK_TX_NO_PROGRESS_MS",
     "DATAGRAM_FRAGMENT_BURST",
     "DATAGRAM_FRAGMENT_GAP_US",
     "QUERY_PARAMETERS_MAX_BYTES",
@@ -4343,9 +4511,13 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<SessionMaxRemoteDecls>(),
     LimitEntry::of::<SessionMaxInboundSubInterests>(),
     LimitEntry::of::<QuerierMaxPendingQueries>(),
+    LimitEntry::of::<WaitBeforeDropUs>(),
+    LimitEntry::of::<WaitBeforeCloseUs>(),
     LimitEntry::of::<TxNoProgressWindowUs>(),
     #[cfg(feature = "tx-expiry-run")]
     LimitEntry::of::<TxExpiryCloseAfter>(),
+    #[cfg(feature = "reader-never-waits")]
+    LimitEntry::of::<LinkTxNoProgressMs>(),
     LimitEntry::of::<DatagramFragmentBurst>(),
     LimitEntry::of::<DatagramFragmentGapUs>(),
     LimitEntry::of::<QueryParametersMaxBytes>(),
@@ -4970,17 +5142,16 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: PackedNames<53, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+pub static CAPACITY_LIMITS: PackedNames<52, { packed_len(&CAPACITY_LIMIT_IDS) }> =
     PackedNames::new(CAPACITY_LIMIT_IDS);
 
 /// The words [`CAPACITY_LIMITS`] packs, in its order.
-const CAPACITY_LIMIT_IDS: [&str; 53] = [
+const CAPACITY_LIMIT_IDS: [&str; 52] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "LINK_TX_BATCHES",
     "LINK_RX_BATCHES",
     "HELD_SESSIONS",
-    "CALLBACK_THREADS",
     "ENGINE_ROWS",
     "HELD_SAMPLES",
     "HELD_REPLIES",

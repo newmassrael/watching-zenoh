@@ -19,6 +19,8 @@
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
+#[cfg(feature = "link-write-filter")]
+use wz_session_core::link_settings::LinkWriteFilter;
 use wz_session_core::link_settings::{
     LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
 };
@@ -27,17 +29,9 @@ use wz_session_core::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::abi::z_loaned_config_t;
 use crate::config::{stating, ConfigState};
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
+    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
-// Refused for what a build leaves out: the program's transport, the times, a dispatch task, or the
-// tasks.
-#[cfg(any(
-    not(feature = "app-transport"),
-    not(feature = "link-times"),
-    not(feature = "link-dispatch")
-))]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
 /// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -71,6 +65,15 @@ pub const ZEXT_LINK_CROSSING_SESSION: zext_link_crossing_t = 0;
 pub const ZEXT_LINK_CROSSING_TIE_BY_ZID: zext_link_crossing_t = 1;
 /// Each link is a face of its own, as each link zenoh-pico's peer is dialled over is a peer.
 pub const ZEXT_LINK_CROSSING_KEEP_EACH: zext_link_crossing_t = 2;
+
+/// How a write filter answers on one link (`ZEXT_LINK_WRITE_FILTER_*`).
+pub type zext_link_write_filter_t = u8;
+/// The session's: its `write-filter-scope` policy.
+pub const ZEXT_LINK_WRITE_FILTER_SESSION: zext_link_write_filter_t = 0;
+/// A write is held back from the link by what the link's own peer declared.
+pub const ZEXT_LINK_WRITE_FILTER_ON: zext_link_write_filter_t = 1;
+/// No write is held back from the link.
+pub const ZEXT_LINK_WRITE_FILTER_OFF: zext_link_write_filter_t = 2;
 
 /// What one link is opened with apart from the session's, sized by the program
 /// (`crate::sized_in`). Zero is every member's default: the session's width, the config's
@@ -142,6 +145,13 @@ pub struct zext_link_settings_t {
     pub reserved_open: [u8; 3],
     /// The keepalives a group sends in one lease; 0 for the group's. A group's alone.
     pub group_keep_alive: u32,
+    /// How many links taken on the endpoint the session holds at once; 0 for the session's limit
+    /// alone. A listener's alone.
+    pub max_links: u32,
+    /// How a write filter answers on the link (`ZEXT_LINK_WRITE_FILTER_*`).
+    pub write_filter: zext_link_write_filter_t,
+    /// Zero.
+    pub reserved_filter: [u8; 3],
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -175,6 +185,9 @@ impl zext_link_settings_t {
         first_open_stated: 0,
         reserved_open: [0; 3],
         group_keep_alive: 0,
+        max_links: 0,
+        write_filter: ZEXT_LINK_WRITE_FILTER_SESSION,
+        reserved_filter: [0; 3],
     };
 }
 
@@ -204,7 +217,10 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_link_settings_t, first_open_stated) == 120);
     assert!(core::mem::offset_of!(zext_link_settings_t, reserved_open) == 121);
     assert!(core::mem::offset_of!(zext_link_settings_t, group_keep_alive) == 124);
-    assert!(size_of::<zext_link_settings_t>() == 128);
+    assert!(core::mem::offset_of!(zext_link_settings_t, max_links) == 128);
+    assert!(core::mem::offset_of!(zext_link_settings_t, write_filter) == 132);
+    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_filter) == 133);
+    assert!(size_of::<zext_link_settings_t>() == 136);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
@@ -249,6 +265,30 @@ fn crossing_of(code: zext_link_crossing_t) -> Result<Option<CrossingLinks>, ZRes
     }
 }
 
+/// The rule for the write filters a code names: `None` for the session's, an `Err` for a code no
+/// constant names, and [`ZEXT_ERR_UNSUPPORTED`] for a rule in a build that reads none.
+#[cfg(feature = "link-write-filter")]
+fn write_filter_of(code: zext_link_write_filter_t) -> Result<Option<LinkWriteFilter>, ZResult> {
+    match code {
+        ZEXT_LINK_WRITE_FILTER_SESSION => Ok(None),
+        ZEXT_LINK_WRITE_FILTER_ON => Ok(Some(LinkWriteFilter::On)),
+        ZEXT_LINK_WRITE_FILTER_OFF => Ok(Some(LinkWriteFilter::Off)),
+        _ => Err(Z_EINVAL),
+    }
+}
+
+/// [`ZEXT_ERR_UNSUPPORTED`] for a rule for the write filters, which a build without
+/// `link-write-filter` refuses rather than open the link by the session's, and an `Err` for a
+/// code no constant names.
+#[cfg(not(feature = "link-write-filter"))]
+fn no_write_filter(code: zext_link_write_filter_t) -> Result<(), ZResult> {
+    match code {
+        ZEXT_LINK_WRITE_FILTER_SESSION => Ok(()),
+        ZEXT_LINK_WRITE_FILTER_ON | ZEXT_LINK_WRITE_FILTER_OFF => Err(ZEXT_ERR_UNSUPPORTED),
+        _ => Err(Z_EINVAL),
+    }
+}
+
 /// Whether the program's struct states a time of the link's own, which a build without `link-times`
 /// refuses rather than open the link at the session's as though it had stated none.
 #[cfg(not(feature = "link-times"))]
@@ -271,8 +311,16 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         || raw.reserved_group != 0
         || raw.reserved_link != [0; 7]
         || raw.reserved_open != [0; 3]
+        || raw.reserved_filter != [0; 3]
     {
         return Err(Z_EINVAL);
+    }
+    #[cfg(feature = "link-write-filter")]
+    let write_filter = write_filter_of(raw.write_filter)?;
+    #[cfg(not(feature = "link-write-filter"))]
+    no_write_filter(raw.write_filter)?;
+    if raw.max_links != 0 {
+        return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let initial_sn = match raw.initial_sn_stated {
         0 => None,
@@ -313,6 +361,8 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         // A wait with the flag that states it left out is one the program meant to state.
         _ => return Err(Z_EINVAL),
     };
+    #[cfg(feature = "link-write-filter")]
+    let settings = settings.with_write_filter(write_filter);
     Ok(settings
         .with_sn_resolution(sn_resolution)
         .with_initial_sn(initial_sn)
@@ -346,7 +396,11 @@ fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
         LinkSettingsRefused::Zero(_)
         | LinkSettingsRefused::NotOfItsKind(_)
         | LinkSettingsRefused::PastOuter { .. }
+        | LinkSettingsRefused::LeaseSpentSilent { .. }
         | LinkSettingsRefused::NoNode => Z_EINVAL,
+        // Judged by the open alone, which answers its own code.
+        #[cfg(feature = "link-write-filter")]
+        LinkSettingsRefused::RoutedWriteFilter => Z_EINVAL,
     }
 }
 
@@ -378,14 +432,15 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a `struct_size`
 /// under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this library's,
 /// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
-/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier or crossing code no
-/// constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
+/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier, crossing or write filter
+/// code no constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
 /// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
 /// interval, member cap, handshake bound, exchange's bound, wait for room or wait between tries of
 /// 0 is the session's or the group's, and a `retry_most_ms` with no `retry_ms`, a
 /// `first_open_stated` other than 0 or 1 or a `first_open_ms` with it 0 is `Z_EINVAL`, where a
 /// build without `link-times` answers any of the times stated, from `send_ms` on, with
-/// `ZEXT_ERR_UNSUPPORTED`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
+/// `ZEXT_ERR_UNSUPPORTED`, as one without `link-write-filter` answers a write filter's rule and any
+/// build a `max_links`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
 /// leaves out, and a crossing its `crossing-links` domain leaves out;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
@@ -666,10 +721,10 @@ pub(crate) enum SessionStacks {
 }
 
 /// The stacks a session opened from `cfg` opens over: those its links ride, or, when
-/// it names no link, the program's transport if the config is handed one. Its links are the group
-/// its keys join alone (`group`), which is their one transport (`crate::session::read_open`), and
-/// otherwise every connect locator and the listen locator; and beside them the groups the config's
-/// rows join, which ride a stack as the keys' links do.
+/// it names no link, the program's transport if the config is handed one. Its links are every
+/// connect locator and the listen locator, or the group a client joins off its connect locators
+/// alone (`group`), the rest being alternatives it opens none of (`crate::session::read_open`); and
+/// beside them the groups the config's rows join, which ride a stack as the keys' links do.
 #[cfg(feature = "app-transport")]
 pub(crate) fn session_stacks(
     cfg: &ConfigState,
@@ -689,7 +744,7 @@ pub(crate) fn session_stacks(
             _ => Some(on),
         };
     };
-    if let Some(group) = group {
+    if let Some(group) = group.filter(|_| open.dial_whatami == wz_session_core::WhatAmI::Client) {
         read(group);
     } else {
         #[cfg(not(feature = "listen-set"))]
@@ -1230,6 +1285,71 @@ mod tests {
                 wz_session_core::link_settings::LinkMember::Lease
             )),
             Z_EINVAL
+        );
+    }
+
+    /// A write filter's rule is held as its code names it, for an endpoint and for a node, 0 the
+    /// session's; a code no constant names and a reserved byte set are refused, and a struct that
+    /// ends where the program was built before the member states none. A build without
+    /// `link-write-filter` refuses a rule and holds nothing. A `max_links` is refused whole. Turned
+    /// red by a rule read off another byte, or one a build cannot keep and answers as kept.
+    #[test]
+    fn a_write_filters_rule_is_held_as_its_code_names_it() {
+        let mut cfg = config(false);
+        let ruled = |write_filter| zext_link_settings_t {
+            write_filter,
+            ..zext_link_settings_t::DEFAULT
+        };
+        for raw in [
+            ruled(3),
+            zext_link_settings_t {
+                reserved_filter: [0, 0, 1],
+                ..zext_link_settings_t::DEFAULT
+            },
+        ] {
+            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
+        }
+        let counted = zext_link_settings_t {
+            max_links: 1,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &counted), ZEXT_ERR_UNSUPPORTED);
+        let node = crate::zid::z_id_t { id: [7; 16] };
+        let state_node = |raw: &zext_link_settings_t| {
+            let mut other = config(false);
+            // SAFETY: a live config, a zid and a whole statement.
+            unsafe { zext_config_set_node_settings(&mut loaned(&mut other), &node, raw) }
+        };
+        #[cfg(feature = "link-write-filter")]
+        {
+            for (code, rule) in [
+                (ZEXT_LINK_WRITE_FILTER_ON, Some(LinkWriteFilter::On)),
+                (ZEXT_LINK_WRITE_FILTER_OFF, Some(LinkWriteFilter::Off)),
+                (ZEXT_LINK_WRITE_FILTER_SESSION, None),
+            ] {
+                assert_eq!(state(&mut cfg, DIAL, &ruled(code)), Z_OK);
+                assert_eq!(
+                    held(&cfg, DIAL),
+                    LinkSettings::default().with_write_filter(rule)
+                );
+                assert_eq!(state_node(&ruled(code)), Z_OK);
+            }
+        }
+        #[cfg(not(feature = "link-write-filter"))]
+        for code in [ZEXT_LINK_WRITE_FILTER_ON, ZEXT_LINK_WRITE_FILTER_OFF] {
+            assert_eq!(state(&mut cfg, DIAL, &ruled(code)), ZEXT_ERR_UNSUPPORTED);
+            assert_eq!(state_node(&ruled(code)), ZEXT_ERR_UNSUPPORTED);
+        }
+        // The struct of a program built before the member: it ends at the group's keep-alives.
+        let earlier = zext_link_settings_t {
+            struct_size: core::mem::offset_of!(zext_link_settings_t, max_links),
+            ..ruled(ZEXT_LINK_WRITE_FILTER_ON)
+        };
+        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            LinkSettings::default(),
+            "no byte past its size is read"
         );
     }
 
@@ -2053,12 +2173,13 @@ mod tests {
             }
         }
 
-        // The stacks of an open under `policy`, whose choice of a group is the policy's. No config
-        // of this test listens on a group.
+        // The stacks of an open under `policy`, whose choice of a group it connects to is the
+        // policy's.
         let stacks = |cfg: &ConfigState,
                       open: &OpenConfig<'_>,
                       policy: &wz_session_core::policy::SessionPolicy| {
-            let group = crate::session::group_opened(open.listen, false, open.connect, policy);
+            let listened = open.listen.is_some_and(crate::session::is_group_endpoint);
+            let group = crate::session::group_opened(open.listen, listened, open.connect, policy);
             session_stacks(cfg, open, group)
         };
 
@@ -2165,10 +2286,24 @@ mod tests {
             SessionStacks::System
         );
 
-        // A group a session joins off its connect locators is its one transport, so the stack of the
-        // locator after it is none of the session's.
-        let mut cfg = ConfigState::default();
+        // A group listened on is joined beside what the session dials, so the stack of each is the
+        // session's.
         let group = c"udp/224.0.0.224:7447#iface=lo";
+        let mut cfg = ConfigState::default();
+        for (key, locator) in [(Z_CONFIG_LISTEN_KEY, group), (Z_CONFIG_CONNECT_KEY, DIAL)] {
+            assert_eq!(cfg.insert(key, locator.to_str().unwrap()), Z_OK);
+        }
+        handed(&mut cfg);
+        assert_eq!(state(&mut cfg, group, &system), Z_OK);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(
+            stacks(&cfg, &open, &crate::session::opening_policy()),
+            SessionStacks::Both
+        );
+
+        // A group a client joins off its connect locators is the first of its alternatives, so the
+        // stack of the locator after it is none of the session's.
+        let mut cfg = ConfigState::default();
         for locator in [DIAL.to_str().unwrap(), group.to_str().unwrap()] {
             assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, locator), Z_OK);
         }

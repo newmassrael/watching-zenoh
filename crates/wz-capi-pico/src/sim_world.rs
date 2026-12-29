@@ -193,6 +193,12 @@ struct State {
     renumber_acks: Option<u64>,
     /// How many `OpenAck`s were carried renumbered.
     renumbered: usize,
+    /// How many batches the world carries before the one it loses (`World::lose_batch`).
+    #[cfg(feature = "config-policy")]
+    loses: Option<usize>,
+    /// How many of the `OpenAck`s sent from now on the world loses (`World::lose_open_acks`).
+    #[cfg(feature = "config-policy")]
+    loses_acks: usize,
     /// The ends whose stream went with nothing told to them: what they send is taken and goes
     /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
     /// the connection stands.
@@ -247,7 +253,8 @@ struct State {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     statements: Vec<Configure>,
 }
@@ -260,9 +267,24 @@ struct State {
     feature = "config-limits",
     feature = "config-policy",
     feature = "entropy-source",
-    feature = "link-tasks"
+    feature = "link-tasks",
+    feature = "unstable-api"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
+
+/// Whether `sent` is a batch that starts with an `OpenAck`: one length-prefixed batch of a stream,
+/// or a datagram's.
+#[cfg(feature = "config-policy")]
+fn is_open_ack(sent: &[u8]) -> bool {
+    use wz_codecs::wire_const::{FLAG_T_OPEN_A, T_MID_OPEN};
+    let batch = match sent.split_first_chunk::<2>() {
+        Some((prefix, body)) if usize::from(u16::from_le_bytes(*prefix)) == body.len() => body,
+        _ => sent,
+    };
+    batch
+        .first()
+        .is_some_and(|header| header & 0x1f == T_MID_OPEN && header & FLAG_T_OPEN_A != 0)
+}
 
 /// `batch`, one length-prefixed batch of a stream, again with the `initial_sn` it announces `by`
 /// numbers lower, where it is an `OpenAck`; `None` for any other batch.
@@ -438,7 +460,6 @@ impl Node {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "config-policy",
-        feature = "config-limits",
         any(
             all(
                 feature = "transfer-endpoint",
@@ -450,7 +471,8 @@ impl Node {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             )
         )
     ))]
@@ -468,7 +490,6 @@ impl Node {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "config-policy",
-        feature = "config-limits",
         any(
             all(
                 feature = "transfer-endpoint",
@@ -480,7 +501,8 @@ impl Node {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             )
         )
     ))]
@@ -548,8 +570,10 @@ impl World {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -558,8 +582,7 @@ impl World {
                 feature = "link-peer"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn moving(step_ms: u64) -> Arc<Self> {
         Self::carrying_on(STREAMS, StillClock::of_this_thread(LOOKS, step_ms))
@@ -593,8 +616,7 @@ impl World {
         feature = "publication-fallback",
         feature = "face-send-places",
         feature = "link-peer",
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn time_base(&self) -> *const crate::time_base::zext_loaned_time_base_t {
         self.time.loan()
@@ -671,11 +693,19 @@ impl World {
     /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
     /// its has no room for waits for none.
     #[cfg(all(
-        feature = "multi-thread",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer"
+        not(wz_additional_apart),
+        any(
+            all(feature = "replay-cache", feature = "advanced", feature = "query"),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer",
+                feature = "config-limits"
+            )
+        ),
+        feature = "config-policy"
     ))]
     pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_LISTEN_KEY, true)
@@ -738,7 +768,8 @@ impl World {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     pub(crate) fn configure_next_open(
         &self,
@@ -889,8 +920,10 @@ impl World {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -899,8 +932,7 @@ impl World {
                 feature = "link-peer"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn stop_reading(&self, node: &Node, takes: usize) {
         let mut state = self.state();
@@ -921,8 +953,10 @@ impl World {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -931,8 +965,7 @@ impl World {
                 feature = "link-peer"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn read_again(&self) {
         let mut state = self.state();
@@ -953,6 +986,20 @@ impl World {
         self.state()
             .scripted
             .push((node.transport(), answer, taken));
+    }
+
+    /// Lose the batch the world is handed after `before` more of them, whichever end sends it: taken
+    /// whole by the program's stack and carried nowhere, as a network loses a datagram, with
+    /// neither end told.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_batch(&self, before: usize) {
+        self.state().loses = Some(before);
+    }
+
+    /// Lose the next `count` `OpenAck`s sent, as [`Self::lose_batch`] loses a batch.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_open_acks(&self, count: usize) {
+        self.state().loses_acks = count;
     }
 
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
@@ -1165,7 +1212,8 @@ impl World {
                 feature = "config-limits",
                 feature = "config-policy",
                 feature = "entropy-source",
-                feature = "link-tasks"
+                feature = "link-tasks",
+                feature = "unstable-api"
             ))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
@@ -1315,6 +1363,21 @@ impl World {
             }
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
+            }
+            #[cfg(feature = "config-policy")]
+            if !bytes.is_empty() {
+                match state.loses {
+                    Some(0) => {
+                        state.loses = None;
+                        return Some((ZEXT_LINK_OK, bytes.len()));
+                    }
+                    Some(before) => state.loses = Some(before - 1),
+                    None => {}
+                }
+                if state.loses_acks > 0 && is_open_ack(bytes) {
+                    state.loses_acks -= 1;
+                    return Some((ZEXT_LINK_OK, bytes.len()));
+                }
             }
             if let Some(at) = state
                 .scripted
@@ -1619,9 +1682,9 @@ impl World {
         };
         assert_eq!(
             refused, None,
-            "a step of a session of the world was refused"
+            "{what}: a step of a session of the world was refused"
         );
-        assert!(!restless, "an open's turn never came to rest");
+        assert!(!restless, "{what}: an open's turn never came to rest");
         assert!(reached, "STALL: {what} after {TURNS} turns");
     }
 

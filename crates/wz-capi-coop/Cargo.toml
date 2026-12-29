@@ -985,9 +985,8 @@ close-tells-peers = [
     "wz-session-core/carries-close-tells-peers",
 ]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
-# the session core's feature of the same name: the reserved encoding refused, a timestamp stack
-# read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
-# leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
+# the session core's feature of the same name: a timestamp stack read, a zid held to an id, a
+# suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused.
 ext-body-rules = ["wz-session-core/ext-body-rules", "wz-session-core/carries-ext-body-rules"]
 # `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory extension
 # may be read past, as zenoh's reader does, the session core's feature of the same name: a window
@@ -1093,9 +1092,10 @@ group-port-kept = []
 group-join-retry = []
 # `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused,
 # its Final not sent, kept in the group's row and gone on with from that reply by the row's walks
-# until it is written whole. Off, as zenoh-pico's answer on its multicast transport, the answer
-# stops at the refused reply: what was written stays written, no Final follows and nothing of it
-# is kept. It changes nothing in a build that joins no group.
+# until it is written whole. Off, the answer stops at the refused reply: what was written stays
+# written, no Final follows, and what it left out is declared to the group again once the socket
+# has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused
+# for room. It changes nothing in a build that joins no group.
 group-answer-resume = []
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-runtime-posix`'s feature of the same name), which this feature puts in the policy's domain
@@ -1178,14 +1178,15 @@ face-send-places = ["reader-never-waits"]
 # in its call comes back for a chain its link found no room for, so the chain is kept for it
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
-# (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it. A change of the
+# (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it, and the link says how
+# long its stream took none of it (`wz-runtime-coop/reader-never-waits`). A change of the
 # declarations its link had no room for is owed, in the rows it is of (`wz-session-core/told-rows`).
 # The read writes on its link under the face's place, as every send on the face does, so the
 # link's conduits keep no lock of their own.
 reader-never-waits = [
     "wz-session-core/tx-kept-chain",
     "wz-session-core/told-rows",
-    "wz-runtime-coop/keeps-rest",
+    "wz-runtime-coop/reader-never-waits",
 ]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
@@ -1194,6 +1195,16 @@ reader-never-waits = [
 # its faces is up. Without it each put to the groups is decided by a take of the session, and the
 # keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
+# A put or a delete the session sends both on a link and to a group told once by a node that hears it
+# both ways (`src/engine/two_ways.rs`), for a session whose policy of the same name is on: one number
+# goes on both copies, and of a node the session hears both ways the copy that comes first is handed
+# on. Off, no message carries a number and each copy is handed on, as zenoh-pico hands them. A build
+# that joins no group or puts nothing has nothing of it (`build.rs`, `wz_two_ways`).
+group-link-once = [
+    "multicast-beside-unicast",
+    "wz-session-core/group-link-once",
+    "wz-session-core/carries-group-link-once",
+]
 # The Pushes of one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read keeps the bytes before the body of
 # one Push it read, and hands each that says the same but for its key and its body, with what its own
@@ -1271,20 +1282,20 @@ unixpipe-host = [
 # (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
 # that names a group beside an endpoint to dial or listen on, or two groups, is refused by name
 # before anything is built, and a face attached to a session that joined a group is refused the
-# same. It changes nothing in a build that joins no group. The zenoh-pico ABI's door never asks for
-# either, so its library leaves it off. Two of a session's groups on one port are refused by the
-# later group's row at its join, by the links (`LinkOpenError::GroupPortShared`), unless they
-# tell them apart (`group-shared-port`): a host that binds each group's socket on its port's
-# wildcard hands it every group joined on that port. The refusal reads the table of the groups'
-# ports (`group-port-kept`).
+# same. It changes nothing in a build that joins no group. Two of a session's groups on one port
+# are refused by the later group's row before any is joined (`LinkOpenError::GroupPortShared`)
+# where the links do not tell the pair apart (`GroupsApart`): the host's sockets do on Linux and
+# Android and Windows, and elsewhere with `group-shared-port`. A group given its port by the host is judged
+# as it is joined, by the table of the groups' ports (`group-port-kept`).
 # A row keeps a place for each group's face in what it keeps of its telling
 # (`wz-session-core/told-group-faces`).
 multicast-beside-unicast = ["group-port-kept", "wz-session-core/told-group-faces"]
 # `group-shared-port`: two groups of a session on one port, each group's link over the host's
 # sockets keeping the datagrams sent to its own group by the address each was sent to, which the
 # host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no
-# upstream build has it, a later group on an earlier one's port is refused, and nothing of the
-# reading is linked. The program's transport tells no destination, so over it the refusal stands.
+# upstream build has it, nothing of that reading is linked, and a later group on an earlier one's
+# port is refused on a host that does not itself hand each socket its own group alone
+# (`wz-runtime-posix`'s `links_read_their_own`). Over the program's transport its datagram facts decide.
 group-shared-port = ["multicast-beside-unicast", "wz-runtime-posix?/group-destinations"]
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside
@@ -1340,8 +1351,9 @@ link-tls-psk = [
     "wz-session-core/carries-tls-psk-at-link",
 ]
 # The `tls/` link of a pre-shared key on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256,
-# in place of TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks
-# no other: the same material and the same endpoints, and neither end meets an end of the default.
+# beside TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks no
+# other: taken by a link whose material says so (`TlsPsk::takes_tls12`). Off, such material is
+# refused.
 link-tls-psk-legacy-suite = ["link-tls-psk", "wz-tls-mbedtls/psk-legacy-suite"]
 # A `dtls/` link: datagrams sealed by DTLS 1.2 (RFC 6347) with the pre-shared key its endpoint
 # states (`tls::dtls::HostDtls`), dialled and listened on beside the host's links
@@ -1355,7 +1367,7 @@ link-dtls = ["link-tls-psk", "udp-listen", "wz-tls-mbedtls/dtls", "wz-runtime-co
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls", "wz-open-plan?/transport-link-tls"]
-# The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
+# The socket buffers of a `tcp/`, a `tls/` and a `udp/` link (`wz-runtime-coop`'s and
 # `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
 # plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
 # makes its host dials of.
@@ -1511,6 +1523,17 @@ link-facts = [
     "wz-session-mcu?/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
+# Which links did not take a write and why the first did not, noted for the thread that made it as each
+# fails it (`wz-session-core`'s `write_failure`), with the number the link's stack gave
+# (`wz-runtime-coop`'s `call-cause`); and why each endpoint of a session came to no link, with the
+# number its stack gave, and how often it was tried (`Session::endpoint_facts`): a row of sixteen
+# bytes for each endpoint, in the session's state. Off by default: a build without it keeps, notes and
+# reads none of it.
+call-cause = [
+    "wz-capi-port/call-cause",
+    "wz-session-core/call-cause",
+    "wz-runtime-coop/call-cause",
+]
 # What a session counted since its open, read with no callback (`Session::session_counts`): the
 # transport counters of every link it held and every join of a group, those up and those let go of
 # (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and
@@ -1641,6 +1664,16 @@ link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings
 # handshake's exchanges, the open's wait for its first link and a group's keep-alives in a lease.
 # Without it each is the session's.
 link-times = ["link-settings", "wz-runtime-coop/link-times", "wz-session-core/link-times"]
+# Whether a write is held back from one link by what its peer declared (`wz-session-core`'s
+# `link-write-filter`). Without it every link follows the session's `write-filter-scope`.
+link-write-filter = [
+    "link-settings",
+    "wz-runtime-coop/link-write-filter",
+    "wz-session-core/link-write-filter",
+]
+# How many links taken on one listened endpoint the session holds at once (`wz-session-core`'s
+# `link-capacity`). Without it the session's whole count is the only one.
+link-capacity = ["link-settings", "wz-session-core/link-capacity"]
 # `link-tasks`: a path's receive task (`src/engine/path_tasks.rs`, `docs/design/link-paths.md`
 # section 4): the links of a path that asks one are read by a thread of the path's own, the owner of
 # their faces apart from the process's pool, so a link outside the path, or a callback blocked on
@@ -2133,6 +2166,9 @@ link-socket-place = "upstream: zenoh's links are placed by three keys of their e
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 session-close-ingress = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

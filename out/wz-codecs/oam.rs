@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4c3ccbebaf0625b9a6c229ec689c53ff62c595939e2f11c20bd9c82fe988e4be
+// source-hash: 1c68652a17a7c5dfe26b49222cd02adeb505de867bc7131d819c7c60550e4a2e
 // source: oam.scxml
 // SCE-MAP: oam.scxml:50 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x4c3ccbebaf0625b9;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x1c68652a17a7c5df;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -297,7 +297,7 @@ unsafe impl<S: OamStated> ::sce_forge_runtime::table::TableType for OamIn<S> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x4c3ccbebaf0625b9,
+                document: 0x1c68652a17a7c5df,
                 codec: "oam",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -1150,7 +1150,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for OamParts<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x4c3ccbebaf0625b9,
+                document: 0x1c68652a17a7c5df,
                 codec: "oam",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -1164,12 +1164,12 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for OamParts<'a> {
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -1669,7 +1669,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for OamView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0x4c3ccbebaf0625b9,
+                document: 0x1c68652a17a7c5df,
                 codec: "oam",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

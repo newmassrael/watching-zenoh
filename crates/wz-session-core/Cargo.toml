@@ -224,6 +224,9 @@ carries-multicast-loopback = []
 carries-group-tx-coalesce = []
 # A group joined from a connect locator (`connect-joins-group`), read by the pico door's open.
 carries-connect-joins-group = []
+# A put sent both on a link and to a group told once (`group-link-once`), which the cooperative
+# engine numbers and reads.
+carries-group-link-once = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
@@ -275,11 +278,11 @@ handshake-regions = []
 lease-expiry-close = []
 
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
-# (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
-# stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255
-# bytes, and the bytes a body's fields leave over refused. The first five are zenoh's readers'; the
-# last is wz's own. Without it a chain is read as zenoh-pico's reader reads it (`ext_admit`), the
-# refusals it does not make are not made. On by default; the pico ABI turns it on through its
+# (contract switch C33, `ext_body_rules`): a timestamp stack read, a zid held to an id, an
+# undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes a body's fields
+# leave over refused. The first four are zenoh's readers'; the last is wz's own. Without it a chain
+# is read as zenoh-pico's reader reads it but for the reserved encoding, which every build refuses
+# (`ext_admit`). On by default; the pico ABI turns it on through its
 # capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
 ext-body-rules = []
 
@@ -385,8 +388,9 @@ link-peer = []
 
 # `entity-link-rules`: how a row reads its set (`link_restriction::LinkRule`): either name of a face,
 # as without it; the links of its making and the peers a table names as two conditions that must both
-# hold, the peers no table names admitted unless the row asks registered peers alone; and a
-# subscriber that hears every link while its declaration goes to its set alone. Without it a row
+# hold, the peers no table names admitted unless the row asks registered peers alone; a
+# subscriber that hears every link while its declaration goes to its set alone; and an entity on
+# every link, which takes no set a table names for it. Without it a row
 # keeps no rule and reads its set by either name. Off by default, as zenoh-pico has no set; named by
 # the cooperative engine's `entity-link-rules`.
 entity-link-rules = ["link-sets"]
@@ -1050,9 +1054,16 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
-# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
+# Whether a write is held back from one link by what its peer declared, apart from the session's
+# `write-filter-scope`, in the same statement. Without it a statement has no such member and each
+# link follows the session's.
+link-write-filter = ["link-settings"]
+# How many links taken on one listened endpoint a session holds at once, in the same statement.
+# Without it a statement has no such member and the session's whole count is the only one.
+link-capacity = ["link-settings"]
+# The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
-# its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
+# its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
 # the two are keys no link of the build reads, and no byte of the image names them.
 stream-socket-buffers = []
 # Where the socket of a link is bound and how its packets are marked (`iface`, `bind`, `dscp`) as
@@ -1171,6 +1182,10 @@ pubsub-source-info = []
 # so a build without it links none of that. The `ts_stack` module's types stay with `alloc`:
 # `PushMetadata`, `Sample` and `PublishOptions` hold a stack as a value that is `None` here.
 pubsub-ts-stack = ["alloc"]
+# The number of a Push sent both on a link and to a group (extension 0x0b of wz's own): the slot of
+# it in `PushMetadata`, its write into the outer chain and its read off a Push received, and the
+# numbers a link keeps (`way_number`). A build without it writes and reads none.
+group-link-once = ["codec-push"]
 
 # R311y307 — the Push QoS extension (network ext id 0x01, ENC_ZINT) is ONE
 # compile unit. `pubsub-qos` gates its encode (`build_push_outer_extensions`)
@@ -1380,6 +1395,18 @@ app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-own", "dep:wz-platform"]
 # parses what is held where it lies. The stack's thread that gives a place back wakes the
 # session by a counted waker, so a count is let go of beside the library's calls (`threads-let-go`).
 app-link-lend = ["app-link", "wz-own/threads-let-go"]
+
+# call-cause (why a link ended, told apart where it is told as another cause's otherwise) — a stream
+# that ended inside a frame, a program's transport that said more bytes than it was given, what the
+# peer answered the handshake with refused, and this side's own record of a link found broken
+# (`link::LostCause::found`, `link::LostCause::inside`). Without it each is told as before: the peer's
+# close, or a failure with no number. With it, too, why an endpoint came to no link is kept with the
+# number its stack gave, a row for each endpoint of the session (`endpoint_tries`): a dial's refusal
+# holds the host's number, a secure channel's failure its own, and a peer's Close its reason. Which
+# links did not take a write, and why the first did not, is kept for the thread that made it in the
+# platform's words of a thread (`write_failure`, `wz-platform`). A build that asks for none keeps no
+# byte of it.
+call-cause = ["dep:wz-platform"]
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,
@@ -2098,6 +2125,13 @@ told-link-facts = []
 # `reader-never-waits` name it. On by default.
 told-rows = []
 
+# `reader-never-waits`: a session whose links keep what their streams did not take and write it on
+# from any step asks each, as it reads its deadlines, how long its stream took nothing of what it is
+# owed (`BoxedLinkDriver::takes_nothing_ms`), and ends one past `LINK_TX_NO_PROGRESS_MS` as it ends
+# one whose lease ran out. Off by default: named by the cooperative engine's feature of the same
+# name, whose links alone answer. Without it a statement of the limit is refused by name.
+reader-never-waits = []
+
 # `told-group-faces`: a row's told set has a place for each group a session's task cells hold beside
 # its links, where `told-rows` keeps one; without it for one group, the session's transport. Named by
 # the cooperative engine's `multicast-beside-unicast`.
@@ -2435,6 +2469,9 @@ wz-session-core-test-support = { path = "../wz-session-core-test-support" }
 # The Init and Open a peer sends, as bytes written by hand: what the handshake tests
 # (`tests/it/files/handshake`) feed a session and hold its answer to.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+# A test run alone in its process (`ran_alone`): the process holds one live dictionary of key ids, which
+# the tests of it (`shared_key_ids`) would otherwise take from one another.
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/
@@ -2486,13 +2523,19 @@ workspace = true
 [package.metadata.wz.basis]
 carries-lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+call-cause = "use: A program told that a link ended learns whether its peer left between two frames or inside one, and whether the end was its own transport's or the library's fault, without reading a log."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
+reader-never-waits = "use: A session whose peer speaks and never reads can be given a bound on how long that may last, apart from the lease."
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+carries-group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

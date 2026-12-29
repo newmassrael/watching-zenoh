@@ -969,18 +969,13 @@ pub struct TxPipeline {
     /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `keep_alive_tracker.timeout(),`).
     pub close_wait_us: u64,
-    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds: how
-    /// long a link that writes each frame whole in the call that sends it waits with its stack
-    /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
-    /// found no room for that long is let go of.
+    /// How long a link that writes each frame whole in the call that sends it waits there with its
+    /// stack taking nothing, in microseconds: as long as a blocking send waits for room, which is
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close` within what the lease
+    /// leaves (`crate::lease::lease_left_us`). What its end costs is the message: a frame no byte of
+    /// which went is let go, and the rest of one its stack began is written on by the link's next
+    /// send. The link ends for its time by its lease alone.
     pub write_wait_us: u64,
-    /// How long such a link waits before its stream took a byte of the frame, in microseconds, and
-    /// never longer than `write_wait_us`: within what the lease leaves
-    /// (`crate::lease::lease_left_us`), as a blocking send's wait for room. The frame is let go then
-    /// and its link stands. Once a byte of it went the end of the wait is the end of the link, and
-    /// the lease is no reason to end it sooner: a peer that reads again finds that byte, which
-    /// counts its lease anew.
-    pub begin_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -990,7 +985,6 @@ impl TxPipeline {
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
         write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
-        begin_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 
@@ -1417,7 +1411,9 @@ pub trait BoxedLinkDriver {
 
     /// When the first frame the link keeps is due, on the session's clock in microseconds: `None`
     /// where it keeps none, or where what it keeps waits behind a frame
-    /// its session has not handed it yet, whose hand-over tells the link the time.
+    /// its session has not handed it yet, whose hand-over tells the link the time. One that waits
+    /// for its socket's room alone is due at no time (`due_word::NO_DUE`): a step made once the
+    /// socket has room writes it.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
         None
@@ -1442,6 +1438,17 @@ pub trait BoxedLinkDriver {
     /// forward this.
     fn set_lease(&self, lease_ms: u64) {
         let _ = lease_ms;
+    }
+
+    /// How long, in milliseconds up to `now_ms` on the session's clock, the link has owed its
+    /// stream bytes and seen it take none, counted from the first of these questions that found it
+    /// so: naught where it owes nothing or the stream took some since the last. A session that
+    /// bounds it (`LINK_TX_NO_PROGRESS_MS`) asks, and none else. The default is a link that owes
+    /// nothing between two sends. A driver that WRAPS another must forward this.
+    #[cfg(feature = "reader-never-waits")]
+    fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        let _ = now_ms;
+        0
     }
 
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
@@ -1885,7 +1892,32 @@ pub trait BoxedLinkDriver {
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     }
 
-    /// [`Self::tx_slot_send`] of a frame its sender can keep: `None` where the link cannot begin a
+    /// [`Self::tx_slot_send`] of a frame that carries `carried`, which a link that answers a frame
+    /// sent before its wire took it counts where it drops the frame unwritten
+    /// ([`Self::take_unwritten`]). The default is a link that keeps no such count.
+    fn tx_slot_send_carrying(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+        carried: Carried,
+    ) -> LinkSendOutcome {
+        let _ = carried;
+        self.tx_slot_send(slot, start, len, reliability, priority)
+    }
+
+    /// The frames this link answered sent and its wire never took, dropped as the link ended or gave
+    /// up on its wire, and what they carried, since this was last asked: asked of a link that
+    /// writes nothing more, it drops what it holds unwritten first. The default is a link that
+    /// answers a frame sent once its wire took it, or that keeps no count.
+    #[cfg(feature = "link-loss-count")]
+    fn take_unwritten(&self) -> LostFrames {
+        LostFrames::NONE
+    }
+
+    /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
     /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
     /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
     /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
@@ -1900,8 +1932,9 @@ pub trait BoxedLinkDriver {
         len: usize,
         reliability: Reliability,
         priority: crate::qos::Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
-        Some(self.tx_slot_send(slot, start, len, reliability, priority))
+        Some(self.tx_slot_send_carrying(slot, start, len, reliability, priority, carried))
     }
 
     /// [`Self::send_prioritized`] of a frame its sender can keep, handed over as bytes: `None`
@@ -1917,7 +1950,9 @@ pub trait BoxedLinkDriver {
         bytes: &[u8],
         reliability: Reliability,
         priority: crate::qos::Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
+        let _ = carried;
         Some(self.send_prioritized(bytes, reliability, priority))
     }
 
@@ -1967,6 +2002,14 @@ pub trait BoxedLinkDriver {
     /// is one its link failed, where one made as the link had ended is one more made after its
     /// end. The default is a link no send waits in.
     fn ended_a_wait(&self) -> bool {
+        false
+    }
+
+    /// Whether the rest of a frame its stream took in part waits in the link for the session's next
+    /// send: the peer can use no byte of that frame yet, so it is no speech in its keep-alive tick,
+    /// and the KeepAlive the tick owes writes the rest on. The default is a link that leaves none to
+    /// the session.
+    fn leaves_rest(&self) -> bool {
         false
     }
 
@@ -2051,7 +2094,14 @@ pub trait BoxedLinkDriver {
         priority: crate::qos::Priority,
     ) -> LinkSendOutcome {
         let grant = record.lent.grant;
-        self.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
+        self.tx_slot_send_carrying(
+            grant.slot,
+            grant.headroom,
+            len,
+            reliability,
+            priority,
+            record.carried,
+        )
     }
 
     /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
@@ -2076,6 +2126,101 @@ pub trait BoxedLinkDriver {
     /// The default aborts the slot the record was lent as.
     fn ring_abort(&self, record: RingRecord) {
         self.tx_slot_abort(record.lent.grant.slot);
+    }
+}
+
+/// What a frame handed to its link carries of the session's, for the link to count where it answered
+/// the frame sent and drops it unwritten all the same ([`BoxedLinkDriver::take_unwritten`]).
+/// Nothing in a build that counts no loss (`link-loss-count`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    #[cfg(feature = "link-loss-count")]
+    messages: u16,
+    #[cfg(feature = "link-loss-detail")]
+    framed_data: u16,
+}
+
+impl Carried {
+    /// No message: a KeepAlive's, a handshake message's, a fragment's behind which its chain's last
+    /// is yet to come.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "link-loss-count")]
+        messages: 0,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
+    };
+
+    /// A frame its sender answers for as lost: neither it nor what it carries is the link's to
+    /// count.
+    #[cfg(feature = "link-loss-count")]
+    pub const ANSWERED: Self = Self {
+        messages: u16::MAX,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
+    };
+
+    /// `messages` network messages: no batch holds as many as bound the count.
+    #[cfg(feature = "link-loss-count")]
+    pub const fn messages(messages: u32) -> Self {
+        const MOST: u32 = u16::MAX as u32 - 1;
+        Self {
+            messages: if messages < MOST { messages } else { MOST } as u16,
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: 0,
+        }
+    }
+
+    /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
+    #[cfg(feature = "link-loss-detail")]
+    pub const fn of_data(self, framed_data: u32) -> Self {
+        const MOST: u32 = u16::MAX as u32;
+        Self {
+            framed_data: if framed_data < MOST {
+                framed_data
+            } else {
+                MOST
+            } as u16,
+            ..self
+        }
+    }
+}
+
+/// What a link answered sent and dropped unwritten ([`BoxedLinkDriver::take_unwritten`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostFrames {
+    /// The frames, each whatever it carried, and one the wire took part of among them.
+    pub frames: u32,
+    /// The network messages they carried.
+    pub messages: u32,
+    /// How many of them are data, not a declaration or an interest.
+    #[cfg(feature = "link-loss-detail")]
+    pub framed_data: u32,
+}
+
+#[cfg(feature = "link-loss-count")]
+impl LostFrames {
+    /// Nothing.
+    pub const NONE: Self = Self {
+        frames: 0,
+        messages: 0,
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
+    };
+
+    /// One frame more, which carried `carried`, unless its sender answers for it.
+    pub(crate) fn add(&mut self, carried: Carried) {
+        if carried == Carried::ANSWERED {
+            return;
+        }
+        self.frames = self.frames.saturating_add(1);
+        self.messages = self.messages.saturating_add(u32::from(carried.messages));
+        #[cfg(feature = "link-loss-detail")]
+        {
+            self.framed_data = self
+                .framed_data
+                .saturating_add(u32::from(carried.framed_data));
+        }
     }
 }
 
@@ -2131,6 +2276,8 @@ impl TxLent {
 #[derive(Debug, PartialEq, Eq)]
 pub struct RingRecord {
     lent: TxLent,
+    /// What the frame written in it carries.
+    carried: Carried,
 }
 
 // SAFETY: a record's memory is the session's alone from its reservation until it is committed or
@@ -2150,7 +2297,21 @@ impl RingRecord {
     /// committed or given back, as a lent slot's are (`crate::tx_lease::TxLease::lent`), and its
     /// headroom lies within them.
     pub const unsafe fn of(lent: TxLent) -> Self {
-        Self { lent }
+        Self {
+            lent,
+            carried: Carried::NONE,
+        }
+    }
+
+    /// The frame written in the record carries `carried`.
+    #[cfg(feature = "link-loss-count")]
+    pub const fn carry(&mut self, carried: Carried) {
+        self.carried = carried;
+    }
+
+    /// What the frame written in the record carries.
+    pub const fn carried(&self) -> Carried {
+        self.carried
     }
 
     /// The slot the record was lent as.
@@ -4014,19 +4175,115 @@ pub enum LostCause {
     ClosedHere,
     /// THIS side ended the link on a unit of its framing it cannot read: a length past its receive
     /// buffer, as zenoh-pico's stream read refuses one
-    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), or a
-    /// frame its framing refuses. Not [`Self::PeerClosed`]: the peer ended nothing, and its link
-    /// still takes bytes, so the session's `loss-close` policy decides whether a Close tells it,
-    /// as for a read that failed.
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), a
+    /// frame its framing refuses, or one its buffer's count leaves no room for the rest of. Not
+    /// [`Self::PeerClosed`]: the peer ended nothing, and its link still takes bytes, so the
+    /// session's `loss-close` policy decides whether a Close tells it, as for a read that failed.
     Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
     /// names the kind and its own number (`zext_transport_failed`), or which says the link closed
     /// or a send on it failed, told with the kind of the event. The statement ends the link on that
     /// stack, which takes no more bytes over it.
     Stated(LinkCause),
+    /// The secure channel over the link's stream failed, with its own number
+    /// ([`Self::of_channel`]): a certificate one end does not take, an alert, a record that does not
+    /// open. The stream below still takes bytes, as it does past any read that failed.
+    #[cfg(feature = "call-cause")]
+    Channel(i32),
+    /// What THIS side found of the link's end that no other cause here says, by its kind: a stream
+    /// that ended inside a unit ([`Self::inside`]), or what [`Self::found`] is told of. The link
+    /// still takes bytes, as one that ended for the cause this one stands in place of does.
+    #[cfg(feature = "call-cause")]
+    Found(LinkCauseKind),
+}
+
+/// How much of a unit of its framing a link held as it ended: what tells an end inside a unit from
+/// one between two. It holds nothing in a build that tells the two alike (no `call-cause`).
+#[derive(Debug, Clone, Copy)]
+pub struct UnitPart {
+    #[cfg(feature = "call-cause")]
+    held: bool,
+}
+
+impl UnitPart {
+    /// None of one: the link ended between two units, or not at its stream's end.
+    pub const NONE: Self = Self::held(0);
+
+    /// `bytes` of one, not all.
+    #[inline(always)]
+    pub const fn held(bytes: usize) -> Self {
+        #[cfg(not(feature = "call-cause"))]
+        let _ = bytes;
+        Self {
+            #[cfg(feature = "call-cause")]
+            held: bytes > 0,
+        }
+    }
 }
 
 impl LostCause {
+    /// A failure of the secure channel over the link's stream, `code` being the channel's own
+    /// number: [`Self::OsError`] with no number, as it is of no host's, in a build that tells no
+    /// program why (`call-cause` off).
+    pub const fn of_channel(code: i32) -> Self {
+        #[cfg(feature = "call-cause")]
+        {
+            Self::Channel(code)
+        }
+        #[cfg(not(feature = "call-cause"))]
+        {
+            let _ = code;
+            Self::OsError(0)
+        }
+    }
+
+    /// This side found `kind` of the link's end, told as `otherwise` in a build that names no such
+    /// kind (no `call-cause`).
+    #[inline(always)]
+    pub const fn found(kind: LinkCauseKind, otherwise: Self) -> Self {
+        #[cfg(feature = "call-cause")]
+        {
+            let _ = otherwise;
+            Self::Found(kind)
+        }
+        #[cfg(not(feature = "call-cause"))]
+        {
+            let _ = kind;
+            otherwise
+        }
+    }
+
+    /// This cause as that of a link that held `part` of a unit as it ended: the peer's end of its
+    /// stream, read here or told by the stack that carries the link, is an end inside the unit where
+    /// the link held some of one. Any other cause says itself why the rest never came.
+    #[inline(always)]
+    pub fn inside(self, part: UnitPart) -> Self {
+        #[cfg(feature = "call-cause")]
+        if part.held {
+            return match self {
+                Self::PeerClosed => Self::Found(LinkCauseKind::MidFrame),
+                Self::Stated(LinkCause {
+                    kind: LinkCauseKind::ClosedByPeer,
+                    native,
+                }) => Self::Stated(LinkCause::new(LinkCauseKind::MidFrame, native)),
+                other => other,
+            };
+        }
+        let _ = part;
+        self
+    }
+
+    /// Whether a link that ended for this cause takes its session's Close still: it ended by what it
+    /// read, a unit it could not or the end of what its peer sends, and the peer may read on.
+    #[inline(always)]
+    pub const fn ended_by_reading(self) -> bool {
+        #[cfg(feature = "call-cause")]
+        if matches!(self, Self::Found(_)) {
+            return true;
+        }
+        matches!(self, Self::Unreadable | Self::PeerClosed)
+    }
+
     /// Whether this end let go of the link while it could still write to it, so the session's
     /// `loss-close` policy may have a Close written first: a link the peer ended, whose read or
     /// send failed, or whose read met a unit it cannot read, and not one the network reset, nor one
@@ -4044,6 +4301,11 @@ impl LostCause {
             // zenoh-pico's read task fails on such a unit as on any read that fails, so the
             // policy decides for it as it decides for those.
             Self::Unreadable => true,
+            #[cfg(feature = "call-cause")]
+            Self::Channel(_) => true,
+            // As the cause each stands in place of (`Self::found`).
+            #[cfg(feature = "call-cause")]
+            Self::Found(_) => true,
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
@@ -4056,7 +4318,8 @@ impl LostCause {
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
     /// the link could not read, a close that gave up on its peer or one that ended in order) as
-    /// `Other`, there being no number of a stack for it.
+    /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
+    /// side found by its own kind.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -4070,6 +4333,10 @@ impl LostCause {
             | Self::ClosedHere
             | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
+            #[cfg(feature = "call-cause")]
+            Self::Channel(code) => LinkCause::new(LinkCauseKind::Secure, code),
+            #[cfg(feature = "call-cause")]
+            Self::Found(kind) => LinkCause::new(kind, 0),
         }
     }
 }
@@ -4077,6 +4344,16 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A secure channel's failure is told as such, with the channel's number, and lets the peer be
+    /// told a Close as a failed read does. Turned red by one told as another failure of the host's.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_channels_failure_is_told_with_its_own_number() {
+        let lost = LostCause::of_channel(-7);
+        assert_eq!(lost.link_cause(), LinkCause::new(LinkCauseKind::Secure, -7));
+        assert!(lost.may_tell_peer());
+    }
 
     /// A wait is asked whole of links that wait for room, and as none of links that answer at
     /// once, the message's kind kept either way: a droppable message is still asked as one.
@@ -4267,6 +4544,65 @@ mod tests {
             !LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)).may_tell_peer(),
             "CONTROL: a reset link takes no bytes"
         );
+    }
+
+    /// The peer's end of its stream is told as an end inside a frame where the link held part of a
+    /// unit, whether it was read here or stated by the link's stack, the stack's number kept; between
+    /// two units, and for any other cause, it is told as it was. What this side found itself is told by
+    /// its kind, and either may still tell the peer as the cause in whose place it stands; a stated
+    /// end may not. Turned red by `LostCause::inside` answering the cause it was given for a part
+    /// held, or another for none, and by `Found` left out of `LostCause::ended_by_reading`.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn an_end_inside_a_unit_is_told_apart_from_one_between_two() {
+        let kind = |cause: LostCause| cause.link_cause().kind;
+        let part = UnitPart::held(3);
+        let stated = |kind, native| LostCause::Stated(LinkCause::new(kind, native));
+        let inside = LostCause::PeerClosed.inside(part);
+        assert_eq!(kind(inside), LinkCauseKind::MidFrame);
+        assert!(inside.may_tell_peer() && inside.ended_by_reading());
+        assert_eq!(
+            stated(LinkCauseKind::ClosedByPeer, 7).inside(part),
+            stated(LinkCauseKind::MidFrame, 7)
+        );
+        for cause in [
+            LostCause::PeerClosed,
+            stated(LinkCauseKind::ClosedByPeer, 7),
+        ] {
+            for none in [UnitPart::NONE, UnitPart::held(0)] {
+                assert_eq!(cause.inside(none), cause, "between two units");
+            }
+        }
+        for other in [
+            LostCause::OsError(104),
+            LostCause::Timeout,
+            LostCause::Unreadable,
+            LostCause::ClosedHere,
+            stated(LinkCauseKind::Reset, 104),
+        ] {
+            assert_eq!(other.inside(part), other);
+        }
+        let broken = LostCause::found(LinkCauseKind::BrokenState, LostCause::Unreadable);
+        assert_eq!(kind(broken), LinkCauseKind::BrokenState);
+        assert!(broken.may_tell_peer() && broken.ended_by_reading());
+    }
+
+    /// A build that names none of the kinds tells each such end as it always did, and holds nothing
+    /// for it. Turned red by a cause changed without `call-cause`.
+    #[cfg(not(feature = "call-cause"))]
+    #[test]
+    fn a_build_without_the_kinds_tells_each_end_as_before() {
+        let part = UnitPart::held(3);
+        assert_eq!(size_of_val(&part), 0);
+        assert_eq!(LostCause::PeerClosed.inside(part), LostCause::PeerClosed);
+        assert_eq!(
+            LostCause::found(LinkCauseKind::BrokenState, LostCause::Unreadable),
+            LostCause::Unreadable
+        );
+        assert!(
+            LostCause::Unreadable.ended_by_reading() && LostCause::PeerClosed.ended_by_reading()
+        );
+        assert!(!LostCause::OsError(0).ended_by_reading());
     }
 
     /// A link its stack said went is ended on that stack, so no Close is owed over it whatever

@@ -195,7 +195,7 @@ unsafe fn resolve_put_options(
     // SAFETY: as above. TAKEN — an encoding may be heap-owned since R311y564
     // (`z_encoding_from_str`), so a read would leak the caller's label and leave
     // their owned value non-null.
-    let encoding = unsafe { crate::encoding::take_moved_encoding(opts.encoding) };
+    let encoding = unsafe { crate::encoding::take_stated_encoding(&mut opts.encoding) };
     let with_encoding = qos.map(|qos| match encoding {
         Some(hint) => qos.with_encoding(hint),
         None => qos,

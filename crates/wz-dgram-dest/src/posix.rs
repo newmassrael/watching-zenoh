@@ -18,7 +18,9 @@ pub struct Receiver(());
 
 /// Ask the host to tell, with every datagram `socket` reads from now on, the address it was sent
 /// to and the interface it arrived on, and on Linux and Android to hand the socket only the
-/// datagrams of the groups it joined itself. `v6`: the socket is of the IPv6 family. Asked before
+/// datagrams of the groups it joined itself, where the kernel knows the option (an IPv6 socket's
+/// is of Linux 4.20): its reader keeps its own by their destination on every one.
+/// `v6`: the socket is of the IPv6 family. Asked before
 /// the socket joins any group, so none of a group's datagrams is read without it. The host's
 /// error number when it refuses.
 pub fn ask_destination(socket: RawSocket, v6: bool) -> Result<Receiver, c_int> {
@@ -35,9 +37,18 @@ pub fn ask_destination(socket: RawSocket, v6: bool) -> Result<Receiver, c_int> {
         } else {
             (libc::IPPROTO_IP, libc::IP_MULTICAST_ALL)
         };
-        set_int(socket, level, name, 0)?;
+        where_known(set_int(socket, level, name, 0))?;
     }
     Ok(Receiver(()))
+}
+
+/// What setting an option came to, one the kernel does not know read as set.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn where_known(set: Result<(), c_int>) -> Result<(), c_int> {
+    match set {
+        Err(libc::ENOPROTOOPT) => Ok(()),
+        set => set,
+    }
 }
 
 impl Receiver {
@@ -88,12 +99,8 @@ impl Receiver {
             };
         }
         let from = socket_addr_of(&name, msg.msg_namelen).ok_or(libc::EAFNOSUPPORT)?;
-        let (to, interface) = if msg.msg_flags & libc::MSG_CTRUNC != 0 {
-            (None, None)
-        } else {
-            // SAFETY: `msg` is the header the host filled, its control buffer still live.
-            unsafe { destination_of(&msg) }
-        };
+        // SAFETY: `msg` is the header the host filled, its control buffer still live.
+        let (to, interface) = unsafe { destination_told(&msg) };
         Ok(Some(Arrival {
             len: wide(got),
             from,
@@ -174,11 +181,11 @@ impl Receiver {
         let taken = wide(taken).min(slots);
         for (i, (msg, name)) in msgs.iter().zip(&names).enumerate().take(taken) {
             let from = socket_addr_of(name, msg.msg_hdr.msg_namelen).ok_or(libc::EAFNOSUPPORT)?;
-            let (to, interface) = if C == 0 || msg.msg_hdr.msg_flags & libc::MSG_CTRUNC != 0 {
+            let (to, interface) = if C == 0 {
                 (None, None)
             } else {
                 // SAFETY: `msg`'s header is one the host filled, its control buffer still live.
-                unsafe { destination_of(&msg.msg_hdr) }
+                unsafe { destination_told(&msg.msg_hdr) }
             };
             each(
                 i,
@@ -263,6 +270,27 @@ fn socket_addr_of(name: &libc::sockaddr_storage, len: libc::socklen_t) -> Option
     }
 }
 
+/// The words of the control buffer the destination of one datagram fills, of either family: what a
+/// reader that asked for nothing beside it gives its receive.
+pub const DESTINATION_WORDS: usize =
+    // SAFETY: `CMSG_SPACE` only computes.
+    (unsafe { libc::CMSG_SPACE(size_of::<libc::in6_pktinfo>() as c_uint) } as usize)
+            .div_ceil(size_of::<u64>());
+
+/// The destination address and arrival interface `msg` tells of its datagram, `None` for either
+/// not told: neither where the host cut its control messages short, since the one kept may not be
+/// the one sent, or where the socket asked for none ([`ask_destination`]).
+///
+/// # Safety
+/// `msg` is a header `recvmsg` filled, whose control buffer is live.
+pub unsafe fn destination_told(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
+    if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+        return (None, None);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { destination_of(msg) }
+}
+
 /// The destination address and arrival interface the control messages of `msg` give, `None` for
 /// either a message does not give.
 ///
@@ -323,4 +351,19 @@ fn wide(length: impl TryInto<usize>) -> usize {
 /// zero names none.
 fn index_of(index: impl TryInto<u32>) -> Option<u32> {
     index.try_into().ok().filter(|index| *index != 0)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests {
+    use super::*;
+
+    /// An option the kernel does not know leaves the ask standing, as an IPv6 socket's on a Linux
+    /// before 4.20 does, and any other refusal ends it. Turned red by an ask that fails on such a
+    /// kernel, or one that passes over a refusal of an option the kernel knows.
+    #[test]
+    fn an_option_the_kernel_does_not_know_is_no_refusal() {
+        assert_eq!(where_known(Err(libc::ENOPROTOOPT)), Ok(()));
+        assert_eq!(where_known(Err(libc::EBADF)), Err(libc::EBADF));
+        assert_eq!(where_known(Ok(())), Ok(()), "CONTROL");
+    }
 }

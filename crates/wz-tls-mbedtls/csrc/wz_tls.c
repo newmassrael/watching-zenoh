@@ -16,12 +16,17 @@
 
 #include <psa/crypto.h>
 
+#if defined(WZ_TLS_PSK)
+#include <mbedtls/constant_time.h>
+#endif
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/platform.h>
-#if defined(WZ_TLS_RSA)
+#if defined(WZ_TLS_RSA) || defined(WZ_TLS_ARENA)
 #include <mbedtls/asn1.h>
 #include <mbedtls/pem.h>
+#endif
+#if defined(WZ_TLS_RSA) || defined(WZ_TLS_ARENA) || defined(WZ_TLS_PSK)
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
@@ -627,6 +632,180 @@ static int covers_address(const mbedtls_x509_crt *crt, const unsigned char *addr
 	return 0;
 }
 
+#if defined(WZ_TLS_ARENA)
+/* What a certificate this library does not read is refused for, told to a log. Mbed TLS answers a
+ * code that names no algorithm, and drops a peer's certificate of an unknown signature without
+ * one (`vendor/mbedtls/library/ssl_tls13_generic.c` @ `case MBEDTLS_ERR_X509_UNKNOWN_OID:`),
+ * after which the chain only fails to verify. The refused certificate is read again here, up to
+ * the algorithm. */
+
+/* Go past the element at `p`, whatever it is. */
+static int pass(unsigned char **p, const unsigned char *end)
+{
+	size_t len = 0;
+	int rc;
+
+	if (*p >= end) {
+		return MBEDTLS_ERR_ASN1_OUT_OF_DATA;
+	}
+	rc = mbedtls_asn1_get_tag(p, end, &len, **p);
+	if (rc == 0) {
+		*p += len;
+	}
+	return rc;
+}
+
+/* Go into the sequence at `p`, its elements' end in `end`. */
+static int enter(unsigned char **p, const unsigned char **end)
+{
+	size_t len = 0;
+	int rc = mbedtls_asn1_get_tag(p, *end, &len,
+				      MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+
+	if (rc == 0) {
+		*end = *p + len;
+	}
+	return rc;
+}
+
+/* The algorithm the certificate `der` was refused for: its signature's, or its key's, or for a
+ * key on a curve the library is built without, the curve (RFC 5280 section 4.1). */
+static int unread_algorithm(const unsigned char *der, size_t len, int refused,
+			    struct wz_tls_unread *out)
+{
+	unsigned char *p = (unsigned char *)der;
+	const unsigned char *end = der + len;
+	mbedtls_asn1_buf alg = { 0 };
+	mbedtls_asn1_buf params = { 0 };
+	int to_signature = 1;
+	int rc = enter(&p, &end);
+
+	if (rc == 0) {
+		rc = enter(&p, &end);
+	}
+	if (rc == 0 && p < end &&
+	    *p == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED)) {
+		to_signature = 2; /* The version, which a certificate of the first has not. */
+	}
+	/* Past the serial number to the signature's algorithm; then past it, the issuer, the dates and
+	 * the subject to the key. */
+	out->of_key = refused != MBEDTLS_ERR_X509_UNKNOWN_OID;
+	for (int n = to_signature + (out->of_key ? 4 : 0); rc == 0 && n > 0; n--) {
+		rc = pass(&p, end);
+	}
+	if (rc == 0 && out->of_key) {
+		rc = enter(&p, &end);
+	}
+	if (rc == 0) {
+		rc = mbedtls_asn1_get_alg(&p, end, &alg, &params);
+	}
+	if (rc == 0 && refused == MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE) {
+		alg = params;
+	}
+	if (rc == 0 && alg.len <= sizeof(out->oid)) {
+		memcpy(out->oid, alg.p, alg.len);
+		out->oid_len = alg.len;
+	}
+	return rc;
+}
+
+/* Whether `der`, the certificate `n` of those presented, is one this library reads no algorithm
+ * of, and the algorithm in `out`. */
+static int certificate_unread(const unsigned char *der, size_t len, unsigned n,
+			      struct wz_tls_unread *out)
+{
+	mbedtls_x509_crt crt;
+	int rc;
+
+	mbedtls_x509_crt_init(&crt);
+	rc = mbedtls_x509_crt_parse_der_nocopy(&crt, der, len);
+	mbedtls_x509_crt_free(&crt);
+	if (rc != MBEDTLS_ERR_X509_UNKNOWN_OID && rc != MBEDTLS_ERR_PK_UNKNOWN_PK_ALG &&
+	    rc != MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE) {
+		return 0;
+	}
+	if (unread_algorithm(der, len, rc, out) != 0) {
+		return 0;
+	}
+	out->certificate = n;
+	return 1;
+}
+
+void wz_tls_pem_unread(const unsigned char *text, size_t len, struct wz_tls_unread *out)
+{
+	mbedtls_pem_context pem;
+	const unsigned char *der;
+	size_t der_len = 0;
+	size_t used = 0;
+	int found = 0;
+	int rc = 0;
+
+	memset(out, 0, sizeof(*out));
+	if (!started || len == 0 || text[len - 1] != 0) {
+		return;
+	}
+	for (unsigned n = 1; rc == 0 && !found; n++) {
+		mbedtls_pem_init(&pem);
+		rc = mbedtls_pem_read_buffer(&pem, "-----BEGIN CERTIFICATE-----",
+					     "-----END CERTIFICATE-----", text, NULL, 0, &used);
+		if (rc == 0) {
+			der = mbedtls_pem_get_buffer(&pem, &der_len);
+			found = certificate_unread(der, der_len, n, out);
+			text += used;
+		}
+		mbedtls_pem_free(&pem);
+	}
+}
+
+/* The certificate at `at` in a list of a Certificate message (RFC 8446 section 4.4.2) that ends at
+ * `end`, its length in `len`; NULL past the last. */
+static const unsigned char *listed(const unsigned char *at, const unsigned char *end, size_t *len)
+{
+	if (end - at < 3) {
+		return NULL;
+	}
+	*len = (size_t)at[0] << 16 | (size_t)at[1] << 8 | at[2];
+	return (size_t)(end - at) - 3 < *len ? NULL : at + 3;
+}
+
+/* The list of certificates in the Certificate message `ssl` read last, its end in `end`; NULL where
+ * the last message was another. The buffer holds the message until the next is read. */
+static const unsigned char *peer_list(const mbedtls_ssl_context *ssl, const unsigned char **end)
+{
+	const unsigned char *msg = ssl->MBEDTLS_PRIVATE(in_msg);
+	size_t len = ssl->MBEDTLS_PRIVATE(in_hslen);
+	size_t list;
+
+	/* The header of 4 bytes, the request context with its length, the list's length. */
+	if (ssl->MBEDTLS_PRIVATE(in_msgtype) != MBEDTLS_SSL_MSG_HANDSHAKE || msg == NULL ||
+	    len < 5 || msg[0] != MBEDTLS_SSL_HS_CERTIFICATE) {
+		return NULL;
+	}
+	list = 5 + (size_t)msg[4] + 3;
+	if (len < list) {
+		return NULL;
+	}
+	*end = msg + len;
+	return msg + list;
+}
+
+/* Whether `crt`, the end of the chain being verified, is the certificate the peer presented first.
+ * It is not where the library dropped that one for its unknown signature, and the certificate then
+ * at its place proves nothing of the peer. */
+static int presented_first(const mbedtls_ssl_context *ssl, const mbedtls_x509_crt *crt)
+{
+	const unsigned char *end = NULL;
+	const unsigned char *at = peer_list(ssl, &end);
+	size_t len = 0;
+
+	if (at == NULL) {
+		return 1;
+	}
+	at = listed(at, end, &len);
+	return at != NULL && crt->raw.len == len && memcmp(crt->raw.p, at, len) == 0;
+}
+#endif
+
 #endif
 
 /* ── A session. ── */
@@ -683,6 +862,11 @@ static int verify_peer(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flag
 	if (depth != 0) {
 		return 0;
 	}
+#if defined(WZ_TLS_ARENA)
+	if (!presented_first(&s->ssl, crt)) {
+		*flags |= MBEDTLS_X509_BADCERT_BAD_PK;
+	}
+#endif
 	if (s->check_name && s->address_len != 0 &&
 	    !covers_address(crt, s->address, s->address_len)) {
 		*flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
@@ -744,15 +928,12 @@ static int result(struct wz_tls_session *s, int rc)
 	}
 }
 
-#if defined(WZ_TLS_TLS12_PSK)
-/* The one suite a session of a pre-shared key on TLS 1.2 offers and takes. */
+#if defined(WZ_TLS_DTLS)
+/* The one suite a session of a pre-shared key on TLS 1.2 alone offers and takes. */
 static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 
 /* A session of a pre-shared key on TLS 1.2 alone, RFC 4279's exchange of the key and its one
- * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's, and a stream session's of the
- * legacy suite. A server that has the key configured requires the identity a client names to be
- * its own (`vendor/mbedtls/library/ssl_tls12_server.c` @
- * `static int ssl_parse_client_psk_identity(`). */
+ * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's. */
 static void conf_tls12_psk(struct wz_tls_session *s)
 {
 	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
@@ -762,15 +943,15 @@ static void conf_tls12_psk(struct wz_tls_session *s)
 #endif
 
 #if defined(WZ_TLS_DTLS)
-/* A cookie (RFC 6347 section 4.2.1) is the second it was made at on the session's clock, four
- * bytes, and an HMAC-SHA-256 of that stamp and the client's transport address cut to 28 bytes: the
+/* A cookie (RFC 6347 section 4.2.1) is the millisecond it was made at on the session's clock, four
+ * bytes a port reads to order the hellos of one address (`hello_stamp`, `src/datagram.rs`), and an HMAC-SHA-256 of that stamp and the client's transport address cut to 28 bytes: the
  * form of the library's own cookies (`vendor/mbedtls/library/ssl_cookie.c` @ `COOKIE_LEN`), whose
  * stamp is a count of cookies made in a build without `MBEDTLS_HAVE_TIME` and is a time here. */
 #define COOKIE_MAC_LEN 28
 #define COOKIE_LEN (4 + COOKIE_MAC_LEN)
-/* How long a cookie is taken back, in seconds of the session's clock: the library's default
+/* How long a cookie is taken back, in milliseconds of the session's clock: the library's default
  * (`MBEDTLS_SSL_COOKIE_TIMEOUT`), which it reads as seconds where it has the time. */
-#define COOKIE_LIFE_S 60u
+#define COOKIE_LIFE_MS 60000u
 #define COOKIE_ALG PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), COOKIE_MAC_LEN)
 
 struct wz_tls_cookies {
@@ -864,10 +1045,10 @@ static uint32_t stamp_get(const unsigned char *at)
 	       (uint32_t)at[3];
 }
 
-/* The seconds of the session's clock, read through the context of the call under way. */
-static uint32_t cookie_now_s(const struct wz_tls_session *s)
+/* The milliseconds of the session's clock, read through the context of the call under way. */
+static uint32_t cookie_now_ms(const struct wz_tls_session *s)
 {
-	return (uint32_t)(s->now_ms(s->io.ctx) / 1000u);
+	return (uint32_t)s->now_ms(s->io.ctx);
 }
 
 /* `mbedtls_ssl_cookie_write_t` over the session `ctx`: a cookie stamped with the session's clock. */
@@ -887,7 +1068,7 @@ static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
 	if (end < *p || (size_t)(end - *p) < COOKIE_LEN) {
 		return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
 	}
-	stamp_put(*p, cookie_now_s(s));
+	stamp_put(*p, cookie_now_ms(s));
 	len = cookie_input(in, *p, cli_id, cli_id_len);
 	st = psa_mac_compute(s->cookie_key, COOKIE_ALG, in, len, *p + 4, COOKIE_MAC_LEN, &mac_len);
 	if (st != PSA_SUCCESS || mac_len != COOKIE_MAC_LEN) {
@@ -898,7 +1079,7 @@ static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
 }
 
 /* `mbedtls_ssl_cookie_check_t` over the session `ctx`: 0 for a cookie this key made for
- * `cli_id` no more than `COOKIE_LIFE_S` seconds ago on the session's clock, -1 for any other. A
+ * `cli_id` no more than `COOKIE_LIFE_MS` milliseconds ago on the session's clock, -1 for any other. A
  * stamp ahead of the clock reads as one made long ago. */
 static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
 			const unsigned char *cli_id, size_t cli_id_len)
@@ -919,7 +1100,7 @@ static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
 	    PSA_SUCCESS) {
 		return -1;
 	}
-	if ((uint32_t)(cookie_now_s(s) - stamp_get(cookie)) > COOKIE_LIFE_S) {
+	if ((uint32_t)(cookie_now_ms(s) - stamp_get(cookie)) > COOKIE_LIFE_MS) {
 		return -1;
 	}
 	return 0;
@@ -1081,24 +1262,74 @@ static void conf_datagram_psk(struct wz_tls_session *s, const struct wz_tls_open
 #endif
 
 #if defined(WZ_TLS_PSK)
-/* A stream session of a pre-shared key. By default TLS 1.3 with the ephemeral exchange beside the
+/* A stream session of a pre-shared key: TLS 1.3 with the ephemeral exchange beside the
  * key (`psk_dhe_ke`) as its one mode, so a client offers no other and a server takes no other: a
  * hello of the key alone finds no mode and is refused before its binder is read, and no session
- * of a key falls back to a certificate's. A server that has the key configured requires the
- * identity a client names to be its own (`vendor/mbedtls/library/ssl_tls13_server.c` @
- * `static int ssl_tls13_offered_psks_check_identity_match(`). A build of the legacy suite
- * (WZ_TLS_PSK_LEGACY) runs it on TLS 1.2 and that suite alone instead, so neither end of it meets
- * an end of the default. */
-static void conf_stream_psk(struct wz_tls_session *s)
+ * of a key falls back to a certificate's.
+ *
+ * A key that asks for TLS 1.2 too (`tls12`) offers and takes it beside TLS 1.3, on the library's
+ * one suite of it. Two ends that speak TLS 1.3 never meet on TLS 1.2: a server takes the highest
+ * version a hello offers, and tells of itself in the random of a TLS 1.2 answer, for which a
+ * client that offered TLS 1.3 ends the handshake (RFC 8446 section 4.1.3,
+ * `vendor/mbedtls/library/ssl_tls13_client.c` @
+ * `static int ssl_tls13_is_downgrade_negotiation(`). */
+static void conf_stream_psk(struct wz_tls_session *s, const struct wz_tls_psk *psk)
 {
+	mbedtls_ssl_protocol_version least = MBEDTLS_SSL_VERSION_TLS1_3;
+
 #if defined(WZ_TLS_PSK_LEGACY)
-	conf_tls12_psk(s);
+	if (psk->tls12) {
+		least = MBEDTLS_SSL_VERSION_TLS1_2;
+	}
 #else
-	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	(void)psk;
+#endif
+	mbedtls_ssl_conf_min_tls_version(&s->conf, least);
 	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
 	mbedtls_ssl_conf_tls13_key_exchange_modes(&s->conf,
 						  MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
-#endif
+}
+
+/* Whether the TLS 1.3 hello `ssl` is reading offers a key past the one whose identity ends at
+ * `next` less its ticket age. The offer is the hello's last extension (RFC 8446 section 4.2.11), so
+ * what follows its identities, the binders, ends the message, which no identity does. */
+static int offers_another(const mbedtls_ssl_context *ssl, const unsigned char *next)
+{
+	const unsigned char *end = ssl->MBEDTLS_PRIVATE(in_msg) + ssl->MBEDTLS_PRIVATE(in_hslen);
+
+	return end - next > 2 && end - (next + 2) != ((next[0] << 8) | next[1]);
+}
+
+/* The key of the identity a client names (`mbedtls_ssl_conf_psk_cb`): a server's own for its own
+ * name, and for any other one drawn here. The handshake of a name the server does not know then
+ * goes on to where one of another key ends and ends there the same way (RFC 4279 section 2; RFC 8446
+ * section 6.2, `decrypt_error` in place of `unknown_psk_identity`), after the same work: no answer
+ * tells a stranger which names there are. The library's own check tells it. Of the several keys a
+ * TLS 1.3 hello may offer the library asks for each in turn until one is known, so the last alone
+ * is answered so. */
+static int psk_named(void *ctx, mbedtls_ssl_context *ssl, const unsigned char *identity,
+		     size_t identity_len)
+{
+	const mbedtls_ssl_config *conf = ctx;
+	const unsigned char *key = conf->MBEDTLS_PRIVATE(psk);
+	size_t key_len = conf->MBEDTLS_PRIVATE(psk_len);
+	unsigned char drawn[MBEDTLS_PSK_MAX_LEN];
+	int known = identity_len == conf->MBEDTLS_PRIVATE(psk_identity_len) &&
+		    mbedtls_ct_memcmp(conf->MBEDTLS_PRIVATE(psk_identity), identity,
+				      identity_len) == 0;
+	int rc;
+
+	if (!known && mbedtls_ssl_get_version_number(ssl) == MBEDTLS_SSL_VERSION_TLS1_3 &&
+	    offers_another(ssl, identity + identity_len + 4)) {
+		return MBEDTLS_ERR_SSL_UNKNOWN_IDENTITY;
+	}
+	/* Drawn for a known name too, so that both cost the same. */
+	if (psa_generate_random(drawn, sizeof(drawn)) != PSA_SUCCESS) {
+		return MBEDTLS_ERR_SSL_HW_ACCEL_FAILED;
+	}
+	rc = mbedtls_ssl_set_hs_psk(ssl, known ? key : drawn, key_len);
+	mbedtls_platform_zeroize(drawn, sizeof(drawn));
+	return rc;
 }
 
 /* The configuration of a session that proves a pre-shared key: the key is the proof, so no
@@ -1110,12 +1341,14 @@ static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, 
 	if (how->transport == WZ_TLS_DATAGRAMS) {
 		conf_datagram_psk(s, how, endpoint);
 	} else {
-		conf_stream_psk(s);
+		conf_stream_psk(s, how->psk);
 	}
 #else
-	(void)endpoint;
-	conf_stream_psk(s);
+	conf_stream_psk(s, how->psk);
 #endif
+	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
+		mbedtls_ssl_conf_psk_cb(&s->conf, psk_named, &s->conf);
+	}
 	return mbedtls_ssl_conf_psk(&s->conf, how->psk->key, how->psk->key_len,
 				    how->psk->identity, how->psk->identity_len);
 }
@@ -1266,6 +1499,38 @@ int wz_tls_session_handshake(struct wz_tls_session *s)
 #endif
 	return rc;
 }
+
+#if defined(WZ_TLS_CERTIFICATES) && defined(WZ_TLS_ARENA)
+void wz_tls_session_refused(const struct wz_tls_session *s, struct wz_tls_refused *out)
+{
+	const mbedtls_ssl_context *ssl = &s->ssl;
+	const unsigned char *end = NULL;
+	const unsigned char *at;
+	size_t len = 0;
+
+	memset(out, 0, sizeof(*out));
+	out->alert = mbedtls_ssl_get_fatal_alert(ssl);
+	out->message = -1;
+	if (ssl->MBEDTLS_PRIVATE(in_msgtype) == MBEDTLS_SSL_MSG_HANDSHAKE &&
+	    ssl->MBEDTLS_PRIVATE(in_hslen) != 0) {
+		out->message = ssl->MBEDTLS_PRIVATE(in_msg)[0];
+	}
+	out->verdict = mbedtls_ssl_get_verify_result(ssl);
+	at = peer_list(ssl, &end);
+	for (unsigned n = 1; at != NULL && out->unread.certificate == 0; n++) {
+		at = listed(at, end, &len);
+		if (at == NULL || certificate_unread(at, len, n, &out->unread)) {
+			break;
+		}
+		/* The certificate's extensions, after their length of 2 bytes. */
+		at += len;
+		if (end - at < 2 || (size_t)(end - at) - 2 < ((size_t)at[0] << 8 | at[1])) {
+			break;
+		}
+		at += 2 + ((size_t)at[0] << 8 | at[1]);
+	}
+}
+#endif
 
 #if defined(WZ_TLS_CERTIFICATES)
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES])

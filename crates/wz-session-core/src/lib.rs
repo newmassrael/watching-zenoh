@@ -324,6 +324,8 @@ pub mod thin_call;
 // The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
 // caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
 pub mod cache_arena;
+/// The places of the advanced entities in a session's block, and what of them is committed.
+pub mod held_place;
 
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
@@ -675,6 +677,10 @@ pub mod locality;
 // no_std + no_alloc clean (one machine word); unconditional. The module documents itself from
 // inside, so its links resolve against its own items.
 pub mod link_restriction;
+// What came of each endpoint of a session (`call-cause`): how often it was tried and why the last
+// try came to no link, a row for each of the slots its links are named by.
+#[cfg(feature = "call-cause")]
+pub mod endpoint_tries;
 
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
@@ -1077,6 +1083,11 @@ pub mod get_legs;
 // tables ([`peer_tables`]) and the life ([`link_life`]) are.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod face_row;
+
+// When a face asks its peer again for what it declares, after its link may have lost a declaration.
+// Gated as the row that keeps it ([`face_row`]) is.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod reask;
 // The session's table of faces: a place for each face it may hold, its row and what its watchers
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
 // the session's form (arena spans, a region's array).
@@ -1170,12 +1181,16 @@ pub mod ext_name;
 pub mod ext_admit;
 
 // The rules of an extension chain's admission zenoh-pico's reader does not have (contract switch
-// C33): the reserved encoding refused, a timestamp stack read, a zid held to an id, a suffix to
-// UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused. [`ext_admit`]
-// asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
+// C33): a timestamp stack read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and
+// the bytes a body's fields leave over refused. [`ext_admit`] asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
 // builds this crate, compiles none of them.
 #[cfg(feature = "ext-body-rules")]
 mod ext_body_rules;
+
+// Which links did not take a write and why, kept for the thread that made it (`call-cause`) in the
+// platform's words of a thread, which an image with threads of a kernel's has none of.
+#[cfg(feature = "call-cause")]
+pub mod write_failure;
 
 // The widths of a key expression's scope and a request's id, zenoh's `ExprId`
 // and `RequestId`. Unconditional: every build that names either holds it at
@@ -1817,6 +1832,11 @@ pub mod held_list;
 // clock, is the host's.
 #[cfg(feature = "pubsub-ts-stack")]
 pub mod ts_stack;
+
+// The number a put carries where its session sends it both on a link and to a group, and what a
+// session that hears a node both ways keeps of the numbers it heard.
+#[cfg(feature = "group-link-once")]
+pub mod way_number;
 
 // QueryableInfo (`complete` / `distance`) extension on a DeclareQueryable
 // (P4 routing, QueryTarget::BestMatching) — `read_queryable_info` /

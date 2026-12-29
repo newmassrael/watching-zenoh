@@ -297,11 +297,38 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
 enum Kept {
     /// Its key and its stamp, for which later reply of the key is older.
     Stamp,
+    /// The key of a token its snapshot was handed, and which token it is ([`TokenTold`]).
+    #[cfg(feature = "liveliness-get")]
+    Told,
     /// The whole reply, the latest of its key, for the end of its get.
     Latest,
     /// The whole reply, let through to a get whose callback ran for another: for the end of that
     /// call. A chain has these before every other.
     Waiting,
+}
+
+impl Kept {
+    /// Whether the row keeps its reply whole, to be handed.
+    #[inline(always)]
+    const fn whole(self) -> bool {
+        matches!(self, Self::Latest | Self::Waiting)
+    }
+}
+
+/// A token a snapshot was handed, as it is known again when its node tells it over another link: the
+/// node, its own id of the token, and the place of the face the answer came over. An id of 0 names no
+/// token of the node's: zenoh answers a current Interest so
+/// (`zenoh/src/net/routing/hat/broker/interests.rs` @ `let id = if interest.mode.is_future() {`), once
+/// for each key, so the node and the key alone name it.
+#[cfg(feature = "liveliness-get")]
+#[derive(Clone, Copy, Debug)]
+pub struct TokenTold<'a> {
+    /// The node that holds the token.
+    pub node: &'a [u8],
+    /// The node's id of it.
+    pub id: u64,
+    /// The place of the face it was told over.
+    pub at: u32,
 }
 
 const _: () = assert!(
@@ -474,7 +501,7 @@ impl<P: Storage> HeldReply<P> {
     /// Make the row `reply`, written where it lies, its runs in the room the row holds apart where it
     /// holds one; `TooLarge` leaves it to be let go of. Its chain is the caller's to keep.
     fn fill(&mut self, reply: &ReplyRef<'_>, kept_for: Kept) -> Result<(), HoldRefused> {
-        let whole = kept_for != Kept::Stamp;
+        let whole = kept_for.whole();
         let encoding = reply.encoding;
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
         let shared = Self::chunk_of(reply, whole);
@@ -611,6 +638,16 @@ impl<P: Storage> HeldReply<P> {
         unsafe { core::str::from_utf8_unchecked(self.run(KEY).unwrap_or(&[])) }
     }
 
+    /// Whether the row keeps the token `told` names, on `key`, as told over another face.
+    #[cfg(feature = "liveliness-get")]
+    fn tells(&self, key: &str, told: &TokenTold<'_>) -> bool {
+        self.kept == Kept::Told
+            && self.eid != told.at
+            && (self.time == told.id || self.time == 0 || told.id == 0)
+            && self.run(STAMP_ID) == Some(told.node)
+            && self.key() == key
+    }
+
     fn stamp(&self) -> Option<TimestampParts<'_>> {
         self.run(STAMP_ID).map(|zid| TimestampParts {
             time: self.time,
@@ -687,6 +724,12 @@ impl HeldChain {
         let [a, b] = self.first.to_ne_bytes();
         let [c, d] = self.last.to_ne_bytes();
         u32::from_ne_bytes([a, b, c, d])
+    }
+
+    /// Whether it names no row.
+    #[cfg(feature = "liveliness-get")]
+    pub(crate) const fn is_empty(self) -> bool {
+        self.first == NIL
     }
 
     /// The chain [`Self::word`] made `word` of.
@@ -861,7 +904,7 @@ impl<P: Storage> HeldLentChain<P> {
             };
             // SAFETY: the row holds a reply nothing writes while it is lent.
             let row = unsafe { row.as_ref() };
-            if row.kept != Kept::Stamp {
+            if row.kept.whole() {
                 each(row);
             }
             at = row.next;
@@ -1204,7 +1247,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     pub(crate) fn each_of(&self, chain: &HeldChain, mut each: impl FnMut(&HeldReply<P>)) {
         let mut at = chain.first;
         while let Some(row) = self.row(at) {
-            if row.kept != Kept::Stamp {
+            if row.kept.whole() {
                 each(row);
             }
             at = row.next;
@@ -1254,6 +1297,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
 
     /// A row for a new key: the first free row, else a row made now; `None` for a full hold. A
     /// row is made once, and from then on filled where it lies.
+    #[inline(always)]
     fn take_free(&mut self) -> Option<u16> {
         let free = self
             .rows
@@ -1281,6 +1325,15 @@ impl<'h, P: Storage> HeldView<'h, P> {
         }
         self.rows.push(HeldReply::empty()).ok()?;
         Some(made)
+    }
+
+    /// [`Self::take_free`] for what no get's rule holds.
+    // Out of line: a reply that waits, a place taken for one and a token told take theirs by this one
+    // body, and a reply its get's rule holds in line.
+    #[cold]
+    #[inline(never)]
+    fn take_beside(&mut self) -> Option<u16> {
+        self.take_free()
     }
 
     /// [`Self::take_free`] of a hold whose table is full: a free row past it, else one made there
@@ -1439,13 +1492,29 @@ impl<'h, P: Storage> HeldView<'h, P> {
         filled
     }
 
+    /// [`Self::fill`] of a row in no chain, which is free again where it is refused.
+    #[cold]
+    #[inline(never)]
+    fn fill_or_free(
+        &mut self,
+        at: u16,
+        reply: &ReplyRef<'_>,
+        kept: Kept,
+    ) -> Result<(), HoldRefused> {
+        let filled = self.fill(at, reply, kept);
+        if filled.is_err() {
+            self.free_row(at);
+        }
+        filled
+    }
+
     /// Take a place for a reply that is not read yet, whose runs are of at most `bytes` bytes, to be
     /// kept in it by [`Self::queue`] or let go of ([`Self::let_go_place`]). `None` where the hold has
     /// no room for one.
     #[cold]
     #[inline(never)]
     pub(crate) fn take_place(&mut self, bytes: usize) -> Option<ReplyPlace> {
-        let at = self.take_free()?;
+        let at = self.take_beside()?;
         let keys = self.keys;
         if let Some(row) = self.row_mut(at).filter(|row| row.holds_room()) {
             Self::give_room(keys, row);
@@ -1482,6 +1551,64 @@ impl<'h, P: Storage> HeldView<'h, P> {
         }
     }
 
+    /// Whether the snapshot of `chain` was handed the token `told` names, on `key`, over another face.
+    #[cfg(feature = "liveliness-get")]
+    #[cold]
+    #[inline(never)]
+    pub fn told(&self, chain: &HeldChain, key: &str, told: &TokenTold<'_>) -> bool {
+        let mut at = chain.first;
+        while let Some(row) = self.row(at) {
+            if row.tells(key, told) {
+                return true;
+            }
+            at = row.next;
+        }
+        false
+    }
+
+    /// Keep in `chain` that its snapshot was handed `reply`, the token `told` names. Of the rows only
+    /// one half is taken so, and one is given up for a reply that has to wait ([`Self::queue`]): the
+    /// other gets' replies are lost without a row, and a token not kept is only handed twice.
+    #[cfg(feature = "liveliness-get")]
+    #[cold]
+    #[inline(never)]
+    pub fn keep_told(&mut self, chain: &mut HeldChain, reply: &ReplyRef<'_>, told: &TokenTold<'_>) {
+        let fewer = self.apart.first().map_or(0, |apart| apart.fewer);
+        if self.len() >= MOST_ROWS.saturating_sub(fewer) / 2 {
+            return;
+        }
+        let Some(at) = self.take_beside() else {
+            return;
+        };
+        let token = ReplyRef {
+            timestamp: Some(TimestampParts {
+                time: told.id,
+                zid: told.node,
+            }),
+            responder: Some((&[], told.at)),
+            ..*reply
+        };
+        if self.fill_or_free(at, &token, Kept::Told).is_err() {
+            return;
+        }
+        self.link_after(chain, chain.last, at);
+    }
+
+    /// A row of `chain` that keeps a token told, taken out of it for a reply to be kept in.
+    #[cfg(feature = "liveliness-get")]
+    fn take_told(&mut self, chain: &mut HeldChain) -> Option<u16> {
+        let (mut before, mut at) = (NIL, chain.first);
+        while let Some(row) = self.row(at) {
+            if row.kept == Kept::Told {
+                self.unlink(chain, before, at);
+                self.row_mut(at)?.next = NIL;
+                return Some(at);
+            }
+            (before, at) = (at, row.next);
+        }
+        None
+    }
+
     /// Whether a reply of `chain` waits for the end of a call of its get ([`Self::queue`]).
     pub(crate) fn waits(&self, chain: &HeldChain) -> bool {
         self.row(chain.first)
@@ -1512,7 +1639,10 @@ impl<'h, P: Storage> HeldView<'h, P> {
     ) -> Result<(), HoldRefused> {
         const LOST: &str = "let go of: no room for it to wait for its get's running call";
         let placed = place.take().map(|place| place.0);
-        let Some(at) = placed.or_else(|| self.take_free()) else {
+        let free = placed.or_else(|| self.take_beside());
+        #[cfg(feature = "liveliness-get")]
+        let free = free.or_else(|| self.take_told(chain));
+        let Some(at) = free else {
             return Err(self.refuse(HoldRefused::Full, LOST));
         };
         // The room taken with a place is of the most bytes its reply could be.
@@ -1521,8 +1651,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
                 .row_mut(at)
                 .is_some_and(|row| row.fill(reply, Kept::Waiting).is_ok());
         if !in_place {
-            if let Err(why) = self.fill(at, reply, Kept::Waiting) {
-                self.free_row(at);
+            if let Err(why) = self.fill_or_free(at, reply, Kept::Waiting) {
                 return Err(self.refuse(why, LOST));
             }
         }
@@ -1554,7 +1683,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     #[cold]
     #[inline(never)]
     fn fill_apart(&mut self, at: u16, reply: &ReplyRef<'_>, kept: Kept) -> Result<(), HoldRefused> {
-        let runs = HeldReply::<P>::runs_of(reply, kept != Kept::Stamp);
+        let runs = HeldReply::<P>::runs_of(reply, kept.whole());
         let lens = runs.iter().flatten().map(ReplyRun::len);
         let bytes = lens.fold(0, usize::saturating_add);
         let room = self.take_room(bytes).ok_or(HoldRefused::TooLarge)?;
@@ -1590,7 +1719,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     ) {
         let mut at = chain.first;
         while let Some(row) = self.row(at) {
-            if row.kept != Kept::Stamp {
+            if row.kept.whole() {
                 each(&row.record(rid));
             }
             at = row.next;
@@ -2408,6 +2537,36 @@ mod tests {
         }
     }
 
+    /// The tokens told take one half of the replies the session states, and leave the other to the replies
+    /// of every get. Turned red by a bound that counts none (`HeldView::keep_told`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_tokens_told_take_half_of_the_hold() {
+        const MOST: usize = 6;
+        let mut opened = Opened::new();
+        opened.hold.limit_to(MOST);
+        let (mut get, mut other) = (HeldChain::default(), HeldChain::default());
+        for n in 0..MOST {
+            let key = std::format!("t/{n}");
+            let told = TokenTold {
+                node: b"one",
+                id: 8,
+                at: 1,
+            };
+            opened.view().keep_told(&mut get, &put(&key, b"", 1), &told);
+        }
+        assert_eq!(opened.view().len(), MOST / 2);
+        let held = (0..MOST)
+            .filter(|n| {
+                let key = std::format!("k/{n}");
+                opened.offer(&mut other, &put(&key, b"x", 1)) == Consolidated::Held
+            })
+            .count();
+        assert_eq!(held, MOST / 2);
+        opened.view().let_go(&mut get);
+        opened.view().let_go(&mut other);
+    }
+
     /// A reply longer than a row is held whole, and one after it on its key takes its place; the room
     /// it took in the arena is free again once its get lets go of it, or, given back with no lock on
     /// the hold, once its row holds another. Turned red by a fill that cuts a run short, by a row
@@ -2583,6 +2742,74 @@ mod tests {
         );
         hold.give_chain_back(whole);
         assert!(hold.is_empty());
+    }
+
+    /// A token told is known again as its node tells it over another face: by its key, its node and
+    /// its id, or by the first two where either answer names no id, and never as told over the same
+    /// face; the row is handed as no reply. Turned red by a row that compares one of them less
+    /// (`HeldReply::tells`), or is read as a reply held (`Kept::whole`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_token_told_is_known_again_over_another_face_alone() {
+        let mut hold = Hold::default();
+        let mut get = HeldChain::default();
+        let of = |node, id, at| TokenTold { node, id, at };
+        let token = put("k", b"", 1);
+        hold.view().keep_told(&mut get, &token, &of(b"one", 8, 1));
+        for (key, told, known) in [
+            ("k", of(b"one", 8, 2), true),
+            ("k", of(b"one", 0, 2), true),
+            ("k", of(b"one", 8, 1), false),
+            ("k", of(b"one", 9, 2), false),
+            ("k", of(b"two", 8, 2), false),
+            ("l", of(b"one", 8, 2), false),
+        ] {
+            assert_eq!(hold.view().told(&get, key, &told), known, "{key} {told:?}");
+        }
+        hold.view().keep_told(&mut get, &token, &of(b"two", 0, 1));
+        assert!(hold.view().told(&get, "k", &of(b"two", 7, 2)));
+        assert!(!hold.view().waits(&get));
+        assert_eq!(hold.len(), 2);
+        let lent = hold.lend_chain(&mut get);
+        assert_eq!(lent_keys(&lent), [""; 0]);
+        hold.give_chain_back(lent);
+        assert!(hold.is_empty());
+    }
+
+    /// The tokens told give their rows up to the replies that wait: as many wait as with none told, in
+    /// the order they came, and a token given up is not known again. Turned red by a queue that takes
+    /// no such row (`HeldView::take_told`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_reply_that_waits_takes_the_row_of_a_token_told() {
+        let mut hold = Hold::default();
+        let mut get = HeldChain::default();
+        let told = |at| TokenTold {
+            node: b"one",
+            id: 8,
+            at,
+        };
+        for n in 0..HELD_ROWS {
+            let key = std::format!("t/{n}");
+            hold.view()
+                .keep_told(&mut get, &put(&key, b"", 1), &told(1));
+        }
+        assert!(hold.view().told(&get, "t/0", &told(2)), "CONTROL: kept");
+        let keys: Vec<_> = (0..HELD_ROWS).map(|n| std::format!("k/{n}")).collect();
+        for key in &keys {
+            let queued = hold.view().queue(&mut get, &put(key, b"w", 1), &mut None);
+            assert_eq!(queued, Ok(()), "{key}");
+        }
+        assert_eq!(
+            hold.view()
+                .queue(&mut get, &put("k/late", b"w", 1), &mut None),
+            Err(HoldRefused::Full),
+            "CONTROL: every row waits"
+        );
+        assert!(!hold.view().told(&get, "t/0", &told(2)));
+        let lent = hold.lend_chain(&mut get);
+        assert_eq!(lent_keys(&lent), keys);
+        hold.give_chain_back(lent);
     }
 
     /// A reply with no row left to wait in is refused, counted, and nothing of the get's is changed.

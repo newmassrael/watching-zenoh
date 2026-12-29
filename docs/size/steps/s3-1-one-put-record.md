@@ -133,8 +133,8 @@ The copy was worth 540 B, not the 2,701 B the function was when it was named. Ha
 `put_on_links` 628 B, more than the copy saved: it is moved through each of the calls between
 `send_prepared` and `fan_out_unheld`. Told in place it is moved through none.
 
-The test is `tests::send_lock`'s `chains_cut_on_a_full_link_go_on_under_their_name`, which puts on a full link
-from two threads: red where the passes after a prepared first are made under a name of their own, or not made.
+The test is `tests::send_lock`'s `a_chain_cut_on_a_full_link_goes_on_under_its_name`, which puts on a full link:
+red where the passes after a prepared first are made under a name of their own, or not made.
 
 ## 7. S3-1e: a send's wait for room is one walk of the lines and one hold of the links
 

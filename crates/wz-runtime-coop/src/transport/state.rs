@@ -567,6 +567,10 @@ fn state_on<T: TransportFaces>(
     if stated.unbatched() {
         actions.state_unbatched();
     }
+    #[cfg(feature = "link-write-filter")]
+    if let Some(filter) = stated.write_filter() {
+        actions.state_write_filter(filter);
+    }
     #[cfg(feature = "link-times")]
     {
         if let Some(wait_us) = stated.send_wait_us(lease_ms) {
@@ -1134,7 +1138,12 @@ impl<T: TransportFaces> TransportState<T> {
         });
         // A host its network answers no address of now may be answered later, so the open's retry
         // follows it, as it follows a dial of one (`crate::dial`).
-        let mut why = Refusal::Link(LinkOpenError::Refused);
+        let mut why = Refusal::Link(LinkOpenError::Refused.told_by(|| {
+            wz_session_core::link::LinkCause::new(
+                wz_session_core::link::LinkCauseKind::NameNotFound,
+                0,
+            )
+        }));
         while let Some(at) = next {
             match self.listen_at(row, at) {
                 Ok(()) => return Ok(()),

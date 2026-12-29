@@ -308,7 +308,7 @@ os-host = [
 peer = ["wz-capi-coop?/listen", "wz-capi-coop?/listen-host-names"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
-# that group as the session's one transport, as pico's listen of a UDP endpoint with an
+# that group, as pico's listen of a UDP endpoint with an
 # interface does (`vendor/zenoh-pico/src/link/multicast/udp.c` @
 # `z_result_t _z_endpoint_udp_multicast_valid(`). A build without it refuses that config.
 #
@@ -323,9 +323,10 @@ multicast-transport = [
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (`wz-capi-coop`'s feature of the same name). Off, as zenoh-pico's session holds one
 # transport (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`),
-# the cooperative engine refuses either by name at the open, and the library links none of the
-# group-beside-links form. This door never asks for either: `z_open` joins a group as the
-# session's one transport.
+# the library links none of the group-beside-links form, and `z_open` refuses a config that names
+# a locator to dial or listen on beside the group it joins (`ZEXT_ERR_UNSUPPORTED`). On, in a build
+# whose config lays its sessions out (`config-limits`, `config-document` or `session-groups`), it
+# opens both.
 multicast-beside-unicast = [
     "group-port-kept",
     "wz-capi-coop?/multicast-beside-unicast",
@@ -341,9 +342,10 @@ connect-joins-group = [
 ]
 # `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
 # sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
-# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, a later group on an
-# earlier one's port is refused by its row (`Z_ERR_CONFIG_INVALID_VALUE`), and no reading of a
-# datagram's destination is linked.
+# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, no reading of an IPv4
+# datagram's destination is linked, and a later group on an earlier one's port is refused
+# (`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN`) on a host that does not itself hand each socket its own
+# group alone (Linux, Android and Windows do).
 group-shared-port = [
     "multicast-beside-unicast",
     "wz-capi-coop?/group-shared-port",
@@ -631,8 +633,8 @@ static-key-ids = [
 # `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
 # has not, so off as the reference build is, and part of the unstable surface: it implies
-# `unstable-api`. The engine opens each link and group with its statement. A `tcp/` and a `tls/`
-# endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
+# `unstable-api`. The engine opens each link and group with its statement. A `tcp/`, a `tls/` and a
+# `udp/` endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
 # engine sizes the socket by (`wz-capi-coop`'s and `wz-runtime-posix`'s `stream-socket-buffers`).
 link-settings = [
     "unstable-api",
@@ -647,6 +649,22 @@ link-settings = [
 # keep-alives in a lease. zenoh-pico builds one value of each a node, so off as the reference build
 # is; without it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
 link-times = ["link-settings", "wz-session-core/link-times", "wz-capi-coop?/link-times"]
+# `link-write-filter`: whether a write is held back from one link by what its peer declared, a member
+# of that statement. zenoh-pico decides once a session, so off as the reference build is; without it
+# the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
+link-write-filter = [
+    "link-settings",
+    "wz-session-core/link-write-filter",
+    "wz-capi-coop?/link-write-filter",
+]
+# `link-capacity`: how many links taken on one listened endpoint the session holds at once, a member
+# of that statement. zenoh-pico counts its whole session's, so off as the reference build is; without
+# it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
+link-capacity = [
+    "link-settings",
+    "wz-session-core/link-capacity",
+    "wz-capi-coop?/link-capacity",
+]
 # `link-tasks`: a path's receive task, asked by `zext_path_tasks_t`'s `receive` at
 # `zext_config_set_path` (`docs/design/link-paths.md` section 4): the path's links are read by a
 # thread of its own, named as the path is, which the session task doors count, name, arm and run
@@ -754,10 +772,11 @@ named-link-sets = [
     "wz-session-core/row-name-lists",
 ]
 # `entity-link-rules`: the `link_rule` member of the options of the subscriber's, the queryable's,
-# the querier's and the publisher's declaring doors, how an entity's set is read (`ZEXT_LINK_RULE_*`,
-# `wz-session-core`'s `LinkRule`): the links of the set and the peers a table names as two conditions
-# that must both hold, the registered peers alone, or a subscriber that hears every link while it is
-# declared to its set alone. wz's own; a set is `switch-doors`', which it implies, and the cooperative
+# the querier's, the publisher's and the token's declaring doors, how an entity's set is read
+# (`ZEXT_LINK_RULE_*`, `wz-session-core`'s `LinkRule`): the links of the set and the peers a table
+# names as two conditions that must both hold, the registered peers alone, a subscriber that hears
+# every link while it is declared to its set alone, or an entity on every link whatever set the key
+# set names for it. wz's own; a set is `switch-doors`', which it implies, and the cooperative
 # engine reads the rule with its own `entity-link-rules`. Without it a rule stated is refused by name.
 entity-link-rules = [
     "switch-doors",
@@ -868,6 +887,8 @@ replay-cache = [
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
     "wz-capi-coop?/replay-cache",
+    # An advanced publisher's cache goes on with a long answer by the same runs.
+    "wz-ext-pubsub?/owed-answers",
 ]
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.
@@ -1187,10 +1208,10 @@ close-tells-peers = [
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
-# (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
-# held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
-# refused. On in a build that names nothing and off in the zenoh-pico preset. Off, a chain is read
-# as zenoh-pico's reader reads it and those messages are admitted.
+# (contract switch C33): a timestamp stack read, a zid held to an id, an undeclaration's suffix to
+# UTF-8, and the bytes a body's fields leave over refused. On in a build that names nothing and off
+# in the zenoh-pico preset. Off, a chain is read as zenoh-pico's reader reads it and those messages
+# are admitted.
 # The session core's feature of the same name, through the cooperative engine's.
 ext-body-rules = [
     "wz-capi-coop?/ext-body-rules",
@@ -1254,8 +1275,8 @@ unknown-retraction-count = [
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
 # of the zenoh preset: on in a build that names nothing and off in the zenoh-pico preset, whose
-# config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
-# opens each table at the preset's bound (`session::opening_limits`). This crate reads the key. A
+# every session opens each table at the preset's bound (`session::opening_limits`) and whose open
+# refuses a config that states the key. This crate reads the key. A
 # stated limit sizes the session's arena, so the cooperative engine lays that session's rows out
 # from its config at the open (`wz-capi-coop`'s `runtime-plan`). A session whose config states
 # none opens by the region the build laid out for its kind where the library is paged in, and an
@@ -1326,7 +1347,7 @@ group-join-retry = ["wz-capi-coop?/group-join-retry"]
 # `group-answer-resume`: a member's answer that stopped at the reply the group's socket refused
 # kept and gone on with from there (`wz-capi-coop`'s feature of the same name). Off in a build that
 # names nothing and in the zenoh-pico preset: the answer stops at the refused reply with no Final,
-# as zenoh-pico's answer on its multicast transport stops at the send that failed.
+# and what it left out is declared to the group again.
 group-answer-resume = ["wz-capi-coop?/group-answer-resume"]
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in the
@@ -1574,6 +1595,15 @@ reader-never-waits = ["wz-capi-coop?/reader-never-waits"]
 # and the library keeps none.
 # A build with no group has no put to keep, and the switch builds nothing there.
 prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
+# `group-link-once`: a put or a delete a session sends both on a link and to a group handed to a
+# program that hears the node both ways once, for sessions whose policy of the same name is on
+# (`wz-capi-coop`'s feature of that name). Off, as zenoh-pico hands on what each transport brings,
+# the library numbers no message and hands on both copies.
+group-link-once = [
+    "multicast-beside-unicast",
+    "wz-capi-coop?/group-link-once",
+    "wz-session-core/carries-group-link-once",
+]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -1677,6 +1707,18 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/f
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity"]
+# `call-cause`: why a call failed, told apart where zenoh-pico's result code is one for several
+# reasons: the kinds of a call's cause (`ZEXT_CAUSE_*`, `src/link_cause.rs`) beside those of a link,
+# a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature),
+# the link a write failed on with the number its stack gave, which the engine notes, and what
+# came of each endpoint of a session (`zext_session_get_endpoint`), which the engine keeps.
+# Off by default, as zenoh-pico answers its code alone, which each call answers whatever this says.
+call-cause = [
+    "unstable-api",
+    "wz-session-core/call-cause",
+    "wz-capi-port/call-cause",
+    "wz-capi-coop?/call-cause",
+]
 # `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
 # `zext_log_set_level`), each record formatted where it is written into a ring of the process and
 # handed on where no thread holds a lock of the library (`src/log_sink.rs`). Off by default, as
@@ -2023,10 +2065,10 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
 # it the two keys are keys the link does not know, for which its open is refused.
 link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
-# A `tls/` endpoint's pre-shared key spoken on TLS 1.2 and its one suite,
-# TLS_PSK_WITH_AES_128_GCM_SHA256, in place of TLS 1.3's exchange, for a peer that speaks no other:
-# the same keys read the same way (`link-tls-psk`), and neither end meets an end of a build
-# without it. A wz extension, off by default (`deploy/wz-config.toml`).
+# A `tls/` endpoint of a pre-shared key whose `min_tls_version` is `1.2` meets a peer that speaks no
+# TLS 1.3 on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256; without the feature that
+# value is refused as any other the key does not have. A wz extension, off by default
+# (`deploy/wz-config.toml`).
 link-tls-psk-legacy-suite = ["link-tls-psk", "wz-capi-coop/link-tls-psk-legacy-suite"]
 # The `dtls/` link, dial and listen: a session's batches as datagrams of a DTLS 1.2 session
 # (RFC 6347) over the host's UDP sockets, one record each, under the endpoint's pre-shared key
@@ -2167,6 +2209,7 @@ pinning-lock = [
     "group-answer-resume",
     "multicast-loopback",
     "multicast-beside-unicast",
+    "group-link-once",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
@@ -2201,6 +2244,7 @@ pinning-lock = [
     "config-e2e",
     "connectivity",
     "link-event-cause",
+    "call-cause",
     "log-sink",
     "session-step",
     "config-drive",
@@ -2237,6 +2281,8 @@ pinning-lock = [
     "token-state",
     "link-settings",
     "link-times",
+    "link-write-filter",
+    "link-capacity",
     "link-tasks",
     "link-dispatch",
     "task-attributes",

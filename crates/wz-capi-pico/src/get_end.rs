@@ -365,7 +365,8 @@ fn settled_end(code: ZResult) -> Option<zext_get_end_t> {
 #[cfg(feature = "get-options")]
 pub(crate) fn end_code(end: wz_capi_port::GetOutcome) -> zext_get_end_t {
     match end {
-        wz_capi_port::GetOutcome::Answered => ZEXT_GET_ANSWERED,
+        // The program is told what cut a get short by the error reply before its end.
+        wz_capi_port::GetOutcome::Answered | wz_capi_port::GetOutcome::Cut => ZEXT_GET_ANSWERED,
         wz_capi_port::GetOutcome::TimedOut => ZEXT_GET_TIMED_OUT,
         wz_capi_port::GetOutcome::Cancelled => ZEXT_GET_CANCELLED,
         wz_capi_port::GetOutcome::Closed => ZEXT_GET_CLOSED,

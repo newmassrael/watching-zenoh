@@ -83,6 +83,9 @@ task-deadlines = []
 # an engine that keeps it (the cooperative engine's `link-loss-detail`). Without it the facts and
 # the counts carry no room for it, as no engine there has any to tell.
 link-loss-detail = []
+# What came of each endpoint of a session (`SessionApi::endpoint_facts`): how often it was tried and why
+# the last try came to no link. An engine that keeps no such record answers that it is not built.
+call-cause = ["wz-session-core/call-cause"]
 # A Rust program's own closure as a subscriber's or a matching listener's callback, shared by a
 # count (`SubscriberSink::shared`, `MatchingSink::shared`): the form an engine with a Rust API
 # hands the port (`wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every

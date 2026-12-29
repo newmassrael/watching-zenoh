@@ -1600,6 +1600,19 @@ impl Pools {
             || self.lies_in_payloads(place)
     }
 
+    /// Whether `place` lies in the pool of `kind`.
+    #[cfg(all(feature = "query", not(feature = "multi-thread")))]
+    fn lies_in_pool_of(&self, kind: Kind, place: NonNull<u8>) -> bool {
+        let pool = kind as usize;
+        let bytes = self
+            .table
+            .size(pool)
+            .saturating_mul(self.table.capacity(pool));
+        self.table.class_start(pool).is_some_and(|start| {
+            (place.as_ptr() as usize).wrapping_sub(start.as_ptr() as usize) < bytes
+        })
+    }
+
     /// Whether `place` lies in the payload arena.
     #[cfg(any(test, feature = "config-document"))]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
@@ -2942,6 +2955,16 @@ mod test_runner {
 #[cfg(any(test, feature = "config-document"))]
 pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| reserved.pools().is_some_and(|pools| pools.lies_in(place)))
+}
+
+/// Whether an object of `kind` lies at `place`: whether that is in the pool of the kind reserved now.
+#[cfg(all(feature = "query", not(feature = "multi-thread")))]
+pub(crate) fn holds_one_of(kind: Kind, place: NonNull<u8>) -> bool {
+    RESERVED.with(|reserved| {
+        reserved
+            .pools()
+            .is_some_and(|pools| pools.lies_in_pool_of(kind, place))
+    })
 }
 
 /// Whether `place` lies in the payload arena reserved now.
@@ -5697,9 +5720,24 @@ mod tests {
             COMMITS.take().iter().sum()
         }
 
-        /// The pool the tests take from: the samples', of as many slots as each test of the runner's
-        /// holds.
-        const POOL: Kind = Kind::Sample;
+        /// The pool the tests take from: the one of the most bytes, of whose slots some wait for
+        /// their pages. A pool of a few thousand bytes may lie whole on the pages its neighbours'
+        /// guaranteed slots commit, and then has none to wait for; the features of a build decide
+        /// both its size and what lies beside it.
+        fn widest(pools: &Pools) -> Kind {
+            [
+                Kind::Sample,
+                #[cfg(feature = "query")]
+                Kind::Reply,
+                #[cfg(feature = "queryable")]
+                Kind::Query,
+                Kind::Config,
+                Kind::Encoding,
+            ]
+            .into_iter()
+            .max_by_key(|&kind| pools.pool_report(kind as usize).bytes)
+            .expect("a build keeps a pool of samples")
+        }
 
         /// The slots past the guaranteed one of each pool are reserved and reported, and not
         /// committed: the report tells the two apart, a pool hands out every slot of its count, its
@@ -5711,7 +5749,8 @@ mod tests {
             let mut reserved = one_kept();
             let pools = reserved.region().expect("the host has the memory");
             let laid = committed();
-            let (kind, pool) = (POOL, POOL as usize);
+            let kind = widest(pools);
+            let pool = kind as usize;
             let report = pools.pool_report(pool);
             assert!(
                 report.committed < report.bytes,
@@ -5745,7 +5784,8 @@ mod tests {
         fn a_slot_whose_pages_are_refused_is_refused_alone() {
             let mut reserved = one_kept();
             let pools = reserved.region().expect("the host has the memory");
-            let (kind, pool) = (POOL, POOL as usize);
+            let kind = widest(pools);
+            let pool = kind as usize;
             let size = pools.table.size(pool);
             let before = pools.pool_report(pool);
             ANSWERS.set(Some(0));

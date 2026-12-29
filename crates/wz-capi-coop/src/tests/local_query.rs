@@ -29,7 +29,7 @@ use wz_session_core::query_sink::{QueryRef, ReplyError};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::EncodingHint;
 
-use super::get::{ask, ask_stepping, settle, Leg};
+use super::get::{ask, ask_stepping, errors_after, settle, Leg};
 use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
@@ -184,15 +184,137 @@ fn a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call
     });
 }
 
+/// Whether a session of this build tells a get nobody answered that its links were still to be
+/// opened, its policy left at the default.
+fn tells_not_linked() -> bool {
+    wz_session_core::session_tables::MAY_TELL_CUT
+        && wz_session_core::policy::SessionPolicy::defaults().get_tells_cut_short()
+}
+
+/// A get whose session dials a node that never answered, its first dial just begun, refused and tried
+/// again, or taken with no answer to it, is told so where nobody answered it, once and at its end; one
+/// its session's own queryable answered, with a sample or with an error, is told nothing beside it,
+/// whether the callback answers as it runs or a query it kept is answered later, and whether the get
+/// holds its replies back or not. The CONTROL is the queryable that answers nothing. Turned red by an end that reads the dial and not the answers (`GetRow::answered`), or by
+/// one that counts them as the get is asked, before a kept query is answered.
+#[test]
+fn a_get_its_own_queryable_answered_is_not_told_that_no_node_is_linked() {
+    use super::sim::STAND_IN_AT;
+    use crate::{OpenPersistence, OpenRetry};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::query_sink::{ErrParts, QueryAnswer, ReplyFrom};
+
+    /// The dials of a session past its first: refused each time, nobody listening there, and sent to a
+    /// host that takes them and says nothing. None for the dial as the open left it.
+    const DIALS: [Option<&str>; 3] = [None, Some("tcp"), Some("udp")];
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Says {
+        Sample,
+        Error,
+        Nothing,
+    }
+    fn say(engine: &IpEngine, row: QueryRow, says: Says) {
+        let sample = AnswerParts::keyed("demo/lq/a", b"own");
+        let error = ErrParts::new(None, None, b"own");
+        let answer = match says {
+            Says::Sample => QueryAnswer::Sample(&sample),
+            Says::Error => QueryAnswer::Err(&error),
+            Says::Nothing => return,
+        };
+        engine
+            .reply_query(row, "demo/lq/a", &answer, ReplyFrom::default())
+            .expect("an answer to the query");
+    }
+
+    let answered = |seed: u64, dial: Option<&str>, says: Says, keeps: bool, opts: &QueryOptions| {
+        let at = format!("seed {seed:#x}, {dial:?}, {says:?}, keeps {keeps}, {opts:?}");
+        let sim = Sim::new(seed);
+        let config = sim.config();
+        let config = match dial {
+            None => config,
+            Some(over) => config
+                .with(|config| CoopConfig {
+                    open_timeout_ms: 100,
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::For { ms: 60_000 },
+                        ..config.persistence
+                    },
+                    ..config
+                })
+                .dial(vec![format!("{over}/{STAND_IN_AT}")]),
+        };
+        let engine = sim.open_delivering_begun(config);
+        if dial.is_some() {
+            sim.steps_with_time(&engine, 10, "the dial to be made again", || {
+                sim.addressed_to(STAND_IN_AT) > 2 && sim.clock().now_us() > 500_000
+            });
+        }
+        assert_eq!(engine.faces_up(), 0, "CONTROL: {at}");
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
+        let slot = kept.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, _query, row| {
+                if keeps {
+                    let row = engine.keep_query(row).expect("room to keep the query");
+                    *slot.lock().unwrap() = row;
+                } else {
+                    say(engine, row, says);
+                }
+            },
+        );
+        let (issued, leg) = ask(&engine, "demo/lq/a", opts, None);
+        assert_eq!(issued, Ok(1), "{at}");
+        let held = kept.lock().unwrap().take();
+        assert_eq!(held.is_some(), keeps, "{at}");
+        if let Some(held) = held {
+            {
+                let leg = leg.lock().unwrap();
+                assert!(!leg.ended && leg.replies.is_empty(), "{at}: kept");
+            }
+            say(&engine, held, says);
+            engine.release_query(held);
+        }
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "{at}");
+        let told: Vec<_> = leg.replies.iter().map(|r| (r.0, &r.2[..])).collect();
+        let unlinked = tells_not_linked().then_some((ReplyKind::Err, &b"Not linked yet"[..]));
+        let expected = match says {
+            Says::Sample => Some((ReplyKind::Put, &b"own"[..])),
+            Says::Error => Some((ReplyKind::Err, &b"own"[..])),
+            Says::Nothing => unlinked,
+        };
+        assert_eq!(told, Vec::from_iter(expected), "{at}");
+    };
+    each_seed(|seed| {
+        for dial in DIALS {
+            for says in [Says::Sample, Says::Error, Says::Nothing] {
+                for keeps in [false, true] {
+                    for opts in [get_unconsolidated(), QueryOptions::get()] {
+                        answered(seed, dial, says, keeps, &opts);
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// A get made while the session holds no transport asks the session's own queryables, whoever drives
 /// the session, as zenoh's does (`zenoh/src/api/session.rs` @
 /// `if destination != Locality::Remote {`) and zenoh-pico's
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (ret == _Z_RES_OK && allow_local) {`): one for any
 /// destination and one for the session alone are answered by them and end inside the call, and one
-/// for the peers alone ends there with nothing. Of the three a session its program drives counts the
-/// last alone among its writes not sent. The CONTROL is the session the library drives, whose one
-/// link was lost. Turned red by a driven session's get refused for want of a transport before what it
-/// asks is read (`Session::unlinked_under`), and by one that asked its own counted as not sent.
+/// for the peers alone ends there with no answer, told that no peer is linked yet where the program
+/// drives the session and its dial is still to be answered. Of the three a session its program drives
+/// counts the last alone among its writes not sent. The CONTROL is the session the library drives,
+/// whose one link was lost: it was up once, so nothing is ahead. Turned red by a driven session's get
+/// refused for want of a transport before what it asks is read (`Session::unlinked_under`), by one
+/// that asked its own counted as not sent, and by an answered get told of the peers it could not ask
+/// (`GetRow::answered`).
 #[test]
 fn a_get_with_no_transport_is_answered_by_the_sessions_own_queryables_whoever_drives_it() {
     for driven in [false, true] {
@@ -227,12 +349,16 @@ fn a_get_with_no_transport_is_answered_by_the_sessions_own_queryables_whoever_dr
                 assert_eq!(issued, Ok(asked), "{at}, {destination:?}");
                 let leg = leg.lock().unwrap();
                 assert!(leg.ended, "{at}, {destination:?}: over inside the call");
-                let payloads: Vec<_> = leg.replies.iter().map(|r| r.2.clone()).collect();
-                assert_eq!(
-                    payloads,
-                    vec![b"own".to_vec(); asked],
-                    "{at}, {destination:?}"
+                let (own, told) = errors_after(&leg.replies);
+                let answers = leg.replies.iter().take(own).map(|r| &r.2[..]);
+                assert!(
+                    answers.eq(core::iter::repeat_n(&b"own"[..], asked)),
+                    "{at}, {destination:?}: {:?}",
+                    leg.replies
                 );
+                let ahead = driven && asked == 0 && tells_not_linked();
+                let ahead: &[&[u8]] = if ahead { &[b"Not linked yet"] } else { &[] };
+                assert_eq!(told, ahead, "{at}, {destination:?}");
             }
             assert_eq!(
                 engine.take_writes_not_sent(),
@@ -407,6 +533,111 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
                 ended.load(Ordering::SeqCst),
                 1,
                 "{mode:?}: the leg's callback is let go once, inside the get"
+            );
+        }
+    });
+}
+
+/// The session's own get is handed an Err before it ends for a reply of its own queryable longer than
+/// the session's bound on one, whatever the bound, as whoever asks over a link is told before the
+/// Final; the queryable is told of the refusal and answers on. The CONTROL is the reply within the
+/// bound, handed as it is. Turned red by a refusal its queryable alone is told of, which leaves the
+/// get a part of the answer as the whole (`Session::cut_own_get`), or one whose Err the bound holds.
+#[test]
+fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
+    each_seed(|seed| {
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_reply_payload_bytes(Quota::at_most(2)));
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering_on(SESSION_HOST, sim.config().under(limits));
+        settle(&sim, &router, &engine, Command::Silence);
+        let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+        let answers = told.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, query, row| {
+                for payload in [&b"abc"[..], b"ab"] {
+                    let answer = reply_own(engine, query, row, payload);
+                    answers.lock().push(answer);
+                }
+            },
+        );
+        let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+        assert_eq!(issued, Ok(1));
+        assert_eq!(*told.lock(), [Err(ReplyError::PayloadTooLarge), Ok(())]);
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "CONTROL: the get ended");
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
+        let mut replies = leg.replies.clone();
+        // What the get's consolidation holds is handed as it ends, behind the Err.
+        replies.sort_by_key(|(kind, ..)| *kind == ReplyKind::Err);
+        assert_eq!(
+            replies,
+            [
+                (ReplyKind::Put, "demo/lq/a".to_owned(), b"ab".to_vec()),
+                (ReplyKind::Err, String::new(), cut)
+            ]
+        );
+    });
+}
+
+/// The session's own get is told once that its answer was cut, as it ends, where the program that kept
+/// its query gave the answer up, as it waits for the end or before it (`Session::give_up_answer`), and
+/// what waits for that end is told so too. The CONTROL is the answer
+/// the program ends whole, which is told nothing. Turned red by an Err told as the answer is given up
+/// and once more as it ends, or by a wait that reads such an answer as whole
+/// (`Session::run_own_answered`).
+#[cfg(feature = "replay-cache")]
+#[test]
+fn an_own_get_is_told_once_of_an_answer_given_up() {
+    use wz_capi_port::{AfterAnswer, Awaited};
+    unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
+    each_seed(|seed| {
+        for (awaited, gives_up) in [
+            (Awaited::OverShort, false),
+            (Awaited::Over, true),
+            (Awaited::Over, false),
+        ] {
+            let node = AfterAnswer::awaiting(nothing, core::ptr::null_mut(), awaited);
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            settle(&sim, &router, &engine, Command::Silence);
+            let kept: Arc<wz_host_sync::Mutex<Option<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            declare(
+                &engine,
+                "demo/lq/**",
+                Locality::Any,
+                move |engine, query, row| {
+                    reply_own(engine, query, row, b"one").expect("a reply of the query's key");
+                    *slot.lock() = engine.keep_query(row).expect("room to keep the query");
+                },
+            );
+            let (asked, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+            assert_eq!(asked, Ok(1));
+            let held = kept.lock().take().expect("the kept query");
+            // SAFETY: the node outlives the session, which runs it as the answer ends below.
+            let waits = unsafe { engine.after_answer(held, core::ptr::NonNull::from(&node)) };
+            assert_eq!(waits, Ok(()));
+            if gives_up {
+                engine.give_up_answer(held);
+            }
+            engine.release_query(held);
+            sim.rest(&engine);
+            let cut = gives_up || awaited == Awaited::OverShort;
+            assert_eq!(node.was_cut(), cut, "what the wait is told");
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "the get ended");
+            let kinds: Vec<_> = leg.replies.iter().map(|(kind, ..)| *kind).collect();
+            let told = [ReplyKind::Put, ReplyKind::Err];
+            assert_eq!(
+                kinds,
+                told[..1 + usize::from(cut)],
+                "{awaited:?}, {gives_up}"
             );
         }
     });

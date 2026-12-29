@@ -8,7 +8,10 @@
 //! (`multicast-send-hold`), or holds its sender until it has room.
 
 use std::net::{IpAddr, Ipv4Addr};
-#[cfg(feature = "multicast-send-hold")]
+#[cfg(any(
+    feature = "multicast-send-hold",
+    all(feature = "app-transport", feature = "multicast-beside-unicast")
+))]
 use std::sync::atomic::Ordering;
 
 #[cfg(any(feature = "multicast-send-hold", feature = "app-transport"))]
@@ -20,6 +23,9 @@ use super::super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use super::super::{longer_than_a_ring, SHORT_BATCH};
 use super::{counting, heard_by, hearing, put_all_or_none, WAIT_US};
 use crate::EngineHold;
+
+/// How long a droppable put of the session that puts waits for room.
+const DROP_WAIT_US: u64 = 1_000;
 
 /// A member of the world's group, stepped by the world's turns.
 struct Member {
@@ -53,7 +59,7 @@ fn sender(sim: &Sim, listens: bool, keeps: bool) -> Member {
             config.batch_size = u16::try_from(SHORT_BATCH).expect("a batch a wire length holds");
             config.groups[0].profile.batch_size = config.batch_size;
             config.tx_queue.wait_before_close_us = WAIT_US;
-            config.tx_queue.wait_before_drop_us = 1_000;
+            config.tx_queue.wait_before_drop_us = DROP_WAIT_US;
             config.tx_queue.batching = false;
             config.tx_queue.no_progress_us = None;
             config.tx_queue.expiry_keeps_session = true;
@@ -144,6 +150,140 @@ fn a_begun_all_or_none_put_goes_on_to_its_end_on_a_group() {
         sim.turns_to_rest();
         assert_eq!(heard.load(Ordering::SeqCst), 1, "once");
     });
+}
+
+/// A put that finds the group's link keeping the rest of an all-or-none put, whose sender alone may
+/// go on with it, waits for it to end no longer than its own class waits for room, and is told that
+/// its wait was spent, or dropped, only then. The all-or-none put goes on to its end behind it.
+/// Turned red by a put sent behind the kept chain without its wait (`Session::past_whole_puts`),
+/// which is refused with no time gone.
+#[cfg(all(feature = "multicast-send-hold", wz_face_places, wz_behind_waiters))]
+#[test]
+fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
+    use std::sync::Arc;
+
+    use wz_capi_port::WireKey;
+    use wz_host_sync::Mutex;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    for (congestion, wait_us) in [
+        (CongestionControl::Block, WAIT_US),
+        (CongestionControl::Drop, DROP_WAIT_US),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let sender = sender(&sim, false, true);
+            let member = receiver(&sim, &sender);
+            let long = longer_than_a_ring();
+            let heard = hearing(&member, "lab/long", &long);
+            sim.turns_to_rest();
+            sim.fill_group_for(GROUP_AT, 3 * WAIT_US);
+            let told = Arc::new(Mutex::new(None));
+            let (beside, session) = (Arc::clone(&told), EngineHold::downgrade(&sender.session));
+            let clock = sim.clock();
+            sender.takes.found_no_room.set(Box::new(move || {
+                let session = session.upgrade().expect("the session that puts");
+                let options = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion);
+                let began_us = clock.now_us();
+                let put =
+                    session.publish_on_wire_all("lab/beside", &WireKey::literal(), b"v", &options);
+                let took_us = clock.now_us() - began_us;
+                *beside.lock() = Some((put, took_us));
+            }));
+            assert_eq!(put_all_or_none(&*sender, "lab/long", &long), Ok(0));
+            let (put, took_us) = told
+                .lock()
+                .take()
+                .expect("CONTROL: the put to every link or none found no room past its first");
+            if congestion == CongestionControl::Block {
+                assert_eq!(put, Err(FanoutError::Expired), "{congestion:?}");
+            }
+            assert!(
+                (wait_us..wait_us + DROP_WAIT_US).contains(&took_us),
+                "{congestion:?}: waited {took_us} us"
+            );
+            sim.turns_until("the member to hear the put whole", || {
+                heard.load(Ordering::SeqCst) == 1
+            });
+        });
+    }
+}
+
+/// A declaration made behind a begun all-or-none put waits for none of the group's room, as the group
+/// is owed what it had no room for: its leg would keep the turn of every change after it, the
+/// session's reader's among them. A get, whose query is told once, waits there as a blocking put does,
+/// with the group's place let go of. CONTROL: the put found no room past its first datagram, so both
+/// came behind it. Turned red by a plan's leg that waits at its turn (`Session::write_leg`), or by a
+/// get's query dropped with nothing waited (`Session::asked_past_whole_puts`).
+#[cfg(all(
+    feature = "multicast-send-hold",
+    feature = "query",
+    wz_plans,
+    wz_behind_waiters
+))]
+#[test]
+fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declaration_for_none() {
+    use std::sync::Arc;
+
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback, WireKey};
+    use wz_host_sync::Mutex;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    for asks in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let sender = sender(&sim, false, true);
+            let member = receiver(&sim, &sender);
+            let long = longer_than_a_ring();
+            let heard = hearing(&member, "lab/long", &long);
+            sim.turns_to_rest();
+            sim.fill_group_for(GROUP_AT, 3 * WAIT_US);
+            let told = Arc::new(Mutex::new(None));
+            let (beside, session) = (Arc::clone(&told), EngineHold::downgrade(&sender.session));
+            let clock = sim.clock();
+            sender.takes.found_no_room.set(Box::new(move || {
+                let session = session.upgrade().expect("the session that puts");
+                let began_us = clock.now_us();
+                if asks {
+                    let mut opts = QueryOptions::get();
+                    opts.allowed_destination = Locality::Remote;
+                    let issued = session.issue_get(
+                        &GetOrder::plain(
+                            "lab/asked",
+                            &WireKey::literal(),
+                            GetOf::Query(opts.ask()),
+                        ),
+                        None,
+                        ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                    );
+                    assert_eq!(issued, Ok(1), "CONTROL: the get asks the group");
+                } else {
+                    let _ = counting(&session, "lab/told");
+                }
+                *beside.lock() = Some(clock.now_us() - began_us);
+            }));
+            assert_eq!(put_all_or_none(&*sender, "lab/long", &long), Ok(0));
+            let took_us = told
+                .lock()
+                .take()
+                .expect("CONTROL: the put to every link or none found no room past its first");
+            let waits = if asks {
+                WAIT_US..WAIT_US + DROP_WAIT_US
+            } else {
+                0..1
+            };
+            assert!(waits.contains(&took_us), "asks {asks}: waited {took_us} us");
+            sim.turns_until("the member to hear the put whole", || {
+                heard.load(Ordering::SeqCst) == 1
+            });
+        });
+    }
 }
 
 /// An all-or-none put begun on a group whose socket takes nothing for a whole lease is cut there:
@@ -472,7 +612,7 @@ mod searches {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
-    use wz_capi_port::{FanoutError, SessionDrive, WireKey};
+    use wz_capi_port::{SessionDrive, WireKey};
     use wz_host_sync::model::scope;
     use wz_host_sync::{Condvar, Mutex};
     use wz_runtime_posix::host;
@@ -509,7 +649,12 @@ mod searches {
         link: Option<LinkHandle>,
         /// Of each datagram the socket took, in order, whether it is a fragment.
         fragments: Vec<bool>,
+        /// How many of them name each of [`TOLD`].
+        told: [usize; 2],
     }
+
+    /// The keys of what a session declares beside a put, and of what it takes back there.
+    const TOLD: [&str; 2] = ["lab/told", "lab/gone"];
 
     impl Room {
         /// Make room each time a datagram was refused, telling the session, until the puts are over.
@@ -534,6 +679,7 @@ mod searches {
             let mut now = self.now.lock();
             now.over = true;
             now.narrow = false;
+            now.full = false;
             drop(now);
             self.changed.notify_all();
         }
@@ -562,6 +708,10 @@ mod searches {
             now.full = now.narrow;
             let fragment = bytes.first().is_some_and(|b| b & 0x1f == T_MID_FRAGMENT);
             now.fragments.push(fragment);
+            for (told, key) in now.told.iter_mut().zip(TOLD) {
+                let names = bytes.windows(key.len()).any(|at| at == key.as_bytes());
+                *told += usize::from(names);
+            }
             ProgramSend::Wrote(bytes.len())
         }
 
@@ -599,14 +749,14 @@ mod searches {
 
     /// An all-or-none put of several datagrams beside a put that takes the room its group's socket had:
     /// the group is sent every datagram of it, one after another, or none, never a part, whichever
-    /// put asked first and whether the room it was promised was taken since. The put beside is told
-    /// that its wait was spent only where the link keeps what a full socket refuses, since nobody
-    /// here reads the session to send that on; the all-or-none put is answered alike whether it was
-    /// sent or dropped (`atomic::unsent`). CONTROL: some schedule sent it whole, and, on a link that
-    /// keeps and so is full as the puts begin, some sent none of it. Turned red by a promised send
-    /// the socket is not told to hold (`DatagramSocket::hold_next_send`), under which the search
-    /// meets a schedule that does not end, or by a put begun on a group that promised it nothing
-    /// (`GroupTx::promise_put`), under which no schedule sends none of it.
+    /// put asked first and whether the room it was promised was taken since. The all-or-none put is
+    /// answered alike whether it was sent or dropped (`atomic::unsent`). The put beside waits for the
+    /// room that one was promised, and is sent. CONTROL: some schedule sent it whole, and, on a link
+    /// that keeps and so is full as the puts begin, some sent none of it. Turned red by a promised
+    /// send the socket is not told to hold (`DatagramSocket::hold_next_send`), under which the
+    /// search meets a schedule that does not end, by a put begun on a group that promised it
+    /// nothing (`GroupTx::promise_put`), under which no schedule sends none of it, or by a put that
+    /// does not wait for promised room (`Session::past_whole_puts`), which is told its wait was spent.
     #[test]
     fn an_all_or_none_put_beside_another_reaches_the_group_whole_or_not_at_all() {
         const KEEPS: &[bool] = if cfg!(feature = "multicast-send-hold") {
@@ -655,10 +805,8 @@ mod searches {
                     kernel.join();
                     (long, beside)
                 });
-                assert!(
-                    beside == Ok(0) || (keeps && beside == Err(FanoutError::Expired)),
-                    "keeps {keeps}: the put beside was told {beside:?}"
-                );
+                assert_eq!(long, Ok(0), "keeps {keeps}: sent or dropped");
+                assert_eq!(beside, Ok(0), "keeps {keeps}: the put beside");
                 // What the link still keeps leaves with the session's reads.
                 for _ in 0..4 {
                     SessionDrive::read(&*member, false).expect("the session reads");
@@ -677,5 +825,65 @@ mod searches {
             assert!(whole.load(Ordering::SeqCst), "CONTROL: keeps {keeps}");
             assert!(!keeps || none.load(Ordering::SeqCst), "CONTROL: none of it");
         }
+    }
+
+    /// A subscriber declared and another undeclared beside an all-or-none put each reach the group
+    /// once, whatever of the group's room that put was promised or keeps a chain in: neither waits for
+    /// that room, and what found none is told as the session reads. Turned red by a change the group
+    /// had no room for that leaves it owed nothing (`GroupTx::owe_telling`, `GroupFace::owe_ends`).
+    #[cfg(all(feature = "multicast-send-hold", wz_plans))]
+    #[test]
+    fn what_a_session_declares_beside_an_all_or_none_put_reaches_the_group() {
+        use wz_capi_port::{ListenerAsk, SubscriberSink};
+        use wz_session_core::sink::SampleRef;
+
+        drawn_schedules_of_the_host(|| {
+            let room = Arc::new(Room::default());
+            let (member, transport) = narrow_member(&room, true);
+            let subscribe = |key| {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a session with ids left declares")
+                    .id
+            };
+            let gone = subscribe(TOLD[1]);
+            assert_eq!(room.now.lock().told, [0, 1], "CONTROL: told with room");
+            room.now.lock().narrow = true;
+            scope(|threads| {
+                let kernel = threads.spawn(|| room.drained(&transport));
+                let beside = threads.spawn(|| {
+                    subscribe(TOLD[0]);
+                    member.undeclare_entity(gone);
+                });
+                let long = member.publish_on_wire_all(
+                    "lab/long",
+                    &WireKey::literal(),
+                    &[b'x'; 2_100],
+                    &all_or_none(),
+                );
+                assert_eq!(long, Ok(0), "sent or dropped");
+                beside.join();
+                room.over();
+                kernel.join();
+            });
+            // What the link still keeps, and what the group is owed, leaves with the session's reads.
+            for _ in 0..4 {
+                SessionDrive::read(&*member, false).expect("the session reads");
+            }
+            assert_eq!(
+                room.now.lock().told,
+                [1, 2],
+                "the declaration, and the other's with its retraction"
+            );
+            SessionDrive::close(&*member);
+        });
     }
 }

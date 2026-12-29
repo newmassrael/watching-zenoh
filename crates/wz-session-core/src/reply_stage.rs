@@ -30,6 +30,7 @@ use crate::query_sink::ReplyError;
 use crate::sample::QosLevel;
 #[cfg(feature = "alloc")]
 use crate::sample::TimestampHint;
+use crate::text_hash::{fnv_byte, mix, FNV_OFFSET};
 
 /// A reply's encoding as borrowed parts: the wire `packed_id` and the optional schema, read
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
@@ -383,9 +384,11 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
 
-    /// The payload of the Err that answers a query refused for want of a row ([`Self::refusal`]).
+    /// The payload of the Err that answers a query refused at a limit of the session
+    /// ([`Self::refusal`]): the rows of the queries it keeps, or the longest key it reads. Its log
+    /// names which.
     #[cfg(feature = "query-reply-err")]
-    pub const REFUSAL_PAYLOAD: &'static [u8] = b"too many queries kept";
+    pub const REFUSAL_PAYLOAD: &'static [u8] = b"query past the limits";
 
     /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
     #[cfg(feature = "query-reply-err")]
@@ -454,6 +457,71 @@ impl<'a> ReplyParts<'a> {
         Some(Self { kind, ..self })
     }
 
+    /// The Err that stands in the place of this reply where a session refuses it for its length: of
+    /// the same request, key and QoS, and of no responder, whose own length may be the one refused.
+    /// Its payload says that the answer was cut short, so the query's requester does not take what
+    /// came for the whole. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut_in_place(&self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self {
+            responder: None,
+            kind: PartsKind::Err {
+                error: &ErrParts {
+                    encoding: None,
+                    payload: Self::CUT_PAYLOAD,
+                },
+            },
+            ..*self
+        });
+        #[cfg(not(feature = "query-reply-err"))]
+        None
+    }
+
+    /// What tells this reply from another its responder makes, whichever turn it makes it in: a digest
+    /// of its key, its kind and all it states, by which a session knows one it refused as it is made
+    /// again ([`crate::query_rows::FinalHolds::reply_went`]). A stamp the session minted for it is
+    /// none of it, each turn being given one of its own.
+    // Out of line: every reply refused, and each made after one, is told apart by this one body.
+    #[inline(never)]
+    pub fn digest(&self) -> u32 {
+        let mut of = Digest(FNV_OFFSET);
+        of.bytes(self.keyexpr.as_bytes());
+        of.number(u32::from(self.qos.raw));
+        match &self.kind {
+            PartsKind::Reply { answer, .. } => {
+                of.number(0);
+                of.run(answer.body.payload());
+                of.run(answer.attachment);
+                #[cfg(feature = "storage-profile")]
+                {
+                    if let Some(encoding) = &answer.encoding {
+                        of.number(encoding.packed_id);
+                        of.run(encoding.schema);
+                    }
+                    if let Some(stamp) = &answer.timestamp {
+                        of.bytes(&stamp.time.to_le_bytes());
+                        of.bytes(stamp.zid);
+                    }
+                    if let Some(source) = answer.source_info {
+                        of.bytes(source.zid());
+                        of.number(source.eid());
+                        of.number(source.sn());
+                    }
+                }
+            }
+            #[cfg(feature = "query-reply-err")]
+            PartsKind::Err { error } => {
+                of.number(1);
+                of.bytes(error.payload);
+                if let Some((id, schema)) = error.encoding {
+                    of.number(id);
+                    of.run(schema.map(ReplyRun::of));
+                }
+            }
+        }
+        mix(of.0) as u32
+    }
+
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
     /// none for a Del or for a buffer of shared memory, which is not copied, and its attachment's.
     /// What a reply is refused by as too large ([`ReplyBounds`]).
@@ -478,6 +546,37 @@ impl<'a> ReplyParts<'a> {
                 error: ErrParts { payload, .. },
             } => (payload.len(), 0),
         }
+    }
+}
+
+/// What a reply's digest is folded from ([`ReplyParts::digest`]): its fields, each behind what tells it
+/// from the next.
+struct Digest(u64);
+
+impl Digest {
+    fn number(&mut self, number: u32) {
+        self.fold(&number.to_le_bytes());
+    }
+
+    /// The next of what a field is made of.
+    // Out of line: the one loop over the bytes of a reply, however its fields lie.
+    #[inline(never)]
+    fn fold(&mut self, bytes: &[u8]) {
+        self.0 = bytes.iter().fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
+    }
+
+    /// `run`, behind its length, and nothing told apart from an empty one.
+    fn run(&mut self, run: Option<ReplyRun<'_>>) {
+        self.number(run.map_or(u32::MAX, |run| run.len() as u32));
+        if let Some(run) = run {
+            run.each(crate::thin_call::OnBytes::new(&mut |bytes| {
+                self.fold(bytes)
+            }));
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.run(Some(ReplyRun::of(bytes)));
     }
 }
 
@@ -739,6 +838,83 @@ mod tests {
                 stamp: None,
             },
         )
+    }
+
+    /// A reply made twice has one digest, the stamp minted for it aside, and any field of it that is
+    /// another another digest. Turned red by a digest that leaves out one of them, or that reads the
+    /// minted stamp.
+    #[test]
+    fn a_reply_is_told_from_another_by_each_thing_it_states() {
+        let stamped = |answer, time| {
+            let stamp = ReplyStamp::new(time, &[1]).expect("a zid of one byte");
+            let mut parts = put(answer, None);
+            parts.kind = PartsKind::Reply {
+                answer,
+                stamp: Some(&stamp),
+            };
+            parts.digest()
+        };
+        let of = put(OK, None).digest();
+        assert_eq!(of, stamped(OK, 1), "made again, its stamp another");
+        assert_eq!(stamped(OK, 1), stamped(OK, 2));
+        let mut others = std::vec![of];
+        let mut elsewhere = put(OK, None);
+        elsewhere.keyexpr = "a/c";
+        others.push(elsewhere.digest());
+        let mut express = put(OK, None);
+        express.qos.raw ^= 0x10;
+        others.push(express.digest());
+        let with = |change: &dyn Fn(&mut AnswerParts<'static>)| {
+            let mut answer = *OK;
+            change(&mut answer);
+            put(&answer, None).digest()
+        };
+        others.push(with(&|a| a.body = PartsBody::Put(ReplyRun::of(b"on"))));
+        others.push(with(&|a| a.body = PartsBody::Put(ReplyRun::of(b""))));
+        others.push(with(&|a| a.body = PartsBody::Del));
+        others.push(with(&|a| a.attachment = Some(ReplyRun::of(b""))));
+        others.push(with(&|a| {
+            a.body = PartsBody::Put(ReplyRun::of(b"o"));
+            a.attachment = Some(ReplyRun::of(b"k"));
+        }));
+        #[cfg(feature = "storage-profile")]
+        {
+            const ZID: &[u8] = &[1];
+            let typed = |schema| ReplyEncoding {
+                packed_id: 4,
+                schema,
+            };
+            others.push(with(&|a| a.encoding = Some(typed(None))));
+            others.push(with(&|a| {
+                a.encoding = Some(typed(Some(ReplyRun::of(b"s"))))
+            }));
+            for time in [1, 2] {
+                others.push(with(&|a| {
+                    a.timestamp = Some(TimestampParts { time, zid: ZID });
+                }));
+            }
+            let sources = [(1, 1), (1, 2), (2, 1)];
+            let sources = sources.map(|(eid, sn)| crate::sample::SourceInfo::new(ZID, eid, sn));
+            for source in &sources {
+                let mut answer = *OK;
+                answer.source_info = Some(source);
+                others.push(put(&answer, None).digest());
+            }
+        }
+        #[cfg(feature = "query-reply-err")]
+        for encoding in [None, Some((4, None)), Some((4, Some(&b"s"[..])))] {
+            let error = ErrParts {
+                encoding,
+                payload: b"ok",
+            };
+            let mut parts = put(OK, None);
+            parts.kind = PartsKind::Err { error: &error };
+            others.push(parts.digest());
+        }
+        let count = others.len();
+        others.sort_unstable();
+        others.dedup();
+        assert_eq!(others.len(), count, "each is told from the rest");
     }
 
     /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking

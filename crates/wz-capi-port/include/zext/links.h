@@ -4,7 +4,8 @@
  *
  * zext/links.h -- the links an entity may use, the write filter answered link
  * by link, what one link is opened with, the node at the far end of a link,
- * why a link went and what a session says of each link.
+ * why a link went, what a session says of each link, why a call failed and
+ * what came of an endpoint.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -27,6 +28,51 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* ================================ endpoints of a pre-shared key */
+
+/* A tls/ or a dtls/ endpoint whose two ends prove one pre-shared key in place
+ * of certificates states it in its own locator, after the '#', as key=value
+ * pairs parted by ';', and nowhere else:
+ *   psk              the key, 16 to 32 bytes as hexadecimal digits
+ *   psk_identity     the name both ends know the key by, 1 to 128 bytes. It
+ *                    crosses the network unencrypted and is no secret
+ *   transport        of a tls/ endpoint: tls, a stream over TCP (the default),
+ *                    or dtls, datagrams over UDP
+ *   min_tls_version  of a tls/ stream: 1.3 (the default), or 1.2 to take a peer
+ *                    that speaks no TLS 1.3 as well
+ *
+ * dtls/HOST:PORT#... and tls/HOST:PORT#...;transport=dtls name the same link,
+ * which reads back as dtls/HOST:PORT. Prefer dtls/: what it runs over shows
+ * in the locator. A dtls/ link is DTLS 1.2.
+ *
+ * min_tls_version=1.2 never lowers a link both of whose ends speak TLS 1.3:
+ * they run 1.3 whatever either states. A link met on TLS 1.2, a dtls/ one
+ * among them, has no forward secrecy: who learns the key later can read what
+ * was recorded before. Such an endpoint still offers TLS 1.3, so its key is
+ * used with both versions, which RFC 8446 (Appendix E.7) neither forbids nor
+ * finds analysed enough and answers by not reusing a key between them: give an
+ * endpoint of min_tls_version=1.2 a key no other endpoint has. A key is for one
+ * pair of nodes, one that dials and one that listens (RFC 9257, section 6), and
+ * is made of at least 128 bits of randomness, never of a password.
+ *
+ * z_open answers ZEXT_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
+ * psk_identity without the other; for either beside a certificate, a private
+ * key or enable_mtls of the same locator; for a dtls/ endpoint with no key; for
+ * a value outside the ones above; and for min_tls_version without a key, of a
+ * dtls/ link, or of 1.2 in a library without link-tls-psk-legacy-suite. A
+ * transport of dtls in a library without link-dtls is
+ * ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
+ *
+ * A peer of another key, or of another identity, is refused at once by a tls/
+ * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
+ * peer that is not there, until the open's own timeout. No answer of either
+ * link tells whether it was the key or the identity.
+ *
+ * zp_config_get hands back an endpoint as the program wrote it, its psk
+ * included. No log line, report or locator told to a peer holds the key.
+ * Requires: link-tls-psk; a dtls link: link-dtls; min_tls_version=1.2:
+ * link-tls-psk-legacy-suite. */
 
 /* ================================================ constants */
 
@@ -58,6 +104,16 @@ typedef uint8_t zext_link_crossing_t;
                                        the lower zid dialled is kept */
 #define ZEXT_LINK_CROSSING_KEEP_EACH ((zext_link_crossing_t)2)  /* each link
                                        is a peer of its own */
+
+/* How a write filter answers on one link (the write_filter member of
+ * zext_link_settings_t). */
+typedef uint8_t zext_link_write_filter_t;
+#define ZEXT_LINK_WRITE_FILTER_SESSION ((zext_link_write_filter_t)0) /* the
+                                       session's: its write-filter-scope */
+#define ZEXT_LINK_WRITE_FILTER_ON ((zext_link_write_filter_t)1)  /* held back
+                                       by what the link's own peer declared */
+#define ZEXT_LINK_WRITE_FILTER_OFF ((zext_link_write_filter_t)2) /* never held
+                                       back */
 
 /* The loopback of a group's sockets (zext_group_options_t). */
 typedef uint8_t zext_group_loopback_t;
@@ -134,7 +190,7 @@ typedef struct zext_link_set_t {
  * is named once. Z_OK; ZEXT_ERR_NULL for a NULL out, or a NULL slots with a
  * count; Z_EINVAL for no slot or a slot past 63. A refused call leaves
  * out as it was.
- * Requires: switch-doors. Experimental. */
+ * Requires: switch-doors. Stable. */
 #if defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1
 ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
                                                        const uint8_t *slots,
@@ -158,28 +214,34 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
 /* ================================================ how an entity's set is read
  *
  * The link_rule member of the options of zext_declare_subscriber,
- * zext_declare_queryable, zext_declare_querier and zext_declare_publisher
- * says how the entity's set is read; zero, the member's default and what a
- * struct_size ending before it states, reads it as before: a face is on the
- * set where the link it came through, or the slot a table of peers
- * (zext_config_set_peer_slots) gives the node at its end, is named.
+ * zext_declare_queryable, zext_declare_querier, zext_declare_publisher and
+ * zext_liveliness_declare_token says how the entity's set is read; zero, the
+ * member's default and what a struct_size ending before it states, reads it
+ * as before: a face is on the set where the link it came through, or the slot
+ * a table of peers (zext_config_set_peer_slots) gives the node at its end, is
+ * named.
  * PATH_AND_PEERS makes them two conditions that must both hold: the link of
  * the set, and a peer the table names on the set's links or one it does not
  * name at all. REGISTERED_ONLY, with PATH_AND_PEERS alone, admits only the
  * peers the table names. HEAR_ALL, a subscriber's alone, declares it to the
  * links of its set but hears a sample from every link. The rule is fixed at
- * the declaration, against the table as it stands then.
+ * the declaration, against the table as it stands then. EVERY_LINK, and a
+ * token's link_rule, are there since revision @abi-revision(every-link).
  *
  * A bit no rule names, and any rule in a build without entity-link-rules, is
- * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, and HEAR_ALL
- * of an entity other than a subscriber, are Z_EINVAL; both before the session
- * is read. A rule is then admitted as a set is (ZEXT_ERR_NULL,
- * ZEXT_ERR_POLICY_OFF), whatever set it reads. A reserved_rule byte that is
- * not zero is ZEXT_ERR_UNSUPPORTED.
- * Requires: entity-link-rules. Experimental. */
+ * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, HEAR_ALL of
+ * an entity other than a subscriber, and EVERY_LINK with a slot or another
+ * rule are Z_EINVAL; both before the session is read. A rule is then admitted
+ * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
+ * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED.
+ * Requires: entity-link-rules. Stable. */
 #define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
+/* EVERY_LINK: the entity is on every link, those that come up later and
+ * those no slot names among them, whatever set the config's key set names
+ * for it. With a slot in links, or with another rule, it is Z_EINVAL. */
+#define ZEXT_LINK_RULE_EVERY_LINK ((uint8_t)8u)
 
 /* ================================================ a write filter answered link by link
  *
@@ -193,7 +255,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * is up while the filter's one answer is open or the peer of one of those
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
- * to say so and each group of the set the filters do not ask; under off every
+ * to say so and each group of the set; under off every
  * link of its set that is up. The peer of a link that may lose a declaration
  * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
@@ -366,8 +428,9 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  * z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose
  * session resolves entity-link-restriction off, and rows that give a node a
  * slot the session numbers a link of its own by.
+ * A row is 24 bytes and stays so: a later member takes reserved bytes.
  * Since revision @abi-revision(peer-slots).
- * Requires: peer-slots. Experimental. */
+ * Requires: peer-slots. Stable. */
 typedef struct zext_peer_slot_row_t {
   uint8_t zid[16];
   uint8_t zid_len;
@@ -396,8 +459,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * sn_resolution is the width of the sequence numbers the link offers: in the
  * InitSyn it dials with, the InitAck it answers with (the smaller of its own
  * and the peer's, as zenoh's acceptor answers) and the Join of a group. The
- * handshake's rules are zenoh's: a dialler refuses an InitAck wider than its
- * InitSyn, and a group member refuses a Join of another width.
+ * handshake's rules are zenoh's: a dialler refuses an InitAck of a wider
+ * resolution than its InitSyn's and takes the smaller of the two batches, and a
+ * group member refuses a Join of another width or batch.
  * initial_sn, when initial_sn_stated is true, is the link's first sequence
  * number: the origin its OpenSyn or OpenAck announces, projected onto the
  * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
@@ -434,19 +498,33 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * keeps some for a link with no room and refuses the next at once, so a program
  * with more to answer keeps the query with z_query_clone and answers from a
  * thread of its own. A reply such a thread makes to a query a link brought waits
- * for as long as the peer goes on acknowledging what it is sent, however long
- * that takes. It is refused between one and two of its waits after the last byte
+ * for as long as the peer's host tells of more it took within each wait. It is
+ * refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states
  * none, 5 seconds whatever the lease, so 5 to 10 seconds after that byte; under
  * the tx-no-progress-deadline policy it is the policy's window where that is
- * shorter. Until such a peer acknowledges more, each later reply to it waits as
+ * shorter. A host whose receive buffer filled tells of room again only once
+ * about all of it was read, so a peer that reads slowly without a stop is silent
+ * for as long as that takes: of 128 KiB, 5 seconds at 26,000 bytes a second. For
+ * a peer that reads more slowly, and for a put, a get or a declaration, whose
+ * wait is the session's (wait_before_close, zext/config.h), state a wait longer
+ * than the peer's receive buffer divided by the rate it reads at. Until such a peer acknowledges more, each later reply to it waits as
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is
- * told an error before the final, though the program made that reply again. A
- * message sent on several links waits on each for that link's: one whose wait
- * is spent is settled as the session settles an expired wait, and the message
- * goes on waiting on the rest. A put to a set of nodes, all of them or none,
+ * told an error before the final. Since revision
+ * @abi-revision(oversized-reply-told), so is whoever asked a query one of whose
+ * replies, its payload or its attachment, was longer than the session's bound
+ * on a reply. Since revision @abi-revision(remade-reply-whole), a program that
+ * was refused replies for want of room and makes each again, the same in all it
+ * states, until it goes has answered the whole, and no error is told; one that
+ * lets the query go without one of them, though it asked for the room, has not.
+ * The library knows four such replies of one query at once, two in a build for
+ * a target with no operating system: with one more refused before any of them
+ * went, the error is told though each goes after all. A message sent on several
+ * links waits on each for that link's: one whose wait is spent is settled as the session settles an
+ * expired wait, and the message goes on waiting on the rest. A put to a set of
+ * nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try
  * of the endpoint that failed, a dial, a listen or a join, in place of its own
  * pace; each next wait is twice the last up to retry_most_ms, and every wait is
@@ -475,7 +553,19 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * A program built before send_ms hands a struct that ends at reserved_link. A
  * build without link-times has none of the members from send_ms on: a
  * statement that names one is refused there (ZEXT_ERR_UNSUPPORTED), and each is
- * the session's. */
+ * the session's.
+ *
+ * Since revision @abi-revision(link-write-filter), write_filter says whether a
+ * put, a delete or a get of an entity with a write filter is held back from
+ * this link while its peer declared no match. SESSION: as the session's
+ * write-filter-scope says. ON: held back from this link by what this link's
+ * peer declared, once that peer said it told all it holds. OFF: never held back
+ * from this link, whatever its peer declared. The entity's matching status is
+ * the same under each. A node's statement may state it, over its endpoint's,
+ * and a group's; a group is sent every write under each, as no member of it
+ * speaks for the others. z_open refuses one stated in a session that routes for
+ * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
+ * where its writes go. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -506,11 +596,15 @@ typedef struct zext_link_settings_t {
   bool first_open_stated;   /* true: first_open_ms is the endpoint's */
   uint8_t reserved_open[3]; /* zero */
   uint32_t group_keep_alive; /* 0: the group's; a group's alone */
+  /* Past group_keep_alive, since revision @abi-revision(link-write-filter): */
+  uint32_t max_links;       /* 0: the session's; a listener's alone */
+  zext_link_write_filter_t write_filter; /* ZEXT_LINK_WRITE_FILTER_* */
+  uint8_t reserved_filter[3]; /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
  * session's width, the config's carrier, the derived origin.
- * Requires: link-settings. Experimental. */
+ * Requires: link-settings. Stable. */
 #if defined(ZEXT_FEATURE_LINK_SETTINGS) && ZEXT_FEATURE_LINK_SETTINGS == 1
 ZEXT_API void ZEXT_CALL
 zext_link_settings_default(zext_link_settings_t *settings);
@@ -523,8 +617,10 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
  * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability, and for a member from send_ms on in one
- * without link-times; Z_EINVAL for a locator that is
- * empty or not UTF-8, a width, carrier or crossing code no constant names, an
+ * without link-times, for a write_filter in one without link-write-filter and
+ * for a max_links; Z_EINVAL for a locator that is
+ * empty or not UTF-8, a width, carrier, crossing or write_filter code no
+ * constant names, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
  * first_open_ms without it, a reserved byte set, a retry_most_ms with no
  * retry_ms, and an origin past the ring of the width the
@@ -541,12 +637,14 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * the session's (a group's: its own), a member cap past the group's, a
  * keep_alive, handshake_ms, init_phase_ms, open_phase_ms, first_open_ms or
  * crossing stated for a group or a join_interval_ms, max_members or
- * group_keep_alive for a link, and the program's transport stated for a link of
+ * group_keep_alive for a link, a keep_alive or a group_keep_alive of 1 or 2 where
+ * the session's keep-alive-pace is tick, which leaves a line that lives silent
+ * for its whole lease, and the program's transport stated for a link of
  * a config handed none; a link a statement moves to the system's sockets or to
  * the program's transport is judged as the same locator over that stack is.
  * A session whose links ride both stacks is opened over both, each link on
  * the stack it states.
- * Requires: link-settings. Experimental. */
+ * Requires: link-settings. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                               const zext_link_settings_t *settings);
@@ -573,7 +671,7 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
  * was, the earlier statement of the node included. z_open then refuses with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a batch past the session's and an origin past
  * the ring of the session's width when the statement leaves the width to it.
- * Requires: link-settings. Experimental. */
+ * Requires: link-settings. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
                               const zext_link_settings_t *settings);
@@ -663,7 +761,7 @@ typedef struct zext_path_tasks_t {
  * with ZEXT_ERR_CONFIG_INVALID_VALUE, as no read task would start it; and it
  * refuses with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY a dispatch task whose lane the
  * heap has no room for. Requires: link-settings.
- * Experimental. */
+ * Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_path(z_loaned_config_t *config, const char *name,
                      const char *const *endpoints, size_t count,
@@ -687,6 +785,11 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
+ * With the policy group-link-once on (config.h), a value a node says both on a
+ * link and to a group is handed on once. A value that came while a callback of
+ * the node's other way still ran may be heard once more, and the value heard
+ * last is the one put last.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
@@ -707,7 +810,7 @@ typedef struct zext_group_options_t {
 
 /* Fill in the default options, no further than their struct_size: the
  * session's loopback, member cap and batch.
- * Requires: session-groups. Experimental. */
+ * Requires: session-groups. Stable. */
 #if defined(ZEXT_FEATURE_SESSION_GROUPS) && ZEXT_FEATURE_SESSION_GROUPS == 1
 ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options);
 
@@ -733,14 +836,12 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
  * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
  * build's), a group joined twice and a batch past the session's multicast
- * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port, or
- * one group on two interfaces, whose links cannot tell their datagrams apart
- * (in a library without the group-shared-port capability, or over a
- * program's transport whose table does not state the datagram fact,
- * transport.h SEVERAL GROUPS); with ZEXT_ERR_UNSUPPORTED a loopback stated
+ * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
+ * datagrams the links cannot tell apart (errors.h states which are told
+ * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the
  * program's.
- * Requires: session-groups. Experimental. */
+ * Requires: session-groups. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_group(z_loaned_config_t *config, const char *id,
                   const char *locator, const zext_group_options_t *options);
@@ -782,7 +883,7 @@ zext_reply_get_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
  * callback keeps it. Z_OK; ZEXT_ERR_NOT_FOUND for a query the session asked of
  * itself, which came in no REQUEST, out left as it was; ZEXT_ERR_NULL for a
  * NULL query or out. Since revision @abi-revision(query-request-id).
- * Requires: query-request-id, Z_FEATURE_QUERYABLE. Experimental. */
+ * Requires: query-request-id, Z_FEATURE_QUERYABLE. Stable. */
 #if defined(ZEXT_FEATURE_QUERY_REQUEST_ID) && ZEXT_FEATURE_QUERY_REQUEST_ID == 1
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
@@ -879,7 +980,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * Final has arrived (any other pair, the session's side alone). A declaration
  * made after does not withdraw it. Each is read as it stands when it is asked;
  * nothing is sent and nothing waits. Every struct here is sized by the
- * program, struct_size first. */
+ * program, struct_size first.
+ *
+ * zenoh-pico's z_info_routers_zid and z_info_peers_zid read the nodes one at a
+ * time, with nothing of the session held while the callback runs. A node that a
+ * link reaches and a group holds, or that several groups hold, is named once; one
+ * whose link ends while the call runs may be named again, by a group that holds
+ * it or by a link it opened since. */
 
 /* Sized by the program: a program compiled before lost_frames sized it to
  * end at reserved, one compiled before messages_lost_this_life to end at
@@ -891,11 +998,16 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * the session did not put on the wire in the link's current life, for any
  * cause on its own side and whatever the calls that sent them answered: every
  * message of a frame the link did not write or of a batch given up, one
- * dropped for want of room, one sent in fragments once, and each piece of a
- * message put in pieces, a network message of its own. A link that comes
- * back is a new link and starts at 0, and messages_lost_every_life goes on
- * across the links one dial brought up; a group's member reports its group's
- * link. */
+ * dropped for want of room or for another send that waits for that room first,
+ * one sent in fragments once, and each piece of a message put in pieces, a
+ * network message of its own. A put that may be dropped and that another link
+ * took answers as sent: this count alone tells of the link that did not take
+ * it. A reply refused for want of room is counted as its answer ends, and not
+ * at all where the program made it again, the same in all it states, and it
+ * went; one past those of a query the library knows at once
+ * (zext_link_settings_t) is counted as it is refused. A link that comes back is
+ * a new link and starts at 0, and messages_lost_every_life goes on across the
+ * links one dial brought up; a group's member reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -1049,6 +1161,100 @@ zext_session_get_counts(const z_loaned_session_t *session,
                         zext_session_counts_t *out);
 #endif
 
+/* ================================================ why a call failed
+ *
+ * A code says what a call came to; several causes share one, as zenoh-pico's
+ * do. The library keeps, for each thread, why the last call that failed on it
+ * failed.
+ *
+ * WHOSE. The thread's that made the call, whichever session it named or none.
+ * Another thread's calls neither change it nor read it.
+ *
+ * WHEN IT CHANGES. Each function of this library that answers a negative
+ * z_result_t writes it, zext_call_get_cause excepted; nothing else does. A
+ * call that succeeds leaves it as it was, so read it after a negative code
+ * and before the next call. serial counts the thread's failures: one that did
+ * not move says that no call failed in between.
+ *
+ * INSIDE A CALLBACK. A callback starts with none, and its own calls' failures
+ * are read inside it. Once it returns, the thread has again what it had
+ * before the call that ran the callback. So it is the same whether a thread
+ * of the library or a step of the program's runs the callback.
+ *
+ * WHAT IS NOT HERE. A link that ends with no call of the program's: its cause
+ * is the link's own (zext_link_event_get_cause), from the same table. A write
+ * that answered Z_OK though a link did not take it: link_report of its
+ * options names each link (zext/publication.h). */
+typedef struct zext_call_cause_t {
+  size_t struct_size; /* set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint32_t serial;     /* how many calls failed on this thread, wrapping */
+  int32_t native;      /* the system's own number for it; 0 for none. An
+                          unsigned one (a Windows error) is kept bit for bit */
+  uint32_t links_lost; /* the links and groups that did not take the write;
+                          0 for a call that counts none */
+  z_result_t result;   /* the code the call answered; 0: no call failed */
+  zext_cause_kind_t kind; /* ZEXT_LINK_CAUSE_* or ZEXT_CAUSE_*;
+                             ZEXT_LINK_CAUSE_UNSTATED where the code says all
+                             there is */
+  uint8_t slot;        /* the first link that failed, as zext_link_set_t
+                          numbers it; ZEXT_LINK_SLOT_NONE for none */
+  uint8_t reserved;    /* zero */
+} zext_call_cause_t;
+
+/* Why the last call that failed on this thread failed, written to out no
+ * further than its struct_size. Z_OK, also where none has failed, which reads
+ * result 0; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
+ * the struct, nothing written. Since revision @abi-revision(call-cause).
+ * Requires: call-cause. Stable. */
+#if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_call_get_cause(zext_call_cause_t *out);
+#endif
+
+/* ================================================ what came of an endpoint
+ *
+ * What came of one endpoint of the session: a row it dials, listens on or
+ * joins, named by the slot its links are numbered by (zext_link_set_t):
+ * ZEXT_LINK_SLOT_DIAL(r), ZEXT_LINK_SLOT_LISTENER(n) or
+ * ZEXT_LINK_SLOT_GROUP(k), by the row's place in the config; of the addresses
+ * inserted one by one with zp_config_insert and Z_CONFIG_CONNECT_KEY the one
+ * inserted last is in row 0. A host name of several addresses is one endpoint:
+ * its try came to no link where none of them did, for the cause of the address
+ * tried last. Sized by the program. */
+typedef struct zext_endpoint_facts_t {
+  size_t struct_size; /* set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint32_t tries;  /* how often the session tried it since it opened,
+                      saturating */
+  uint32_t failed; /* how many tries in a row came to no link, the last one
+                      among them; 0 while it is up */
+  int32_t native;  /* the number kind goes with, as zext_link_cause_t's */
+  zext_cause_kind_t kind; /* why the last try that came to no link did not;
+                             ZEXT_LINK_CAUSE_UNSTATED where none has */
+  bool up;             /* a link to it is up, or the port or group stands */
+  uint8_t reserved[2]; /* zero */
+} zext_endpoint_facts_t;
+
+/* What came of the endpoint slot names, written to out no further than its
+ * struct_size: read as it stands, nothing is sent and nothing waits. It
+ * answers from the open on, before any link is up, and from inside a callback.
+ * kind stays once the endpoint comes up, so a program reads up first. A link
+ * that was up and went is told by its own event and counts as no failed try.
+ * Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
+ * short of the struct; ZEXT_ERR_NOT_FOUND for a slot the session has no
+ * endpoint in; ZEXT_ERR_SESSION_CLOSED for a closed session. out is written
+ * only with Z_OK. Since revision @abi-revision(call-cause).
+ * Requires: call-cause. Stable. */
+#if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_get_endpoint(const z_loaned_session_t *session, uint8_t slot,
+                          zext_endpoint_facts_t *out);
+#endif
+
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_link_set_from_slots_t)(
@@ -1115,6 +1321,11 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_links_t)(
     const z_loaned_session_t *session, zext_session_links_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_counts_t)(
     const z_loaned_session_t *session, zext_session_counts_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_call_get_cause_t)(
+    zext_call_cause_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_endpoint_t)(
+    const z_loaned_session_t *session, uint8_t slot,
+    zext_endpoint_facts_t *out);
 
 /* The functions that name zenoh-pico's connectivity types. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1

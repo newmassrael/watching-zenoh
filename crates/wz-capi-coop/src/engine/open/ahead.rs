@@ -8,6 +8,8 @@ use super::*;
 #[cfg(wz_open_ahead)]
 use crate::arena::PlanFrom;
 use crate::arena::{OpenStorage, RegionSet};
+#[cfg(wz_open_ahead)]
+use crate::open_ahead::SettingsAt;
 use crate::open_ahead::{AheadRows, OpenAhead};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -19,11 +21,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub const fn ahead_rows(limits: &SessionLimits) -> Option<AheadRows> {
         #[cfg(wz_open_ahead)]
         let rows = match region::past_arena::<Abi>(limits) {
-            Some(past) => Some(AheadRows {
-                past,
-                #[cfg(wz_rows_late)]
-                late: region::rows_wait::<L, C, Abi>(limits),
-            }),
+            #[cfg(not(wz_rows_late))]
+            Some(past) => Some(AheadRows { past }),
+            #[cfg(wz_rows_late)]
+            Some(past) => match CountedRows::of(LaidLimits::of(limits)) {
+                Ok(counts) => Some(AheadRows {
+                    past,
+                    late: region::rows_wait::<L, C, Abi>(limits),
+                    places: crate::arena::PlacesWait::of(
+                        <Abi::Places as wz_capi_port::AbiPlaces>::ROWS,
+                        &counts.kinds,
+                    ),
+                }),
+                // No region is laid out under them.
+                Err(_) => None,
+            },
             None => None,
         };
         #[cfg(not(wz_open_ahead))]
@@ -69,7 +81,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rows.past,
                 reserved,
                 #[cfg(wz_rows_late)]
-                plan.waits(rows.late),
+                plan.waits(rows.late, rows.places),
                 storage.memory,
             )?;
             let engine = block.engine_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>();
@@ -91,8 +103,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .unwrap_or(NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)).cast());
                 Some(OpenAhead {
                     room,
-                    limits,
-                    config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)),
+                    settings: SettingsAt {
+                        limits: limits.cast(),
+                        config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)).cast(),
+                    },
                     block,
                 })
             }
@@ -147,8 +161,7 @@ mod tests {
         static PAGES: Paged = Paged::new();
         let OpenAhead {
             block,
-            limits,
-            config,
+            settings: SettingsAt { limits, config },
             ..
         } = taken_ahead::<()>(&client_config(), crate::arena::AnyMemory::of(&PAGES));
         assert!(limits.as_ptr().is_aligned());

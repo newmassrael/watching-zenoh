@@ -74,8 +74,7 @@ pub struct AfterLink {
     /// The thread its run is on, zero for none: read with nothing held by who may be that thread. Of
     /// the node of a run, whether the program let go of its own in the run.
     on: AtomicUsize,
-    /// The node of its run under way, of a run that is not its last; of the node of a run, the
-    /// program's.
+    /// The node of its run under way; of the node of a run, the program's.
     peer: Cell<*const AfterLink>,
     /// The number of the first put that passes the link over ([`LeftPut`]), zero for none. Its program
     /// alone writes it, before the first run of the node.
@@ -249,7 +248,8 @@ impl AfterLink {
     /// Let go of the node from its own run, on the thread `thread` calls from: whether this was that
     /// run. From here on its link is passed over by no put for it, and the library neither reads nor
     /// writes it. Takes nothing, so a program calls it under the lock it puts under. A last run is let
-    /// go of by itself.
+    /// go of by itself, with no put lost by it: its program's to call where what it puts in the rest of the
+    /// run is not that link's.
     pub fn let_go_here(&self, thread: usize) -> bool {
         if thread == 0 || self.on.load(Ordering::Relaxed) != thread {
             return false;
@@ -257,9 +257,11 @@ impl AfterLink {
         self.on.store(0, Ordering::Relaxed);
         let run = self.peer.replace(core::ptr::null());
         // SAFETY: the word named this thread, so this is inside the run it was written for, whose
-        // node stands until the run is over; a last run writes none.
+        // node stands until the run is over.
         if let Some(run) = unsafe { run.as_ref() } {
-            run.give_up(self.gives_up.load(Ordering::Relaxed));
+            if !run.is(LAST) {
+                run.give_up(self.gives_up.load(Ordering::Relaxed));
+            }
             run.on.store(1, Ordering::Release);
         }
         true
@@ -633,12 +635,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         // has not begun.
         let node = unsafe { &*run.node.peer.get() };
         node.on.store(thread, Ordering::Relaxed);
-        let own = if run.is_last() {
-            core::ptr::null()
-        } else {
-            core::ptr::from_ref(&run.node)
-        };
-        node.peer.set(own);
+        node.peer.set(core::ptr::from_ref(&run.node));
         self.push(&run.node);
     }
 
@@ -1347,8 +1344,9 @@ mod tests {
     }
 
     /// A node its last run let go of may be kept for another link before that run returned, and stands
-    /// past it as any node does. The CONTROL is the same asked before it was let go of. Turned red by the
-    /// run of the link that went taken for the node, which its program has again.
+    /// past it as any node does, and what is put in the rest of that run is no more that link's. The CONTROL
+    /// is the same asked before it was let go of. Turned red by the run of the link that went taken for
+    /// the node, which its program has again.
     #[test]
     fn a_node_is_kept_anew_in_the_last_run_that_let_go_of_it() {
         let ran = Cell::new(0);
@@ -1359,7 +1357,9 @@ mod tests {
             assert!(run.is_last());
             let again = |waits: &mut AnswerWaits| keep(waits, &node, of(2, 6));
             assert_eq!(again(waits), Err(AfterRefused::Waits), "CONTROL");
+            assert!(run.puts(FILTER), "CONTROL: told that its link is lost");
             assert!(node.let_go_here(HERE));
+            assert!(!run.puts(FILTER), "a put behind it is no more the run's");
             assert_eq!(again(waits), Ok(()));
             assert_eq!(again(waits), Err(AfterRefused::Waits), "it stands");
             assert_eq!(waits.run_again(NonNull::from(&node)), Ok(()));
@@ -1391,10 +1391,10 @@ mod tests {
             Ok(())
         );
         assert!(run_one(&mut waits, &[5], &[], |waits, _| {
-            assert!(waits.take_over(&|_, _, _| true, &|| true).is_none());
+            assert!(waits.take_over(&|_, _, _| true, &|| true, true).is_none());
         }));
         let run = waits
-            .take_over(&|_, _, _| true, &|| true)
+            .take_over(&|_, _, _| true, &|| true, true)
             .expect("its turn");
         let turn = run.puts().expect("it puts");
         run.run();

@@ -18,7 +18,7 @@ use wz_integration_tests::common::{
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_wire_fixtures::{
     craft_initack_wire_with_caps, craft_initack_wire_with_patch, craft_openack_wire_with_lease,
-    T_MID_KEEP_ALIVE, T_MID_OPEN,
+    FLAG_T_INIT_S, T_MID_KEEP_ALIVE, T_MID_OPEN,
 };
 
 use super::one_dialled_peer::{answer, dial_of, printed, read_message, send, session_of};
@@ -205,6 +205,57 @@ fn an_answer_of_the_clients_own_id_opens_no_session() {
         Answer {
             said: answered_by_itself(&on_wz),
             own: ("open=-102\n".to_owned(), vec![T_MID_CLOSE, 0x07]),
+        },
+    );
+}
+
+/// What `program` says when the peer it dials answers with an InitAck that states no sizes, and
+/// whether it went on to its OpenSyn, whose handshake that peer then ends.
+fn answered_without_sizes(program: &Path) -> (String, bool) {
+    let (listener, locator) = listener();
+    let mut program = run(program, &["none", &locator]);
+    let mut link = dial_of(&mut program, &listener).expect("the program dials its one locator");
+    let init_syn = read_message(&mut link);
+    assert_ne!(
+        init_syn[0] & FLAG_T_INIT_S,
+        0,
+        "the program offers a batch of its own: {init_syn:02x?}"
+    );
+    let mut reply = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x0a, 1024);
+    // The sizes stand behind the header, the version, the role and an id of four.
+    reply[0] &= !FLAG_T_INIT_S;
+    reply.drain(7..10);
+    send(&mut link, &reply);
+    let goes_on = link.peek(&mut [0]).expect("an answer, or the link's end") != 0;
+    if goes_on {
+        let next = read_message(&mut link);
+        assert_eq!(next[0] & 0x1f, T_MID_OPEN, "{next:02x?}");
+        send(&mut link, &craft_openack_wire_with_lease(0, 600_000));
+        link.read_to_end(&mut Vec::new()).expect("the link's end");
+    }
+    (said(program), goes_on)
+}
+
+/// A peer that took back its batch to the one it was offered and states none in its InitAck, as a
+/// zenoh-pico built with a batch of 65535 does, is read as stating 65535. zenoh-pico refuses it for
+/// a batch wider than its own, and wz opens over the smaller of the two, as zenoh does: cell
+/// `z_open 0 scene-unstated-batch`. Turned red by an InitAck refused for the batch it names.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn an_answer_that_states_no_batch_opens_on_wz_alone() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
+    let (on_pico, on_wz) = programs(dir.path());
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-unstated-batch")],
+        Answer {
+            said: answered_without_sizes(&on_pico),
+            own: ("open=-101\n".to_owned(), false),
+        },
+        Answer {
+            said: answered_without_sizes(&on_wz),
+            own: ("open=0\n".to_owned(), true),
         },
     );
 }
