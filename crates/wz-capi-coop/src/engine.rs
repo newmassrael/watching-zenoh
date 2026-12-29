@@ -25792,17 +25792,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `node` run once more (`wz_capi_port::SessionApi::link_again`), here where nothing else of
     /// its kind runs. One that waits for its link's room has the links looked at here as the session's
     /// reader does (`Self::send_answers_owed`), where no other thread is that reader
-    /// (`Self::is_read_by_a_thread`): a write alone, so nothing is read and no callback is made for what
-    /// a peer sent.
+    /// (`Self::is_read_by_a_thread`) or this one is in a callback: a write alone, so nothing is read and
+    /// no callback is made for what a peer sent.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub fn link_again(
         &self,
         node: NonNull<wz_capi_port::AfterLink>,
     ) -> Result<(), wz_capi_port::AfterRefused> {
         self.answered.run_again(node)?;
-        // Not inside a run or a callback of this thread: each run asks for the others, so two whose links
-        // are full would look for each other without an end.
-        if !self.is_read_by_a_thread() && !self.deliveries.delivers_here() {
+        // Not inside a run: each run asks for the others, so two whose links are full would look for each
+        // other without an end. In a callback this thread may be the reader, held up by this very call.
+        let looks = if self.deliveries.delivers_here() {
+            self.answered.is_idle()
+        } else {
+            !self.is_read_by_a_thread()
+        };
+        if looks {
             self.send_answers_owed();
         }
         self.run_answered(None);
