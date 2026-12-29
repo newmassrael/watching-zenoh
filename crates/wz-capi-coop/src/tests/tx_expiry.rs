@@ -20,6 +20,8 @@ use wz_capi_port::{
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::declare_form::InterestAsk;
+#[cfg(feature = "link-settings")]
+use wz_session_core::link_settings::LinkSettings;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
@@ -920,15 +922,39 @@ fn publisher_stating(
     sim: &Sim,
     links: &[(std::net::SocketAddr, Option<u64>)],
 ) -> EngineHold<IpEngine> {
-    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+    let stated: Vec<_> = (links.iter())
+        .map(|(at, send_ms)| (*at, send_ms.map(waiting)))
+        .collect();
+    publisher_of(sim, 60_000, &stated)
+}
 
-    let mut statements = LinkStatements::new();
-    for (at, send_ms) in links {
-        let stated = LinkSettings::default().with_send_ms(*send_ms);
-        if send_ms.is_some() {
+/// The statement of a link on which a blocking put waits `send_ms` for its room.
+#[cfg(feature = "link-times")]
+fn waiting(send_ms: u64) -> LinkSettings {
+    LinkSettings::default().with_send_ms(Some(send_ms))
+}
+
+/// The statement of a link that advertises the lease `lease_ms`.
+#[cfg(feature = "link-settings")]
+fn leased(lease_ms: u64) -> LinkSettings {
+    LinkSettings::default().with_lease_ms(Some(lease_ms))
+}
+
+/// A publisher whose queue is [`keeping`]'s with no window and whose lease is `lease_ms`, dialling
+/// every one of `links`, each a stand-in's address and its statement, `None` for one that states
+/// nothing.
+#[cfg(feature = "link-settings")]
+fn publisher_of(
+    sim: &Sim,
+    lease_ms: u64,
+    links: &[(std::net::SocketAddr, Option<LinkSettings>)],
+) -> EngineHold<IpEngine> {
+    let mut statements = wz_session_core::link_settings::LinkStatements::new();
+    for (at, stated) in links {
+        if let Some(stated) = stated {
             statements
-                .state(&format!("tcp/{at}"), stated)
-                .expect("a wait of at least a millisecond");
+                .state(&format!("tcp/{at}"), stated.clone())
+                .expect("a time of at least a millisecond");
         }
     }
     sim.open_ip_stating(
@@ -936,7 +962,7 @@ fn publisher_stating(
             .with(|config| CoopConfig {
                 zid: config_zid(0xbe),
                 tx_queue: keeping(None),
-                lease_ms: 60_000,
+                lease_ms,
                 #[cfg(feature = "listen")]
                 dial_set: crate::DialSet::Every,
                 whatami: wz_session_core::WhatAmI::Peer,
@@ -949,7 +975,7 @@ fn publisher_stating(
 
 /// Blocking puts by `publisher`, whose links take nothing more, until one is refused, at most
 /// [`PUT_AT_MOST`]: the refusal, how long that put took on the world's clock, and its payload.
-#[cfg(feature = "link-times")]
+#[cfg(feature = "link-settings")]
 fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64, Vec<u8>) {
     refused_put_of(sim, publisher, &blocking())
 }
@@ -1043,6 +1069,47 @@ fn a_links_own_wait_for_room_bounds_its_droppable_put() {
     });
 }
 
+/// A lease whose KeepAlives leave a send less than either of a queue's waits here, in milliseconds.
+#[cfg(feature = "link-settings")]
+const SHORT_LEASE_MS: u64 = 600;
+
+/// A put waits for a link's room within what the lease that link advertises leaves its KeepAlive
+/// (`SessionLinkActions::lease_left_us`), and not what the session's would: a link of the shorter
+/// lease has its put refused or dropped before the queue's wait is spent, and one of the longer
+/// lease is waited on for the whole of it. CONTROL: a link that states none is waited on for the
+/// queue's. Turned red by a wait that reads the session's lease.
+#[cfg(feature = "link-settings")]
+#[test]
+fn a_links_own_lease_bounds_a_puts_wait_for_its_room() {
+    each_seed(|seed| {
+        for (options, refused, wait_us) in [
+            (blocking(), FanoutError::Expired, CLOSE_WAIT_US),
+            (droppable(), FanoutError::HeldConduit, DROP_WAIT_US),
+        ] {
+            for (session_ms, link_ms, whole) in [
+                (60_000, Some(SHORT_LEASE_MS), false),
+                (SHORT_LEASE_MS, Some(60_000), true),
+                (60_000, None, true),
+            ] {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher =
+                    publisher_of(&sim, session_ms, &[(STAND_IN_AT, link_ms.map(leased))]);
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let (refusal, took_us, _) = refused_put_of(&sim, &publisher, &options);
+                assert_eq!(refusal, refused, "{session_ms} {link_ms:?}");
+                assert_eq!(
+                    took_us >= wait_us,
+                    whole,
+                    "a session of the lease {session_ms} on a link of {link_ms:?}: {refused:?} \
+                     after {took_us} us"
+                );
+            }
+        }
+    });
+}
+
 /// The payloads of [`KEY`] the stand-in `peer` received.
 #[cfg(feature = "listen")]
 fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
@@ -1059,7 +1126,7 @@ fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
 /// most [`PUT_AT_MOST`]: what that put was answered, how long it took on the world's clock, and
 /// its payload. The puts that fill the links wait for nothing, so the clock stands until one
 /// waits.
-#[cfg(all(feature = "link-times", feature = "listen"))]
+#[cfg(all(feature = "link-settings", feature = "listen"))]
 fn waited_put(
     sim: &Sim,
     publisher: &EngineHold<IpEngine>,
@@ -1082,22 +1149,32 @@ fn waited_put(
 /// other, whose peer reads again later and is sent it. With the first link's wait the shorter by
 /// its statement, the put ends once the second took it, before the session's whole wait; with the
 /// second's the longer by its statement, the second takes it after the session's whole wait was
-/// spent on the first. The caller is told that a link was owed the put and missed it
+/// spent on the first. A link whose wait is the shorter by the lease it states ends as one whose
+/// wait is stated does. The caller is told that a link was owed the put and missed it
 /// (`SendWait::answer`). Turned red by one wait for every link, by a wait that ends every link
 /// at the first one's, or by a last pass that asks a link whose wait is not spent as one whose
 /// wait is.
-#[cfg(all(feature = "link-times", feature = "listen"))]
+#[cfg(all(feature = "link-settings", feature = "listen"))]
 #[test]
 fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
     each_seed(|seed| {
         for (first, second, reads_at_us, most_us) in [
-            (Some(SHORT_WAIT_MS), None, 1_000_000, CLOSE_WAIT_US),
-            (None, Some(LONG_WAIT_MS), 2_500_000, LONG_WAIT_MS * 1_000),
+            (Some(leased(SHORT_LEASE_MS)), None, 1_000_000, CLOSE_WAIT_US),
+            #[cfg(feature = "link-times")]
+            (Some(waiting(SHORT_WAIT_MS)), None, 1_000_000, CLOSE_WAIT_US),
+            #[cfg(feature = "link-times")]
+            (
+                None,
+                Some(waiting(LONG_WAIT_MS)),
+                2_500_000,
+                LONG_WAIT_MS * 1_000,
+            ),
         ] {
             let sim = Sim::new(seed);
             let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
             let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
-            let publisher = publisher_stating(&sim, &[(STAND_IN_AT, first), (SECOND_AT, second)]);
+            let links = [(STAND_IN_AT, first), (SECOND_AT, second)];
+            let publisher = publisher_of(&sim, 60_000, &links);
             sim.steps_until(&publisher, 0, "both faces to be up", || {
                 publisher.faces_up() == 2
             });
@@ -1113,7 +1190,7 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
             );
             assert!(
                 (reads_at_us..most_us).contains(&took_us),
-                "links stated {first:?} and {second:?}: the put ended after {took_us} us"
+                "links stated {links:?}: the put ended after {took_us} us"
             );
             assert!(
                 !SessionDrive::is_closed(&*publisher),
