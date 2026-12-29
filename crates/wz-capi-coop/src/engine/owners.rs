@@ -684,26 +684,42 @@ pub(crate) struct Owned {
     /// its read slot, at its first turn of it (`Session::own_pass`), as a group's entry may have
     /// changed since the face was given.
     pub(crate) on: Option<WaitOn>,
+    /// The generation of the face's link the set holds (`FaceGate::link`), which tells its socket
+    /// from the next: a socket opened once this one closed may be given its number, and a set
+    /// forgets a socket as it closes.
+    pub(crate) link: u16,
     pub(crate) room: bool,
     pub(crate) owed: bool,
 }
 
 impl Owned {
-    /// The entry the owner's `set` holds the face's link by, the set made to hold it by `entry`,
-    /// under the key `base` names its row by, where it holds it by none yet: `None` where the row
-    /// has no entry or the set refused it, the face then the seat's to have back.
+    /// Whether the set's hold is of the link of generation `link`, the face's now. One of a link
+    /// before went as that link's socket closed, so it is none from here on, and is let go of by
+    /// nobody: its number may be another socket's by now.
+    pub(crate) fn is_of(&mut self, link: u16) -> bool {
+        if self.link != link {
+            self.on = None;
+        }
+        self.on.is_some()
+    }
+
+    /// The entry the owner's `set` holds the face's link by, that of generation `link`, the set
+    /// made to hold it by `entry`, under the key `base` names its row by, where it holds it by none
+    /// yet: `None` where the row has no entry or the set refused it, the face then the seat's to
+    /// have back.
     pub(crate) fn held_by(
         &mut self,
+        link: u16,
         entry: impl FnOnce() -> Option<WaitOn>,
         base: usize,
         set: &AnySet,
     ) -> Option<WaitOn> {
-        if self.on.is_none() {
+        if !self.is_of(link) {
             let on = entry()?;
             if !set.hold(on, base.wrapping_add(self.at), false) {
                 return None;
             }
-            self.on = Some(on);
+            (self.on, self.link) = (Some(on), link);
         }
         self.on
     }
@@ -2274,6 +2290,7 @@ impl OwnerPool {
                         entry.mine.faces.push(Owned {
                             at,
                             on: None,
+                            link: 0,
                             room: false,
                             owed: true,
                         });
@@ -3274,7 +3291,7 @@ mod tests {
             // Held at its first turn, as a session's own pass holds its link (`Owned::on`).
             for owned in &mut mine.faces {
                 let on = WaitOn::Socket(owned.at);
-                let _ = owned.held_by(|| Some(on), base, set);
+                let _ = owned.held_by(0, || Some(on), base, set);
             }
             if core::mem::take(&mut mine.waiting) {
                 self.waits_ended.fetch_add(1, Ordering::SeqCst);
@@ -4771,6 +4788,7 @@ mod tests {
                 faces: std::vec![super::Owned {
                     at: 1,
                     on: None,
+                    link: 0,
                     room: false,
                     owed: false,
                 }],
@@ -5035,7 +5053,7 @@ mod tests {
                         continue;
                     }
                     if self.owners.owns(at, member, run) {
-                        match owned.held_by(|| Some(WaitOn::Socket(at)), base, set) {
+                        match owned.held_by(0, || Some(WaitOn::Socket(at)), base, set) {
                             Some(on) => {
                                 assert!(
                                     self.sets[member].holds(on),
