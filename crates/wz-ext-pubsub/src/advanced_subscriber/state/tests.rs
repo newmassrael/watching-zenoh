@@ -1821,11 +1821,10 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
     let zid = vec![0x0Du8];
     assert!(state.handle_late_publisher(&zid, 0, NOW).is_some());
     assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
-    let kinds: Vec<bool> = state
-        .sources
-        .iter_mut()
-        .map(|(_, key, _)| matches!(key, SourceKey::Sequenced(_)))
-        .collect();
+    let (mut slot, mut kinds) = (0, Vec::new());
+    while let Some((_, key, _)) = state.sources.next_held(&mut slot) {
+        kinds.push(matches!(key, SourceKey::Sequenced(_)));
+    }
     assert_eq!(
         kinds,
         vec![true, false],

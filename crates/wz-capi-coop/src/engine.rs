@@ -9814,6 +9814,16 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         Self::facts(face)
     }
 
+    /// The peer of the face, for a list of the nodes the session is linked to ([`Self::listed`]):
+    /// none for a face whose link has said nothing of its peer.
+    fn identity(face: &FaceLocked<C, L, Abi>) -> Option<PeerIdentity> {
+        let facts = Self::listed(face)?;
+        Some(PeerIdentity {
+            zid: facts.peer?,
+            whatami: facts.whatami?,
+        })
+    }
+
     /// The node at the other end of the link of the face at place `at` of `faces`, while its link is
     /// up: not that of a link that has yet to come up (`FaceLinks::say_ahead`), and still that of one
     /// whose session ended, whose tokens stand until its loss is told.
@@ -20336,27 +20346,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.due_readings.get()
     }
 
-    /// Run `held` while the caller's thread holds the session's send lock: what a test of the
-    /// send-lock form holds it with, to see a send wait for it and the session go on without it.
-    #[cfg(all(test, feature = "std", wz_send_lock))]
-    pub(crate) fn holding_the_send_lock<R>(&self, held: impl FnOnce() -> R) -> R {
-        let _send = self.send_held();
-        held()
+    /// Whether the drop of a row the session took out of its tables is under way
+    /// (`RowReleases::settled`): what a test waits on to see an undeclaration on another thread
+    /// past its take of the row, where nothing but a call of the row in flight is left to wait for.
+    #[cfg(all(test, wz_send_lock, wz_push_runs, feature = "push", feature = "listen"))]
+    pub(crate) fn lets_a_row_go(&self) -> bool {
+        !self.releases().settled()
     }
 
-    /// [`Self::holding_the_send_lock`] whose `held` is handed whether a thread may be waiting
-    /// for the hold (`MutexGuard::is_awaited`): what a test waits on to see another thread stand
-    /// behind the lock, with no time read.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        wz_send_lock,
-        wz_in_place
-    ))]
+    /// Run `held` while the caller's thread holds the session's send lock: what a test of the
+    /// send-lock form holds it with, to see a send wait for it and the session go on without it.
+    /// `held` is handed whether a thread may be waiting for the hold (`MutexGuard::is_awaited`):
+    /// what the test waits on to see another thread stand behind the lock, with no time read.
+    #[cfg(all(test, wz_send_lock))]
     pub(crate) fn holding_the_send_lock_awaited<R>(
         &self,
         held: impl FnOnce(&dyn Fn() -> bool) -> R,
@@ -29397,26 +29399,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
         let core = self.live()?;
-        // A face's id is its key: faces are numbered as they come and keep their id while they
-        // stand. A group's members are not listed here, as the tokio engine lists none:
+        let faces = &core.0.faces;
+        // A face's place is its key: a face keeps its place while it stands, and a call reads the
+        // places from `from` on, so a walk of every peer reads the table once however many there
+        // are. A group's members are not listed here, as the tokio engine lists none:
         // `next_group_member` answers them, whatever role they announced.
-        // One pass that keeps the lowest id met so far, its identity read once it is the lowest:
-        // no identity is moved through a fold for a face that is not the answer.
-        let mut next: Option<(u64, PeerIdentity)> = None;
-        for (_, place) in core.0.faces.placed() {
-            let id = place.id;
-            if id < from || next.as_ref().is_some_and(|(lowest, _)| *lowest <= id) {
-                continue;
-            }
-            // What the face's link said of its peer as it came up, read with no lend of it.
-            let Some(facts) = FaceRec::listed(place) else {
-                continue;
-            };
-            if let (Some(zid), Some(whatami)) = (facts.peer, facts.whatami) {
-                next = Some((id, PeerIdentity { zid, whatami }));
-            }
+        (usize::try_from(from).ok()?..faces.places()).find_map(|at| {
+            let peer = FaceRec::identity(faces.face(at)?)?;
+            Some((at as u64, peer))
+        })
+    }
+
+    /// The session's [`SessionApi::reaches_node`]: one read of the faces, and of the groups'
+    /// members where no link reaches the node, under one take of the session.
+    #[inline(never)]
+    pub(crate) fn reaches_node(&self, node: &[u8], falls_back: bool) -> bool {
+        let Some(core) = self.live() else {
+            return false;
+        };
+        let names =
+            |zid: SessionZid| wz_session_core::peer_target::names_node(node, zid.as_slice());
+        let linked = core
+            .0
+            .faces
+            .faces()
+            .any(|face| FaceRec::identity(face).is_some_and(|peer| names(peer.zid)));
+        #[cfg(feature = "group")]
+        {
+            linked
+                || (falls_back
+                    && groups_of(&core.0.faces)
+                        .joins()
+                        .any(|group| group.members().any(|(_, facts)| names(facts.zid))))
         }
-        next
+        #[cfg(not(feature = "group"))]
+        {
+            let _ = falls_back;
+            linked
+        }
     }
 
     /// The session's [`SessionApi::has_router_peer`].
@@ -31935,6 +31955,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
         Session::next_peer(self, from)
+    }
+
+    #[inline(always)]
+    fn reaches_node(&self, node: &[u8], falls_back: bool) -> bool {
+        Session::reaches_node(self, node, falls_back)
     }
 
     #[inline(always)]
