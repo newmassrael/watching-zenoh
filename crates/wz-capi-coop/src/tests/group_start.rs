@@ -329,7 +329,7 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 /// answered whole behind it: the three ask under one id for different keys. A member that says its
 /// JOIN again without opening anew is answered by none. The CONTROL is one that opens alone, long
 /// after the last JOIN, met with one at once. Turned red by a debt paid as it is made
-/// (`MulticastDispatcher::owe_join_to_met`), by one a repeated JOIN makes
+/// (`multicast_dispatch::JoinDebt::owe`), by one a repeated JOIN makes
 /// (`MulticastDispatcher::meet_join_seated`), by an answer ahead of the JOIN, or by an ask that takes
 /// the place of another member's of its id (`TableViewMut::owe_member_interest`). Run under each
 /// seed of `SEEDS`.

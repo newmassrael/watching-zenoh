@@ -2794,7 +2794,7 @@ mod tests {
     /// then. The CONTROL is the first beacon and both members admitted. Turned red by a step that
     /// leaves a member met to the next beacon, one that sends a JOIN for each
     /// (`MulticastDispatcher::take_owed_join`), or one that sends it sooner
-    /// (`MulticastDispatcher::owe_join_to_met`).
+    /// (`JoinDebt::owe`).
     #[test]
     fn the_members_met_in_one_step_are_answered_with_one_join() {
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
