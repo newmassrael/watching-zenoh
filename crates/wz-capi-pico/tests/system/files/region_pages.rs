@@ -1656,11 +1656,25 @@ fn undeclaring_publishers_that_never_put_writes_no_page() {
 }
 
 /// What the library's log told the sink of the process ([`tell_log`]).
-#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "log-sink"
+))]
 static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Hand the library's log to [`TOLD`] for the rest of the process.
-#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "log-sink"
+))]
 fn tell_log() {
     use wz_capi_pico::log_sink::{
         zext_log_record_t, zext_log_set_callback, zext_log_set_level, zext_log_sink_t,
