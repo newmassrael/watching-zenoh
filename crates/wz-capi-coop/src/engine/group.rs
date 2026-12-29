@@ -2794,6 +2794,20 @@ impl<
         self.table()?.told_at(row)
     }
 
+    /// Whether one of `rows` keeps an address of the node of `member` that was announced, by the
+    /// changes taken out so far, as one it stands at.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn announced_in(
+        &self,
+        mut rows: impl Iterator<Item = usize>,
+        member: &wz_session_core::face_table::PeerFacts,
+    ) -> bool {
+        rows.any(|row| {
+            let announced = self.changes(row).and_then(|changes| changes.announced());
+            announced.is_some_and(|other| other.zid == member.zid)
+        })
+    }
+
     /// Every member of the group whose face is at place `at` went with its session, which lets its
     /// rows go and reports no departure of them: each departure is held untold by `reports`, its
     /// row kept until it is told. A member that went before is not told again.
@@ -4857,6 +4871,20 @@ impl<
         let table = self.member_table()?;
         let row = table.row_of(addr)?;
         Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
+    }
+
+    /// The tag of the member what the node `zid` declared at an address that ended goes on as
+    /// (`MulticastDispatcher::heir_of`). Under the session's lock.
+    pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
+        member_tag(self.member_table()?.heir_of(zid)?)
+    }
+
+    /// The member tagged `sender` holds what its node declared at an address that ended, and is
+    /// owed asking for (`MulticastDispatcher::note_unread`). Under the session's lock.
+    pub(super) fn note_handed(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_unread(row);
+        }
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while

@@ -31969,20 +31969,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The link of the faces at `at` as the changes taken out announced them, in a history
     /// ([`Self::begin_face_history`]): read as [`SessionApi::face_link_at`] reads the faces
-    /// that stand, a row at a time under the session's lock; `None` past the last.
+    /// that stand, a row at a time under the session's lock; `None` past the last. An arrival of a
+    /// face, or, of a group's node at each address past its first, of one link more.
     // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are still
     // told and which were announced as standing; one its close let go of holds none.
     #[cfg(feature = "connectivity")]
-    pub fn announced_face_link_at(&self, at: usize) -> Option<NumberedRow> {
+    pub fn announced_face_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(wz_session_core::face::FaceEventKind, NumberedRow)> {
         let mut guard = self.lock_called();
         let core = &mut guard.0;
         if core.engine.released {
             return None;
         }
-        let (_, told) = core
-            .read_row(told::AskedRow::Announced(at), &self.direct)?
-            .change;
-        Some(told)
+        let read = core.read_row(told::AskedRow::Announced(at), &self.direct)?;
+        Some(read.change)
     }
 
     /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.

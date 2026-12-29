@@ -729,6 +729,60 @@ impl<P: Storage> RemoteDeclPeer<P> {
         crate::id_map::least_bound(Self::declared_ref(&self.declared, keys, kind), ids)
     }
 
+    /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
+    /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, but one whose id `to`
+    /// declared something by itself, and a token its node took back, whose rows stay. Whether any
+    /// went over. No key's reach changes, so nothing is told.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64) -> bool {
+        use crate::id_map::IdMap;
+        use crate::wire_id::sender_entity_id;
+        let mut handed = false;
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            let end = sender_entity_id(from, u64::MAX);
+            let mut next = sender_entity_id(from, 0);
+            while let Some(id) = self.least_declared(keys, kind, next..=end) {
+                next = id.saturating_add(1);
+                let goes_on = sender_entity_id(to, id);
+                let rows = Self::declared_ref(&self.declared, keys, kind);
+                let stays = rows.find(goes_on).is_some()
+                    || kind == DeclKind::Token
+                        && rows.find(id).is_some_and(|row| row.said.taken_back());
+                if stays {
+                    continue;
+                }
+                // The application is told its end under the id it was told it by.
+                #[cfg(feature = "declaration-repeats-once")]
+                if kind.repeats().is_some() {
+                    if !self.alias_rows_taken(keys, kind) {
+                        continue;
+                    }
+                    let told = self.alias_remove(keys, kind, id).unwrap_or(id);
+                    self.alias_insert(keys, kind, goes_on, told);
+                }
+                // SAFETY: as `declared_ref`'s.
+                let mut rows = unsafe {
+                    PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations)
+                };
+                if let Some(row) = rows.unbind(id) {
+                    let kept = rows.bind(goes_on, row).is_ok();
+                    debug_assert!(kept, "the row it left is free");
+                    handed = true;
+                }
+            }
+        }
+        handed
+    }
+
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn iter_declared_info<'a>(
@@ -1381,6 +1435,24 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     pub fn mark_unheard(&mut self, asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool) {
         let (peer, keys) = self.parts();
         peer.mark_unheard(keys, asks);
+    }
+
+    /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
+    /// a node that stood at the address of each stands at the second alone: but what `to` declared
+    /// something by the id of itself. Whether anything went over.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn hand_over(&mut self, from: u64, to: u64) -> bool {
+        let (peer, keys) = self.parts();
+        peer.hand_over(keys, from, to)
     }
 
     /// The view of the kind `K` names, for a shorter lend.
@@ -2973,6 +3045,58 @@ mod tests {
             }
         }
         assert_eq!(size_of::<RowSaid>(), size_of::<crate::wire_id::EntityId>());
+    }
+
+    /// What one sender declared goes on as another's under the same ids, each kind of it, but where
+    /// the other declared something by the id itself, and a token its node took back; the rows of a
+    /// third are none of it, and with nothing left to go over nothing does. Turned red by a row that
+    /// replaces another, or by one taken from any sender (`RemoteDeclPeer::hand_over`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn what_a_sender_declared_goes_on_as_anothers_but_what_that_one_declared() {
+        use crate::wire_id::sender_entity_id;
+        let keys = <Profile as Storage>::Keys::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let said = RowSaid::entity(true, Met::UNREAD);
+        let (sub, token) = (DeclKind::Subscriber, DeclKind::Token);
+        for (kind, sender, id, key, said) in [
+            (sub, 1, 4, "one/4", said),
+            (sub, 1, 5, "one/5", said),
+            (sub, 2, 5, "two/5", said),
+            (sub, 3, 4, "three/4", said),
+            (token, 1, 4, "one/token", RowSaid::token(7)),
+            (token, 1, 6, "one/back", RowSaid::TAKEN_BACK),
+        ] {
+            let id = sender_entity_id(sender, id);
+            assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
+        }
+        assert!(peer.hand_over(&keys, 1, 2));
+        let held = |kind| {
+            let mut held: Vec<_> = peer
+                .iter_declared(&keys, kind)
+                .map(|(id, key)| (id >> 32, id & 0xff, String::from(key)))
+                .collect();
+            held.sort();
+            held
+        };
+        let of = |sender, id, key: &str| (sender, id, String::from(key));
+        assert_eq!(
+            held(sub),
+            [
+                of(1, 5, "one/5"),
+                of(2, 4, "one/4"),
+                of(2, 5, "two/5"),
+                of(3, 4, "three/4")
+            ]
+        );
+        assert_eq!(held(token), [of(1, 6, "one/back"), of(2, 4, "one/token")]);
+        assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
     }
 
     /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its

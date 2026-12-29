@@ -2229,32 +2229,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.filter_map(move |(at, peer)| stands(peer).then_some(at))
     }
 
-    /// Whether the member in row `row`, whose lease lapsed at `now_ms`, is waited for a little
-    /// longer: its node stands at another address, met lately, and has yet to say there what it
-    /// declares, which goes with this row. No longer than a lease of its JOINs there, nor of this
-    /// row's own.
+    /// The row of the address the node `zid` goes on at with what it declared at one that ended: an
+    /// address it stands at, where it has yet to say at each all it declares. `None` where it said it
+    /// at one, or stands at none: what it did not say there it declares no more. A host that keeps
+    /// what it hands over notes it owed there ([`Self::note_unread`]), so it goes with the first
+    /// whole answer that says none of it.
     #[cold]
-    #[inline(never)]
-    fn waits_for_beside(&self, row: usize, now_ms: u64) -> bool {
-        let heard_since = |peer: &PeerSlot<W>, more_ms: u64| {
-            let due_ms = peer.rx.lapse_due_ms().unwrap_or_default();
-            now_ms < due_ms.saturating_add(more_ms)
-        };
-        let Some(own) = self.standing_at(row) else {
-            return false;
-        };
-        let lease_ms = own.rx.lease_ms().unwrap_or_default();
-        let zid = own.rx.zid().filter(|_| heard_since(own, lease_ms));
-        zid.is_some_and(|zid| {
-            let mut rows = self.addresses_of(zid).filter(|&at| at != row);
-            rows.any(|at| {
-                self.peers.get(at).is_some_and(|peer| {
-                    peer.back.owed()
-                        && peer.back.joins() < Return::LEASE_JOINS
-                        && heard_since(peer, 0)
-                })
-            })
-        })
+    pub fn heir_of(&self, zid: &SessionZid) -> Option<usize> {
+        let mut heir = None;
+        for at in self.addresses_of(zid) {
+            if matches!(self.peers.get(at)?.back.at(), Return::NONE | Return::HEARD) {
+                return None;
+            }
+            heir = heir.or(Some(at));
+        }
+        heir
     }
 
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
@@ -3040,8 +3029,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The member at row `row` declared something by the number of a key this node did not hear it
-    /// say: a declaration it does not hold whole, asked for from the member's next JOIN on as one
-    /// lost with its datagram is, and no whole answer where it is of one.
+    /// say, or its node something at an address that ended ([`Self::heir_of`]): a declaration this
+    /// node does not hold whole of it, asked for from the member's next JOIN on as one lost with its
+    /// datagram is, and no whole answer where it is of one.
     #[cold]
     pub fn note_unread(&self, row: usize) {
         if let Some(peer) = self.standing_at(row) {
@@ -3397,26 +3387,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let at = walk.at;
             walk.at = at.wrapping_add(1);
             // A free row holds no member, and so no lease to judge.
-            let Some(mut due_ms) = slot.rx.lapse_due_ms().filter(|_| slot.stands()) else {
+            let Some(due_ms) = slot.rx.lapse_due_ms().filter(|_| slot.stands()) else {
                 continue;
             };
-            let lease_ms = slot.rx.lease_ms().unwrap_or_default();
             if now_ms >= due_ms {
-                if !self.waits_for_beside(at, now_ms) {
-                    return Some(self.let_go_row(
-                        at,
-                        MulticastPeerLostReason::LeaseExpired,
-                        &mut *on_evict,
-                    ));
-                }
-                // Looked at again within a JOIN's interval, and at the end of the wait.
-                due_ms = due_ms
-                    .saturating_add(lease_ms)
-                    .min(pause_after(now_ms, &self.config));
+                return Some(self.let_go_row(
+                    at,
+                    MulticastPeerLostReason::LeaseExpired,
+                    &mut *on_evict,
+                ));
             }
             walk.first_lapse_ms = walk.first_lapse_ms.min(due_ms);
             #[cfg(feature = "transport-keepalive")]
             {
+                let lease_ms = slot.rx.lease_ms().unwrap_or_default();
                 walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
             }
         }
@@ -6650,34 +6634,42 @@ mod tests {
 
     /// A node met at another address while it stands at one is a member at each: what it declares is
     /// asked for as it is met there, and its tokens once it ended an answer with one of them left
-    /// unsaid. The address it left lapses once it answered there. The CONTROLs are one that answers
-    /// nothing, waited for no longer than a lease more, and a node met at one address. Turned red by
-    /// a lapse that waits for nothing, or for ever (`MulticastDispatcher::waits_for_beside`), or by
-    /// tokens asked for as the node is met (`Return::new`).
+    /// unsaid. The address it left lapses at its own lease, and what it declared there goes on at the
+    /// other until it said there all it declares; so it does again where it goes on with more than it
+    /// said. The CONTROL is a node met at one address, whose going leaves no heir. Turned red by what
+    /// goes on where the node said it all, or nowhere (`MulticastDispatcher::heir_of`), by what went
+    /// over not asked for (`MulticastDispatcher::note_unread`), or by tokens asked for as the node is
+    /// met (`Return::new`).
     #[test]
-    fn an_address_lapses_once_its_node_answered_at_another() {
+    fn what_a_node_declared_goes_on_at_the_address_it_has_yet_to_answer_at() {
         let lease_ms = sn0().lease_ms;
         for (answers, unsaid) in [(true, false), (true, true), (false, false)] {
             let mut d = running_dispatcher::<3>(lease_ms);
             assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
             assert_eq!(d.row_beside(0), None, "CONTROL");
             assert!(!d.asks_returned(), "CONTROL: it stands at one address");
+            let zid = *d.member_zid_at(0).flatten().expect("the member's zid");
+            assert_eq!(d.heir_of(&zid), None, "it said it all");
             let met = d.ingest_join(ZID_A, SRC_B, sn0(), lease_ms);
             assert_eq!(met, JoinOutcome::Admitted);
             assert_eq!((d.row_beside(0), d.row_beside(1)), (Some(1), Some(0)));
             assert!(d.asks_returned() && !d.owes_tokens());
             d.note_asked(0, 0);
-            assert_eq!(d.sweep(lease_ms + 1), 0, "it has yet to answer");
             if answers {
                 assert_eq!(d.note_answered(1, || unsaid), !unsaid);
                 assert_eq!(d.owes_tokens(), unsaid);
             }
-            let _ = d.ingest_join(ZID_A, SRC_B, sn0(), 2 * lease_ms - 1);
-            let lapsed = d.sweep(2 * lease_ms - 1);
-            assert_eq!(lapsed, usize::from(answers && !unsaid));
-            assert_eq!(d.sweep(2 * lease_ms + 2), 1 - lapsed, "no longer");
+            assert_eq!(d.sweep(lease_ms + 1), 1, "at its own lease");
             assert_eq!((d.row_of(SRC_A), d.row_of(SRC_B)), (None, Some(1)));
+            let whole = answers && !unsaid;
+            assert_eq!(d.heir_of(&zid), (!whole).then_some(1));
+            if !whole {
+                d.note_unread(1);
+                assert!(!d.note_answered(1, || false), "of an ask ahead of it");
+                assert!(d.owes_tokens());
+            }
             assert_eq!(d.sweep(4 * lease_ms), 1, "CONTROL: its last address");
+            assert_eq!(d.heir_of(&zid), None, "CONTROL: it stands nowhere");
         }
     }
 
