@@ -1320,10 +1320,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             false
         };
         #[cfg(feature = "push")]
-        let droppable = wait.droppable();
+        let settled = wait.droppable();
         #[cfg(not(feature = "push"))]
-        let droppable = false;
-        if !said && !self.keeps_refused(droppable) {
+        let settled = false;
+        #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
+        let settled = settled || wait.took.get();
+        if !said && !self.keeps_refused(settled) {
             self.count_given_up(refused);
         }
     }
@@ -1349,11 +1351,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a message the calling thread is refused for want of room is lost on no link: it
     /// comes back with it (`Self::comes_back`), or its program drives the session and sends it
-    /// again. A `droppable` one is lost where it is refused, in a session its program drives as in
-    /// any other: one put again is another message.
+    /// again. One `settled` by its refusal, as one that may be dropped is, and one another link took,
+    /// is lost where it is refused, in a session its program drives as in any other: made again it
+    /// is another message.
     #[cfg(all(feature = "link-facts", wz_room_asks))]
-    pub(super) fn keeps_refused(&self, droppable: bool) -> bool {
-        self.comes_back() || (self.program_drives() && !droppable)
+    pub(super) fn keeps_refused(&self, settled: bool) -> bool {
+        self.comes_back() || (self.program_drives() && !settled)
     }
 
     /// [`Self::count_refused`] of a message for every face of its set or for none, given up with
