@@ -72,7 +72,7 @@ through has a build no one compiled. A gap is a package no form compiles (`<dir>
 (`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way or `FORMLESS_SPAWNERS` says
 why no lane builds one of its), or a lane's or a hosted job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
 is unknown, so a new one fails as a new gap does, and its features are spelled in the call or read
-from a declaration this gate reads. `GAPS` lists the gaps the tree had when this gate came, each a debt;
+from a declaration this gate reads (`GENERATED` names the one of a package a script generates). `GAPS` lists the gaps the tree had when this gate came, each a debt;
 a gap not listed fails (a feature, a `cfg` or a crate added with no build of its arm), and so does
 a listed one that is no gap any more (the list shrinks with the work that pays it). A lane whose
 calls cannot be read, a leg whose package resolves to nothing, a case whose features do not
@@ -114,6 +114,10 @@ READ_SPAWNERS = {
     "scripts/lib/capability_cost_gate.py": "each case is a form (case_forms)",
     "scripts/lib/nondefault_legs.py": "each leg is a form (leg_forms)",
 }
+#: The packages of the tree a package a script generates builds (`lane-digest: builds`), whose own
+#: manifest no tree has: each with the set and the member of `FORMS_TABLE` that names the form of it.
+GENERATED = {"zenoh": ("zenoh-examples", "wz")}
+FORMS_TABLE = "scripts/lib/lane_forms_derived.toml"
 #: The programs that hold a cargo argv list no lane builds a form with, each with why. One no lane
 #: reads such a list of any more is a finding: its row would hide the next one of its name.
 FORMLESS_SPAWNERS = {
@@ -225,6 +229,31 @@ def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
         else:
             out.add(f"unnamed {lane} {sub.split()[0]} {pkg}")
     return out
+
+
+def generated_forms(source: str, unnamed: Iterable[tuple[str, str, str]], names: Callable[[str, str], str],
+                    table: str) -> tuple[list[Form], set[tuple[str, str, str]]]:
+    """The forms of those of `unnamed`, the calls (workspace, subcommand, package) of `source` no
+    reader names, that build a generated package of `GENERATED`, of which no word is unread; and the rest."""
+    import row_table
+
+    forms: list[Form] = []
+    rest: set[tuple[str, str, str]] = set()
+    for root, sub, key in unnamed:
+        declared = GENERATED.get(names(root, key)) if " " not in sub else None
+        if declared is None:
+            rest.add((root, sub, key))
+            continue
+        feats = frozenset(row_table.form(row_table.parse(table), *declared).split(","))
+        forms.append(Form(source, root, (key,), lane_graph.Ask(feats, False)))
+    return forms, rest
+
+
+def generated_findings(forms: Iterable[Form], names: Callable[[str, str], str]) -> list[str]:
+    """Each row of `GENERATED` whose package no generated package of a lane builds."""
+    built = {names(f.root, key) for f in forms for key in f.keys}
+    return [f"STALE GENERATED {name}: no script a lane runs generates a package that builds it; take its row out"
+            for name in sorted(set(GENERATED) - built)]
 
 
 def formless_findings(unnamed: Iterable[tuple[str, str, str]]) -> list[str]:
@@ -454,6 +483,12 @@ def lane_forms(ctx) -> tuple[list[Form], list[str]]:
 
     forms: list[Form] = []
     unread: list[str] = []
+    generated: list[Form] = []
+
+    def names(root: str, key: str) -> str:
+        return ctx.spaces[root].packages[key].name
+
+    table = ctx.tree.text(FORMS_TABLE) or ""
     for lane in sorted(ctx.decls):
         if lane not in ctx.dispatch:
             continue
@@ -463,9 +498,10 @@ def lane_forms(ctx) -> tuple[list[Form], list[str]]:
             unread.append(f"UNREAD lane {lane}: {err}")
             continue
         forms += [Form(f"lane {lane}", f.root, f.keys, f.ask) for f in got]
-        UNNAMED.update((lane, sub, ctx.spaces[root].packages[key].name)
-                       for root, sub, key in lane_digest.lane_unnamed(ctx, lane))
-    return forms, unread
+        made, rest = generated_forms(f"lane {lane}", lane_digest.lane_unnamed(ctx, lane), names, table)
+        generated += made
+        UNNAMED.update((lane, sub, names(root, key)) for root, sub, key in rest)
+    return forms + generated, unread + generated_findings(generated, names)
 
 
 def job_forms(ctx, workflows: dict[str, str]) -> list[Form]:
@@ -887,6 +923,16 @@ def selftest() -> int:
     check("an unnamed call not listed fails, and one listed passes",
           judge([], {"unnamed C1 build wz"}, rows)[0].startswith("NEW spawner scripts/lib/x.py: no reader names")
           and judge([], rows, rows) == [], judge([], {"unnamed C1 build wz"}, rows))
+    declared = '# forms\n\n"forms zenoh-examples" = "the examples"\n"forms zenoh-examples wz" = "a,b"\n'
+    made, rest = generated_forms("lane C1", [("w", "build", "zenoh"), ("w", "build --features $F in x.sh", "zenoh"),
+                                             ("w", "build", "top")], lambda _root, key: key, declared)
+    # Red if a generated package is read with other features than its row's, or one whose features a
+    # word computes, or one no row names, is read as that form.
+    check("a generated package is built in the form its row names, and no other call is",
+          made == [Form("lane C1", "w", ("zenoh",), lane_graph.Ask(frozenset({"a", "b"}), False))]
+          and rest == {("w", "build --features $F in x.sh", "zenoh"), ("w", "build", "top")}
+          and generated_findings(made, lambda _root, key: key) == []
+          and len(generated_findings([], lambda _root, key: key)) == len(GENERATED), (made, rest))
     formless = {("C0", f"argv of {p}", "a") for p in FORMLESS_SPAWNERS}
     check("a program of no form is no gap, and its row fails once no lane reads a list of it",
           unnamed_rows(formless) == set() and formless_findings(formless) == []
