@@ -3793,7 +3793,8 @@ default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session holds one
 # transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
 # @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
-# name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
+# name), not a door; the pico door asks for a group beside the links its config dials where the
+# build holds the two, and refuses that config where it does not. The tokio engine
 # holds its groups beside its links whatever is named, which is core with the capability on
 # (docs/design/multicast-one-transport.md).
 os_needs = []

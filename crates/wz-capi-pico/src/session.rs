@@ -310,8 +310,8 @@ impl<'cfg> ReadEndpoints<'cfg> {
         self.refused = self.refused.or(Some(code));
     }
 
-    /// Leave nothing to listen on or to dial: beside the group a session joins, its one transport,
-    /// no unicast locator opens anything.
+    /// Leave nothing to listen on or to dial: the group a client joins is the first of its
+    /// alternatives, so no locator after it opens anything.
     fn open_nothing(&mut self) {
         self.listens = ListenViews::new_static();
         #[cfg(feature = "listen-set")]
@@ -359,7 +359,7 @@ mod group_endpoint_tests {
     }
 }
 
-/// The endpoint of the group a session joins as its one transport, read once for every reader of an
+/// The endpoint of the group a session joins by its config's keys, read once for every reader of an
 /// open's locators: the listen locator when it names a group (`joined`, [`joins`]), as pico joins
 /// a group only where it listens: its listen opens a link of `_z_listen_link`, the one reading of a
 /// locator that has a multicast or raweth link (`vendor/zenoh-pico/src/link/link.c` @
@@ -373,7 +373,8 @@ mod group_endpoint_tests {
 /// that names a group ([`is_group_endpoint`]) is joined, whichever role connects to it. A connect
 /// locator beside a listen locator is a peer pico adds to the transport the listen locator opened
 /// (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`),
-/// never a group of its own.
+/// never a group of its own. What a session dials beside the group is judged by
+/// [`judged_endpoints`].
 // Out of line, as the questions it asks are: the open reads it at each step that tells a group from
 // the endpoints dialled, and each reading inlined carried the walk of its own.
 #[inline(never)]
@@ -1483,13 +1484,13 @@ pub(crate) trait BeforeLinks {
 /// and with `peer` it listens on the endpoint of its `listen` key as well, opened on this thread
 /// before the door returns. A listener is open once its port is bound, as pico's `z_open(listen)`
 /// returns, and takes each inbound link as a face of the session (`wz-capi-coop`'s `listen`).
-/// With `multicast-transport` a group (a `udp/` endpoint with an interface) is joined as the
-/// session's one transport, on the host's sockets or over the program's transport; a build without
-/// it refuses that endpoint. The session advertises what zenoh-pico's client does: pico's batch size
-/// (`BATCH_UNICAST_SIZE`), pico's lease (`Z_TRANSPORT_LEASE`) and pico's transmit model
-/// ([`TxQueueConf::pico_of_snapshot`]). A lost link is dialled again, and the session declares
-/// again over it what it holds, as zenoh-pico's client reopens by default
-/// (`Z_FEATURE_AUTO_RECONNECT`).
+/// With `multicast-transport` a group (a `udp/` endpoint with an interface) is joined, on the
+/// host's sockets or over the program's transport, beside what the config dials where the build
+/// holds the two ([`GROUP_HOLDS_LINKS`]); a build without it refuses that endpoint. The session
+/// advertises what zenoh-pico's client does: pico's batch size (`BATCH_UNICAST_SIZE`), pico's lease
+/// (`Z_TRANSPORT_LEASE`) and pico's transmit model ([`TxQueueConf::pico_of_snapshot`]). A lost link
+/// is dialled again, and the session declares again over it what it holds, as zenoh-pico's client
+/// reopens by default (`Z_FEATURE_AUTO_RECONNECT`).
 ///
 /// # Safety
 /// As [`z_open`]'s for `zs` and `options`; the config `of` lends is live and unchanged for the
@@ -1658,9 +1659,9 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     /// The locators and the role, as the open reads them ([`open_config`]).
     pub(crate) open: &'r OpenConfig<'cfg>,
     /// What the open listens on and dials, the locators as their rows hold them
-    /// ([`judged_endpoints`]): none beside a group.
+    /// ([`judged_endpoints`]).
     pub(crate) endpoints: &'r mut ReadEndpoints<'cfg>,
-    /// The locator of the group the session joins as its one transport ([`group_opened`]).
+    /// The locator of the group the session joins by its keys ([`group_opened`]).
     pub(crate) group: Option<&'cfg str>,
     /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
     pub(crate) persistence: OpenPersistence,
@@ -1866,6 +1867,9 @@ pub(crate) enum OpenRefused {
     /// A listen locator of a group that names no interface ([`JOINS_UNPINNED`]),
     /// refused as pico's listen refuses it.
     UnpinnedGroup,
+    /// A locator to dial or to listen on beside the group the session joins, in a build whose
+    /// session holds a group alone ([`GROUP_HOLDS_LINKS`]).
+    BesideGroup,
     /// A gossip target, for the session's role, that names `client`
     /// (`crate::gossip::policy_at_open`), which zenoh refuses to open.
     #[cfg(feature = "gossip")]
@@ -1913,6 +1917,7 @@ impl OpenRefused {
             #[cfg(feature = "peer-slots")]
             Self::PeerSlots => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            Self::BesideGroup => crate::result::ZEXT_ERR_UNSUPPORTED,
             #[cfg(feature = "gossip")]
             Self::GossipTarget => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
@@ -1964,7 +1969,6 @@ impl<'r, 'cfg> OpenReading<'r, 'cfg> {
         zid: Option<SessionZid>,
         policy: OpenPolicy,
     ) -> Self {
-        // The locator pico opens its one transport on is that transport when it names a group.
         let group = group_opened(open.listen, open.joins_group(), open.connect, policy.get());
         Self {
             open,
@@ -2296,8 +2300,8 @@ fn judge_open<'cfg>(
         OpenRefused::Persistence
     );
     or_refuse!(
-        judged_endpoints(reading.group, reading.endpoints),
-        OpenRefused::Endpoint
+        judged_endpoints(reading.group, reading.open.dial_whatami, reading.endpoints),
+        |refused| refused
     );
     Ok(())
 }
@@ -2902,22 +2906,57 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// on past ([`OpenPersistence`]).
 ///
 /// A config that states more to dial than the region holds rows for is refused here, as a value of
-/// the config the build does not take, before the open drops one. Beside a `group` the session
-/// joins ([`group_opened`]), its one transport, `endpoints` are left with nothing to open.
-fn judged_endpoints(group: Option<&str>, endpoints: &mut ReadEndpoints<'_>) -> Result<(), ZResult> {
+/// the config the build does not take, before the open drops one.
+///
+/// What a peer states beside the `group` it joins ([`group_opened`]) is opened beside it, as zenoh's
+/// peer opens each of its endpoints (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `async fn start_peer(&self) -> ZResult<()> {`), and refuses the open of a build whose session
+/// holds a group alone. zenoh-pico answers success and dials none of it: a session of a group takes
+/// no other peer (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `z_result_t _z_new_peer(_z_transport_t *zt, const _z_id_t *session_id, const _z_string_t *locator,`).
+/// A client's connect locators are alternatives, the first of them the group it joins, so nothing
+/// is opened after it.
+fn judged_endpoints(
+    group: Option<&str>,
+    whatami: WhatAmI,
+    endpoints: &mut ReadEndpoints<'_>,
+) -> Result<(), OpenRefused> {
     if let Some(code) = endpoints.refused {
         cold_path();
-        return Err(code);
+        return Err(OpenRefused::Endpoint(code));
     }
     if group.is_some() {
-        endpoints.open_nothing();
+        // Only under `connect-joins-group` does a client join one: a config that listens is a
+        // peer's.
+        if cfg!(feature = "connect-joins-group") && whatami == WhatAmI::Client {
+            endpoints.open_nothing();
+        } else if !GROUP_HOLDS_LINKS
+            && (endpoints.dialled.count != 0 || !endpoints.listens.is_empty())
+        {
+            cold_path();
+            wz_session_core::diag_warn!(
+                "z_open: the config names a locator beside the group it joins, \
+                 and this build opens a group alone"
+            );
+            return Err(OpenRefused::BesideGroup);
+        }
     }
     if endpoints.dialled.count > OPEN_DIALS {
         cold_path();
-        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        return Err(OpenRefused::Endpoint(
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        ));
     }
     Ok(())
 }
+
+/// Whether a session of this build holds the links it dials and listens on beside the group its
+/// keys name: the engine holds the two (`multicast-beside-unicast`), and the open lays the session
+/// out from its config, as no region the build lays out ahead is of both.
+pub(crate) const GROUP_HOLDS_LINKS: bool = cfg!(all(
+    feature = "multicast-beside-unicast",
+    wz_config_lays_out
+));
 
 /// Read [`OpenConfig`] off `cfg`, refusing a mode pico refuses.
 ///
@@ -2991,9 +3030,9 @@ mod open_persistence_tests {
     // The locators' tests read `tcp/` locators, which only a build with the link takes.
     #[cfg(feature = "link-tcp")]
     use super::{
-        group_opened, joins, judged_endpoints, listened_link, open_config, OpenConfig,
-        ReadEndpoints, ZResult, OPEN_DIALS, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-        Z_CONFIG_MODE_KEY,
+        group_opened, joins, judged_endpoints, listened_link, open_config, OpenConfig, OpenRefused,
+        ReadEndpoints, ZResult, GROUP_HOLDS_LINKS, OPEN_DIALS, Z_CONFIG_CONNECT_KEY,
+        Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     };
     #[cfg(feature = "link-tcp")]
     use crate::endpoint::checked_endpoint;
@@ -3113,8 +3152,10 @@ mod open_persistence_tests {
         let mut read = endpoints_of(&open, false);
         judged_endpoints(
             opened_group(open.listen, open.connect, &opening_policy()),
+            open.dial_whatami,
             &mut read,
-        )?;
+        )
+        .map_err(OpenRefused::code)?;
         Ok((texts(&read), read.dialled))
     }
 
@@ -3132,8 +3173,8 @@ mod open_persistence_tests {
     }
 
     /// The open writes a view of each connect locator in the order it dials them; as many as the
-    /// region holds rows for are taken, and one more refuses the open; a group it joins leaves none
-    /// to dial. Turned red by an order other than the config's, or a locator past the rows dropped.
+    /// region holds rows for are taken, and one more refuses the open. Turned red by an order other
+    /// than the config's, or a locator past the rows dropped.
     #[test]
     #[cfg(feature = "link-tcp")]
     fn the_open_views_the_locators_it_dials_and_refuses_one_past_the_rows() {
@@ -3158,14 +3199,29 @@ mod open_persistence_tests {
             Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
             "one past the rows"
         );
+    }
 
-        let cfg = config(&[(Z_CONFIG_LISTEN_KEY, GROUP), (Z_CONFIG_CONNECT_KEY, GOOD)]);
-        let (views, dials) = left_to_dial(&cfg).expect("the group opens");
-        assert_eq!(
-            (views.len(), dials.count),
-            (0, 0),
-            "the group is the transport"
-        );
+    /// What a config states to dial beside the group it listens on is left to dial where the build's
+    /// session holds the two, and refuses the open by its own code where it holds a group alone. The
+    /// CONTROLS are the group alone, and the group stated to connect to as well, which is joined and
+    /// no endpoint dialled. Turned red by an open that answers success and dials none of it, as
+    /// zenoh-pico's does.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn what_is_dialled_beside_a_listened_group_is_opened_or_refused() {
+        let listens = (Z_CONFIG_LISTEN_KEY, GROUP);
+        for entries in [&[listens][..], &[listens, (Z_CONFIG_CONNECT_KEY, GROUP)]] {
+            let cfg = config(entries);
+            let (views, dials) = left_to_dial(&cfg).expect("CONTROL: the group opens");
+            assert_eq!((views.len(), dials.count), (0, 0), "{entries:?}");
+        }
+        let cfg = config(&[listens, (Z_CONFIG_CONNECT_KEY, GOOD)]);
+        let left = left_to_dial(&cfg).map(|(views, dials)| (views, dials.count));
+        if GROUP_HOLDS_LINKS {
+            assert_eq!(left, Ok((vec![GOOD], 1)));
+        } else {
+            assert_eq!(left, Err(crate::result::ZEXT_ERR_UNSUPPORTED));
+        }
     }
 
     /// A timeout is a 32-bit integer, a sign before it or not, and at least `-1`; none stated is
@@ -3479,7 +3535,12 @@ mod open_persistence_tests {
         #[cfg(feature = "multicast-transport")]
         {
             let group = (Z_CONFIG_LISTEN_KEY, GROUP);
-            assert_eq!(judged(&[group, DIAL]), Ok(()), "beside a group");
+            let held = if GROUP_HOLDS_LINKS {
+                Ok(())
+            } else {
+                Err(crate::result::ZEXT_ERR_UNSUPPORTED)
+            };
+            assert_eq!(judged(&[group, DIAL]), held, "beside a group");
             assert_eq!(judged(&[group, UDP]), refused, "beside a group");
             assert_eq!(judged(&[group, (Z_CONFIG_CONNECT_KEY, GROUP)]), Ok(()));
         }
@@ -3563,7 +3624,7 @@ mod open_persistence_tests {
             let policy = cfg.policies.policy();
             let policy = policy.get();
             let mut read = endpoints_of(&open, policy.listen_port_zero());
-            judged_endpoints(None, &mut read)?;
+            judged_endpoints(None, open.dial_whatami, &mut read).map_err(OpenRefused::code)?;
             Ok::<_, ZResult>(!read.listens.is_empty())
         };
         assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok(true));
@@ -3618,6 +3679,31 @@ mod open_persistence_tests {
         let later = config(&[(Z_CONFIG_CONNECT_KEY, GROUP), (Z_CONFIG_CONNECT_KEY, GOOD)]);
         let later = later.values(Z_CONFIG_CONNECT_KEY);
         assert_eq!(opened_group(None, later, &on), None);
+        // The rest are a client's alternatives, which the group it joined leaves unopened, and a
+        // peer's peers, each opened beside the group or refused with it.
+        for (mode, left) in [
+            ("client", Ok(0)),
+            (
+                "peer",
+                if GROUP_HOLDS_LINKS {
+                    Ok(1)
+                } else {
+                    Err(OpenRefused::BesideGroup)
+                },
+            ),
+        ] {
+            let cfg = config(&[
+                (Z_CONFIG_MODE_KEY, mode),
+                (Z_CONFIG_CONNECT_KEY, GOOD),
+                (Z_CONFIG_CONNECT_KEY, GROUP),
+            ]);
+            let open = open_config(&cfg).expect("a mode pico takes");
+            let group = opened_group(None, open.connect, &on);
+            let mut read = ReadEndpoints::unread();
+            read.fill(&open, group, false);
+            let judged = judged_endpoints(group, open.dial_whatami, &mut read);
+            assert_eq!(judged.map(|()| read.dialled.count), left, "{mode}");
+        }
         #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
         {
             const RETH: &str = "reth/30:03:8c:c8:00:a2#iface=lo";
@@ -3806,7 +3892,7 @@ mod listen_set_open_tests {
             let cfg = listening(listens);
             let open = open_config(&cfg).expect("a peer");
             let mut read = endpoints_of(&open, false);
-            judged_endpoints(None, &mut read)
+            judged_endpoints(None, open.dial_whatami, &mut read).map_err(OpenRefused::code)
         };
         let side = Side::Listen {
             port_zero: false,
@@ -4582,6 +4668,46 @@ mod read_open_tests {
             read(&[(Z_CONFIG_CONNECT_KEY, "udp/224.0.0.224:7447")]),
             Err(OpenRefused::UnpinnedGroup),
             "CONTROL: a group address to dial is pico's unicast UDP link"
+        );
+    }
+
+    /// The open's whole reading of a group it listens on beside a locator to dial: both are the
+    /// session's where the build holds the two, and the open is refused by name where it does not.
+    /// The CONTROL is the group alone. Turned red by a reading that admits the config and leaves the
+    /// locator out.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "link-tcp"
+    ))]
+    #[test]
+    fn a_group_and_what_is_dialled_beside_it_are_both_the_sessions() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        const GROUP: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+        const DIAL: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let joined_and_dialled = |entries: &[(u8, &str)]| {
+            let mut cfg = ConfigState::default();
+            for (key, value) in entries {
+                cfg.insert(*key, value);
+            }
+            let mut stated = Stated::OPENING;
+            let open = open_config(&cfg);
+            let mut endpoints = ReadEndpoints::unread();
+            let reading = read_open(&cfg, &open, &mut endpoints, stated.at());
+            reading.map(|reading| (reading.group.is_some(), reading.endpoints.dials.len()))
+        };
+        assert_eq!(joined_and_dialled(&[GROUP]), Ok((true, 0)), "CONTROL");
+        assert_eq!(
+            joined_and_dialled(&[GROUP, DIAL]),
+            if crate::session::GROUP_HOLDS_LINKS {
+                Ok((true, 1))
+            } else {
+                Err(OpenRefused::BesideGroup)
+            }
+        );
+        assert_eq!(
+            OpenRefused::BesideGroup.code(),
+            crate::result::ZEXT_ERR_UNSUPPORTED
         );
     }
 
@@ -7100,9 +7226,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             crate::config_e2e::E2eClock::of(cfg),
         )?));
     }
-    // The group the reading found is joined as the session's one transport, and a connect locator
-    // beside it opens nothing (pico adds a peer to a unicast transport only). A build without the
-    // multicast transport was refused one by the reading.
+    // A build without the multicast transport was refused a group by the reading.
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(group.is_none());
     // Of a listen list, each address kept has its entry's share.
@@ -7144,9 +7268,8 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     {
         beside.keyed = keyed;
     }
-    // The unicast endpoints: none beside a group, and otherwise those the reading left to dial,
-    // which a lookup's walk writes in their place where it states none, and the one it states to
-    // listen on.
+    // The unicast endpoints: those the reading left to dial, which a lookup's walk writes in their
+    // place where it states none, and the one it states to listen on.
     let listen_list = wz_capi_coop::open_source::Counted::of(
         reading.endpoints.listens.iter().map(RowText::written),
     );
