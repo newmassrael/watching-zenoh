@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A droppable put that finds a link's send place held by another thread's send waits for its turn
-//! there and goes out, as the lock of zenoh's transmission pipeline has it wait, and is dropped
-//! where that send finds the link full: what it does not wait for is the link's room.
+//! there and goes out, and is dropped where that send finds the link full: what it does not wait
+//! for is the link's room.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
