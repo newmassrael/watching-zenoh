@@ -7,6 +7,7 @@
 //! it heard that node's JOIN, has each member's answer whole. Every member is stepped by the test's
 //! turns (`group_stack::Turns`), so a build of one thread runs them too.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,7 @@ use wz_session_core::frame_encode::encode_frame_with_interest;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
 use wz_session_core::join_decode::read_join;
-use wz_session_core::multicast_dispatch::JOIN_APART_MS;
+use wz_session_core::multicast_dispatch::{JOIN_APART_MS, JOIN_SOON_MS};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::{EntityId, RequestNames};
 
@@ -160,10 +161,11 @@ fn asks_of(network: &Network, member: u8) -> usize {
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
-/// each say two JOINs, the one each opens with and one that answers every member it met since, and
-/// one more for each interval the openings last (`multicast_dispatch::JOIN_APART_MS`); at rest the
-/// beats alone, however many the members. A member asks again, once, at the next beat of one that opened after
-/// it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
+/// say two JOINs each, the one a member opens with and one that answers every member it met since, or
+/// one for each turn it reads theirs over where they are many; apart by more than
+/// `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for each ask; at
+/// rest the beats alone, however many the members. A member asks again, once, at the next beat of one
+/// that opened after it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
 /// member's token told to each member. Turned red by a JOIN ahead of every answer
 /// (`DirectSink::answer_member`), or for every member met (`DirectSink::answer_arrival`), or
 /// for one that answered it (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
@@ -185,10 +187,16 @@ fn members_that_open_together_say_no_join_for_each_ask() {
             };
             turns.for_ms(1_000);
             let opened = said();
-            let lasts_ms = u64::from(count - 1) * apart_ms;
-            let most = 2 + usize::try_from(lasts_ms / JOIN_APART_MS).unwrap();
+            let after = |nth| usize::from(count) - nth;
+            let within = if apart_ms == 0 {
+                // The more they are, the more turns a member reads their JOINs over.
+                (opened.iter()).all(|joins| *joins <= 2 + usize::from(count) / 8)
+                    && (count > 8 || opened.iter().sum::<usize>() <= 2 * usize::from(count))
+            } else {
+                (opened.iter().enumerate()).all(|(nth, joins)| *joins <= after(nth))
+            };
             assert!(
-                opened.iter().all(|joins| *joins <= most),
+                within,
                 "{count} members {apart_ms} ms apart, the first second: {opened:?}"
             );
             turns.for_ms(6_000);
@@ -379,16 +387,17 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 }
 
 /// Members that open their transports anew at their addresses again and again, each asking the group
-/// right behind its JOIN, are answered by one JOIN an interval, not by one each, and each ask is
-/// answered whole behind it: the three ask under one id for different keys. A member that says its
-/// JOIN again without opening anew is answered by none. So it is beside a program that puts all the
-/// while, whose puts take the JOIN ahead. The CONTROL is one that opens alone, long
-/// after the last JOIN, met with one at once. Turned red by a debt paid as it is made
-/// (`multicast_dispatch::JoinDebt::owe`), by one for each put (`GroupTx::join_met`), by one a
-/// repeated JOIN makes
-/// (`MulticastDispatcher::meet_join_seated`), by an answer ahead of the JOIN, or by an ask that takes
-/// the place of another member's of its id (`TableViewMut::owe_member_interest`). Run under each
-/// seed of `SEEDS`.
+/// right behind its JOIN, are answered by JOINs that come to stand one interval apart, not by one
+/// each, and each ask is answered whole behind it: the three ask under one id for different keys. A
+/// member that says its JOIN again without opening anew is answered by none, and one that opens once
+/// the storm is over is answered as the first was. So it is beside a program that puts all the
+/// while, whose puts take the JOIN ahead, and of nodes that have another id each time. The CONTROL
+/// is one that opens alone, long after the last JOIN, met with one at once. Turned red by a debt
+/// whose interval does not widen (`multicast_dispatch::JoinDebt::answered`) or never narrows again
+/// (`JoinDebt::rest`), by a node of another id at a known address held for one never met
+/// (`MulticastDispatcher::meet_join_seated`), by one for each put (`GroupTx::join_met`), by an
+/// answer ahead of the JOIN, or by an ask that takes the place of another member's of its id
+/// (`TableViewMut::owe_member_interest`). Run under each seed of `SEEDS`.
 #[test]
 fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
     const STOCKS: [(u8, &str); 3] = [
@@ -397,15 +406,28 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
         (STOCK + 2, "demo/**"),
     ];
     each_seed(|seed| {
-        for (reseeds, puts) in [(true, false), (false, false), (true, true)] {
+        for (reseeds, puts, renamed, lasts_ms) in [
+            (true, false, false, 12_000),
+            (false, false, false, 2_000),
+            (true, true, false, 2_000),
+            (true, false, true, 2_000),
+        ] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             network.keeps.store(true, Ordering::SeqCst);
             let members = open_members(&turns, &network, 1, 0, 60_000);
             turns.for_ms(1_000);
             let joins = || network.beacons_of(1);
+            // The number whose id the next node opens under, another at each opening.
+            let named = Cell::new(0);
             let opens = |stock: u8, key: &str| {
-                hand_in(&network, 1, stock, &beacon(stock));
+                let id = if renamed {
+                    named.set((named.get() + 1) % 100);
+                    100 + named.get()
+                } else {
+                    stock
+                };
+                hand_in(&network, 1, stock, &beacon(id));
                 let asked = build_interest_exact(
                     1,
                     InterestKinds::TOKENS,
@@ -430,7 +452,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             // When each JOIN left, by the turns the test took.
             let mut left_ms = Vec::new();
             let mut read = Vec::new();
-            for now_ms in (0..2_000).step_by(TURN_MS as usize) {
+            for now_ms in (0..lasts_ms).step_by(TURN_MS as usize) {
                 read = STOCKS.map(|_| Stock::opens(&network, reseeds)).into();
                 for (stock, key) in STOCKS {
                     opens(stock, key);
@@ -453,12 +475,17 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 left_ms.extend((before..joins()).map(|_| now_ms));
             }
             let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
+            // The interval doubles from the shortest to the widest.
+            let widens = (JOIN_APART_MS / JOIN_SOON_MS).ilog2() as usize + 2;
             assert!(
-                apart.iter().all(|apart| *apart >= JOIN_APART_MS),
+                apart
+                    .iter()
+                    .skip(widens)
+                    .all(|apart| *apart >= JOIN_APART_MS),
                 "JOINs at {left_ms:?}"
             );
             assert!(
-                left_ms.len() as u64 >= 2_000 / (JOIN_APART_MS + 2 * TURN_MS),
+                left_ms.len() as u64 >= lasts_ms / (JOIN_APART_MS + 2 * TURN_MS),
                 "CONTROL: each interval has its JOIN, at {left_ms:?}"
             );
             turns.for_ms(2 * JOIN_APART_MS);
@@ -474,13 +501,50 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
 
             let before = joins();
             for _ in 0..200 {
-                for (stock, _) in STOCKS {
-                    hand_in(&network, 1, stock, &beacon_at(stock, 1));
+                // One of another id each time has no JOIN to say again under the id it had.
+                for (stock, _) in STOCKS.iter().filter(|_| !renamed) {
+                    hand_in(&network, 1, *stock, &beacon_at(*stock, 1));
                 }
                 turns.for_ms(TURN_MS);
             }
             assert_eq!(joins(), before, "a JOIN said again");
+            opens(STOCK, "demo/alive/**");
+            turns.for_ms(TURN_MS);
+            assert_eq!(joins() - before, 1, "one that opens past the storm");
             SessionDrive::close(&*members[0]);
+        }
+    });
+}
+
+/// A member whose process was stopped past its lease, and that lets go of the others as it runs
+/// again, is told their tokens again within a few turns: the JOIN it says as it wakes is a beacon, and
+/// holds back neither its answer to the ones it meets again nor what it asks them. The CONTROL is
+/// the token told alive, then gone. Turned red by a JOIN owed one met again an interval past any
+/// JOIN (`multicast_dispatch::JoinDebt::owe`). Run under each seed of `SEEDS`.
+#[test]
+fn a_member_stopped_past_its_lease_is_told_the_tokens_again_as_it_wakes() {
+    const JOIN_MS: u64 = 1_000;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let members = open_members(&turns, &network, 2, 50, JOIN_MS);
+        let told = watch_alive(&members[1], &key_of(1));
+        turns.until("CONTROL: the token of the first", || {
+            *told.lock().unwrap() == [true]
+        });
+        network.unheard.lock().unwrap().push((1, 2));
+        turns.for_ms_without(1, 5 * JOIN_MS);
+        // Awake between two beacons of the first, so its answer alone is what is measured.
+        let beats = network.beacons_of(1);
+        while network.beacons_of(1) == beats {
+            turns.for_ms_without(1, TURN_MS);
+        }
+        turns.for_ms_without(1, JOIN_MS / 4);
+        network.unheard.lock().unwrap().clear();
+        turns.for_ms(50);
+        assert_eq!(*told.lock().unwrap(), [true, false, true]);
+        for session in &members {
+            SessionDrive::close(&**session);
         }
     });
 }
