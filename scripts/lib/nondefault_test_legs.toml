@@ -2591,6 +2591,15 @@
 "wz-capi-coop:tests::congestion::stalled_link:::ea847d1b" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
 "wz-capi-coop:tests::congestion::stalled_link:::ea847d1b link-pipeline" = ""
 
+# A session at its bound of a kind changes the whole set beside a peer that reads nothing: the
+# queryables and the tokens, whose changes the stand-in keeps where a listening session answers
+# Interests. NOT YET MEASURED.
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332" = "wz-capi-coop|hook|tests::congestion::stalled_link::a_full_set_of|"
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 interest-answer" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 liveliness" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 queryable" = ""
+
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
