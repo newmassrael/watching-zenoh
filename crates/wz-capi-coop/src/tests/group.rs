@@ -6734,14 +6734,18 @@ mod alive_now {
         fn say<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
             engine: &crate::Session<L, C>,
             key: &str,
-        ) -> u32 {
+        ) -> Option<u32> {
             let token = engine
                 .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
                 .expect("the engine has liveliness");
             engine.entity_id_of(token.id)
         }
         super::super::sim::each_seed(|seed| {
-            for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            for whatami in [
+                WhatAmI::Client,
+                #[cfg(feature = "interest-answer")]
+                WhatAmI::Peer,
+            ] {
                 let sim = Sim::new(seed);
                 let session = open_member_under(
                     &sim,
@@ -6757,16 +6761,26 @@ mod alive_now {
                 let _member_turned = sim.beside(&member);
                 let another = open_member_under(&sim, at(7), 0xd7, |_| {}, |_| {});
                 let _another_turned = sim.beside(&another);
-                let link = sim.open_ip_on(
-                    at(6),
-                    client_config()
-                        .with(|config| crate::CoopConfig {
-                            zid: config_zid(NODE),
-                            whatami,
-                            ..config
-                        })
-                        .dial(vec![endpoint]),
-                );
+                let dials = client_config()
+                    .with(|config| crate::CoopConfig {
+                        zid: config_zid(NODE),
+                        whatami,
+                        ..config
+                    })
+                    .dial(vec![endpoint]);
+                let policy = crate::engine::resolve_policy(&dials);
+                // A session answers its link's Interests where its policy says so.
+                #[cfg(feature = "interest-answer")]
+                let policy = {
+                    let mut policy = policy;
+                    policy
+                        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+                        .expect("a build that carries the answer");
+                    policy
+                };
+                let link = sim
+                    .open_ip_keyed(at(6), dials, policy, crate::OpenKeyIds::none())
+                    .expect("the link opens");
                 let _link_turned = sim.beside(&link);
                 let of_member = say(&member, SHARED);
                 assert_eq!(say(&link, SHARED), of_member, "CONTROL: one id");
@@ -6778,8 +6792,9 @@ mod alive_now {
                 sim.turns_to_rest();
                 let (issued, leg) = ask(&session, "demo/now/**", 0, None);
                 assert!(issued.is_ok(), "{whatami:?}: {issued:?}");
-                sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+                sim.turns_to_rest();
                 assert_eq!(keys(&leg), [OF_LINK, SHARED, SHARED], "{whatami:?}");
+                assert!(leg.lock().unwrap().ended, "{whatami:?}: every Final came");
                 SessionDrive::close(&*link);
                 SessionDrive::close(&*another);
                 SessionDrive::close(&*member);
