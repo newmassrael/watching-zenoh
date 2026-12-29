@@ -7024,9 +7024,10 @@ The bytes one advanced subscriber holds samples back in while what comes
 before them is on its way (a recovery or history get): the end of the place
 its session keeps the subscriber in, an arena in which each held sample is a
 block as long as its header, key, encoding schema, payload and attachment. The rows of the publishers past the sixteenth
-(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
-what its publisher holds goes on first, in order, with a miss reported for each
-hole given up, and then it. An open reserves the addresses of as many as the
+(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
+oldest wait given up for it: the hole that the publisher holding the most waits on
+is reported as a miss and what follows it goes on, in order, until there is room.
+An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
 reach them, and stay the place's for its next subscriber. On Windows, which
@@ -9548,9 +9549,10 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
 
 # A policy is behaviour one upstream original has and another has not; it is declared with what
-# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15), so
-# a build that states nothing behaves as zenoh-pico, and an original whose own value differs
-# states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
+# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15),
+# unless a judged defect (`defect`) or a ruling of the owner's (`owner_default`: its date and one
+# line of why) gives it another, so a build that states nothing behaves as zenoh-pico in every other
+# policy, and an original whose own value differs states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
 # them the default). Each is a field of `SessionPolicy` (crates/wz-session-core/src/policy_generated.rs,
 # generated) and a Kconfig symbol; a build states it as `WZ_POLICY_<NAME>`. A policy enters in its
 # own change, with a pair of tests that name each of its values.
@@ -13708,7 +13710,8 @@ id = "keep-alive-pace"
 kind = "choice"
 kconfig = "WZ_POLICY_KEEP_ALIVE_PACE"
 choices = ["tick", "after-last-send"]
-default = "tick"
+default = "after-last-send"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29. A link is then silent for one interval at most, so its peer's lease of it holds whatever number of intervals it has."
 capability = "keep-alive-after-send"
 upstream = "zenoh's link writer restarts its keep-alive at each batch it writes and sends a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval. zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`)."
 scope = "session"
@@ -13732,11 +13735,12 @@ wait of nothing would keep no lease and only fail the send.
 A build without the keep-alive-after-send capability has only tick.
 '''
 
+[policy.basis]
+after-last-send = "upstream: zenoh's link writer, and so zenoh-c's, sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
+
 [policy.original_default]
-# zenoh's link writer and zenoh-c's, which is zenoh's, send a KeepAlive an interval after the last
-# batch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
-zenoh = "after-last-send"
-zenoh-c = "after-last-send"
+# zenoh-pico's keep-alive task marks what was sent since its last turn and stamps no send
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`).
 zenoh-pico = "tick"
 
 # zenoh writes a link's KeepAlive from the link's transmit task, apart from the receive task that
@@ -13791,17 +13795,18 @@ on = "upstream: zenoh sends a link's keep-alives from a task apart from the one 
 # Every profile states every policy a document may state, so a document that names one opens the
 # same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
 # declared later is stated in each profile in the change that declares it. `standard` states each
-# at its `default`, zenoh-pico's own value, so a document that names it behaves as the core's
+# at its `default`, so a document that names it behaves as the core's
 # default build; `wz_config.py --check` holds every profile to every policy and `standard` to
 # every default; every other profile states `standard`'s value of each policy it does not set
 # apart, so it moves with the core's defaults.
 [[profile]]
 id = "standard"
 help = '''
-Every policy at its default, zenoh-pico's own value, stated explicitly, so a
-document that names it behaves as the core's default build whatever the build
-states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-one wz had before the policy existed.
+Every policy at its default, stated explicitly, so a document that names it
+behaves as the core's default build whatever the build states as its defaults.
+A default is zenoh-pico's own value, or what the policy says of itself where it
+has another; where zenoh-pico has no such behaviour, it is the one wz had before
+the policy existed.
 '''
 
 [profile.policies]
@@ -13880,7 +13885,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
@@ -14006,7 +14011,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"

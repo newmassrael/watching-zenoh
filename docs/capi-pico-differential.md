@@ -282,8 +282,9 @@ Where a session's policy decides the behaviour, the row ends with `switched by`,
 value that keeps the promise. The policy then defaults to that value, keeps zenoh-pico's own in
 `[policy.original_default]` and names the row in `defect` (`deploy/wz-config.toml`), so a program
 that wants zenoh-pico's behaviour states it and one that states nothing never runs the defect. A
-policy with no such row defaults to zenoh-pico's own value, and each departure from it is refused:
-the default without a `defect` by `wz_config.py`, the row and the policy that do not name each other
+policy with no such row defaults to zenoh-pico's own value, or to the one a ruling of the owner's gives it
+(`owner_default`: its date and one line of why), and each other departure is refused:
+the default without a `defect` or a ruling by `wz_config.py`, the row and the policy that do not name each other
 by this gate's `--check`.
 
 A behaviour wz has on purpose is a policy that is off by default

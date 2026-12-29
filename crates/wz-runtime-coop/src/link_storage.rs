@@ -19,7 +19,7 @@ use wz_session_core::link::{
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use wz_session_core::link::records::TxAsk;
-pub use wz_session_core::link::records::{LinkTables, RxRegion, TxRegion};
+pub use wz_session_core::link::records::{LinkTables, RxRegion, TxRegion, Unwritten};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 

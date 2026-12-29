@@ -94,7 +94,7 @@ use crate::erased_socket::{
     Absent, AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, Side,
     SocketFault, StreamSide,
 };
-use crate::link_storage::{RxRegion, TxRegion};
+use crate::link_storage::{RxRegion, TxRegion, Unwritten};
 use crate::read_right::ReadRight;
 use crate::session_drive::{AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2366,12 +2366,17 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
-/// Tell the library's log that a close let go of its link before the link's peer ended its stream.
-fn tell_peer_unread() {
+/// Tell the library's log that a close let go of its link before the link's peer ended its stream,
+/// with what the stream never took. How much of the rest the peer's program had not read, this end
+/// cannot tell.
+fn tell_peer_unread(unwritten: Unwritten) {
+    let Unwritten { frames, bytes } = unwritten;
     wz_session_core::diag_warn!(
         target: wz_session_core::diag::LINK_TARGET,
-        "a link's close let go before its peer ended its stream: what the peer had not \
-         read may be lost"
+        "a link's close let go before its peer ended its stream: {} frames of {} bytes \
+         never left, and what the peer had not read may be lost",
+        frames,
+        bytes
     );
 }
 
@@ -2888,6 +2893,10 @@ pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     /// [`Self::of_group`]).
     #[cfg(feature = "multicast-send-hold")]
     holds: bool,
+    /// Whether that frame is offered again once the socket has room, which the read of the link
+    /// waits for ([`Self::holding`]), and not at a tick.
+    #[cfg(feature = "app-link")]
+    by_room: bool,
     /// Whether the link sends to a group and reads nothing ([`Self::of_group`]).
     #[cfg(feature = "group")]
     reads_nothing: bool,
@@ -2917,6 +2926,8 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
+            #[cfg(feature = "app-link")]
+            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -2957,6 +2968,8 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
+            #[cfg(feature = "app-link")]
+            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -2978,12 +2991,14 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     }
 
     /// The same opening, of a datagram link that keeps a frame its socket had no room for and
-    /// offers it again: one over the program's transport, whose send answers at once and whose
-    /// session may be driven by the program's own steps, so no sender can wait there.
+    /// offers it again once it has: one over the program's transport, whose send answers at once
+    /// and whose session may be driven by the program's own steps, so no sender can wait there. The
+    /// link says it owes its stack a write meanwhile, so whoever reads it waits for the room too.
     #[cfg(feature = "app-link")]
     pub(crate) fn holding(self) -> Self {
         Self {
             holds: true,
+            by_room: true,
             ..self
         }
     }
@@ -3158,7 +3173,8 @@ mod tx_half {
         /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
         /// under it moved the ring ([`MOVED`]), and whether the stream took bytes of what it was
         /// owed since that was last asked ([`TOOK`]), and, where a send waits in the link, whether the
-        /// link ended in such a wait ([`ENDED_A_WAIT`]): the ring is reached only under a hold, so
+        /// link ended in such a wait ([`ENDED_A_WAIT`]), and, over the program's transport, whether a
+        /// datagram link keeps a frame for its socket's room ([`FOR_ROOM`]): the ring is reached only under a hold, so
         /// what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
@@ -3240,11 +3256,28 @@ mod tx_half {
     #[cfg(all(feature = "keeps-rest", wz_waits_in_call))]
     const ENDED_A_WAIT: u8 = 1 << 4;
 
-    /// What a let-go of the half keeps of its word until it is asked (`TxHalf::let_go`).
+    /// A datagram link keeps a frame its socket had no room for, which it offers again once the
+    /// socket has (`TxHold::note_for_room`).
+    #[cfg(feature = "app-link")]
+    const FOR_ROOM: u8 = 1 << 5;
+
+    /// What says of a half let go of that the link owes its stack (`TxHalf::owed_if_free`).
+    #[cfg(feature = "app-link")]
+    const OWES: u8 = OWED | FOR_ROOM;
+    #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
+    const OWES: u8 = OWED;
+
+    /// What stands in the half's word until it is asked.
     #[cfg(all(feature = "keeps-rest", wz_waits_in_call))]
-    const KEPT: u8 = TOOK | ENDED_A_WAIT;
+    const ASKED: u8 = TOOK | ENDED_A_WAIT;
     #[cfg(all(feature = "keeps-rest", not(wz_waits_in_call)))]
-    const KEPT: u8 = TOOK;
+    const ASKED: u8 = TOOK;
+
+    /// What a let-go of the half keeps of its word (`TxHalf::let_go`).
+    #[cfg(feature = "app-link")]
+    const KEPT: u8 = ASKED | FOR_ROOM;
+    #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
+    const KEPT: u8 = ASKED;
 
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
@@ -3338,13 +3371,19 @@ mod tx_half {
                 && self.word.fetch_and(!TOOK, Ordering::Relaxed) & TOOK != 0
         }
 
-        /// Whether the ring owed its stream a record as the last hold of the half let go, read
-        /// with no hold of it; `None` while a hold stands, whose holder tells what it leaves as it
-        /// lets go.
+        /// Whether the ring owed its stream a record, or its socket a frame kept for its room, as
+        /// the last hold of the half let go, read with no hold of it; `None` while a hold stands,
+        /// whose holder tells what it leaves as it lets go.
         #[cfg(feature = "keeps-rest")]
         pub(super) fn owed_if_free(&self) -> Option<bool> {
             let word = self.word.load(Ordering::Acquire);
-            (word & HELD == 0).then_some(word & OWED != 0)
+            (word & HELD == 0).then_some(word & OWES != 0)
+        }
+
+        /// Whether the link keeps a frame for its socket's room ([`TxHold::note_for_room`]).
+        #[cfg(feature = "app-link")]
+        pub(super) fn keeps_for_room(&self) -> bool {
+            self.word.load(Ordering::Acquire) & FOR_ROOM != 0
         }
 
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
@@ -3501,6 +3540,15 @@ mod tx_half {
         #[cold]
         pub(super) fn note_ended_a_wait(&self) {
             self.mark(ENDED_A_WAIT);
+        }
+
+        /// Note whether the link keeps a frame its socket had no room for, to be offered again once
+        /// the socket has: what it owes its stack then, beside its ring.
+        #[cfg(feature = "app-link")]
+        pub(super) fn note_for_room(&self, kept: bool) {
+            let word = self.half.word.load(Ordering::Relaxed) & !FOR_ROOM;
+            let kept = if kept { FOR_ROOM } else { 0 };
+            self.half.word.store(word | kept, Ordering::Relaxed);
         }
 
         #[cfg(feature = "keeps-rest")]
@@ -3728,6 +3776,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             flow,
             #[cfg(feature = "multicast-send-hold")]
             holds,
+            #[cfg(feature = "app-link")]
+            by_room,
             #[cfg(feature = "group")]
             reads_nothing,
         } = over;
@@ -3737,6 +3787,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let peer = DatagramPeer::new(*P::Datagrams::held(peer));
                 #[cfg(feature = "multicast-send-hold")]
                 peer.paced.hold_refused(holds);
+                #[cfg(feature = "app-link")]
+                peer.paced.offer_by_room(by_room);
                 at.write(FlowKind::datagram(peer))
             }
         });
@@ -5059,13 +5111,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Drop what was published unwritten, the link having ended, once a write the stream left
     /// standing on a record of it has ended ([`StreamSocket::end_posted_write`]): one that did not
-    /// end keeps the records where they lie, for the stream's drop to end it first.
-    fn discard(&self, tx: &TxHold<'_, C>) {
+    /// end keeps the records where they lie, for the stream's drop to end it first. What was
+    /// dropped, which is none of those it keeps.
+    fn discard(&self, tx: &TxHold<'_, C>) -> Unwritten {
         #[cfg(feature = "posted-writes")]
         if !self.stream_socket().end_posted_write() {
-            return;
+            return Unwritten::default();
         }
-        tx.ring_moves().discard();
+        tx.ring_moves().discard()
     }
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
@@ -5076,13 +5129,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.discard(tx);
     }
 
-    /// Whether the link's stream failed a write and the link stands: its receive has yet to hand
-    /// over what the stream holds and end it (`Self::receive`). A failed read ends
-    /// the link where it fails, so this is a write's failure.
+    /// Whether the link's socket failed a write and the link stands: its receive has yet to hand
+    /// over what the stream holds and end it (`Self::receive`), or its session has yet to read a
+    /// datagram link lost (`Self::lost`), whose socket tells its end to the send that meets it and
+    /// to no wait. A failed read ends the link where it fails, so this is a write's failure.
     #[cfg(feature = "keeps-rest")]
     fn owes_its_end(&self) -> bool {
-        self.stream()
-            .is_some_and(|state| self.error.held() && !state.lost.gone())
+        self.error.held() && !self.gone()
     }
 
     // A sender that asks for room is answered past the frames the link promised
@@ -5804,14 +5857,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if state.begin_shutdown(&tx) {
             self.stream_socket().shutdown();
         }
-        let cause = if shaped && (waits || !wrote.done) {
-            tell_peer_unread();
+        let gave_up = shaped && (waits || !wrote.done);
+        self.end(if gave_up {
             LostCause::CloseExpired
         } else {
             LostCause::ClosedHere
-        };
-        self.end(cause);
-        self.discard(&tx);
+        });
+        let unwritten = self.discard(&tx);
+        if gave_up {
+            tell_peer_unread(unwritten);
+        }
         state.set_close_due_us(&tx, CLOSE_ENDED);
         CloseTurn::Ended
     }

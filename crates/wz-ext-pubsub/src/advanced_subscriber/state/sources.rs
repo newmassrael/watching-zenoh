@@ -493,11 +493,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
     }
 
     /// Every row, with its tag and key, in the order of the slots.
-    // Under the conditions of its readers: the host's let-go, the history's end and the tests.
-    #[cfg(all(
-        feature = "advanced-recovery",
-        any(test, feature = "engine-host", feature = "advanced-history")
-    ))]
+    #[cfg(feature = "advanced-recovery")]
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (SourceTag, &K, &mut V)> + '_ {
         self.rows_mut().enumerate().filter_map(|(slot, row)| {
             let generation = row.generation;

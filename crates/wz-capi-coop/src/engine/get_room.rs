@@ -58,24 +58,13 @@ impl GetRoom {
         self.opening = false;
     }
 
-    /// The number a face keeps of the node its link just came to ([`Self::node_came`]), by which
-    /// the nodes of the session's opening are asked in the order they came: zero for one that came
-    /// once that was over, and for the one node in a word's count that is numbered so.
+    /// A column that was answered every node that came asks for the next, of the opening alone or,
+    /// `later`, of any: whether one may come still, told as it comes.
     #[cfg(feature = "listen")]
-    pub(super) fn number_in_opening(&self) -> u32 {
-        if self.opening {
-            self.nodes
-        } else {
-            0
-        }
-    }
-
-    /// A column that was answered every node of the opening that came asks for the next: whether
-    /// one may come still, told as it comes.
-    #[cfg(feature = "listen")]
-    pub(super) fn awaits_opening(&mut self) -> bool {
-        self.awaits_node |= self.opening;
-        self.opening
+    pub(super) fn awaits_next(&mut self, later: bool) -> bool {
+        let waits = later || self.opening;
+        self.awaits_node |= waits;
+        waits
     }
 
     /// A column has no node to ask: it is told once there is one.
@@ -229,21 +218,20 @@ mod tests {
         assert!(!room.awaits_node_after(since));
     }
 
-    /// A node that comes while the opening stands is numbered by its coming and one that comes
-    /// after is not, and a column waits for the next while it stands alone. Turned red by a number
-    /// given past the opening, or by a wait that outlives it.
+    /// A column waits for the next node of the opening while that stands, and for a later one
+    /// whether it does or not. Turned red by a wait that outlives the opening, or by one for a later
+    /// node that ends with it.
     #[cfg(feature = "listen")]
     #[test]
-    fn a_node_is_numbered_while_the_opening_stands() {
+    fn a_node_is_waited_for_while_the_opening_stands_and_a_later_one_always() {
         let mut room = GetRoom::new();
         assert!(!room.node_came(), "CONTROL: nobody waits");
-        assert_eq!(room.number_in_opening(), 1);
-        assert!(room.awaits_opening());
+        assert!(room.awaits_next(false));
         assert!(room.node_came());
-        assert_eq!(room.number_in_opening(), 2);
         room.opened();
-        assert!(!room.awaits_opening());
+        assert!(!room.awaits_next(false));
         assert!(!room.node_came(), "a column answered no waits for nothing");
-        assert_eq!(room.number_in_opening(), 0);
+        assert!(room.awaits_next(true));
+        assert!(room.node_came());
     }
 }

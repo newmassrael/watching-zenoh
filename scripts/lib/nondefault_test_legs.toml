@@ -5024,6 +5024,16 @@
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
 
+# The same counts in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read under the
+# session's lock (`Session::under_places`). One build with the lifecycle queries' leg below.
+"wz-capi-coop:tests::session_counts:::363bfa4a" = "wz-capi-coop|hook|tests::session_counts::|"
+"wz-capi-coop:tests::session_counts:::363bfa4a @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a listen" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a query" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a session-close-ingress" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a session-counts" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a tls-rustls" = ""
+
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
 # a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
@@ -5033,6 +5043,16 @@
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe session-close-ingress" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe tls-rustls" = ""
+
+# The same queries in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which a `router` build is not
+# made in: a peer's links are read and closed under the session's lock.
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a" = "wz-capi-coop|hook|tests::session_lifecycle::|"
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a listen" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a query" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a session-close-ingress" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a session-counts" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a tls-rustls" = ""
 
 # A shared dictionary's keys where a link is told any other key at its first use
 # (`keyexpr-declare-on-use`): a face that comes up after a put was kept is told the key before the
