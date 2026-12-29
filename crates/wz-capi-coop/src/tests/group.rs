@@ -3817,6 +3817,56 @@ mod asked {
         });
     }
 
+    /// A node that joins a group where nodes keep joining has the get it asks two turns later
+    /// answered: the member that serves the key says its JOIN to each as it comes, so the node knows
+    /// whom it asks, while the ones before it, a few turns apart, were answered as lately. Eight join
+    /// so, five times over. Turned red by an answer that waits for `multicast_dispatch::JOIN_APART_MS`
+    /// past the last to a member never met before (`JoinDebt::owe`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_node_that_joins_right_behind_others_has_its_first_get_answered() {
+        const ROUNDS: u8 = 5;
+        const NODES: u8 = 8;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = 2_500;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            };
+            let server = open(1);
+            serve(&server, "demo/q/0", b"served");
+            turns.for_ms(1_000);
+            for round in 0..ROUNDS {
+                let asked: Vec<_> = (0..NODES)
+                    .map(|nth| {
+                        let node = open(2 + round * NODES + nth);
+                        turns.for_ms(10);
+                        let (issued, seen) = ask(&node, "demo/q/0");
+                        assert!(issued.is_ok(), "{issued:?}");
+                        turns.for_ms(5);
+                        (node, seen)
+                    })
+                    .collect();
+                turns.until("each get to end", || {
+                    asked.iter().all(|(_, seen)| seen.lock().unwrap().ended)
+                });
+                let answers: Vec<usize> = asked
+                    .iter()
+                    .map(|(_, seen)| seen.lock().unwrap().replies.len())
+                    .collect();
+                assert_eq!(answers, [1; NODES as usize], "round {round}");
+                for (node, _) in &asked {
+                    SessionDrive::close(&**node);
+                }
+                turns.for_ms(50);
+            }
+            SessionDrive::close(&*server);
+        });
+    }
+
     /// A member's reply whose schema is past the protocol's `u8` length is answered as the member's
     /// `unwritable-reply` says, and the get asked of the group ends inside its timeout with the
     /// member's Final. Under `answer-err` the reply is answered `Ok` and the get hears the Err in
@@ -8165,10 +8215,12 @@ mod mapped {
     /// Members that open together are heard by each other before any of their beacons is due: a
     /// member answers the JOIN of one it meets with its own, ahead of all it sends from there on,
     /// so the values the first puts as it meets the second come whole, though the second joined
-    /// after the first's only beacon, and the first's filter opens by the second's subscriber. The
+    /// after the first's only beacon, and the first's filter opens by the second's subscriber. So do
+    /// those it puts as it meets a third right behind its answer to the second. The
     /// CONTROL is the first's one JOIN before it meets the second. Turned red by an arrival answered
     /// with nothing, or by a JOIN left to the next step, which the puts go ahead of
-    /// (`DirectSink::answer_arrival`). Run under each seed of `SEEDS`.
+    /// (`DirectSink::answer_arrival`), or by one a put does not take ahead for a member never met
+    /// before (`GroupTx::join_met`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_sends_as_it_meets_one_that_joined_after_it_comes_whole() {
         const VALUES: u8 = 5;
@@ -8206,9 +8258,23 @@ mod mapped {
             });
             let values: Vec<Vec<u8>> = (0..VALUES).map(|value| vec![value]).collect();
             assert_eq!(*heard.lock().unwrap(), values);
+
+            let third = open(3);
+            let heard = subscribe(&third, "demo/mapped/**");
+            turns.until("the first to meet the third", || {
+                first.group_member_zids().len() == 2
+            });
+            for value in 0..VALUES {
+                world_put(&first, "demo/mapped/a", &[value]);
+            }
+            turns.until("each value to come to the third", || {
+                heard.lock().unwrap().len() == usize::from(VALUES)
+            });
+            assert_eq!(*heard.lock().unwrap(), values);
             first.undeclare_write_filter(filter);
             SessionDrive::close(&*first);
             SessionDrive::close(&*second);
+            SessionDrive::close(&*third);
         });
     }
 

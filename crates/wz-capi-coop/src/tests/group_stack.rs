@@ -736,6 +736,14 @@ impl Turns {
         self.sim.advance_ms(TURN_MS);
     }
 
+    /// [`Self::for_ms`] while nothing steps the `nth` member opened, as where its process is stopped.
+    #[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+    pub(super) fn for_ms_without(&self, nth: usize, ms: u64) {
+        let stopped = self.members.borrow_mut().remove(nth);
+        self.for_ms(ms);
+        self.members.borrow_mut().insert(nth, stopped);
+    }
+
     /// Turn until `done`, named stalled past [`TURNS`].
     pub(super) fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
         for _ in 0..TURNS {
