@@ -43,6 +43,96 @@ fn answering_session_of(
     (peer, engine, received)
 }
 
+/// The answer to a peer's Interest, asked while the link keeps the rest of a long put for its sender,
+/// waits for that put as a reply there does: the read sleeps, and the put's end has the peer answered
+/// at once, whole. CONTROL: the Interest was read, as the Push behind it was handed on, and nothing
+/// of its answer left while the put waited. Turned red by an answer waited for as one refused for the
+/// link's room, at which every read ends at once and none sleeps (`Session::note_chain_ahead`). Run
+/// under each seed of `SEEDS`.
+#[cfg(all(feature = "listen", wz_owes_answers))]
+#[test]
+fn an_answer_behind_a_put_its_link_keeps_is_waited_for_asleep_and_leaves_as_the_put_ends() {
+    use super::queryable::{reads_sleep_for, LEASE_MS, LONG, READS};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    const ASKED: u64 = 47;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // On a stream: a datagram link keeps no put's rest for its sender.
+        let peer = Rc::new(sim.tcp_stand_in_announcing(
+            STAND_IN_AT,
+            ROUTER_ZID,
+            WhatAmI::Client,
+            CatchAll::None,
+        ));
+        let (mut config, policy) = answering(&sim);
+        config.lease_ms = LEASE_MS;
+        let engine = sim.open_ip_under(config.dial(vec![format!("tcp/{STAND_IN_AT}")]), policy);
+        let received = counted_subscriber(&engine, "demo/data");
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        sim.withhold_room(STAND_IN_AT);
+        let slept_us = Rc::new(Cell::new(None));
+        {
+            let (slept_us, peer) = (Rc::clone(&slept_us), Rc::clone(&peer));
+            let (session, clock) = (EngineHold::downgrade(&engine), sim.clock());
+            sim.beside_withheld_room(move || {
+                let engine = session.upgrade().expect("the session, in its put's wait");
+                super::sim::room_again(STAND_IN_AT);
+                peer.send(Command::AskSubscribers(ASKED, "demo/**"));
+                peer.send(Command::Push("demo/data", b"behind"));
+                for _ in 0..READS {
+                    if received.load(Ordering::SeqCst) == 1 {
+                        break;
+                    }
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                assert_eq!(
+                    received.load(Ordering::SeqCst),
+                    1,
+                    "CONTROL: the Interest was read"
+                );
+                let slept = reads_sleep_for(&*engine, &clock);
+                assert_eq!(
+                    answers_to(&peer, ASKED),
+                    (0, 0),
+                    "CONTROL: the answer stands behind the put"
+                );
+                slept_us.set(Some(slept));
+            });
+        }
+        let put = engine.publish_on_wire_all(
+            "demo/long",
+            &WireKey::literal(),
+            &LONG,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        assert!(put.is_ok(), "CONTROL: {put:?} (seed {seed:#x})");
+        let slept_us = slept_us.get().expect("CONTROL: the put waited for room");
+        assert!(
+            slept_us > 0,
+            "{READS} reads turned without sleeping while the put stood ahead of the answer \
+             (seed {seed:#x})"
+        );
+        let ended_us = sim.clock().now_us();
+        sim.reads_until(&engine, "the answer and its Final", || {
+            answers_to(&peer, ASKED) == (1, 1)
+        });
+        assert_eq!(
+            sim.clock().now_us(),
+            ended_us,
+            "the put's end woke the read that owed the answer (seed {seed:#x})"
+        );
+    });
+}
+
 /// Have `peer` send what `command` says now: it waits at the session's end to be read.
 fn sent(sim: &Sim, peer: &StandIn, command: Command) {
     peer.send(command);
@@ -236,6 +326,60 @@ fn a_peers_interests_ended_while_owed_are_answered_with_nothing() {
             [(0, 0), (0, 0), (1, 1)],
             "seed {seed:#x}: the answer under way and the one waiting end with nothing, and the \
              one not ended is answered whole"
+        );
+    });
+}
+
+/// A peer's Interest whose key finds no room while the answer to another is owed is answered once that
+/// one left: the read stops before it, so the Push after it is handed with it, and the peer hears the
+/// subscriber its key meets and its end. The session's key arena holds the two subscribers' keys and
+/// not one more of the length the Interest names. CONTROL: the first Interest is answered whole. Turned
+/// red by a read that goes on past an Interest whatever room the keys have (`InterestSide::full` of
+/// the rows alone), whose key is kept nowhere and which is answered by nothing. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_peers_interest_whose_key_finds_no_room_is_answered_once_the_answer_before_it_left() {
+    const FIRST: u64 = 53;
+    const SECOND: u64 = 54;
+    let long: &'static str = std::format!("demo/{}", "k".repeat(100)).leak();
+    let under_it: &'static str = std::format!("{long}/**").leak();
+    let room = ["demo/data", long]
+        .map(|key| wz_session_core::key_arena::block_bytes(key.len()).expect("a short key"))
+        .iter()
+        .sum::<usize>()
+        + under_it.len() / 2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, received) = answering_session_of(&sim, |config| {
+            config
+                .limits
+                .select_key_arena_bytes(room)
+                .expect("a session may state an arena under its build's");
+        });
+        let _long = counted_subscriber(&engine, long);
+        sent(&sim, &peer, current_only(FIRST, "demo/**"));
+        sent(&sim, &peer, current_only(SECOND, under_it));
+        sent(&sim, &peer, Command::Push("demo/data", b"after"));
+        read_while_its_place_is_held(&engine, 3, || {
+            assert_eq!(
+                received.load(Ordering::SeqCst),
+                0,
+                "seed {seed:#x}: the read stops before what it could keep nothing of"
+            );
+        });
+        sim.reads_until(&engine, "the Push once the place is let go of", || {
+            received.load(Ordering::SeqCst) == 1
+        });
+        fenced(&sim, &engine, &peer);
+        assert_eq!(
+            answers_to(&peer, FIRST),
+            (2, 1),
+            "CONTROL: seed {seed:#x}: the first answered whole"
+        );
+        assert_eq!(
+            answers_to(&peer, SECOND),
+            (1, 1),
+            "seed {seed:#x}: the second answered as its key asks"
         );
     });
 }

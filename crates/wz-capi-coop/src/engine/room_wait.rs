@@ -81,6 +81,19 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
     sender >= COMES_BACK_FIRST
 }
 
+/// Whether `sender` names a send whose thread waits for its link's room itself and comes back as soon
+/// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
+/// one the count or a plan's leg named. The names past those are of senders that wait for no room:
+/// an answer's, the program's of a session it drives, and those that come back.
+#[cfg(wz_place_waits)]
+pub(super) fn waits_itself(sender: u64) -> bool {
+    #[cfg(feature = "replay-cache")]
+    const PAST: u64 = wz_session_core::tx_deadline::refused_answer(0);
+    #[cfg(not(feature = "replay-cache"))]
+    const PAST: u64 = PROGRAM_SENDER;
+    sender != 0 && sender < PAST
+}
+
 /// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
 #[cfg(feature = "app-transport")]
 const _: () = assert!(PROGRAM_SENDER & wz_session_core::tx_deadline::MANY_MESSAGES != 0);
@@ -182,6 +195,9 @@ pub(super) struct SendWait {
     /// ([`Self::offered`]).
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     legs: core::cell::Cell<usize>,
+    /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
+    #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+    unmet: core::cell::Cell<usize>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
     whole: core::cell::Cell<bool>,
@@ -289,6 +305,8 @@ impl SendWait {
             lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
             legs: core::cell::Cell::new(0),
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            unmet: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
@@ -438,7 +456,10 @@ impl SendWait {
                 self.settled();
             }
             LegFate::NoRoom => self.kept(before, after()),
-            LegFate::TookNothing => {}
+            LegFate::TookNothing => {
+                #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+                self.met();
+            }
         }
     }
 
@@ -479,12 +500,23 @@ impl SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     pub(super) fn offered(&self, legs: usize) {
         self.legs.set(legs);
+        #[cfg(feature = "link-facts")]
+        self.unmet.set(legs);
     }
 
     /// One leg of the pass at hand said what became of it.
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     pub(super) fn settled(&self) {
         self.legs.set(self.legs.get().saturating_sub(1));
+        #[cfg(feature = "link-facts")]
+        self.met();
+    }
+
+    /// A link was asked to send one leg of the pass at hand, and counts what it did not send
+    /// itself.
+    #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+    pub(super) fn met(&self) {
+        self.unmet.set(self.unmet.get().saturating_sub(1));
     }
 
     /// Whether the pass at hand, which found `no_room` with no room again, leaves a leg that said
@@ -534,9 +566,10 @@ impl SendWait {
             return;
         };
         let lost = error == FanoutError::LinkLost;
+        // What asked the link said that it did (`Self::met`).
         #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
         if !lost {
-            self.settled();
+            self.legs.set(self.legs.get().saturating_sub(1));
         }
         // A send that waits in place waited inside the link that says it is lost.
         if self.misses(failed) || (lost && cfg!(wz_in_place)) {
@@ -1030,7 +1063,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut found = DroppedOn::none(mark);
         pass.call(spent, again, &mut found);
         #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
-        self.legs_left(wait, last, &found);
+        self.legs_left(wait, last, &again.faces, &found);
         found
     }
 
@@ -1040,7 +1073,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of a message that is dropped past its wait is its drop, which its profile tells or does not,
     /// on a link that stands or not.
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
-    pub(super) fn legs_left(&self, wait: &SendWait, last: bool, no_room: &DroppedOn) {
+    pub(super) fn legs_left(
+        &self,
+        wait: &SendWait,
+        last: bool,
+        asked: &DroppedOn,
+        no_room: &DroppedOn,
+    ) {
+        #[cfg(feature = "link-facts")]
+        {
+            let unmet = wait.unmet.get().saturating_sub(no_room.len());
+            if unmet != 0 {
+                self.count_lost_waiting(unmet, asked);
+            }
+        }
+        #[cfg(not(feature = "link-facts"))]
+        let _ = asked;
         if wait.left_by(no_room) && !(last && wait.ends_in_a_drop()) {
             self.lost_in_wait(wait);
         }
@@ -1110,6 +1158,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     pub(super) fn lost_in_wait(&self, wait: &SendWait) {
         wait.lost.set(Some(self.answers_unsent()));
+    }
+
+    /// Count lost the `legs` of a message that waited for the room of links let go of before they
+    /// were asked again, each once and whatever the message's caller is told: a link that is asked
+    /// counts what it does not send. `asked` are the faces the message waited on: the loss is one
+    /// of the lives a face's dial ended, where its face stands with no link, and of the session's
+    /// totals.
+    #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn count_lost_waiting(&self, legs: usize, asked: &DroppedOn) {
+        let Some(mut core) = self.live() else {
+            return;
+        };
+        let core = &mut core.0;
+        #[cfg(feature = "session-counts")]
+        core.engine.transport.links.retire_lost(legs);
+        let (mut left, mut from) = (legs, 0);
+        while let Some(at) = asked.next_from(from).filter(|_| left != 0) {
+            from = at.saturating_add(1);
+            let face = core.engine.transport.links.face_mut(&mut core.faces, at);
+            if let Some(face) = face.filter(|face| face.facts.standing().is_none()) {
+                face.lost = face.lost.saturating_add(1);
+                left = left.saturating_sub(1);
+            }
+        }
     }
 
     /// One hold of the session of a send that waits for room: its links asked what they owe for

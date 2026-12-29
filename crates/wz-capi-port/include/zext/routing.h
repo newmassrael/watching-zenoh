@@ -106,8 +106,9 @@ typedef uint8_t zext_token_phase_t;
  *
  * A listener of subscribers or queryables is told first what each peer holds
  * when it is declared, as ZEXT_DECLARATION_DECLARED events ahead of every
- * live event of that link, then what the peers declare and retract from then
- * on, on every link the session holds and every link that comes up later.
+ * live event of that link but one of a declaration it was told already, whose
+ * retraction may come among them, then what the peers declare and retract from
+ * then on, on every link the session holds and every link that comes up later.
  * Each declaration is told once, or, when the library had no room to hold the
  * events a listener is owed, the listener is told how many it lost
  * (ZEXT_DECLARATION_LOST, the count in id) ahead of its next event. A
@@ -284,18 +285,22 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
- *   "Reply lost" a reply came while the closure ran for another, the session
- *                had no room to keep it till that call returned, and no
- *                link brought it whose read could stop before it: it is of
+ *   "Reply lost" a reply was longer than the longest message the session
+ *                rejoins; or it came while the closure ran for another, the
+ *                session had no room to keep it till that call returned, and
+ *                no link brought it whose read could stop before it: it is of
  *                a queryable or a token of the session itself, of a member
  *                of a group, or passed on by the session as a router. A
- *                reply a link brings is not lost so (A SLOW CLOSURE).
+ *                reply a link brings is not lost for want of that room (A
+ *                SLOW CLOSURE).
  * One is told: "Timeout" where the deadline ended the get, else the first of
  * the other three that came. A z_close made after the get ended changes nothing
  * of it. Not told: a get with no node to ask as it was made, whose
  * closure is dropped alone; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
- * undeclaration or z_cancellation_token_cancel. A session whose policy
+ * undeclaration or z_cancellation_token_cancel. A call still asking its nodes
+ * as another thread calls z_close answers ZEXT_ERR_SESSION_CLOSED, whether or
+ * not it had asked some of them. A session whose policy
  * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
  *
  * A SLOW CLOSURE. The reply closure of one get is called for one reply at a

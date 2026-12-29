@@ -61,6 +61,9 @@
 //! instance and by sequence, which a statechart cannot hold; they are this sans-I/O host, and the
 //! machine says only when sends are held and when they are released.
 
+#[cfg(feature = "alloc")]
+use alloc::collections::VecDeque;
+
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
@@ -1053,7 +1056,7 @@ impl<'a> ReplayPublisher<'a> {
         from
     }
 
-    /// An answer begins that gives no frame, for a query past [`MOST_ANSWERS`], and is over by
+    /// An answer begins that gives no frame, for a query that can be kept for no place, and is over by
     /// [`Self::end_answer`].
     pub fn begin_no_frame(&mut self) {
         self.begin();
@@ -1375,8 +1378,21 @@ impl<'a> ReplayPublisher<'a> {
     }
 }
 
+/// What a cache has for a query that asks to be answered.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerPlace {
+    /// This place, taken for it ([`ReplayPublisher::take_place`]).
+    Free(Answer),
+    /// None until an answer under way leaves its own.
+    Taken,
+    /// None ever: there is no cache any more.
+    Gone,
+}
+
 /// How far into its next frame an answer stopped: `pieces` of it went under the number `transfer`,
 /// 0 where none did.
+#[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Within {
     pub transfer: u64,
@@ -1384,6 +1400,7 @@ pub struct Within {
 }
 
 /// An answer under way.
+#[cfg(feature = "alloc")]
 enum Row<Q> {
     /// The thread that sends the answers has it, or it is none.
     Sent,
@@ -1401,13 +1418,45 @@ enum Row<Q> {
 /// The answers under way of a cache whose queries are kept as `Q`, each at its place
 /// ([`Answer::index`]). One thread at a time sends them, each as far as its link takes it, so an
 /// answer whose link has no room holds up none on another link.
+///
+/// A query that finds no place waits here behind those that came before it, as one that has not come
+/// yet: nothing is counted or held for it until it begins. The room for such queries is taken as they
+/// come and given back once none waits, so a cache that is asked less has none.
+#[cfg(feature = "alloc")]
 pub struct AnswerLine<Q> {
     rows: [Row<Q>; MOST_ANSWERS],
+    /// The queries that wait for a place, in the order they came.
+    waiting: VecDeque<Q>,
     /// A thread sends them.
     sending: bool,
 }
 
+/// What becomes of a query as it comes ([`AnswerLine::arrives`]).
+#[cfg(feature = "alloc")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arrives<T> {
+    /// Its answer begins at this place.
+    Begins(Answer),
+    /// It is kept until a place is free, which gave this.
+    Waits(T),
+    /// There is no place for it, and it could not be kept.
+    Refused,
+}
+
+/// What the thread that sends the answers does next ([`AnswerLine::next_ready`]).
+#[cfg(feature = "alloc")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum NextAnswer<Q> {
+    /// This answer goes on from where it stopped.
+    GoesOn(Answer, Q, Within),
+    /// The answer to this query, which waited for its place, begins.
+    Begins(Answer, Q),
+    /// This query, which waited, is given no answer: there is no cache any more.
+    Never(Q),
+}
+
 /// Where the answer to a query that came stands ([`AnswerLine::line_up`]).
+#[cfg(feature = "alloc")]
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinedUp<T> {
     /// Its caller sends it, and every one that is ready behind it.
@@ -1418,17 +1467,20 @@ pub enum LinedUp<T> {
     Refused,
 }
 
+#[cfg(feature = "alloc")]
 impl<Q> Default for AnswerLine<Q> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<Q> AnswerLine<Q> {
     /// No answer, and no thread that sends any.
     pub const fn new() -> Self {
         Self {
             rows: [const { Row::Sent }; MOST_ANSWERS],
+            waiting: VecDeque::new(),
             sending: false,
         }
     }
@@ -1442,6 +1494,39 @@ impl<Q> AnswerLine<Q> {
                 query,
             };
         }
+    }
+
+    /// What becomes of a query that came: `place` takes it one where there is one, asked only where none
+    /// waits before it, and else `keep` keeps it until [`Self::next_ready`] finds it one. Whoever frees
+    /// a place says so ([`Self::place_came`]) after it did, so none is freed unseen between the two.
+    pub fn arrives<T>(
+        &mut self,
+        place: impl FnOnce() -> AnswerPlace,
+        keep: impl FnOnce() -> Option<(Q, T)>,
+    ) -> Arrives<T> {
+        if self.waiting.is_empty() {
+            match place() {
+                AnswerPlace::Free(answer) => return Arrives::Begins(answer),
+                AnswerPlace::Taken => {}
+                AnswerPlace::Gone => return Arrives::Refused,
+            }
+        }
+        if self.waiting.try_reserve(1).is_err() {
+            return Arrives::Refused;
+        }
+        let Some((query, kept)) = keep() else {
+            return Arrives::Refused;
+        };
+        self.waiting.push_back(query);
+        Arrives::Waits(kept)
+    }
+
+    /// An answer left its place, or there is no cache any more, outside the turn of the thread that
+    /// sends the answers. Whether the caller sends them, for the queries that wait.
+    pub fn place_came(&mut self) -> bool {
+        let turn = !self.waiting.is_empty() && !self.sending;
+        self.sending |= turn;
+        turn
     }
 
     /// Where `answer` stands, a new one, whose query `keep` keeps where another thread, or this one
@@ -1480,23 +1565,51 @@ impl<Q> AnswerLine<Q> {
         turn
     }
 
-    /// The next answer that is ready, for the thread that sends them; with `None` it does no more.
-    pub fn next_ready(&mut self) -> Option<(Answer, Q, Within)> {
+    /// The next answer that is ready, for the thread that sends them, one under way before one that
+    /// waits, which `place` takes a place for; with `None` it does no more.
+    pub fn next_ready(&mut self, place: impl FnOnce() -> AnswerPlace) -> Option<NextAnswer<Q>> {
+        let next = self.goes_on().or_else(|| self.leaves_the_queue(place));
+        self.sending = next.is_some();
+        next
+    }
+
+    /// The query that waits longest, where `place` has one for it or never will.
+    fn leaves_the_queue(&mut self, place: impl FnOnce() -> AnswerPlace) -> Option<NextAnswer<Q>> {
+        if self.waiting.is_empty() {
+            return None;
+        }
+        let at = match place() {
+            AnswerPlace::Free(answer) => Some(answer),
+            AnswerPlace::Taken => return None,
+            AnswerPlace::Gone => None,
+        };
+        let query = self.waiting.pop_front()?;
+        if self.waiting.is_empty() {
+            self.waiting = VecDeque::new();
+        }
+        Some(match at {
+            Some(answer) => NextAnswer::Begins(answer, query),
+            None => NextAnswer::Never(query),
+        })
+    }
+
+    fn goes_on(&mut self) -> Option<NextAnswer<Q>> {
         let ready = |row: &&mut Row<Q>| matches!(row, Row::Stopped { waits: false, .. });
         let mut rows = self.rows.iter_mut().zip(0..u32::BITS);
-        let next = rows
-            .find(|(row, _)| ready(row))
-            .and_then(|(row, at)| match core::mem::replace(row, Row::Sent) {
+        rows.find(|(row, _)| ready(row)).and_then(|(row, at)| {
+            match core::mem::replace(row, Row::Sent) {
                 Row::Stopped {
                     pieces,
                     transfer,
                     query,
                     ..
-                } => Some((Answer(at), query, Within { transfer, pieces })),
+                } => {
+                    let within = Within { transfer, pieces };
+                    Some(NextAnswer::GoesOn(Answer(at), query, within))
+                }
                 Row::Sent => None,
-            });
-        self.sending = next.is_some();
-        next
+            }
+        })
     }
 }
 
@@ -1856,8 +1969,11 @@ mod tests {
     /// answer behind it goes on, the room of any link readies every one that waits, each from where it
     /// stopped, and the turn is free once none is ready. Turned red by a turn held for an answer that
     /// waits, one given twice or never given back, or a place another answer goes on from.
+    #[cfg(feature = "alloc")]
     #[test]
     fn an_answer_that_waits_for_room_leaves_the_turn_to_the_next() {
+        let goes_on = |answer, query, at| Some(NextAnswer::GoesOn(answer, query, at));
+        let none = || -> AnswerPlace { unreachable!("no query waits for a place") };
         let [first, second, third] = [0, 1, MOST_ANSWERS - 1].map(|at| Answer::at(at).unwrap());
         let mut line = AnswerLine::<u8>::new();
         assert_eq!(line.line_up(first, || Some((1, ()))), LinedUp::Turn);
@@ -1869,23 +1985,67 @@ mod tests {
             pieces: 3,
         };
         line.waits(first, 1, at);
-        assert_eq!(line.next_ready(), Some((second, 2, begun)));
-        assert_eq!(line.next_ready(), None, "CONTROL: the first waits");
+        assert_eq!(line.next_ready(none), goes_on(second, 2, begun));
+        assert_eq!(line.next_ready(none), None, "CONTROL: the first waits");
         assert!(line.room_came(), "the turn is the caller's");
         assert!(!line.room_came(), "and is given once");
         line.waits(second, 2, begun);
         assert!(!line.room_came(), "a room that comes while they are sent");
-        assert_eq!(line.next_ready(), Some((first, 1, at)));
-        assert_eq!(line.next_ready(), Some((second, 2, begun)));
-        assert_eq!(line.next_ready(), None);
+        assert_eq!(line.next_ready(none), goes_on(first, 1, at));
+        assert_eq!(line.next_ready(none), goes_on(second, 2, begun));
+        assert_eq!(line.next_ready(none), None);
         assert!(!line.room_came(), "nothing waits");
         assert_eq!(line.line_up(third, || Some((3, ()))), LinedUp::Turn, "free");
     }
 
-    /// As many answers are under way as a frame has bits for, and one more begins nothing: it is
-    /// counted once its caller answers it with no frame. Turned red by a place given twice.
+    /// A query that finds no place waits behind those that came before it, though one is free as it
+    /// comes, and begins once whoever sends the answers has a place for it, after every answer under
+    /// way that is ready. The turn is given for a place that came only where one waits, and once. A
+    /// query is refused where it cannot be kept, and where there is no cache, whose waiting ones are each
+    /// handed back with no place. Turned red by a query that overtakes one that waits, by a place that
+    /// nobody is told to fill, or by a query left behind as the cache goes.
+    #[cfg(feature = "alloc")]
     #[test]
-    fn an_answer_past_the_most_is_refused() {
+    fn a_query_with_no_place_waits_for_its_turn() {
+        let [first, second] = [0, 1].map(|at| Answer::at(at).unwrap());
+        let taken = || AnswerPlace::Taken;
+        let gone = || AnswerPlace::Gone;
+        let mut line = AnswerLine::<u8>::new();
+        let unkept = || None::<(u8, ())>;
+        let begins = line.arrives(|| AnswerPlace::Free(first), unkept);
+        assert_eq!(begins, Arrives::Begins(first), "with nothing kept");
+        assert_eq!(line.arrives(taken, unkept), Arrives::Refused);
+        assert_eq!(line.arrives(gone, || Some((9, ()))), Arrives::Refused);
+        assert!(!line.place_came(), "none waits");
+        assert_eq!(line.arrives(taken, || Some((1, 'a'))), Arrives::Waits('a'));
+        let asked = || -> AnswerPlace { unreachable!("one waits before it") };
+        assert_eq!(line.arrives(asked, || Some((2, 'b'))), Arrives::Waits('b'));
+        assert_eq!(line.arrives(asked, || Some((3, 'c'))), Arrives::Waits('c'));
+        assert!(line.place_came(), "the turn is the caller's");
+        assert!(!line.place_came(), "and is given once");
+        line.stop(second, false, 7, Within::default());
+        assert_eq!(
+            line.next_ready(|| unreachable!("one under way is ready")),
+            Some(NextAnswer::GoesOn(second, 7, Within::default()))
+        );
+        assert_eq!(
+            line.next_ready(|| AnswerPlace::Free(first)),
+            Some(NextAnswer::Begins(first, 1))
+        );
+        assert_eq!(line.next_ready(taken), None);
+        assert!(line.place_came(), "the turn was given back");
+        assert_eq!(line.next_ready(gone), Some(NextAnswer::Never(2)));
+        assert_eq!(line.next_ready(gone), Some(NextAnswer::Never(3)));
+        assert_eq!(line.waiting.capacity(), 0, "its room is given back");
+        assert_eq!(line.next_ready(asked), None);
+        assert!(!line.place_came(), "none waits");
+    }
+
+    /// As many answers are under way as a frame has bits for, and one more has no place until one of
+    /// them is over: a query given up before is counted once its caller answers it with no frame. Turned
+    /// red by a place given twice, or one not given again.
+    #[test]
+    fn an_answer_past_the_most_has_no_place_until_another_is_over() {
         let s = shape(1, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
@@ -1897,6 +2057,10 @@ mod tests {
         cache.begin_no_frame();
         assert_eq!(cache.counts().answers, MOST_ANSWERS as u64 + 1);
         assert_eq!(Answer::at(MOST_ANSWERS), None);
+        let over = Answer::at(3).unwrap();
+        assert!(!cache.leave_answer(over, true), "it had no link");
+        assert_eq!(cache.take_place(), Some(over));
+        assert_eq!(cache.take_place(), None);
     }
 
     /// With the policy off no send is held for an answer, and one on a link the sends pass over has
