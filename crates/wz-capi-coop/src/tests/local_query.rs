@@ -412,6 +412,50 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
     });
 }
 
+/// The session's own get is handed an Err in the place of a reply of its own queryable longer than
+/// the session's bound on one, whatever the bound, as whoever asks over a link is told before the
+/// Final; the queryable is told of the refusal and answers on. The CONTROL is the reply within the
+/// bound, handed as it is. Turned red by a refusal its queryable alone is told of, which leaves the
+/// get a part of the answer as the whole (`Session::own_get_cut`), or one whose Err the bound holds.
+#[test]
+fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
+    each_seed(|seed| {
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_reply_payload_bytes(Quota::at_most(2)));
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering_on(SESSION_HOST, sim.config().under(limits));
+        settle(&sim, &router, &engine, Command::Silence);
+        let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+        let answers = told.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, query, row| {
+                for payload in [&b"abc"[..], b"ab"] {
+                    let answer = reply_own(engine, query, row, payload);
+                    answers.lock().push(answer);
+                }
+            },
+        );
+        let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+        assert_eq!(issued, Ok(1));
+        assert_eq!(*told.lock(), [Err(ReplyError::PayloadTooLarge), Ok(())]);
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "CONTROL: the get ended");
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
+        let key = || "demo/lq/a".to_owned();
+        assert_eq!(
+            leg.replies,
+            [
+                (ReplyKind::Err, key(), cut),
+                (ReplyKind::Put, key(), b"ab".to_vec())
+            ]
+        );
+    });
+}
+
 /// A get made for any destination goes out and reaches the session's own queryables, and ends
 /// when both have answered: the own reply is there when the call returns, the leg is still open
 /// for the router's Final, and the router's reply and Final come with the steps. Both legs hand
