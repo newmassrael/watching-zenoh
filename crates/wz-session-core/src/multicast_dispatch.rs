@@ -2478,17 +2478,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// `_z_find_peer_entry(addr)`): a JOIN of agreed terms from a NEW address admits a member (Free
     /// -> Discovered -> Active), records its zid and stores its baselines (the peer machine's §3.2
     /// `init_rx_seq` duty, with the R311ks per-member lease window); one from a KNOWN address
-    /// refreshes its lease, re-records the zid and RE-stores the baselines (zenoh-pico re-copies
+    /// refreshes its lease and RE-stores the baselines (zenoh-pico re-copies
     /// `_sn_rx_sns` AND `_lease` from every JOIN, multicast/rx.c:453-456 — the announcer's
-    /// advertisement is authoritative). Either way the member's protocol PATCH level is the one
+    /// advertisement is authoritative). Another node's JOIN at a member's address, whatever it
+    /// advertises, says the member left it: the member is let go
+    /// (`MulticastPeerLostReason::Replaced`) and the node is met as one from an address no member
+    /// holds. zenoh-pico reads no id there and goes on with the member's entry
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`), so what the one that left
+    /// declared stands for the other. Either way the member's protocol PATCH level is the one
     /// this JOIN announced, `min(CURRENT_PATCH, announced)` (R2417, the private `PeerSlot::patch`
     /// field), so a member announcing a level this build does not implement is read at the level
     /// this build does.
     ///
     /// Under zenoh's rule ([`HeardJoin::judges_rejoin`]) three judgements come first and differ:
-    /// another node's JOIN from a member's address, whatever it advertises, is one the member can
-    /// no longer be read by (`MulticastPeerLostReason::Replaced`), whose node is admitted once
-    /// the member is let go; a JOIN from an address no member holds meets the cap before its terms are read
+    /// another node's JOIN from a member's address is one the group's `known-peer-mismatch` meets;
+    /// a JOIN from an address no member holds meets the cap before its terms are read
     /// and is counted in [`Self::join_refusals`] when the table already holds as many members as it
     /// may (`io/zenoh-transport/src/multicast/rx.rs` @
     /// `if zread!(self.peers).len() >= self.manager.config.multicast.max_sessions {`, ahead of
@@ -2557,12 +2562,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             JoinTerms::Refused { .. } => (None, false),
         };
         // The member at the JOIN's address the JOIN says can no longer be read as it was admitted,
-        // and why: another node's JOIN at its address, terms the node does not share where the
-        // rule says they end the member, or under zenoh's rule another role, lease or offer than
-        // the admission's. At most one, so one site meets it and its row's release is written once.
+        // and why: another node's JOIN at its address, which the member has left whatever the rule,
+        // terms the node does not share where the rule says they end the member, or under zenoh's
+        // rule another role, lease or offer than the admission's. At most one, so one site meets it
+        // and its row's release is written once.
+        let ends_by_terms = !judges_rejoin && matches!(terms, JoinTerms::Refused { lets_go: true });
         let mismatch = found.and_then(|idx| {
             let peer = self.peers.get(idx)?;
-            if judges_rejoin && peer.rx.zid().is_some_and(|held| *held != zid) {
+            if !ends_by_terms && peer.rx.zid().is_some_and(|held| *held != zid) {
                 return Some((idx, MulticastPeerLostReason::Replaced));
             }
             let changed = match (terms, agreed) {
@@ -2587,8 +2594,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if !replaced {
                 self.note_incompatible_join();
             }
-            if self.config.known_peer_mismatch.get()
-                == crate::policy::KnownPeerMismatch::EndTransport
+            // Another node's id is terms the member is read by under zenoh's rule alone.
+            if (judges_rejoin || !replaced)
+                && self.config.known_peer_mismatch.get()
+                    == crate::policy::KnownPeerMismatch::EndTransport
             {
                 self.end_transport();
                 return JoinMet {
@@ -2647,14 +2656,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // Its JOIN states the next number it sends: one it sent and this node did not hear is
                 // told so with nothing after it, the last of what it said lost.
                 let sent = sn::from_wire(baseline.next_sn_reliable);
-                let same = peer.matches_zid(&zid);
-                if same && peer.rx.gates().lost_before(sent) {
+                if peer.rx.gates().lost_before(sent) {
                     peer.back.lost();
                 }
-                // Another node, or one that numbers again from before what it sent, opened its
-                // transport anew at the address, and takes nothing of this session before its JOIN.
-                let opened_anew = !same
-                    || !peer
+                // One that numbers again from before what it sent opened its transport anew, and
+                // takes nothing of this session before its JOIN.
+                let opened_anew =
+                    !peer
                         .rx
                         .gates()
                         .admits(crate::qos::Priority::DEFAULT, true, sent);
@@ -2683,45 +2691,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // "Active: any msg refresh last_seen"). The FSM stays Active;
                 // the baselines re-store from the fresh advertisement.
                 peer.rx.heard(now_ms);
-                // §5.21 routing-namespace — a re-JOIN from the SAME address but a
-                // DIFFERENT zid is a NEW peer reusing the slot before the old peer's
-                // lease expired: drop the dead peer's per-peer namespace correlation
-                // state so the new peer cannot inherit its blocked-ids (the in-place
-                // twin of the evict() reset, which covers only the lease/Close
-                // recycle). It MUST be conditional on a zid CHANGE: a same-zid JOIN
-                // (the periodic beacon from a live peer) keeps that peer's legitimate
-                // in-flight correlation — an unconditional wipe would itself leak a
-                // phantom undeclare (the inverse bug). Checked BEFORE the zid
-                // overwrite below; `None` lazily re-seeds from the dispatcher
-                // namespace on the next strip, like evict(). (R311y107b session-review
-                // fix: SN state is JOIN-authoritative-reset by seed_from_join, so the
-                // namespace correlation must follow the same identity-reset rule.)
-                #[cfg(feature = "routing-namespace")]
-                if !peer.matches_zid(&zid) {
-                    *peer.namespace_ingress.get_mut() = None;
-                }
-                // §5.21 router-multicast-faces — the SAME in-place recycle hazard for the
-                // per-peer DECLARATION state (I3a keyexpr aliases + the S2 remote-sub
-                // table): a re-JOIN from the SAME address with a DIFFERENT zid is a NEW
-                // peer reusing the slot before the old peer's lease expired, so drop the
-                // dead peer's aliases + subscriptions (the in-place twin of evict()'s
-                // clear, which covers only the lease/Close recycle). Conditional on a zid
-                // CHANGE, exactly like the namespace guard above (a same-zid beacon keeps
-                // the live peer's legitimate declarations). WITHOUT this: the recycled
-                // slot would resolve the new peer's aliased Pushes against the dead peer's
-                // DeclKexpr table (mis-resolution / group blackhole), AND keep advertising
-                // the dead peer's group subscription into the unicast mesh (a phantom
-                // interest that never withdraws until the slot itself lease-evicts) — both
-                // violating evict()'s "a recycled index can never inherit / advertise a
-                // dead peer's ..." invariant on the in-place path (the keyexpr_table leak
-                // predates S2 — the I3a R311y196 in-place gap — surfaced with remote_subs).
-                #[cfg(feature = "multicast-declarations")]
-                if !peer.matches_zid(&zid) {
-                    peer.keyexpr_table.get_mut().clear();
-                    peer.remote_subs.get_mut().clear();
-                }
-                // The zid and role from this JOIN: a same-slot zid reuse is a different peer, and
-                // both the member view and the DR candidate set (§5.21 I3b) must see its role.
+                // The role from this JOIN: both the member view and the DR candidate set
+                // (§5.21 I3b) must see it.
                 peer.rx
                     .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
                 // The re-seed is the Router's refresh, not `init_rx_seq`: the machine
@@ -4347,21 +4318,29 @@ mod tests {
         d.meet_join(join, |_, _| {}).outcome
     }
 
-    /// Under zenoh's rule another node's JOIN from a member's address lets the member go as
-    /// replaced, its row handed over first, and admits the new node there; a JOIN from an address
-    /// no member holds is an admission and no incompatible JOIN. Under zenoh-pico's rule the same
-    /// JOIN refreshes the row under the new zid. Turned red by another zid's JOIN read as the
-    /// member's rejoin, or by a replaced member whose row is not handed over.
+    /// Another node's JOIN from a member's address lets the member go as replaced, its row handed
+    /// over first, and admits the new node there, whichever rule judges it, and one of terms the
+    /// node does not share, which the rule keeps a member by, lets it go and admits none; a JOIN
+    /// from an address no member holds is an admission and no incompatible JOIN, and the member's
+    /// own refreshes it. Turned red by another zid's JOIN read as the member's rejoin, or by a
+    /// replaced member whose row is not handed over.
     #[test]
-    fn another_nodes_join_at_a_members_address_replaces_it_under_zenohs_rule() {
-        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
-        if ZENOH_JOIN_RULE_BUILT {
+    fn another_nodes_join_at_a_members_address_replaces_it() {
+        for zenohs in [false, true] {
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            if zenohs && !ZENOH_JOIN_RULE_BUILT {
+                continue;
+            }
             let mut d = running_dispatcher::<4>(5_000);
-            let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), true, 0), |_, _| {});
+            let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), zenohs, 0), |_, _| {});
             assert_eq!(first.outcome, JoinOutcome::Admitted);
+            let own = d.meet_join(heard(ZID_A, SRC_A, sn0(), zenohs, 0), |_, _| {
+                panic!("CONTROL: the member's own JOIN lets none go")
+            });
+            assert_eq!(own.outcome, JoinOutcome::Refreshed);
             let row = d.peer_index_by_src(SRC_A);
             let mut evicted = None;
-            let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |idx, _| {
+            let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), zenohs, 1), |idx, _| {
                 evicted = Some(idx);
             });
             assert_eq!(evicted, row, "the replaced member's row is handed over");
@@ -4371,7 +4350,7 @@ mod tests {
             );
             assert_eq!(met.outcome, JoinOutcome::Admitted);
             assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
-            let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), true, 2), |_, _| {});
+            let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), zenohs, 2), |_, _| {});
             assert_eq!(other.outcome, JoinOutcome::Admitted);
             assert_eq!(d.incompatible_joins(), 0);
             assert_eq!(d.active_peers(), 2);
@@ -4379,17 +4358,17 @@ mod tests {
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), false, 1), |_, _| {
-            panic!("CONTROL: zenoh-pico's rule lets no member go for a new zid")
-        });
+        let unshared = HeardJoin {
+            terms: JoinTerms::Refused { lets_go: false },
+            ..heard(ZID_B, SRC_A, sn0(), false, 1)
+        };
+        let met = d.meet_join(unshared, |_, _| {});
         assert_eq!(
-            met,
-            JoinMet {
-                left: None,
-                outcome: JoinOutcome::Refreshed
-            }
+            met.left.map(|lost| lost.reason),
+            Some(MulticastPeerLostReason::Replaced)
         );
-        assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+        assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+        assert_eq!(d.active_peers(), 0);
     }
 
     /// A JOIN of terms the node does not share is counted, admits nothing, and lets the member at
@@ -4501,12 +4480,9 @@ mod tests {
     /// zid and role its latest JOIN announced, keyed by the address its
     /// datagrams come from.
     ///
-    /// The middle step is the reason the view reads the table rather than the
-    /// arrival and departure events: a JOIN from a known address under a NEW
-    /// zid answers `Refreshed` and announces nothing, yet the member at that
-    /// address is now someone else. A view built from events would still name
-    /// the first peer; this one names the second, with its role. The last step
-    /// is the lease sweep, after which the member is gone.
+    /// In the middle step a JOIN from a known address under a NEW zid takes the
+    /// address: the view names the second member, with its role, and the first
+    /// no more. The last step is the lease sweep, after which the member is gone.
     #[test]
     fn members_report_the_table_through_a_zid_change_and_a_lease_evict() {
         let mut d = running_dispatcher::<4>(5_000);
@@ -4538,8 +4514,8 @@ mod tests {
         assert_eq!(d.sweep(0), 0, "the admissions' walk");
         assert_eq!(
             d.ingest_join([0xC4].into(), SRC_A, sn0_whatami(WhatAmI::Peer), 1_000),
-            JoinOutcome::Refreshed,
-            "a new zid at a known address takes the slot and announces nothing"
+            JoinOutcome::Admitted,
+            "a new zid at a known address is another member"
         );
         assert!(d.members().filter(|m| m.addr == SRC_A).eq([PeerFacts {
             zid: SessionZid::from_array([0xC4]),
@@ -5179,8 +5155,7 @@ mod tests {
     /// R311y107b §5.21 routing-namespace — a re-JOIN to a KNOWN address with a
     /// DIFFERENT zid (a new peer reusing the slot before the old peer's lease
     /// expired) clears the per-peer namespace correlation, so the new peer does
-    /// not inherit the dead peer's blocked-ids — the IN-PLACE twin of the
-    /// evict()-recycle reset. Without it the new peer's same-id undeclare is wrongly dropped.
+    /// not inherit the dead peer's blocked-ids. Without it the new peer's same-id undeclare is wrongly dropped.
     #[cfg(all(
         feature = "routing-namespace",
         feature = "codec-declare",
@@ -5202,11 +5177,8 @@ mod tests {
         // Old peer A blocks id=3 (an out-of-namespace declare).
         assert!(lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty());
         // A NEW peer (DIFFERENT zid) re-JOINs the SAME address before A's lease
-        // expired -> the known-address branch must reset namespace_ingress.
-        assert_eq!(
-            d.ingest_join(ZID_B, SRC_A, sn0(), 0),
-            JoinOutcome::Refreshed
-        );
+        // expired -> A's row is let go of, its namespace_ingress with it.
+        assert_eq!(d.ingest_join(ZID_B, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         // The new peer's UndeclareSubscriber id=3 must SURVIVE (no inherited block).
         assert_eq!(
             lent_from(&mut d, SRC_A, &[ns_undecl_sub(3)]).len(),
@@ -8916,12 +8888,10 @@ mod tests {
         );
     }
 
-    /// §5.21 router-multicast-faces (IMPL-review C-1/C-2) — the IN-PLACE recycle the
-    /// `evict()` clear does NOT cover: a NEW peer reusing the SAME src with a
+    /// §5.21 router-multicast-faces (IMPL-review C-1/C-2) — a NEW peer reusing the SAME src with a
     /// DIFFERENT zid (before the old peer's lease expires) must not inherit the dead
     /// peer's group subscriptions (a phantom mesh advertisement that never withdraws)
-    /// NOR its keyexpr aliases (a mis-resolution / group blackhole). The multicast
-    /// mirror of the namespace `namespace_ingress = None` in-place guard.
+    /// NOR its keyexpr aliases (a mis-resolution / group blackhole).
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -8947,12 +8917,9 @@ mod tests {
         );
         assert_eq!(d.group_sub_keyexprs().len(), 1);
 
-        // Peer Z_B re-JOINs the SAME src (a DIFFERENT zid, NO evict — the in-place
-        // recycle). It must not inherit Z_A's per-peer declaration state.
-        assert_eq!(
-            d.ingest_join(ZID_B, SRC_A, sn0(), 1),
-            JoinOutcome::Refreshed
-        );
+        // Peer Z_B JOINs from the SAME src (a DIFFERENT zid). It must not inherit Z_A's
+        // per-peer declaration state.
+        assert_eq!(d.ingest_join(ZID_B, SRC_A, sn0(), 1), JoinOutcome::Admitted);
         assert!(
             d.group_sub_keyexprs().is_empty(),
             "the recycled slot must not advertise the dead peer's subscription (C-1)"
