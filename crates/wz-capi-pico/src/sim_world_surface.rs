@@ -285,6 +285,18 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_advance_ms(
     unsafe { world_of(world) }.advance_ms(ms);
 }
 
+/// The world's time, in milliseconds.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_now_ms(
+    world: *const zext_internal_sim_world_t,
+) -> u64 {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.now_ms()
+}
+
 /// Turn the world until `done(context)` holds, failing the test past the world's turns, or on a
 /// step refused, with `what` saying what was waited for.
 ///
