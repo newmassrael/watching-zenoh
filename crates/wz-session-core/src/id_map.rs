@@ -101,6 +101,9 @@ pub trait IdMap<V> {
     /// Drop the binding of `id`, returning what it held.
     fn unbind(&mut self, id: u64) -> Option<V>;
 
+    /// Hand every value bound to `change`, in no order a caller may rely on.
+    fn change_each(&mut self, change: &mut dyn FnMut(&mut V));
+
     /// Drop every binding. The refusal count is kept: it counts what the table
     /// was asked and could not take over its life, not what it holds.
     fn reset(&mut self);
@@ -212,6 +215,10 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
 
     fn unbind(&mut self, id: u64) -> Option<V> {
         T::unbind(self, id)
+    }
+
+    fn change_each(&mut self, change: &mut dyn FnMut(&mut V)) {
+        T::change_each(self, change);
     }
 
     fn reset(&mut self) {
@@ -328,6 +335,10 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
     fn unbind(&mut self, id: u64) -> Option<V> {
         let at = self.rows.iter().position(|(k, _)| *k == id)?;
         Some(self.rows.remove(at).1)
+    }
+
+    fn change_each(&mut self, change: &mut dyn FnMut(&mut V)) {
+        self.rows.iter_mut().for_each(|(_, value)| change(value));
     }
 
     fn reset(&mut self) {
@@ -1117,6 +1128,10 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         self.rows.remove_id(id)
     }
 
+    fn change_each(&mut self, change: &mut dyn FnMut(&mut V)) {
+        self.rows.iter_mut().for_each(|(_, value)| change(value));
+    }
+
     fn reset(&mut self) {
         self.rows.clear();
     }
@@ -1239,6 +1254,10 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
 
     fn unbind(&mut self, id: u64) -> Option<V> {
         self.map.remove(&id)
+    }
+
+    fn change_each(&mut self, change: &mut dyn FnMut(&mut V)) {
+        self.map.values_mut().for_each(change);
     }
 
     fn reset(&mut self) {

@@ -159,28 +159,34 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
 /* ================================================ how an entity's set is read
  *
  * The link_rule member of the options of zext_declare_subscriber,
- * zext_declare_queryable, zext_declare_querier and zext_declare_publisher
- * says how the entity's set is read; zero, the member's default and what a
- * struct_size ending before it states, reads it as before: a face is on the
- * set where the link it came through, or the slot a table of peers
- * (zext_config_set_peer_slots) gives the node at its end, is named.
+ * zext_declare_queryable, zext_declare_querier, zext_declare_publisher and
+ * zext_liveliness_declare_token says how the entity's set is read; zero, the
+ * member's default and what a struct_size ending before it states, reads it
+ * as before: a face is on the set where the link it came through, or the slot
+ * a table of peers (zext_config_set_peer_slots) gives the node at its end, is
+ * named.
  * PATH_AND_PEERS makes them two conditions that must both hold: the link of
  * the set, and a peer the table names on the set's links or one it does not
  * name at all. REGISTERED_ONLY, with PATH_AND_PEERS alone, admits only the
  * peers the table names. HEAR_ALL, a subscriber's alone, declares it to the
  * links of its set but hears a sample from every link. The rule is fixed at
- * the declaration, against the table as it stands then.
+ * the declaration, against the table as it stands then. EVERY_LINK, and a
+ * token's link_rule, are there since revision @abi-revision(every-link).
  *
  * A bit no rule names, and any rule in a build without entity-link-rules, is
- * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, and HEAR_ALL
- * of an entity other than a subscriber, are Z_EINVAL; both before the session
- * is read. A rule is then admitted as a set is (ZEXT_ERR_NULL,
- * ZEXT_ERR_POLICY_OFF), whatever set it reads. A reserved_rule byte that is
- * not zero is ZEXT_ERR_UNSUPPORTED.
+ * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, HEAR_ALL of
+ * an entity other than a subscriber, and EVERY_LINK with a slot or another
+ * rule are Z_EINVAL; both before the session is read. A rule is then admitted
+ * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
+ * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED.
  * Requires: entity-link-rules. Experimental. */
 #define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
+/* EVERY_LINK: the entity is on every link, those that come up later and
+ * those no slot names among them, whatever set the config's key set names
+ * for it. With a slot in links, or with another rule, it is Z_EINVAL. */
+#define ZEXT_LINK_RULE_EVERY_LINK ((uint8_t)8u)
 
 /* ================================================ a write filter answered link by link
  *
@@ -437,12 +443,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * keeps some for a link with no room and refuses the next at once, so a program
  * with more to answer keeps the query with z_query_clone and answers from a
  * thread of its own. A reply such a thread makes to a query a link brought waits
- * for as long as the peer goes on acknowledging what it is sent, however long
- * that takes. It is refused between one and two of its waits after the last byte
+ * for as long as the peer's host tells of more it took within each wait. It is
+ * refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states
  * none, 5 seconds whatever the lease, so 5 to 10 seconds after that byte; under
  * the tx-no-progress-deadline policy it is the policy's window where that is
- * shorter. Until such a peer acknowledges more, each later reply to it waits as
+ * shorter. A host whose receive buffer filled tells of room again only once
+ * about all of it was read, so a peer that reads slowly without a stop is silent
+ * for as long as that takes: of 128 KiB, 5 seconds at 26,000 bytes a second. For
+ * a peer that reads more slowly, and for a put, a get or a declaration, whose
+ * wait is the session's (wait_before_close, zext/config.h), state a wait longer
+ * than the peer's receive buffer divided by the rate it reads at. Until such a peer acknowledges more, each later reply to it waits as
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is

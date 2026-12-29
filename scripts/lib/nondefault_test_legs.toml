@@ -5980,8 +5980,9 @@
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
-# the port it takes, in the build of the leg `link_settings::` below, whose door one file reads. The
-# other, the pages an open writes, is read in the leg `session_memory` too, whose build has no pool.
+# the port it takes, in the build of the leg `link_settings::` below, whose door one file reads, with
+# `session-memory`: the pages an open writes are counted from where a session says its state ends.
+# That file is read in the leg `session_memory` too, whose build has no pool.
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
@@ -5990,6 +5991,7 @@
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-memory" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 time-base" = ""
 
@@ -7942,7 +7944,8 @@
 # The sets of links the entities of a closed key set name, and the numbers the open judges, on
 # sessions of the simulated world (`entity-link-table` with `key-set-closed`, and the document's
 # sets, their group rows named by id with `named-link-sets`), an entity declared with the open among
-# them (`open-declared`); the leg above reads the build without a key set.
+# them (`open-declared`) and one that states every link (`entity-link-rules`); the leg above reads
+# the build without a key set.
 "wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::|"
 "wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
@@ -7950,6 +7953,7 @@
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-limits" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-policy" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 connectivity" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 entity-link-rules" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 entity-link-table" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 key-set-closed" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""

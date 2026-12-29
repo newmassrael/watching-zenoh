@@ -722,21 +722,6 @@ fn state_bytes(session: &z_owned_session_t) -> usize {
     row.total_bytes
 }
 
-/// The same in a build that does not answer it: none, so the body ends at the first two pages in a
-/// row that are not held.
-#[cfg(all(
-    target_os = "linux",
-    feature = "link-tcp",
-    feature = "app-transport",
-    feature = "query",
-    feature = "queryable",
-    not(feature = "session-memory"),
-    not(feature = "gossip")
-))]
-fn state_bytes(_session: &z_owned_session_t) -> usize {
-    0
-}
-
 /// Print each part of what `session` reserves, as the library states it.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 fn print_rows(session: &z_owned_session_t) {
@@ -1300,7 +1285,7 @@ impl Joined {
 
     /// The pages the process holds of the listener's block and of the dialler's apart from the
     /// session's body, and those of the body before a part of it nothing wrote.
-    #[cfg(not(feature = "gossip"))]
+    #[cfg(all(feature = "session-memory", not(feature = "gossip")))]
     fn held(&self) -> [[usize; 2]; 2] {
         let read = [&self.listener, &self.dialler].map(|opened| {
             let (start, end) = opened.reservation.expect("the session's block");
@@ -1330,13 +1315,16 @@ impl Joined {
 /// more here. A step that brings two of them onto one page lowers its number. The body's pages are
 /// not judged: their number is the size the build's features give it. The process's pools
 /// are not counted: this harness states their share by the host's threads. Not judged in a build with
-/// gossip, whose tables of nodes and faces an open writes whole.
+/// gossip, whose tables of nodes and faces an open writes whole, nor in one that does not answer
+/// what a session holds (`session-memory`): where its state ends is read of nothing else, and a
+/// state with a part of two pages nothing wrote would have its own pages counted as apart from it.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
@@ -1350,6 +1338,7 @@ const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 const MOST_PAGES_AHEAD: usize = 1;
@@ -1367,6 +1356,7 @@ const MOST_PAGES_AHEAD: usize = 1;
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 #[test]

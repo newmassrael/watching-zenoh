@@ -1165,7 +1165,7 @@ the bound a blocking message has everywhere else, past which the session's expir
 it as it settles a blocking publish (`tx_queue.expiry_keeps_session`).
 
 What the rows cost, stated: a reply past those the session holds for a link with no room waits in
-its callback as zenoh-pico's does, for as long as the peer acknowledges what it is sent, and is
+its callback as zenoh-pico's does, for as long as the peer acknowledges more of what it is sent within each wait, and is
 refused (`_Z_ERR_TRANSPORT_TX_FAILED` at the pico door) once it acknowledged nothing for
 `wait_before_close`, where zenoh-pico's has no bound. It is refused at once where no other thread is
 left to read the session's other links: one thread with two links or more, or every reading thread
