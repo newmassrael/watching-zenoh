@@ -175,6 +175,12 @@ pub const WZ_CAPI_C_LINK_CAUSE_TIMEOUT: wz_capi_c_link_cause_kind_t = 3;
 pub const WZ_CAPI_C_LINK_CAUSE_UNREACHABLE: wz_capi_c_link_cause_kind_t = 4;
 /// The peer ended the link in order.
 pub const WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER: wz_capi_c_link_cause_kind_t = 5;
+/// The host name stands for no address, or the build has no resolver.
+pub const WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND: wz_capi_c_link_cause_kind_t = 11;
+/// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+pub const WZ_CAPI_C_LINK_CAUSE_SECURE: wz_capi_c_link_cause_kind_t = 12;
+/// The host gave no socket, port or memory for the link, or another socket holds its port.
+pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_link_cause_kind_t = 17;
 /// Another failure; its number says which.
 pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;
 
@@ -194,9 +200,10 @@ pub struct wz_capi_c_link_cause_t {
 }
 
 impl wz_capi_c_link_cause_t {
-    /// The cause the struct names; `None` for a kind no cause has.
+    /// The cause the struct states; `None` for a kind the program's stack states of no link
+    /// (`LinkCauseKind::stated`).
     fn cause(&self) -> Option<LinkCause> {
-        LinkCauseKind::from_code(self.kind).map(|kind| LinkCause::new(kind, self.native))
+        LinkCauseKind::stated(self.kind).map(|kind| LinkCause::new(kind, self.native))
     }
 }
 
@@ -1053,10 +1060,13 @@ mod tests {
             WZ_CAPI_C_LINK_CAUSE_TIMEOUT,
             WZ_CAPI_C_LINK_CAUSE_UNREACHABLE,
             WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER,
+            WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND,
+            WZ_CAPI_C_LINK_CAUSE_SECURE,
+            WZ_CAPI_C_LINK_CAUSE_NO_SOCKET,
             WZ_CAPI_C_LINK_CAUSE_OTHER,
         ] {
             assert_eq!(
-                LinkCauseKind::from_code(kind).map(LinkCauseKind::code),
+                LinkCauseKind::stated(kind).map(LinkCauseKind::code),
                 Some(kind),
                 "{kind}"
             );
