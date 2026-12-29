@@ -6044,6 +6044,22 @@
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
 "wz-capi-pico:--test=log_sink:16d8302e time-base" = ""
 
+# The same file with a transfer endpoint bound over a multicast group, whose samples it passes over
+# and tells the sink of once.
+"wz-capi-pico:--test=log_sink:795fef9f" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:795fef9f app-transport" = ""
+"wz-capi-pico:--test=log_sink:795fef9f config-drive" = ""
+"wz-capi-pico:--test=log_sink:795fef9f config-policy" = ""
+"wz-capi-pico:--test=log_sink:795fef9f connectivity" = ""
+"wz-capi-pico:--test=log_sink:795fef9f face-send-places" = ""
+"wz-capi-pico:--test=log_sink:795fef9f link-peer" = ""
+"wz-capi-pico:--test=log_sink:795fef9f locality-options-sub" = ""
+"wz-capi-pico:--test=log_sink:795fef9f log-sink" = ""
+"wz-capi-pico:--test=log_sink:795fef9f publication-fallback" = ""
+"wz-capi-pico:--test=log_sink:795fef9f session-step" = ""
+"wz-capi-pico:--test=log_sink:795fef9f time-base" = ""
+"wz-capi-pico:--test=log_sink:795fef9f transfer-endpoint" = ""
+
 # The same file with the `tls/` link: an open whose TLS material makes no channel says why in the log.
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""

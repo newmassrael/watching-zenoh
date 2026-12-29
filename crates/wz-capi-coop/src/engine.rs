@@ -23212,7 +23212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "liveliness-by-key")]
                 if self.hears_own() && !into.counted {
-                    into.holders = core.key_holders(key, Some(registry::TokenAt::Own(id)));
+                    into.holders = core.key_holders(key, Some(registry::TokenAt::Own(id)), false);
                 }
             }
             #[cfg(all(feature = "liveliness", feature = "router"))]
@@ -25309,7 +25309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // after it (`Self::answer`). A form that writes no plan sends each reply at once under the
         // hold the operation takes (`Self::live_on_link`), where no wait may be made, so every
         // writer of it keeps the reply as the reader does. One past the places held is waited with
-        // in its callback, or refused to its maker (`Self::reply_lacks_room`).
+        // where it is made, or refused to its maker (`Self::reply_lacks_room`).
         // Where every send ends in its call it is sent here, the link's room waited for, and one the
         // link did not take is refused to its caller, as zenoh-pico's reply is
         // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
@@ -25579,7 +25579,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place: &mut QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
-        self.behind_waiting_sends();
+        {
+            // A reply that waits stands in its link's line itself (`Self::reply_lacks_room`).
+            #[cfg(wz_replies_wait)]
+            let in_line = matches!(own, OwnMsg::Reply(reply) if reply.waits.get());
+            #[cfg(not(wz_replies_wait))]
+            let in_line = false;
+            if !in_line {
+                self.behind_waiting_sends();
+            }
+        }
         let written = self.live_on_link(|core, tx| {
             let Some(at) = place(core) else {
                 return Ok(false);
@@ -30085,9 +30094,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn awaits_node_after(&self, since: u32) -> bool {
-        self.live()
-            .is_some_and(|mut held| held.0.engine.get_room.awaits_node_after(since))
+    pub(crate) fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        self.live().is_some_and(|mut held| {
+            let engine = &mut held.0.engine;
+            let waits = engine.get_room.awaits_node_after(since);
+            if let Some(by_ms) = by_ms.filter(|_| waits) {
+                engine.get_refused(Some(by_ms.saturating_mul(1000)));
+            }
+            waits
+        })
     }
 
     /// The session's [`SessionApi::opening_node_after`]: the first of the faces whose links came up
@@ -31483,8 +31498,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[inline(always)]
-    fn awaits_node_after(&self, since: u32) -> bool {
-        Session::awaits_node_after(self, since)
+    fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        Session::awaits_node_after(self, since, by_ms)
     }
 
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]

@@ -1130,6 +1130,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
     }
 
+    /// Read what the peer declared of the kind as missing a declaration the link lost
+    /// (`RemoteDeclTable::missed_unread`), with the session's own half of every kind's verdict,
+    /// as [`Self::dispatch_record_of_kind`] takes it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn miss_of_kind<Q: Storage>(
+        &mut self,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
+        local: super::remote::LocalMatch<'_>,
+    ) {
+        let (peer, lent) = peer.into_lent();
+        self.0.missed_unread(KIND, &mut peer.0, lent.keys(), local);
+    }
+
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
