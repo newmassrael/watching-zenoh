@@ -38,10 +38,11 @@ use wz_tls_mbedtls::channel::{
 const MESSAGE_MAX: usize = if cfg!(feature = "rsa") { 16_383 } else { 1_500 };
 
 /// What a client that verifies a two-link chain (root, end) with a name check may take from the
-/// arena, in bytes, its send buffer apart. Measured at 26,656 with a device's buffer on the pinned
-/// Mbed TLS; a verification that grows past this is a failing test, not a late surprise on a device
-/// whose arena is its whole budget.
-const CHAIN_CLIENT_ARENA: usize = (32 << 10) - 1_500 + MESSAGE_MAX;
+/// arena, in bytes. Measured at 26,656 on the pinned Mbed TLS with a device's send buffer, which a
+/// longer one adds to twice: PSA Crypto encrypts each record into a copy it makes of the whole buffer
+/// and gives back as the call ends. A verification that grows past this is a failing test, not a late
+/// surprise on a device whose arena is its whole budget.
+const CHAIN_CLIENT_ARENA: usize = (32 << 10) + 2 * (MESSAGE_MAX - 1_500);
 
 /// The IPv4 loopback as the address a client dialled.
 const LOOPBACK: ServerName<'static> =

@@ -47,7 +47,8 @@ use super::{HostChannel, HostTlsError};
 /// budget.
 ///
 /// A held session takes about 35 KB of the arena, its receive and its send buffer 16 KB each, so the
-/// arena has room for about 115 of them, both ends of a session in one process counting as two. It
+/// arena has room for about 115 of them, both ends of a session in one process counting as two, and
+/// for the 17 KB a record takes while it is encrypted, one at a time under the library's lock. It
 /// is asked for no more than one for each link the session layer holds (`MAX_FACES`), and one
 /// handshake for each listener (`wz_runtime_coop::tls_stream::TlsListener`). The library's store
 /// of keys, four to a session, takes its slots from this arena as well (`wz-tls-mbedtls`'s
