@@ -1052,3 +1052,45 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
         assert!(world.carries(&long, true, true), "seed {seed:#x}");
     });
 }
+
+/// A link its statement gives a shorter lease than the session's is spoken to by its own while a put
+/// waits for the end of another link's declarations. The CONTROLS are that the wait outlasts that
+/// lease, and that the session's own would have left the link silent past it. Turned red by a wait
+/// that paces the KeepAlives by the session's lease (`Session::keep_in_wait`).
+#[cfg(feature = "link-settings")]
+#[test]
+fn a_put_that_waits_for_the_end_keeps_a_link_of_a_shorter_lease() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+    use wz_session_core::session_init_params::KeepAliveConf;
+    const LEASE_MS: u64 = 1_000;
+    let session_ms = client_config().lease_ms;
+    assert!(
+        KeepAliveConf::PICO.interval_ms(session_ms) > LEASE_MS,
+        "CONTROL: {session_ms} ms"
+    );
+    each_seed(|seed| {
+        let slow = Scene {
+            interval_ms: 40,
+            ..scene(100)
+        };
+        let world = Late::over("tcp", seed, slow, |sim, config| {
+            let mut statements = LinkStatements::new();
+            statements
+                .state(
+                    &format!("tcp/{STAND_IN_AT}"),
+                    LinkSettings::default().with_lease_ms(Some(LEASE_MS)),
+                )
+                .expect("a lease a link may state");
+            sim.open_ip_stating(config, statements)
+        });
+        let started = world.sim.clock().now_us();
+        let long = payload(WAITS);
+        assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
+        let took_ms = (world.sim.clock().now_us() - started) / 1_000;
+        assert!(took_ms > 3 * LEASE_MS, "CONTROL: {took_ms} ms");
+        world.sim.keeps_alive(0, started, LEASE_MS);
+        world.sim.rest(&world.engine);
+        world.judged();
+        assert!(world.carries(&long, true, true), "seed {seed:#x}");
+    });
+}
