@@ -194,11 +194,11 @@ pub struct zext_replay_publisher_counts_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Frames recorded.
     pub recorded: u64,
-    /// Event frames held for a link and given up, once for each such link: the storage had no place
-    /// for one more, or the link was gone or refused it.
+    /// Event frames held for a link and given up, once for each such link, and once for one held for every
+    /// link: the storage had no place for one more, or the link was gone or refused it.
     pub deferred_overwritten: u64,
-    /// Periodic frames held for a link that did not go there, once for each such link: replaced by a
-    /// later one, or as an event's.
+    /// Periodic frames held for a link that did not go there, counted as an event's: replaced by a later
+    /// one, or as those.
     pub periodic_replaced: u64,
     /// Answers begun.
     pub answers: u64,
