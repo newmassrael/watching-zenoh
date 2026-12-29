@@ -79,7 +79,9 @@ by the config's rows (`CONFIG_ENTRIES`) and nothing else.
 
 (***) A peer waited for in vain loses that message alone, counted in its link's
 `messages_lost_this_life`; the messages after it are dropped there at once while the link has no
-room, until the peer took all it was behind with then. At a `wait_before_drop` of 0 a message is
+room, until the peer took one message more, and from then on one is waited for again: a peer slower
+than its sender holds it for one wait at most for each message it takes. At a `wait_before_drop` of 0
+a message is
 dropped behind another thread's put that is writing to the same peer though the peer has room, as
 zenoh-pico's is in a client and on a group (`src/transport/common/tx.c`, its try of the transmit
 lock); a zenoh-pico peer's put takes the lock of its peers first and waits there with no bound. A
