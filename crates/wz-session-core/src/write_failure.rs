@@ -192,15 +192,6 @@ impl LastEnd {
         self.0.store(told.to_bits(), Ordering::Relaxed);
     }
 
-    /// Why the last link ended if it was of the slot `slot`, `None` where it was another's or its
-    /// end stated no cause.
-    #[cold]
-    pub fn of_slot(&self, slot: Option<u8>) -> Option<LinkCause> {
-        WriteFailure::from_bits(self.0.load(Ordering::Relaxed))
-            .filter(|told| told.slot == slot && told.cause.is_stated())
-            .map(|told| told.cause)
-    }
-
     /// The calling thread's write found no link of the session's: noted ([`on_link`]) as the last
     /// one ended, and not at all where none has.
     #[cold]
@@ -431,16 +422,14 @@ mod tests {
         }
     }
 
-    /// A write with no link left is told the end of the last one that came up, and one that names a
-    /// slot that end only where it was that slot's. Turned red by an earlier end kept over a later
-    /// one, and by another slot's end told as its own.
+    /// A write with no link left is told the end of the last one that came up. Turned red by an earlier
+    /// end kept over a later one.
     #[test]
     fn a_write_with_no_link_left_is_told_the_last_end() {
         let ends = LastEnd::none();
         forget();
         ends.on_write();
         assert_eq!(take(), None, "no link has ended");
-        assert_eq!(ends.of_slot(None), None);
         ends.tell(None, ROOM);
         ends.tell(Some(3), RESET);
         ends.on_write();
@@ -450,10 +439,6 @@ mod tests {
             cause: RESET,
         };
         assert_eq!(take(), Some(told));
-        assert_eq!(ends.of_slot(Some(3)), Some(RESET));
-        assert_eq!(ends.of_slot(Some(4)), None);
-        ends.tell(Some(3), LinkCause::UNSTATED);
-        assert_eq!(ends.of_slot(Some(3)), None, "its end stated no cause");
     }
 
     /// Every note reads back as it was written: a number of either sign, each kind, a slot at each
