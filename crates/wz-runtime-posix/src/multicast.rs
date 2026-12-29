@@ -444,7 +444,7 @@ impl<'a> Plan<'a> {
             None => None,
             Some((iface, Err(PlanError::Iface(IfaceResolveError::Undetermined)))) => {
                 wz_session_core::diag_warn!(
-                    "wz: locator #iface={iface} ignored for multicast \
+                    "locator #iface={iface} ignored for multicast \
                      (interface resolution unavailable on this platform)"
                 );
                 None
@@ -544,7 +544,7 @@ impl<'a> Plan<'a> {
                 Ok(()) => {}
                 Err(e) if skip_refused_v4 && group.is_ipv4() => {
                     wz_session_core::diag_warn!(
-                        "wz: unable to join multicast group {} on interface {}: {}",
+                        "unable to join multicast group {} on interface {}: {}",
                         AddrText(group),
                         AddrText(on.address),
                         CallText(e)
