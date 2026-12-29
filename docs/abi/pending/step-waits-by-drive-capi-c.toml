@@ -1,0 +1,11 @@
+summary = '''
+`wz_capi_c.h` says that wz_capi_c_session_step waits at most its timeout_ms in a session the library drives
+and not at all in one the application drives, whose program sleeps between two steps; its text said the
+first of both. Nothing the library does is changed.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; these words are the choice of the owner's delegate. A program that followed the old text would keep one core busy in a loop it took to be waiting.
+'''
+approved_by = "the owner's delegate, 2026-12-30"
