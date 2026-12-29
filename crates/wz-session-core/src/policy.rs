@@ -797,6 +797,7 @@ mod tests {
         carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(GroupTxCoalesce, "carries-group-tx-coalesce");
+        carried!(GroupLinkOnce, "carries-group-link-once");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");

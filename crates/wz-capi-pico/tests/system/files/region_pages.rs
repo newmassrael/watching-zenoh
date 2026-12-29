@@ -1577,6 +1577,123 @@ fn tell_log() {
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
 }
 
+/// The bytes of addresses the process holds.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn mapped_bytes() -> usize {
+    let pages: usize = std::fs::read_to_string("/proc/self/statm")
+        .expect("the process's sizes")
+        .split_whitespace()
+        .next()
+        .and_then(|pages| pages.parse().ok())
+        .expect("the pages it mapped");
+    pages * PAGE
+}
+
+/// Bound the process to `bytes` of addresses (`RLIMIT_AS`), as one of 32-bit addresses is by the
+/// width, or to as many as it may have for `None`.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn bound_addresses(bytes: Option<usize>) {
+    // SAFETY: the limits are this frame's, and moving its own soft bound is the process's to do.
+    unsafe {
+        let mut limits = std::mem::zeroed::<libc::rlimit>();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut limits), 0);
+        limits.rlim_cur = bytes.map_or(limits.rlim_max, |bytes| bytes as libc::rlim_t);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limits), 0);
+    }
+}
+
+/// What the open of a session that listens on `port` answers, and the session.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn open_listener(port: u16) -> (wz_capi_pico::result::ZResult, z_owned_session_t) {
+    // SAFETY: the config and the session are this frame's, the config consumed by the open.
+    unsafe {
+        let endpoint = format!("tcp/127.0.0.1:{port}");
+        let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+        (opened, session)
+    }
+}
+
+/// Whether the library's log told a line that starts with `said` ([`tell_log`]).
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "log-sink"
+))]
+fn assert_told(said: &str) {
+    let told = TOLD.lock().expect("no sink panics with it held");
+    assert!(told.iter().any(|line| line.starts_with(said)), "{told:?}");
+}
+
+/// An open whose session's block fits the addresses left and whose read task's stack does not is
+/// refused as zenoh-pico's is, whose task creation fails
+/// (`vendor/zenoh-pico/src/system/unix/system.c` @ `return _Z_ERR_SYSTEM_GENERIC;`), the log telling
+/// that it was the thread; it keeps no address, and the next open with addresses left is answered.
+/// Turned red by a refusal with no record, or by one that keeps the block or a part of it.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing() {
+    let _program = crate::programs::admit();
+    // A process of the test's own, which alone the bound is set for.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    #[cfg(feature = "log-sink")]
+    tell_log();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    let before = mapped_bytes();
+    // Room for the block and for a few pages more, below the stack of a thread.
+    bound_addresses(Some(before + (end - start) + (1 << 20)));
+    let (refused, _) = open_listener(7450);
+    let after = mapped_bytes();
+    bound_addresses(None);
+    assert_eq!(refused, wz_capi_pico::result::Z_ERR_SYSTEM_GENERIC);
+    assert_eq!(after, before, "the refused open keeps no address");
+    #[cfg(feature = "log-sink")]
+    assert_told("the system gave no thread for the session's read task");
+    let (opened, session) = open_listener(7450);
+    assert_eq!(opened, Z_OK, "the port and the memory were given back");
+    // SAFETY: the session is this test's, open, and closed once.
+    unsafe { close(session) };
+    joined.close();
+}
+
 /// An open the process has no addresses left for is refused for want of memory and told of in the
 /// log by the bytes it asked for, the sessions open before it go on, and the addresses a close gives
 /// back open the next. The process is bounded to the addresses of one session more
@@ -1610,43 +1727,16 @@ fn an_open_with_no_addresses_left_is_refused_and_the_sessions_before_it_go_on() 
     let (start, end) = joined.listener.reservation.expect("the listener's block");
     let block = end - start;
     println!("region-pages: a session of {block} bytes of addresses");
-    let mapped: usize = std::fs::read_to_string("/proc/self/statm")
-        .expect("the process's sizes")
-        .split_whitespace()
-        .next()
-        .and_then(|pages| pages.parse().ok())
-        .expect("the pages it mapped");
-    let bound = mapped * PAGE + block + block / 2;
-    // SAFETY: the limits are this frame's, and lowering its own bound is the process's to do.
-    unsafe {
-        let mut limits = std::mem::zeroed::<libc::rlimit>();
-        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut limits), 0);
-        limits.rlim_cur = bound as libc::rlim_t;
-        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limits), 0);
-    }
-    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread;
-    // the subscriber is left to its session, which ends it.
-    let answered = |port: u16| unsafe {
-        let endpoint = format!("tcp/127.0.0.1:{port}");
-        let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint);
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-        (opened, session)
-    };
-    let (first, more) = answered(7450);
+    bound_addresses(Some(mapped_bytes() + block + block / 2));
+    let (first, more) = open_listener(7450);
     assert_eq!(first, Z_OK, "the addresses of one session are left");
-    let (past, _) = answered(7451);
+    let (past, _) = open_listener(7451);
     assert_eq!(past, wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     #[cfg(feature = "log-sink")]
-    {
-        let told = TOLD.lock().expect("no sink panics with it held");
-        assert!(
-            told.iter()
-                .any(|said| said.starts_with("z_open: the system gave no ")),
-            "{told:?}"
-        );
-    }
+    assert_told("z_open: the system gave no ");
     let counts = std::sync::Arc::new(Counts::default());
+    // SAFETY: the handles are this test's, made and used on this thread; the subscriber is left to
+    // its session, which ends it.
     unsafe {
         let mut closure = sample_closure(&counts);
         let mut subscriber = std::mem::zeroed();
@@ -1674,7 +1764,7 @@ fn an_open_with_no_addresses_left_is_refused_and_the_sessions_before_it_go_on() 
             counts.heard.load(Ordering::SeqCst) == 1
         });
         close(more);
-        let (again, more) = answered(7452);
+        let (again, more) = open_listener(7452);
         assert_eq!(again, Z_OK, "the refused open and the close gave all back");
         close(more);
     }

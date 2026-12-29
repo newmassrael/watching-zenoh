@@ -73,7 +73,7 @@ impl Session {
     fn give(&self, index: usize) {
         // SAFETY: the bytes are the holder's until they are given.
         let theirs = unsafe { &*self.bytes_in(index) };
-        assert!(theirs.iter().all(|&byte| byte == THEIRS), "{index}");
+        assert!(*theirs == *vec![THEIRS; theirs.len()], "{index}");
         self.memory.get().give_place(self.place(index));
     }
 
@@ -310,6 +310,38 @@ fn a_put_the_rest_has_no_room_for_gives_way_to_a_subscriber() {
         for index in 0..3 {
             session.give(index);
         }
+    }
+}
+
+/// What a subscriber's declaration does under the memory's lock is as much as its place has samples,
+/// however many the caches keep beyond it, and so with samples of many lengths. Turned red by a walk of a
+/// cache's samples, or of the arena's blocks, for the ones that lie in a place.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "tens of thousands of puts; the random test reads the same bodies"
+)]
+fn a_declaration_touches_no_more_samples_than_its_place_has() {
+    let touched = |places: usize, sizes: &[usize]| {
+        let session = Session::of(places, 4 * HOLD_BACK_BYTES);
+        let cache = session.declare(1_000_000);
+        let least = sizes.iter().min().expect("a size");
+        let puts = (places + 4) * HOLD_BACK_BYTES / least;
+        for sn in 0..puts {
+            put(&cache, sn as u32, sizes[sn % sizes.len()]);
+        }
+        let mut most = 0;
+        for index in 0..places / 2 {
+            let before = records::tests::TOUCHED.get();
+            session.hold(index);
+            most = most.max(records::tests::TOUCHED.get() - before);
+            put(&cache, 0, *least);
+        }
+        most
+    };
+    for sizes in [&[2_000][..], &[2_000, 5_000, 12_000]] {
+        let (few, many) = (touched(4, sizes), touched(24, sizes));
+        assert!(many <= few + few / 2, "{sizes:?}: {few} {many}");
     }
 }
 
@@ -557,39 +589,36 @@ fn what_a_cache_says_it_keeps_is_what_its_samples_take() {
 }
 
 /// Caches put into from several threads while subscribers come and go keep their newest without a hole,
-/// and each subscriber's bytes are its own while it is there. Turned red by a sample moved, or a place
-/// joined, outside the memory's lock.
+/// and each subscriber's bytes are its own while it is there, whatever order the threads take the
+/// memory's lock in. The CONTROL is that the caches borrow the subscribers' places before they come.
+/// Turned red by a sample moved, or a place joined, between two takes of the memory's lock.
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "thousands of puts; the other tests read the same bodies"
+    ignore = "thousands of schedules; the other tests read the same bodies"
 )]
 fn subscribers_come_and_go_while_several_threads_put() {
-    const PUTS: u32 = 1_500;
-    let session = Session::of(3, 256 * 1024);
-    let caches = [4_000, 900, 60].map(|size| (session.declare(PUTS as usize), size));
-    let together = std::sync::Barrier::new(caches.len() + 1);
-    std::thread::scope(|threads| {
+    use wz_host_sync::model::{check, scope};
+    /// The samples each cache is put, all but the last before the threads run.
+    const PUTS: u32 = 24;
+    check(|| {
+        let session = Session::of(1, 32 * 1024);
+        let caches = [4_000, 60].map(|size| (session.declare(PUTS as usize), size));
         for (cache, size) in &caches {
-            let together = &together;
-            threads.spawn(move || {
-                together.wait();
-                for sn in 0..PUTS {
-                    put(cache, sn, *size);
-                }
-            });
+            (0..PUTS - 1).for_each(|sn| put(cache, sn, *size));
         }
-        together.wait();
-        for turn in 0..60 {
-            session.hold(turn % 3);
-            session.hold((turn + 1) % 3);
-            session.give((turn + 1) % 3);
-            session.give(turn % 3);
+        assert!(session.is_borrowing(), "CONTROL");
+        scope(|threads| {
+            for (cache, size) in &caches {
+                threads.spawn(move || put(cache, PUTS - 1, *size));
+            }
+            session.hold(0);
+            session.give(0);
+        });
+        for (cache, size) in &caches {
+            let kept = kept(&session, cache, *size);
+            assert_eq!(kept, newest(PUTS, kept.len()), "{size}");
+            assert!(!kept.is_empty());
         }
     });
-    for (cache, size) in &caches {
-        let kept = kept(&session, cache, *size);
-        assert_eq!(kept, newest(PUTS, kept.len()), "{size}");
-        assert!(!kept.is_empty());
-    }
 }

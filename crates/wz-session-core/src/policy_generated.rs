@@ -227,12 +227,16 @@ impl Default for UdpInterfaceBind {
 }
 
 /// `send-without-link`: What a write tells its program where its link failed it: a put, a
-/// delete, a publisher's put or a get whose link was gone or failed the write, and the
-/// flush or the stop of a batch window whose link failed what it held, where no other link
-/// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
-/// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
-/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers a put,
-/// a delete and a step of a window as a client does where a link it waited on failed and no
+/// delete or a publisher's put whose link was gone or failed the write, a get whose link
+/// failed it, and the flush or the stop of a batch window whose link failed what it held,
+/// where no other link or group took it. `refuse`, as zenoh-pico's client does, answers
+/// that the transport did not send it, and hands the session's own subscribers nothing of
+/// the put. `accept`, as zenoh does, answers it sent, and a get so answered reached nobody.
+/// A get made with no link to ask is answered as sent under either value, its end told by
+/// the drop of its callback. A declaration a client makes once its link was lost is refused
+/// under `refuse`, as zenoh-pico's client refuses it, and kept for the next link under
+/// `accept`; one made before the first link is kept under either. A peer answers a put, a
+/// delete and a step of a window as a client does where a link it waited on failed and no
 /// other took the message; one made as its last link had ended, or with none, answers it
 /// sent under either value. A peer's get is answered as sent whatever one link's write came
 /// to, as zenoh-pico's peer answers it.
@@ -2877,12 +2881,16 @@ impl Default for EstablishmentFailure {
 /// link, and its close has none to end. What the program declared meanwhile goes out in
 /// each link's first replay. A write made meanwhile is answered as on a session with no
 /// link where the session dials, and as on one whose listener waits for a peer where it
-/// only listens. A get made before the session's dials and groups have come up or been
-/// given up is told so by an error reply at its end (`get-tells-cut-short`), under
-/// `dials-at-first-run` too. `dials-at-first-run` has the open bind the listeners and join
-/// the groups, and fail where one it requires does not come up, and leaves the dials to the
-/// first step, as `at-first-run` leaves all three: a peer reaches the session and a write
-/// is taken from the open on, and no endpoint is waited for.
+/// only listens. A get made before each of the session's first dials was answered or
+/// refused and its groups were joined is told so by an error reply at its end
+/// (`get-tells-cut-short`), whatever link it was asked on, and after that one that had no
+/// link or group to ask while an endpoint that never answered is still dialled, under
+/// `dials-at-first-run` too. Under `at-open` that last is told of a session its program
+/// drives, whose open begins its dial and returns, and nothing of one whose open waited for
+/// its links. `dials-at-first-run` has the open bind the listeners and join the groups, and
+/// fail where one it requires does not come up, and leaves the dials to the first step, as
+/// `at-first-run` leaves all three: a peer reaches the session and a write is taken from
+/// the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
@@ -19908,9 +19916,9 @@ pub const STATABLE_POLICY_NAMES: [&str; 115] = [
 
 /// The profile `standard`: Every policy at its default, stated explicitly, so a document
 /// that names it behaves as the core's default build whatever the build states as its
-/// defaults. A default is zenoh-pico's own value, or what the policy says of itself where
-/// it has another; where zenoh-pico has no such behaviour, it is the one wz had before the
-/// policy existed.
+/// defaults. A default is zenoh-pico's own value, what the policy says of itself if it
+/// states another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+/// existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
