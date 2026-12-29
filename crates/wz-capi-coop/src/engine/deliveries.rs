@@ -85,13 +85,12 @@ pub(super) type Deliveries = OneThreadDeliveries;
 pub(super) struct OneThreadDeliveries {
     /// [`IDLE`], [`DELIVERING`] or [`DELIVERED`].
     delivering: core::sync::atomic::AtomicU8,
-    /// Whether the read under way takes one unit of input, a link's batch or a datagram, and leaves
-    /// what lies past it to the next ([`Self::reading_one`]). It lies here and not in the session,
-    /// which it would make eight bytes larger.
+    /// How the read under way was asked for: [`WHOLE`], [`ONE_UNIT`] or [`STEP`]. It lies here and not
+    /// in the session, which it would make eight bytes larger.
     #[cfg(not(feature = "threads"))]
-    single: core::sync::atomic::AtomicBool,
+    asked: core::sync::atomic::AtomicU8,
     /// How many of the rows the pass of the next read of one unit comes to last
-    /// (`Session::pass_past`). Beside `single`, in what the pointer after them leaves free.
+    /// (`Session::pass_past`). Beside `asked`, in what the pointer after them leaves free.
     #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
     past: core::sync::atomic::AtomicU16,
     /// The let-goes deferred inside the delivery in flight, run where it returns.
@@ -109,13 +108,24 @@ const DELIVERING: u8 = 1;
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 const DELIVERED: u8 = 2;
 
+/// The read under way takes what the links hold.
+#[cfg(not(feature = "threads"))]
+const WHOLE: u8 = 0;
+/// It takes one unit of input, a link's batch or a datagram, and leaves what lies past it to the next
+/// ([`OneThreadDeliveries::reading_one`]).
+#[cfg(not(feature = "threads"))]
+const ONE_UNIT: u8 = 1;
+/// It takes what the links hold and is a step of the program's ([`OneThreadDeliveries::stepping`]).
+#[cfg(all(not(feature = "threads"), wz_replies_wait))]
+const STEP: u8 = 2;
+
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl OneThreadDeliveries {
     pub(super) fn new() -> Self {
         Self {
             delivering: core::sync::atomic::AtomicU8::new(IDLE),
             #[cfg(not(feature = "threads"))]
-            single: core::sync::atomic::AtomicBool::new(false),
+            asked: core::sync::atomic::AtomicU8::new(WHOLE),
             #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
             past: core::sync::atomic::AtomicU16::new(0),
             deferred: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
@@ -138,10 +148,25 @@ impl OneThreadDeliveries {
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
     pub(super) fn reading_one<R>(&self, single: bool, read: impl FnOnce() -> R) -> R {
-        let outer = self.single.load(Ordering::Relaxed);
-        self.single.store(single, Ordering::Relaxed);
+        self.reading(if single { ONE_UNIT } else { WHOLE }, read)
+    }
+
+    /// Make `read`, a step of the program's (`Session::step_once`), whose callbacks wait for no room
+    /// ([`Self::steps`]).
+    #[cfg(all(not(feature = "threads"), wz_replies_wait))]
+    #[inline(always)]
+    pub(super) fn stepping<R>(&self, read: impl FnOnce() -> R) -> R {
+        self.reading(STEP, read)
+    }
+
+    /// Make `read` as `asked` says it was asked for, the read it is made inside of left as it was.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn reading<R>(&self, asked: u8, read: impl FnOnce() -> R) -> R {
+        let outer = self.asked.load(Ordering::Relaxed);
+        self.asked.store(asked, Ordering::Relaxed);
         let took = read();
-        self.single.store(outer, Ordering::Relaxed);
+        self.asked.store(outer, Ordering::Relaxed);
         took
     }
 
@@ -149,7 +174,13 @@ impl OneThreadDeliveries {
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
     pub(super) fn reads_one(&self) -> bool {
-        self.single.load(Ordering::Relaxed)
+        self.asked.load(Ordering::Relaxed) == ONE_UNIT
+    }
+
+    /// Whether the read under way is a step of the program's ([`Self::stepping`]).
+    #[cfg(all(not(feature = "threads"), wz_replies_wait))]
+    pub(super) fn steps(&self) -> bool {
+        self.asked.load(Ordering::Relaxed) == STEP
     }
 
     /// How many rows the next read of one unit comes to last ([`Self::leave_past`]).
