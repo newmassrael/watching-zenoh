@@ -202,11 +202,19 @@ fn puts_a_slow_peer_is_behind_with_outlive_the_close() {
             puts += 1;
             assert!(puts < MOST, "CONTROL: seed {seed:#x}: a put waits for it");
         }
+        let closed_us = world.now_us();
         world.engine.close();
+        let close_took_us = world.now_us() - closed_us;
+        let mut turns = 0;
         world.sim.turns_with_time(20, "the puts to be heard", || {
-            world.slow.seen(|seen| seen.samples.len()) >= puts
+            turns += 1;
+            turns > 1_000 || world.slow.seen(|seen| seen.samples.len()) >= puts
         });
-        assert_eq!(world.slow.seen(|seen| seen.samples.len()), puts);
+        assert_eq!(
+            world.slow.seen(|seen| seen.samples.len()),
+            puts,
+            "seed {seed:#x}: the close took {close_took_us} us"
+        );
     });
 }
 
