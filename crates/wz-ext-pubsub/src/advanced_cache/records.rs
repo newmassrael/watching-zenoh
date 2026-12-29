@@ -1806,7 +1806,7 @@ impl RecordQueue {
         Self::all(table).find(|queue| {
             // SAFETY: `Self::at`'s; read whole, for this line alone.
             let chain = unsafe { (*queue.at(table)).chain };
-            let end = if newest { chain.last() } else { chain.first() };
+            let end = if newest { chain.last } else { chain.first };
             end == Some(id)
         })
     }

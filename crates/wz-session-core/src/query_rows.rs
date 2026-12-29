@@ -62,6 +62,13 @@ const UNSAID: u16 = if cfg!(feature = "link-loss-count") {
     0
 };
 
+/// The place of `refused` that keeps `print`, said or not ([`UNSAID`]), or for zero the first empty one.
+// Out of line: a reply refused, one said lost and one that went find theirs by this one body.
+#[inline(never)]
+fn refused_at(refused: &mut [u16; REFUSED_KEPT], print: u16) -> Option<&mut u16> {
+    refused.iter_mut().find(|kept| **kept & !UNSAID == print)
+}
+
 /// The digest `print` of a reply as a query's row keeps it: never the zero of an empty place.
 const fn print_of(print: u32) -> u16 {
     let folded = (print ^ (print >> 16)) as u16 & !UNSAID;
@@ -648,11 +655,10 @@ impl<P: Storage> FinalHolds<P> {
             .map(print_of)
             .filter(|_| row.marks.went() <= Went::Refused);
         let kept = print.is_some_and(|print| {
-            let mut places = row.refused.iter_mut();
-            if places.any(|kept| *kept & !UNSAID == print) {
+            if refused_at(&mut row.refused, print).is_some() {
                 return true;
             }
-            match row.refused.iter_mut().find(|kept| **kept == 0) {
+            match refused_at(&mut row.refused, 0) {
                 Some(place) => {
                     *place = print;
                     true
@@ -684,18 +690,14 @@ impl<P: Storage> FinalHolds<P> {
             return unsaid;
         };
         let print = print_of(print);
-        if let Some(kept) = row
-            .refused
-            .iter_mut()
-            .find(|kept| **kept & !UNSAID == print)
-        {
+        if let Some(kept) = refused_at(&mut row.refused, print) {
             // Counted by its link now or before, it is counted once.
             if !unsaid {
                 *kept = print;
             }
             return false;
         }
-        match row.refused.iter_mut().find(|kept| unsaid && **kept == 0) {
+        match refused_at(&mut row.refused, 0).filter(|_| unsaid) {
             Some(place) => {
                 *place = print | UNSAID;
                 false
@@ -720,11 +722,7 @@ impl<P: Storage> FinalHolds<P> {
             return;
         };
         let print = print_of(print);
-        if let Some(place) = row
-            .refused
-            .iter_mut()
-            .find(|kept| **kept & !UNSAID == print)
-        {
+        if let Some(place) = refused_at(&mut row.refused, print) {
             *place = 0;
         }
         if row.marks.went() == Went::Refused && row.refused == [0; REFUSED_KEPT] {
