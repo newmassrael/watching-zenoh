@@ -33,8 +33,9 @@
 //! each socket keeping one overlapped receive standing into the buffer its link owns, and a
 //! thread's own wait on one socket polls it (`WSAPoll`). With `owner-ports` each owner of the
 //! process's pool waits on a port of its own, its faces' sockets moved there from their sessions'.
-//! Winsock is started on the first socket the process asks for and stays started for the life of
-//! the process.
+//! Each socket holds a start of Winsock from its making to its close, so the process's last close
+//! leaves Winsock as it was found, and a library a program unloads leaves nothing of it behind:
+//! the system allows no clean-up as an image is unloaded.
 //!
 //! What the POSIX half has and this one does not: the console and panic glue of a `#![no_std]`
 //! `#![no_main]` program, the control line, the file reads, and the interface lookup a group
@@ -45,7 +46,6 @@
 
 use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as winsock;
 use wz_runtime_coop::stream_link::WriteWake;
@@ -294,25 +294,32 @@ impl crate::group::CallFailure for WindowsNetError {
     }
 }
 
-/// Whether this process has started Winsock. Set once the start succeeded; two threads that
-/// both find it unset both start it, which Winsock counts and which is harmless.
-static STARTED: AtomicBool = AtomicBool::new(false);
-
-/// Start Winsock (version 2.2, which every Windows since 98 has) if this process has not. It is
-/// never cleaned up: the process keeps its sockets until it ends, and the system releases them
-/// then.
+/// Take a start of Winsock (version 2.2, which every Windows since 98 has), which the system counts:
+/// each is let go of by one [`cleanup`].
 pub(crate) fn startup() -> Result<(), WindowsNetError> {
-    if STARTED.load(Ordering::Acquire) {
-        return Ok(());
-    }
     let mut data = winsock::WSADATA::default();
     // SAFETY: `data` is a live `WSADATA` the call writes.
     let rc = unsafe { winsock::WSAStartup(0x0202, &mut data) };
     if rc != 0 {
         return Err(WindowsNetError::Startup(rc));
     }
-    STARTED.store(true, Ordering::Release);
+    #[cfg(test)]
+    STARTS_HERE.with(|starts| starts.set(starts.get() + 1));
     Ok(())
+}
+
+/// Let go of a start [`startup`] took. A failure leaves nothing for the caller to do.
+pub(crate) fn cleanup() {
+    #[cfg(test)]
+    STARTS_HERE.with(|starts| starts.set(starts.get() - 1));
+    // SAFETY: no argument; the start let go of is the caller's own.
+    unsafe { winsock::WSACleanup() };
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The starts of Winsock this thread took and has not let go of.
+    static STARTS_HERE: core::cell::Cell<i64> = const { core::cell::Cell::new(0) };
 }
 
 /// The calling thread's last Winsock error.
@@ -329,9 +336,9 @@ pub(crate) fn family_of(at: &SocketAddr) -> i32 {
     }
 }
 
-/// A socket of `at`'s family, of `kind` and `protocol`, that no child process inherits, once
-/// Winsock is started. Overlapped, as `socket` makes one, so that a blocking call on it behaves
-/// as on any other socket of the process.
+/// A socket of `at`'s family, of `kind` and `protocol`, that no child process inherits, holding a
+/// start of Winsock until it is closed ([`close_as`]). Overlapped, as `socket` makes one, so that
+/// a blocking call on it behaves as on any other socket of the process.
 pub(crate) fn open_socket(
     at: &SocketAddr,
     kind: i32,
@@ -350,7 +357,9 @@ pub(crate) fn open_socket(
         )
     };
     if socket == winsock::INVALID_SOCKET {
-        return Err(WindowsNetError::Socket(last_error()));
+        let refused = WindowsNetError::Socket(last_error());
+        cleanup();
+        return Err(refused);
     }
     // Told as its close is (`close_as`): the system gives a closed handle's value to the next
     // socket it opens, so which socket a value names at a moment is read off these records.
@@ -365,7 +374,7 @@ pub(crate) fn open_socket(
 /// Close `socket`, told on the link diagnostics at debug level with `why`, its handle and the
 /// thread: the system gives a closed handle's value to the next socket it opens, so a close that
 /// ends a socket another holds is read from these records. A failure leaves nothing for the caller
-/// to do: the socket is gone either way.
+/// to do: the socket is gone either way. The start of Winsock the socket held goes with it.
 pub(crate) fn close_as(socket: winsock::SOCKET, why: &'static str) {
     wz_session_core::diag_debug!(
         target: wz_session_core::diag::LINK_TARGET,
@@ -374,6 +383,7 @@ pub(crate) fn close_as(socket: winsock::SOCKET, why: &'static str) {
     );
     // SAFETY: the caller's own socket, closed exactly once.
     unsafe { winsock::closesocket(socket) };
+    cleanup();
 }
 
 /// [`close_as`] of a test's own socket.
@@ -780,6 +790,7 @@ pub(crate) fn resolve(
         unsafe { winsock::getaddrinfo(text.as_ptr(), core::ptr::null(), &hints, &mut answers) }
             != 0;
     if failed {
+        cleanup();
         return 0;
     }
     let mut count: usize = 0;
@@ -795,6 +806,7 @@ pub(crate) fn resolve(
     }
     // SAFETY: `answers` is the list the call made, freed once, and nothing read of it is held.
     unsafe { winsock::freeaddrinfo(answers) };
+    cleanup();
     count
 }
 
@@ -1410,10 +1422,28 @@ mod tests {
 
     }
 
+    /// Each socket holds a start of Winsock from its making to its close, one not made holds none,
+    /// and a name's asking holds one no longer than the asking. Turned red by a close or a refusal
+    /// that leaves its start taken, or by a start let go of twice.
     #[test]
-    fn winsock_starts_once_and_a_second_start_is_no_change() {
-        startup().expect("Winsock starts");
-        startup().expect("a second start is the first one's");
-        assert!(STARTED.load(Ordering::Acquire));
+    fn every_start_of_winsock_is_let_go_of_with_what_took_it() {
+        let held = || STARTS_HERE.with(core::cell::Cell::get);
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        assert_eq!(held(), 0);
+        let first = open_socket(&at, winsock::SOCK_DGRAM, winsock::IPPROTO_UDP).expect("a socket");
+        let second =
+            open_socket(&at, winsock::SOCK_STREAM, winsock::IPPROTO_TCP).expect("a socket");
+        assert_eq!(held(), 2, "one for each");
+        assert!(
+            open_socket(&at, winsock::SOCK_STREAM, winsock::IPPROTO_UDP).is_err(),
+            "no stream of that protocol"
+        );
+        assert_eq!(held(), 2, "none for a socket not made");
+        close(first);
+        close(second);
+        assert_eq!(held(), 0);
+        let mut found = [at; 1];
+        resolve(&crate::resolve::named("tcp/localhost:7447"), &mut found);
+        assert_eq!(held(), 0, "a name's asking keeps none");
     }
 }

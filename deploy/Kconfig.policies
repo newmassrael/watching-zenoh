@@ -592,7 +592,9 @@ config WZ_POLICY_TARGETED_PUBLICATION
 	  only that node's subscribers when it decides whether to send and when it
 	  reports whether anything matches. The identity names a node, not a link or a
 	  subscriber. The tokio engine addresses a write but refuses a publisher declared
-	  for one node; the cooperative engine does both.
+	  for one node; the cooperative engine does both. It says what a program may name:
+	  a transfer endpoint that puts a piece again to the one node whose link had no
+	  room for it named no node for the program, and does so whether this is on or off.
 	  Upstream: Sends a put or a delete to every link whose peers declared a
 	  subscriber it matches, and a caller cannot name the node a write or a
 	  publisher is for.
@@ -3595,17 +3597,16 @@ config WZ_POLICY_EXT_BODY_RULES
 	help
 	  Whether a session holds a peer's extension chains to the rules zenoh's readers
 	  apply. Off, as zenoh-pico's reader, a chain is read as zenoh-pico reads it, and
-	  a message that breaks one of the rules below is admitted. On, an entry of the
-	  reserved encoding is refused, a timestamp stack is read, a zid is held to an
-	  id and an undeclaration's suffix to UTF-8, and the bytes a body's fields leave
-	  over are refused. An encoding's schema is held to 255 bytes either way, by its
-	  codec, as zenoh reads it. A build without the ext-body-rules capability has
-	  only off.
-	  Upstream: zenoh-pico reads an extension entry of the reserved encoding as one
-	  with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
-	  `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
-	  has no reader of a timestamp stack, and leaves unread the bytes a body's
-	  fields do not read.
+	  a message that breaks one of the rules below is admitted. On, a timestamp
+	  stack is read, a zid is held to an id and an undeclaration's suffix to UTF-8,
+	  and the bytes a body's fields leave over are refused. Either way an entry of
+	  the reserved encoding refuses its message, and an encoding's schema is held to
+	  255 bytes by its codec, as zenoh reads both. A build without the ext-body-rules
+	  capability has only off.
+	  Upstream: zenoh-pico has no reader of a timestamp stack
+	  (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+	  `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and
+	  leaves unread the bytes a body's fields do not read.
 
 config WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF
 	bool "ext-body-rules allows off" if WZ_POLICY_EXT_BODY_RULES
@@ -4441,7 +4442,8 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  the request to the end of its wait, or refusing it, and "Reply lost" where a reply
 	  that came while the callback ran for another had no room to be kept, and came by
 	  no link whose read could stop before it: of the session's own queryables or
-	  tokens, of a member of a group, or passed on by a router. One is told: the
+	  tokens, of a member of a group, or passed on by a router; or where a reply was
+	  longer than the longest message the session rejoins. One is told: the
 	  deadline's where it ended the get, else the first of the other three that came.
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a

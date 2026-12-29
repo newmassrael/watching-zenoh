@@ -304,6 +304,112 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
     }
 }
 
+/// A host in brackets that holds a `:` and is no IPv6 address, to connect to beside a listener:
+/// zenoh-pico looks the text up as a name and opens without a word of it, wz refuses the open, the
+/// cell
+/// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address`. The host is a network of the test's
+/// own, so the ports are free. Turned red by a wz that opens on the listener.
+///
+/// # Control
+///
+/// The listener opens on each library, its IPv4 address written without brackets and in them.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let listen = "tcp/127.0.0.1:7447";
+    for exe in [&real, &wz] {
+        for taken in [listen, "tcp/[127.0.0.1]:7447"] {
+            let code = open_code(exe, "peer", "listen", &[taken.to_owned()]);
+            assert_eq!(code, "rc=0", "CONTROL: {taken} {}", exe.display());
+        }
+    }
+    let endpoints = [listen.to_owned(), "tcp/[::zz]:7448".to_owned()];
+    let code = |exe| open_code(exe, "peer", "listen+connect", &endpoints);
+    // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+    // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`.
+    each_its_own(
+        &[JudgedCell::named(
+            "z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address",
+        )],
+        Answer {
+            said: code(&real),
+            own: "rc=0".to_owned(),
+        },
+        Answer {
+            said: code(&wz),
+            own: "rc=-92".to_owned(),
+        },
+    );
+}
+
+/// A host that is neither an address nor a name, to connect to beside a listener, a bracket never
+/// closed and a number of four parts past an octet: zenoh-pico looks each up as a name and opens
+/// without a word of it, wz refuses the open, the cell
+/// `z_open 0 scene-a-host-that-is-neither-address-nor-name`. The host is a network of the test's
+/// own, so the ports are free. Turned red by a wz that opens on the listener.
+///
+/// # Control
+///
+/// The listener opens on each library, its address written in full and in two parts.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_host_that_is_neither_address_nor_name_is_refused_by_wz_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_host_that_is_neither_address_nor_name_is_refused_by_wz_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let listen = "tcp/127.0.0.1:7447";
+    for exe in [&real, &wz] {
+        for taken in [listen, "tcp/127.1:7447"] {
+            let code = open_code(exe, "peer", "listen", &[taken.to_owned()]);
+            assert_eq!(code, "rc=0", "CONTROL: {taken} {}", exe.display());
+        }
+    }
+    for dial in ["tcp/[::1:7448", "tcp/127.0.0.256:7448"] {
+        let endpoints = [listen.to_owned(), dial.to_owned()];
+        let code = |exe| (dial, open_code(exe, "peer", "listen+connect", &endpoints));
+        // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+        // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`.
+        each_its_own(
+            &[JudgedCell::named(
+                "z_open 0 scene-a-host-that-is-neither-address-nor-name",
+            )],
+            Answer {
+                said: code(&real),
+                own: (dial, "rc=0".to_owned()),
+            },
+            Answer {
+                said: code(&wz),
+                own: (dial, "rc=-92".to_owned()),
+            },
+        );
+    }
+}
+
 /// A peer told to go on past a listener it cannot open, whose one listen is of a scheme no link has:
 /// zenoh-pico passes the listener over and says that no transport opened, wz names the endpoint's own
 /// cause, the cell `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`. The host is a network of

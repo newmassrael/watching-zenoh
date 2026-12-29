@@ -121,7 +121,7 @@ impl<T> Slot<T> {
     /// session's entities never take another's: `None` when every one is held, or the kind or `T`
     /// is not one the session keeps places for.
     ///
-    /// The place is zeroed whole as it is lent and the lender written in it, so the slot is the
+    /// The object's bytes of the place are zeroed as it is lent and the lender written in it, so the slot is the
     /// place alone and its fill writes of the object only what is not empty.
     // The advanced entities take their places here; a test of the get plane's places asks it too.
     #[cfg(any(
@@ -139,6 +139,12 @@ impl<T> Slot<T> {
             place: place.cast(),
             lent: true,
         })
+    }
+
+    /// The first byte of the place.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn base(&self) -> NonNull<u8> {
+        self.place.cast()
     }
 
     /// The place, the slot given up: what lies there is its holder's to let go of.
@@ -448,6 +454,14 @@ pub(crate) unsafe fn give_back_orphan<T, K: KeptPast>(object: *mut T) {
     unsafe { give_back_answering::<T, K>(NonNull::new_unchecked(object.cast())) }
 }
 
+/// The place of an advanced subscriber's object, its lender with it, and the bytes it holds samples
+/// back in past them.
+#[cfg(feature = "advanced")]
+pub(crate) const SUBSCRIBER_PLACE: wz_session_core::held_place::HoldBackPlace =
+    wz_session_core::held_place::HoldBackPlace::past(
+        InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
+    );
+
 /// The layout of the place the object of an entity of `entity` takes, its lender with it: of no
 /// bytes for a kind whose object keeps none, whose handle is its engine and its row, or one the
 /// build leaves out. The one table both the rows of this ABI's places (`crate::session_places`)
@@ -462,7 +476,7 @@ pub(crate) const fn object_place(
         #[cfg(feature = "advanced")]
         EntityKind::AdvancedPublisher => InSession::<crate::advanced::AdvPubPlace>::LAYOUT,
         #[cfg(feature = "advanced")]
-        EntityKind::AdvancedSubscriber => InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
+        EntityKind::AdvancedSubscriber => SUBSCRIBER_PLACE.layout(),
         _ => core::alloc::Layout::new::<()>(),
     }
 }

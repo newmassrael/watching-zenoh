@@ -52,6 +52,16 @@ const fn app_lines<Abi: EngineCallbacks>() -> RegionLines<APP_LINE_ROOM> {
 /// The room the application's half's description has for its lines ([`app_lines`]).
 const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
+/// The rows of each of the application's tables an open under `limits` commits, a guarantee of every
+/// row being all of them.
+#[cfg(feature = "commit-rows")]
+pub(in crate::engine) const fn rows_kept(limits: &SessionLimits) -> usize {
+    match limits.open_committed_rows().most() {
+        Some(kept) => kept,
+        None => usize::MAX,
+    }
+}
+
 /// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
 /// description ([`app_lines`]): what the session's image lays out for them after its arena
 /// (`crate::image::take_with_arena`), so each set's rows are its own size. A constant of the set's
@@ -258,7 +268,20 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// The most rows of a table of the half that waits for its pages (`commit-rows`): an open that
     /// guarantees so many leaves none of them waiting.
     #[cfg(feature = "commit-rows")]
-    pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
+    const LATE_ROOM: usize = late_room(Self::APP_LAID);
+
+    /// Whether an open under `limits` leaves rows of a table of the half to commit later: none
+    /// without `commit-rows`, whose guarantee alone leaves one.
+    #[cfg(feature = "commit-rows")]
+    pub(in crate::engine) const fn app_rows_wait(limits: &SessionLimits) -> bool {
+        rows_kept(limits) < Self::LATE_ROOM
+    }
+
+    /// See the form of a build with `commit-rows`.
+    #[cfg(all(wz_rows_late, not(feature = "commit-rows")))]
+    pub(in crate::engine) const fn app_rows_wait(_: &SessionLimits) -> bool {
+        false
+    }
 
     /// Commit the rows the open lent the half of the placed registry region at `at`
     /// ([`Self::open`]): of each table every row, or with `commit-rows` its first `kept`, and what
