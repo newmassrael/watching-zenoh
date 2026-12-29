@@ -339,11 +339,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             .map_or_else(ForeignCounts::default, |peer| peer.binding.foreign())
     }
 
-    /// The address the socket is bound to. A link holds a datagram socket alone, whose table
-    /// always names its address; the unspecified address stands for none.
-    fn local(&self) -> SocketAddr {
+    /// The address the link's own end is named by toward `peer` (`DatagramSocket::local_toward`). A
+    /// link holds a datagram socket alone, whose table always names its address; the unspecified
+    /// address stands for none.
+    fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
         self.datagram_socket()
-            .local()
+            .local_toward(peer)
             .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
     }
 
@@ -378,7 +379,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // An accepting link takes the first `InitSyn`'s source as its peer: one whose locator the
         // build's pair of locators does not hold is not taken, so no session stands on a link it
         // cannot name.
-        if peer.binding.peer().is_none() && !ends_fit(LinkProto::Udp, || self.local(), from) {
+        if peer.binding.peer().is_none()
+            && !ends_fit(LinkProto::Udp, || self.local_toward(from), from)
+        {
             return false;
         }
         peer.binding.admit(from, datagram).is_taken()
@@ -723,7 +726,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// none writes no locator's text.
     pub(super) fn datagram_ends(&self, peer: &DatagramPeer) -> Option<LinkEnds<'_>> {
         let to = peer.binding.peer()?;
-        Some(LinkEnds::ip(self.datagram_kind(), self.local(), to))
+        Some(LinkEnds::ip(
+            self.datagram_kind(),
+            self.local_toward(to),
+            to,
+        ))
     }
 
     /// The kind of link a datagram link is: `udp/`, or the kind of the layer its socket's

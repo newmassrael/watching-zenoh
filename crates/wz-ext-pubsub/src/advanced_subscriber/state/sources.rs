@@ -91,7 +91,7 @@ impl SourceTag {
     }
 
     /// The bits a tag's word takes at most: its slot's and a generation's, which leaves the word's
-    /// top two to a holder of it.
+    /// top six to a holder of it.
     #[cfg(any(test, feature = "engine-host"))]
     pub(crate) const WORD_BITS: u32 = SLOT_BITS + u32::BITS;
 
@@ -113,7 +113,7 @@ impl SourceTag {
 
 /// The bits of a tag's word its slot takes.
 #[cfg(feature = "advanced-recovery")]
-const SLOT_BITS: u32 = 30;
+const SLOT_BITS: u32 = 26;
 
 #[cfg(feature = "advanced-recovery")]
 const _: () = assert!(

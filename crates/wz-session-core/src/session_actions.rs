@@ -1224,6 +1224,12 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
+    /// What a write filter answers of this link, stated for its endpoint in place of the
+    /// session's `write-filter-scope` ([`SessionLinkActions::state_write_filter`]); `None` for the
+    /// session's. An input of the link, as `stated_initial_sn` is, so a re-handshake does not reset
+    /// it.
+    #[cfg(feature = "link-write-filter")]
+    pub(crate) stated_write_filter: Option<crate::link_settings::LinkWriteFilter>,
     /// R311y578 — the NEGOTIATED protocol patch level for this session
     /// (zenoh `TransportConfigUnicast::patch`). Seeded at
     /// [`crate::extpatch::CURRENT_PATCH`] (wz's own announcement, R121f1)
@@ -5253,6 +5259,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_initial_sn: None,
                         #[cfg(feature = "link-settings")]
                         stated_crossing: None,
+                        #[cfg(feature = "link-write-filter")]
+                        stated_write_filter: None,
                         #[cfg(feature = "link-times")]
                         stated_send_wait_us: None,
                         #[cfg(feature = "link-times")]
@@ -12028,6 +12036,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-settings")]
     pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
+    }
+
+    /// States what a write filter answers of this link in place of the session's
+    /// `write-filter-scope`: the engine that makes the link calls it before the handshake starts,
+    /// for a link whose endpoint states one, and reads it back ([`Self::stated_write_filter`]) as
+    /// the link comes up.
+    #[cfg(feature = "link-write-filter")]
+    pub fn state_write_filter(&self, filter: crate::link_settings::LinkWriteFilter) {
+        self.with_facts(|facts| facts.handshake.stated_write_filter = Some(filter));
+    }
+
+    /// What this link's endpoint states of the write filters ([`Self::state_write_filter`]);
+    /// `None` for the session's. What the statement of the node it reached says is the engine's to
+    /// read over it, once the link names that node.
+    #[cfg(feature = "link-write-filter")]
+    pub fn stated_write_filter(&self) -> Option<crate::link_settings::LinkWriteFilter> {
+        self.with_facts(|facts| facts.handshake.stated_write_filter)
     }
 
     /// States that this link writes each message as a frame of its own, at once: no window opens on

@@ -295,9 +295,8 @@ pub trait DatagramSocket: Sized {
 
     /// The address and port this socket's end is named by toward `peer`: [`Self::local`], unless
     /// the socket is bound on every address of a node of several, where a stack that routes can
-    /// name the address it reaches `peer` from. A socket over another names its own's answer. Asked for the link of each
-    /// peer that reads a socket a listener holds (`crate::udp_lanes::LaneSocket`), whose ends are
-    /// that peer's and the address the node answers it from.
+    /// name the address it reaches `peer` from. A socket over another names its own's answer. Asked for the
+    /// own end of every link that knows its peer, a dial's or a peer's of a listener's socket.
     fn local_toward(&self, peer: SocketAddr) -> SocketAddr;
 
     /// Name to `each` the NICs that hold `address`, the end a link over this socket is named
@@ -932,10 +931,33 @@ pub fn dial_socket<S: DatagramSocket>(
     }
     size_socket(&socket, endpoint)?;
     mark_socket(&socket, &place, peer)?;
+    connect_dialled(&socket, peer)?;
+    Ok(socket)
+}
+
+/// The socket of a dial to `peer` whose endpoint names no place for it, as a `dtls/` one: bound at
+/// `local` ([`dial_bind`]) and connected as a `udp/` dial's is, so its end is named by the address
+/// it sends from.
+pub fn dialled_socket<S: DatagramSocket>(
+    net: &S::Net,
+    local: IpAddr,
+    peer: SocketAddr,
+) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let socket = S::bind(net, dial_bind(local, peer)).map_err(dial_refused::<S>)?;
+    connect_dialled(&socket, peer)?;
+    Ok(socket)
+}
+
+/// Connect a dial's `socket` to `peer` where its type connects ([`DatagramSocket::CONNECTS`]).
+#[inline(always)]
+fn connect_dialled<S: DatagramSocket>(
+    socket: &S,
+    peer: SocketAddr,
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
     if S::CONNECTS {
         socket.connect(peer).map_err(dial_refused::<S>)?;
     }
-    Ok(socket)
+    Ok(())
 }
 
 /// The socket of a listener on `at`, of `endpoint`, the text listened on: bound to `at`, and,
@@ -1096,16 +1118,17 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
     // A kind of a longer scheme than `udp` writes longer ends than every bound above admits.
     #[cfg(any(feature = "dtls", feature = "raweth"))]
     if S::LINK.kind != wz_session_core::link::LinkKind::Udp {
-        return peer.is_none_or(|peer| kind_ends_fit(S::LINK.kind, socket.local(), peer));
+        return peer
+            .is_none_or(|peer| kind_ends_fit(S::LINK.kind, socket.local_toward(peer), peer));
     }
-    datagram_fits(S::IPV6, || socket.local(), peer)
+    datagram_fits(S::IPV6, |peer| socket.local_toward(peer), peer)
 }
 
-/// [`datagram_ends_fit`] of a `udp/` socket bound to what `local` answers, whose stack has IPv6 where `ipv6`
-/// says so: what a link opened over a socket held as no type of its own asks.
+/// [`datagram_ends_fit`] of a `udp/` socket named toward a peer as `local` answers, whose stack has
+/// IPv6 where `ipv6` says so: what a link opened over a socket held as no type of its own asks.
 pub(crate) fn datagram_fits(
     ipv6: bool,
-    local: impl FnOnce() -> SocketAddr,
+    local: impl FnOnce(SocketAddr) -> SocketAddr,
     peer: Option<SocketAddr>,
 ) -> bool {
     match peer {
@@ -1113,9 +1136,9 @@ pub(crate) fn datagram_fits(
             peer.is_ipv4()
                 && wz_session_core::link::LinkEndpoints::BOUND
                     .is_none_or(|bound| bound >= LONGEST_IPV4_LOCATOR_LEN)
-                && local().is_ipv4()
+                && local(peer).is_ipv4()
         }
-        Some(peer) => ends_fit(LinkProto::Udp, local, peer),
+        Some(peer) => ends_fit(LinkProto::Udp, || local(peer), peer),
         None => true,
     }
 }
@@ -6815,7 +6838,8 @@ mod tests {
     /// leaves the set unread (`None`), and a link held to bounds that do not hold its set tells
     /// none. Turned red by a link that reports its kind's static subject
     /// (`StreamFlow::link_subject` lending `LinkProto::subject`), that asks of the socket's own
-    /// address for a link with a peer, or by `StreamFlow::hold_interfaces_to` leaving the set.
+    /// address for a link with a peer, by `StreamFlow::hold_interfaces_to` leaving the set, or by a
+    /// link that names its own end by the socket's address (`StreamFlow::datagram_ends`).
     #[cfg(all(
         feature = "link-interfaces",
         feature = "alloc",
@@ -6923,6 +6947,12 @@ mod tests {
             "the NIC of the address the link answers its peer from: {subject:?}"
         );
         assert_eq!(dialled.held::<OnNic>().0 .1.get(), Some(TOWARD.ip()));
+        let ends = dialled.link_ends().expect("a dialled link has both ends");
+        assert_eq!(
+            ends,
+            wz_session_core::link::LinkEnds::ip(LinkKind::Udp, TOWARD, PEER),
+            "its own end is the one it answers its peer from"
+        );
 
         #[cfg(feature = "udp-listen")]
         {

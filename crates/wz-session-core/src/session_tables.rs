@@ -951,6 +951,15 @@ pub trait PeerDeclarations {
     /// so a write is not held back for want of one.
     fn untold(&self, told_all: ToldAll, links: RowLinks, node: Option<&[u8]>) -> bool;
 
+    /// Whether a face that is up, that `links` admits and, with `node`, whose peer is that node, is
+    /// on a link that states no write is held back from it
+    /// (`crate::link_settings::LinkWriteFilter::Off`): a write is let through for it whatever the
+    /// peers declared.
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(&self, _links: RowLinks, _node: Option<&[u8]>) -> bool {
+        false
+    }
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -6430,6 +6439,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.consolidation_tie = Bound::inside(policy.consolidation_tie());
     }
 
+    /// Read what the session's links state of its write filters, `stated` the rule of each that
+    /// states one, once its policies are ruled ([`Self::rule`]) and before anything is declared.
+    #[cfg(feature = "link-write-filter")]
+    pub fn read_link_filters(
+        &mut self,
+        stated: impl Iterator<Item = crate::link_settings::LinkWriteFilter>,
+    ) {
+        self.declare_rules.read_link_filters(stated);
+    }
+
+    /// Whether a link of the session states a rule of its own for the write filters
+    /// ([`Self::read_link_filters`]): a write of a session with one is judged for each face.
+    #[cfg(feature = "link-write-filter")]
+    #[inline(always)]
+    pub fn links_state_filters(&self) -> bool {
+        self.declare_rules.links_state_filters()
+    }
+
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
     /// with `false`, that a close stopped and left the session open. While begun, a told
     /// declaration whose last holder goes stays `Retired` and nothing is answered to retract, as
@@ -8272,23 +8299,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match row.kept_answer(written) {
             PeersAnswer::Shut => false,
             PeersAnswer::Open | PeersAnswer::OpenByOne => true,
-            PeersAnswer::Unread => {
-                let verdict = match node {
-                    Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-                    // A listener on a key holds no write back, so it counts the peers by the
-                    // rule of a matching status, which is not always where a write goes.
-                    None if on_key => peers.matching_declares(row.plane, key),
-                    None => peers.declares_asked(row.plane, key, row.aggregated()),
-                };
-                let answer = if verdict {
-                    PeersAnswer::Open
-                } else {
-                    PeersAnswer::Shut
-                };
-                row.keep_answer(answer, written);
-                verdict
-            }
+            PeersAnswer::Unread => Self::read_peers(row, key, node, on_key, peers),
         }
+    }
+
+    /// [`Self::peers_answer`] of a row that keeps none: every peer's declarations read, and the row
+    /// keeping what they say.
+    // Out of line: the read of a filter's listeners, its judge and its own question read them by this
+    // one body, each filter once until a peer declares.
+    #[inline(never)]
+    fn read_peers<R: PeerDeclarations>(
+        row: &WriteFilterRow<P::Key>,
+        key: &str,
+        node: Option<&SessionZid>,
+        on_key: bool,
+        peers: &R,
+    ) -> bool {
+        let verdict = match node {
+            Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+            // A listener on a key holds no write back, so it counts the peers by the
+            // rule of a matching status, which is not always where a write goes.
+            None if on_key => peers.matching_declares(row.plane, key),
+            None => peers.declares_asked(row.plane, key, row.aggregated()),
+        };
+        let answer = if verdict {
+            PeersAnswer::Open
+        } else {
+            PeersAnswer::Shut
+        };
+        row.keep_answer(answer, peers.written());
+        verdict
     }
 
     /// Whether a peer of `peers` declared what meets the key of the write filter in `row`, for which
@@ -8404,12 +8444,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let own = node.is_none() && CountsOwn::new(row.plane, true).get() && own;
         // What a peer did not declare holds a write back once the peer told all it holds: until then
         // a match may be on its way, and a write held back for want of it is lost with nobody told.
+        #[cfg(feature = "link-write-filter")]
+        let unfiltered = || peers.unfiltered(row.links(), node.as_ref().map(SessionZid::as_slice));
+        #[cfg(not(feature = "link-write-filter"))]
+        let unfiltered = || false;
         let peers = Self::peers_answer(row, key, node.as_ref(), false, peers)
             || peers.untold(
                 self.told_all(row),
                 row.links(),
                 node.as_ref().map(SessionZid::as_slice),
-            );
+            )
+            || unfiltered();
         FilterAnswer {
             // The row's own count asks no more than the session delivers, so its half is the
             // reach's half where it asks it.
@@ -8417,6 +8462,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             own,
             peers,
         }
+    }
+
+    /// Whether the session's one answer lets through a write of write filter `row`'s entity that may
+    /// go to the session's own entities where `reach` says so first and to its peers where it says
+    /// so second: what [`Self::judge_filter`] answers of it but for the links that state no write is
+    /// held back from them, which open the filter for themselves alone. What a face whose link
+    /// states nothing is sent the write by, in a session where another link states a rule.
+    #[cfg(feature = "link-write-filter")]
+    pub fn session_lets_through(
+        &self,
+        row: &WriteFilterRow<P::Key>,
+        judging: FilterJudging,
+        reach: (bool, bool),
+        peers: &impl PeerDeclarations,
+    ) -> bool {
+        if !(judging.judged && row.holds_writes() && (row.node().is_some() || !judging.grouped)) {
+            return true;
+        }
+        let (to_own, to_peers) = reach;
+        let (key, node) = (text(&row.key), row.node());
+        if to_peers || !WRITE_FILTERS_KEEP_PEERS {
+            let open = Self::peers_answer(row, key, node.as_ref(), false, peers)
+                || peers.untold(
+                    self.told_all(row),
+                    row.links(),
+                    node.as_ref().map(SessionZid::as_slice),
+                );
+            if open {
+                return true;
+            }
+        }
+        to_own
+            && node.is_none()
+            && CountsOwn::new(row.plane, true).get()
+            && match row.plane() {
+                Plane::Subscribers => {
+                    judging.own_subscribers
+                        && crate::pubsub::LocalSubscribers::has_local_matching(self, key)
+                }
+                plane => judging.own_queryables && self.local_declares(plane, key),
+            }
     }
 
     /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by

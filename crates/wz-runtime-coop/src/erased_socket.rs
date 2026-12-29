@@ -591,9 +591,8 @@ pub struct SocketOps {
     /// datagram link is made over.
     #[cfg(any(feature = "dtls", feature = "raweth"))]
     link: crate::udp_link::DatagramLink,
-    local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
-    #[cfg(feature = "link-interfaces")]
-    local_toward: unsafe fn(&SocketPlace, SocketAddr) -> Option<SocketAddr>,
+    /// The address toward a peer, or the one bound to for none.
+    local: unsafe fn(&SocketPlace, Option<SocketAddr>) -> Option<SocketAddr>,
     send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
     times_out: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "fragment-pacing")]
@@ -789,8 +788,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(any(feature = "dtls", feature = "raweth"))]
             link: crate::udp_link::DatagramLink::UDP,
             local: no_local,
-            #[cfg(feature = "link-interfaces")]
-            local_toward: no_local_toward,
             send_to: no_send_to,
             times_out: no_answer,
             #[cfg(feature = "fragment-pacing")]
@@ -940,8 +937,6 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(any(feature = "dtls", feature = "raweth"))]
             link: S::LINK,
             local: datagram_local::<S>,
-            #[cfg(feature = "link-interfaces")]
-            local_toward: datagram_local_toward::<S>,
             send_to: datagram_send_to::<S>,
             times_out: datagram_times_out::<S>,
             #[cfg(feature = "fragment-pacing")]
@@ -1076,8 +1071,6 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(any(feature = "dtls", feature = "raweth"))]
         link: crate::udp_link::DatagramLink::UDP,
         local: no_local,
-        #[cfg(feature = "link-interfaces")]
-        local_toward: no_local_toward,
         send_to: no_send_to,
         times_out: no_answer,
         #[cfg(feature = "fragment-pacing")]
@@ -1727,15 +1720,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// The address a datagram socket is bound to; `None` for a stream, whose ends say it.
     pub fn local(&self) -> Option<SocketAddr> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.local)(self.place()) })
+        self.with_table(|table| unsafe { (table.local)(self.place(), None) })
     }
 
     /// The address a datagram socket is named by toward `peer` (`DatagramSocket::local_toward`);
     /// `None` for a stream.
-    #[cfg(feature = "link-interfaces")]
     pub(crate) fn local_toward(&self, peer: SocketAddr) -> Option<SocketAddr> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.local_toward)(self.place(), peer) })
+        self.with_table(|table| unsafe { (table.local)(self.place(), Some(peer)) })
     }
 
     /// Whether a datagram link over the socket to `peer` names both its ends in the rows of the
@@ -1744,15 +1736,15 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn datagram_ends_fit(&self, peer: Option<SocketAddr>) -> bool {
         // A datagram socket's table always names its address; the unspecified one stands for none.
-        let local = || {
-            self.local()
+        let local = |peer| {
+            self.local_toward(peer)
                 .unwrap_or(SocketAddr::new(core::net::Ipv4Addr::UNSPECIFIED.into(), 0))
         };
         // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
         #[cfg(any(feature = "dtls", feature = "raweth"))]
         if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
             return peer.is_none_or(|peer| {
-                crate::udp_link::kind_ends_fit(self.datagram_link().kind, local(), peer)
+                crate::udp_link::kind_ends_fit(self.datagram_link().kind, local(peer), peer)
             });
         }
         datagram_fits(self.with_table(|table| table.ipv6), local, peer)
@@ -2420,18 +2412,16 @@ unsafe fn datagram_input_wait<S: DatagramSocket>(place: &SocketPlace) -> Option<
     unsafe { socket::<S>(place) }.input_wait()
 }
 
-unsafe fn datagram_local<S: DatagramSocket>(place: &SocketPlace) -> Option<SocketAddr> {
-    // SAFETY: the caller's contract.
-    Some(unsafe { socket::<S>(place) }.local())
-}
-
-#[cfg(feature = "link-interfaces")]
-unsafe fn datagram_local_toward<S: DatagramSocket>(
+unsafe fn datagram_local<S: DatagramSocket>(
     place: &SocketPlace,
-    peer: SocketAddr,
+    peer: Option<SocketAddr>,
 ) -> Option<SocketAddr> {
     // SAFETY: the caller's contract.
-    Some(unsafe { socket::<S>(place) }.local_toward(peer))
+    let socket = unsafe { socket::<S>(place) };
+    Some(match peer {
+        Some(peer) => socket.local_toward(peer),
+        None => socket.local(),
+    })
 }
 
 #[cfg(feature = "link-interfaces")]
@@ -2718,12 +2708,7 @@ unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {
     None
 }
 
-unsafe fn no_local(_: &SocketPlace) -> Option<SocketAddr> {
-    None
-}
-
-#[cfg(feature = "link-interfaces")]
-unsafe fn no_local_toward(_: &SocketPlace, _: SocketAddr) -> Option<SocketAddr> {
+unsafe fn no_local(_: &SocketPlace, _: Option<SocketAddr>) -> Option<SocketAddr> {
     None
 }
 
