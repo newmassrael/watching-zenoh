@@ -11155,8 +11155,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Join the group of the face at `at` into its row: what the stack's answer is to the life
     /// (`join_answered`), a refusal of the stack's kept in the face. One a retry would meet again
-    /// ends the open's retry: a group on the port of another is refused for as long as that other
-    /// is joined, and a row or a member table that takes no join takes none later.
+    /// ends the open's retry and is told in the log (`Refusal::listened_again`): what the endpoint
+    /// states and the links carry stay as they are, and a row or a member table that takes no join
+    /// takes none later.
     // Out of line, for the stack: the join's parameters and the stack's answer lie in this frame,
     // not in the frame of the look a link's dial and its placing run under.
     #[inline(never)]
@@ -11211,9 +11212,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         };
         let retries = matches!(&why, TransportRefusal::Group(refused)
-            if refused.why.retries()
-                && matches!(refused.why, Refusal::Link(link)
-                    if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared));
+            if refused.why.retries() && refused.why.listened_again());
+        if Doublings::TELLS && !retries {
+            if let (TransportRefusal::Group(refused), Some(plan)) =
+                (&why, groups_of(&state.faces).plan(row))
+            {
+                super::group::tell_not_joined(plan.locator().endpoint(), refused.why);
+            }
+        }
         if let Some(place) = state.faces.get_mut(at) {
             place.up.keep_refused(why);
             if !retries {
@@ -11861,6 +11867,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let core = &mut core.0;
                 #[cfg(wz_interest_future)]
                 core.keep_peer_interests();
+                #[cfg(all(
+                    feature = "group",
+                    any(feature = "group-port-kept", feature = "app-transport")
+                ))]
+                if self.joins_groups {
+                    core.refuse_shared_port()?;
+                }
                 core.open_ports()?;
                 #[cfg(not(feature = "group"))]
                 core.join_groups()?;
@@ -17306,8 +17319,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut locked = self.lock_called();
             let core = &mut locked.0;
             if let Some(Err(why)) = groups_of(&core.faces).join(at).map(|join| &join.endpoint) {
-                // A group passed over has no face.
+                // A group passed over has no face, whose looks would note the try.
                 let refused = EndpointRefusal::new(EndpointAt::Group(at), *why);
+                #[cfg(feature = "call-cause")]
+                {
+                    let cause = refused.why.link_cause();
+                    core.engine.tries.note(refused.endpoint, Came::Tried);
+                    core.engine
+                        .tries
+                        .note(refused.endpoint, Came::Failed(cause));
+                }
                 core.group_judged(at, OpenError::Group(refused))?;
                 continue;
             }
