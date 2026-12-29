@@ -819,6 +819,20 @@ impl SendWait {
         self.unmet.set(if self.says_none { 0 } else { legs });
     }
 
+    /// The pass at hand found a face of the message's set lost, which is none of the faces the
+    /// message waits on: its sender notes it once the wait is over (`Session::note_lost_of`), and the
+    /// reading of the wait's legs notes none.
+    #[cfg(all(
+        feature = "publish-targets",
+        feature = "call-cause",
+        wz_promises,
+        wz_waits_find_lost,
+        not(wz_dial_alone)
+    ))]
+    pub(super) fn notes_past_it(&self) {
+        self.noted.set(usize::MAX);
+    }
+
     /// How many legs of the pass at hand noted, as their send failed, that their link is lost.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     fn told_lost(&self) -> usize {
@@ -1671,6 +1685,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(all(feature = "push", feature = "call-cause")))]
         let _ = legs;
         wait.lost.set(Some(fails));
+    }
+
+    /// Note the links that went of the faces `of` a message of the calling thread's is made to or to
+    /// none, one of which was lost in its wait: each that says so, one unknown where none does, or the
+    /// end of the session where that is what went.
+    #[cfg(all(
+        feature = "publish-targets",
+        feature = "call-cause",
+        wz_promises,
+        wz_waits_find_lost
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_lost_of(&self, of: &DroppedOn) {
+        if self.live().is_none() {
+            return self.note_last_end();
+        }
+        let (mut from, mut unsaid) = (0, true);
+        while let Some(at) = of.next_from(from) {
+            from = at.saturating_add(1);
+            if let Some(cause) = self.lost_at(at) {
+                self.note_link_at(at, cause);
+                unsaid = false;
+            }
+        }
+        if unsaid {
+            let unknown = cause_of_unsent(FanoutError::LinkLost);
+            wz_session_core::write_failure::on_link(None, unknown);
+        }
     }
 
     /// Note the links that went of those at the places `asked` a message of the calling thread's
