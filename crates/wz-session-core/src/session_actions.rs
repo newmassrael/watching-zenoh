@@ -20413,6 +20413,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
+        // The end is this one's all the same, which a link read on after it is told by
+        // (`drive::told_end`).
+        #[cfg(feature = "session-unicast-accept")]
+        if self.link.reached_session() {
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
         self.link.tx.transport_available.close();
         // What is staged leaves ahead of an end that says nothing, as it leaves ahead of a Close.
         #[cfg(feature = "transport-batching")]

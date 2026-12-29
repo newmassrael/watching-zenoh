@@ -480,6 +480,82 @@ fn a_history_nobody_answers_ends_at_its_timeout_and_hands_on_what_it_held() {
     });
 }
 
+/// A node that did not end its answer to a history get by the get's timeout is named in the log, once
+/// for the get, and asked again by the next link it comes by, whose answer brings what it holds. Nothing is held for
+/// it meanwhile: the live sample goes on at the timeout. The CONTROLs are the log of nothing before
+/// the timeout and that nothing is asked again while the first link stands. Turned red by an end of the get
+/// that names no node (`dropped::tell_unanswered`), or by a get that ran out of its time taken for
+/// one answered.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() {
+    use super::warnings;
+    use wz_capi_port::PeerLists as _;
+    each_seed(|seed| {
+        warnings::keep();
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config().with(|config| crate::CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            ..config
+        }));
+        router.send(Command::Silence);
+        sim.reads_until(&engine, "the router to fall silent", || {
+            router.seen(|s| s.settled)
+        });
+        let (_subscriber, delivered) = subscribe(
+            &sim,
+            &engine,
+            &router,
+            AdvancedSubscriberOptions::default()
+                .with_recovery(RecoveryConfig::new())
+                .with_history(HistoryConfig::new())
+                .with_query_timeout(Duration::from_millis(500)),
+        );
+        sim.reads_until(&engine, "the router to see the startup get", || {
+            router.seen(|s| s.queries >= 1)
+        });
+        router.send(Command::PushSequenced("demo/data", &[5], 5));
+        sim.rest(&engine);
+        let _ = warnings::take();
+        sim.advance_ms(400);
+        sim.rest(&engine);
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: within its time");
+        wait_for(&sim, &engine, &router, &delivered, &[5]);
+        let peers = engine.peer_identities();
+        let node = wz_session_core::zid_hex::zid_to_le_array(&peers[0].0);
+        let node = format!("node {:x} was not done", u128::from_le_bytes(node));
+        let told = warnings::take();
+        let lines = |of: &str| told.iter().filter(|line| line.contains(of)).count();
+        assert_ne!(lines(&node), 0, "seed {seed:#x}: {told:?}");
+        assert_eq!(
+            lines(&node),
+            lines("ran out of time"),
+            "seed {seed:#x}: once for each get that ran out: {told:?}"
+        );
+        let asked = router.seen(|s| s.queries);
+        sim.advance_ms(2_000);
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.queries),
+            asked,
+            "CONTROL: a link that stands is asked no more"
+        );
+        assert_eq!(warnings::take(), [""; 0], "seed {seed:#x}: told once");
+
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = sim.stand_in(CatchAll::None);
+        router.send(Command::HoldCache(&[3, 4]));
+        sim.steps_with_time(&engine, 10, "the node to be asked again", || {
+            router.seen(|s| s.queries >= 1)
+        });
+    });
+}
+
 /// A publisher that appears late and that the subscriber cannot name, its token's zid being no
 /// zid, still has its cache asked: by a get of the whole history, as upstream's subscriber
 /// falls back to (`zenoh-ext/src/advanced_subscriber.rs` @

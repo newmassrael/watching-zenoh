@@ -5630,6 +5630,125 @@ mod alive {
         });
     }
 
+    /// The first value heard of a member that came after the subscriber was declared, whose token
+    /// was lost on its way, is held for the member's own history: the older value of its cache is
+    /// handed first, and none is lost. A member that was there as the subscriber was declared was
+    /// asked with the group, so its first value goes on at once and asks nothing, which is the
+    /// CONTROL. Turned red by a member of a group that is said to declare nothing more
+    /// (`Session::may_declare`), or by one asked whenever it came.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_late_members_first_value_waits_for_its_history() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+        use wz_session_core::sample::SourceInfo;
+        let publish = |member: &WorldMember, id: u8, number: u32, payload: &[u8]| {
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_source_info(SourceInfo::new(&[id; 4], 7, number));
+            member
+                .publish_on_wire_all("demo/data", &WireKey::literal(), payload, &options)
+                .expect("a put the group carries");
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let joins = |id| {
+                turns
+                    .open(&network, id, member_config(id, GROUP))
+                    .expect("the member joins")
+            };
+            let (first, second) = (joins(1), joins(2));
+            members_know_each_other(&turns, &first, &second);
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let into = heard.clone();
+            let options = AdvancedSubscriberOptions::default()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            let _subscriber =
+                EngineSubscriber::declare(&second, "demo/data", options, move |sample| {
+                    into.lock()
+                        .unwrap()
+                        .push(sample.with_view(|view| view.payload.to_vec()));
+                })
+                .expect("the subscriber declares on the cooperative engine");
+            turns.for_ms(200);
+            let before = frames_of(&network, 2);
+            publish(&first, 1, 5, b"standing");
+            turns.for_ms(200);
+            assert_eq!(*heard.lock().unwrap(), [b"standing".to_vec()], "CONTROL");
+            assert_eq!(frames_of(&network, 2), before, "CONTROL: nothing is asked");
+
+            let third = joins(3);
+            let mut node = String::new();
+            AdvancedContract::default().write_zid(&[3; 4], &mut node);
+            let late = publisher_adv_ke("demo/data", &node, "7", None);
+            turns.until("the late member to be met", || {
+                second.group_member_zids().len() == 2 && third.group_member_zids().len() == 2
+            });
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            network.unheard.lock().unwrap().push((3, 2));
+            third
+                .declare_entity_on_wire(
+                    &late,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&third, move |_query, out| {
+                            count.fetch_add(1, SeqCst);
+                            let source = SourceInfo::new(&[3; 4], 7, 0);
+                            out.send(AnswerParts::keyed_meta(
+                                "demo/data",
+                                b"older",
+                                ReplyMeta::new().with_source_info(Some(&source)),
+                            ))
+                            .expect("a reply the query accepts");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            third
+                .declare_entity_on_wire(
+                    &late,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            turns.for_ms(200);
+            network.unheard.lock().unwrap().clear();
+            publish(&third, 3, 1, b"newer");
+            turns.until("the late member's value", || {
+                heard.lock().unwrap().len() >= 2
+            });
+            turns.for_ms(200);
+            let heard = heard.lock().unwrap();
+            assert_eq!(
+                (asked.load(SeqCst), heard.as_slice()),
+                (
+                    1,
+                    [b"standing".to_vec(), b"older".to_vec(), b"newer".to_vec()].as_slice()
+                ),
+                "asked once, the older value first; sent since: {}",
+                frames_of(&network, 2) - before
+            );
+            drop(heard);
+            for member in [&first, &second, &third] {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
     /// one datagram of the member's leaves at its declaration, its Interest, and one at its
     /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once

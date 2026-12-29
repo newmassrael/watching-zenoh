@@ -176,6 +176,14 @@ pub trait PlaceWire {
         let _ = bytes;
     }
 
+    /// The batch the place offers next carries `messages`: what losing it loses, for a holder whose
+    /// link answers a batch sent before its wire took it, and may drop it unwritten. The default is
+    /// a link that is told of none.
+    #[cfg(feature = "link-loss-count")]
+    fn carries(&self, messages: LostMessages) {
+        let _ = messages;
+    }
+
     /// The `messages` of `reliable`'s channel on `priority`'s conduit that the place was handed
     /// and that did not reach the wire: those of a batch it gave up but the one whose push it
     /// answered congested, which that push's sender counts, or the one a chain of fragments
@@ -346,7 +354,8 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     }
 
     /// The answer of a push whose batch the lender lent no bytes for: the room it waits for is
-    /// not there.
+    /// not there. A lender that refuses the push for it counts the refusal here, and not as it
+    /// lends nothing: what is claimed for no message is no message refused.
     #[cfg(wz_data_send)]
     fn unlent(&self, wire: &W) -> Result<PushOutcome, SendWireError> {
         let _ = wire;
@@ -959,6 +968,23 @@ impl BatchLoss {
             self.data = self.data.saturating_sub(u32::from(self.writes_data));
         }
         messages.saturating_sub(own)
+    }
+
+    /// The messages a link loses that answers the batch sent, its frame holding `messages`, and
+    /// drops it unwritten: none with a fragment more follow, whose loss is met by those behind it,
+    /// and none with the last of a chain that lost one before, which is counted as it leaves.
+    #[cfg(feature = "link-loss-count")]
+    fn carries(self, messages: u32) -> LostMessages {
+        let all = if self.chain.0 & ChainLoss::FRAGMENT == 0 {
+            messages
+        } else {
+            u32::from(self.chain.0 & (ChainLoss::MORE | ChainLoss::LOST) == 0)
+        };
+        LostMessages {
+            all,
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: if all == 0 { 0 } else { self.data },
+        }
     }
 
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
@@ -1601,6 +1627,8 @@ impl PlaceState {
         io: &mut IoOf<'_, L, W>,
     ) -> PlaceOffer {
         let lane = self.lane();
+        #[cfg(feature = "link-loss-count")]
+        io.wire.carries(self.loss.carries(self.messages));
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(io.lend.written(self.len));
@@ -2099,6 +2127,12 @@ impl PlaceState {
             sn: sns.next(lane.priority, lane.reliable),
         };
         let want = self.batch(io);
+        #[cfg(feature = "link-loss-count")]
+        io.wire.carries(LostMessages {
+            all: rides.messages(),
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: u32::from(self.loss.writes_data),
+        });
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
             crate::tx_buf::over_slice(room, |out| {
                 head.open(out);
@@ -2982,8 +3016,9 @@ impl PlaceState {
             more: true,
             first,
         };
+        // One no bytes are lent for is no message refused, and is counted as none
+        // (`BatchLend::unlent`).
         if self.claim_fragment(io, head.lane, &span, RoomAsk::Asked) != Reserved::Claimed {
-            let _ = io.lend.unlent(io.wire);
             return false;
         }
         let ext_qos = ext_qos(head.lane.priority);

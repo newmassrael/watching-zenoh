@@ -3842,12 +3842,33 @@ fn next_own_token<'a, Abi: EngineCallbacks>(
     None
 }
 
+#[cfg(all(test, wz_own_snapshot, feature = "std", feature = "listen"))]
+std::thread_local! {
+    /// How many times this thread read the tokens again for one of a snapshot (`first_on_its_key`).
+    static READ_AGAIN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Whether the token a walk read at `at` is a peer's and nothing else the session keeps holds its
+/// key, by the count of its key's holders: no other token, a peer's or the session's own, whose keys
+/// one arena keeps, is on it then. `false` tells nothing.
+#[cfg(wz_own_snapshot)]
+fn alone_on_its_key(faces: &impl FaceSets, at: HistoryCursor) -> bool {
+    let Some(token) = at.after.filter(|_| at.place & OWN_TOKENS == 0) else {
+        return false;
+    };
+    faces
+        .next_standing(at.place)
+        .is_some_and(|(place, set)| place == at.place && set.peer.tokens().said_alone(token))
+}
+
 /// Whether the token on `key` a walk of `known` read at `at` is the first on it of that walk from the
 /// session's own tokens on, whether this one began there or past them ([`HistoryCursor::PAST_OWN`]):
 /// what a session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot, each key
 /// once, as zenoh's tables answer one from the set of the keys they hold
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). Read again
-/// from the tables, so nothing is kept of what was handed.
+/// from the tables, so nothing is kept of what was handed, and for a peer's token only where
+/// another row of the session's may hold its key (`RemoteTokens::said_alone`): a snapshot of many
+/// tokens that read them all again for each would take the square of them.
 #[cfg(wz_own_snapshot)]
 pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     app: &App<Abi>,
@@ -3856,6 +3877,11 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     at: HistoryCursor,
     key: &str,
 ) -> bool {
+    if alone_on_its_key(faces, at) {
+        return true;
+    }
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    READ_AGAIN.set(READ_AGAIN.get() + 1);
     let on_key = KnownTokens {
         pattern: AskedKey::new(key),
         own: true,
@@ -5000,6 +5026,79 @@ mod tests {
                 ("demo/both".to_owned(), true),
             ]
         );
+    }
+
+    /// A snapshot the session's own tokens answer too is handed each key once, the session's own
+    /// first, and reads the tokens again only for those whose key another row may hold: of the
+    /// peers' tokens, the ones another peer or the session itself says too. Turned red by a walk
+    /// that hands a key each time a token on it is read, by one that takes a peer's token for the
+    /// only one on a key the session's own is on (`alone_on_its_key`), and by one that reads every
+    /// token again for each.
+    #[cfg(all(wz_own_snapshot, feature = "std", feature = "listen"))]
+    #[test]
+    fn a_snapshot_reads_the_tokens_again_only_for_a_key_another_row_holds() {
+        use wz_session_core::link_restriction::RowLinks;
+        use wz_session_core::session_tables::{KeyForm, TableRows};
+
+        const PEERS: [FaceId; 2] = [5, 6];
+        let limits = SessionLimits::defaults();
+        let pools = PeerPoolRows {
+            aliases: 16,
+            shared_aliases: 0,
+            remote_decls: 16,
+            shared_decls: 0,
+            interests: 16,
+            shared_interests: 0,
+        };
+        let rows = TableRows {
+            tokens: 2,
+            ..observer_rows()
+        };
+        let mut held = try_held_as(3, pools, rows).expect("the arena has the rows");
+        put_in(&mut held.state, 0, DIAL_FACE, &limits);
+        for key in ["demo/own", "demo/5/1"] {
+            held.state
+                .app
+                .tables
+                .declare_token(key, KeyForm::default())
+                .map_err(|refused| refused.why)
+                .expect("a row for the token");
+        }
+        for id in PEERS {
+            add_in(&mut held.state, id, &limits).expect("a free place");
+            for token in [1, 2, 3] {
+                token_in(&mut held.state, id, token, 0);
+            }
+            token_on(&mut held.state, id, 4, "demo/both", 0);
+        }
+
+        let known = KnownTokens {
+            own: true,
+            keys_once: true,
+            ..KnownTokens::of_faces(AskedKey::new("demo/**"), RowLinks::ANY)
+        };
+        let before = READ_AGAIN.get();
+        let mut walk = KnownWalk::new();
+        let mut read = Vec::new();
+        while walk.step(&held.state.app, &held.state.faces, known) {
+            read.push(walk.key().to_owned());
+            assert!(read.len() <= 10, "it ends: {read:?}");
+        }
+        assert_eq!(
+            read,
+            [
+                "demo/own",
+                "demo/5/1",
+                "demo/5/2",
+                "demo/5/3",
+                "demo/both",
+                "demo/6/1",
+                "demo/6/2",
+                "demo/6/3",
+            ]
+        );
+        // The session's own two, its peer's on the key of one of them, and the two on one key.
+        assert_eq!(READ_AGAIN.get() - before, 5);
     }
 
     /// A history lets go of the session between two tokens, and meanwhile a face may go and leave its

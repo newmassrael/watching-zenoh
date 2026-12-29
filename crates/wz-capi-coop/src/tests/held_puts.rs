@@ -324,6 +324,38 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
     });
 }
 
+/// A run makes so many puts and no more, its link with room for all of them, and comes again as the session
+/// steps: the thread that ended the answer goes on with what it does, and the puts leave in order, each
+/// once, with no wait. The CONTROL is that no put of one run is refused twice. Turned red by a run that
+/// goes on while its program has something to put, or by one that stops with no run after it.
+#[test]
+fn a_run_with_more_to_put_leaves_the_thread_it_is_on() {
+    const MOST: usize = 16;
+    each_seed(|seed| {
+        let waits = payloads(MANY + 16, 8);
+        let world = Dialled::new(seed);
+        let (sim, engine) = (&world.sim, &world.engine);
+        let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+        let node = program.node();
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
+        let row = unsafe { asked(sim, engine, &world.kept, &node) };
+        let started = sim.clock().now_us();
+        let put = || waits.len() - program.waits.borrow().len();
+        engine.release_query(row);
+        assert_eq!((put(), program.runs.get()), (MOST, 1), "seed {seed}");
+        sim.rest(engine);
+        assert_eq!(
+            program.came_back(),
+            2,
+            "seed {seed}: 40 puts are three runs"
+        );
+        program.assert_all_sent(&waits);
+        assert!(world.heard() == waits, "seed {seed}");
+        assert_eq!(sim.clock().now_us(), started, "no wait was made");
+    });
+}
+
 /// A put of many fragments goes on from the one the link stopped at, each time the link has room
 /// again, and arrives whole, once. Turned red by a chain begun again from its first fragment, which
 /// never ends on a link that holds less than the put, or by a chain another send of the run cuts.

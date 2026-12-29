@@ -42,9 +42,34 @@ use wz_host_sync::spin_loop;
 
 use crate::byte_cells::CellFlag;
 use crate::caps::LINK_TX_BATCHES;
-use crate::link::SESSION_TX_SLOTS;
+#[cfg(feature = "link-loss-count")]
+use crate::link::LostFrames;
+use crate::link::{Carried, SESSION_TX_SLOTS};
 
 mod book;
+
+/// What a writer says of the record it hands back: the mark its reader reads before it takes it
+/// ([`TxRing::first_mark`]), and what the frame carries, which is counted where the record is
+/// dropped unwritten ([`TxRing::take_unwritten`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marked {
+    pub(crate) mark: u8,
+    pub(crate) carried: Carried,
+}
+
+impl Marked {
+    /// Marked `mark`, of a frame that carries `carried`.
+    pub const fn of(mark: u8, carried: Carried) -> Self {
+        Self { mark, carried }
+    }
+}
+
+/// Marked, of a frame that carries no message of the session's.
+impl From<u8> for Marked {
+    fn from(mark: u8) -> Self {
+        Self::of(mark, Carried::NONE)
+    }
+}
 
 /// The book of a ring's records, one place for each record it may hold.
 type Book = book::Book<RING_RECORDS>;
@@ -432,7 +457,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     pub unsafe fn hand_through(
         &self,
         index: usize,
-        mark: u8,
+        mark: impl Into<Marked>,
         seal: impl FnOnce(&mut [u8], bool) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
@@ -523,6 +548,31 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         sent
     }
 
+    /// Drop unwritten the first record, where it is published and no reader takes of it: how many
+    /// bytes were left of it, none where they do not lie in the ring.
+    pub fn drop_first(&self) -> Option<usize> {
+        let (from, to) = self.with_book(Book::drop_first)?;
+        Some(if self.holds(from, to) {
+            to.saturating_sub(from)
+        } else {
+            0
+        })
+    }
+
+    /// The published record at `index` ([`Reservation::index`]) carries `carried` from here on
+    /// ([`Carried::ANSWERED`]); one gone meanwhile is left gone.
+    #[cfg(feature = "link-loss-count")]
+    pub fn carries(&self, index: usize, carried: Carried) {
+        self.with_book(|book| book.carries(index, carried));
+    }
+
+    /// The frames handed back that were dropped unwritten since this was last asked, and what
+    /// they carried.
+    #[cfg(feature = "link-loss-count")]
+    pub fn take_unwritten(&self) -> LostFrames {
+        self.with_book(Book::take_unwritten)
+    }
+
     /// Hand `write` what is left of the first record's wire bytes, where it is published, and
     /// count as many as it answers it took, no more than it was handed: once they are taken whole,
     /// the record is taken and the next one is first. What a stream link writes its records by, a
@@ -537,7 +587,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
             return Ok(0);
         };
         if !self.holds(from, to) {
-            self.end_take(index, 0, 0);
+            self.with_book(|book| book.drop_unwritten(index));
             return Err(RingBroken);
         }
         // SAFETY: the record is published and the oldest: the writer reaches none of it, and it is

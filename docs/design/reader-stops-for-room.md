@@ -196,6 +196,16 @@ have that end or the spent wait above, whichever comes first.
 | TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
+That expiry is of a message the read owes. What a link owes for frames answered as sent has no expiry:
+the link keeps them while its peer lives, which its lease alone judges, so a peer that speaks while its
+program holds its reader keeps its link and hears every frame. A deployment that would rather lose such
+a peer states `LINK_TX_NO_PROGRESS_MS`. The session then asks each link, as it reads its deadlines, how
+long its stream took none of what it is owed (`BoxedLinkDriver::takes_nothing_ms`), and ends one past
+the bound with the one body that ends a link whose lease ran out (`drive::end_as_expired`). A byte taken
+starts the time again. The time counts from the first of those questions that found the stream taking
+none, and one is due within each bound, so the link ends no sooner than the bound and at most as long
+again after it. At 0, the default, no link is asked.
+
 ## 5. The read stops past a batch
 
 Decided with the coordinator, 2026-12-10: the read of a link stops only when the Requests it read

@@ -526,14 +526,14 @@ enum Command {
     /// Declare subscriber `.1` on the key id `.0` of the sender's space names, with no suffix.
     /// Sent only by the tests of a filter's scope (`tests::filter_scope`), and compiled where they
     /// are, as the next.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
     DeclareSubscriberById(
         wz_session_core::wire_id::ExprId,
         wz_session_core::wire_id::EntityId,
     ),
     /// In one batch window: undeclare id `.0` of the sender's space, then declare the key `.1`
     /// under it.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
     RebindKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
@@ -839,6 +839,7 @@ enum Command {
     /// queryables), which names its key by the sender's mapping with no suffix.
     #[cfg(all(
         feature = "listen",
+        feature = "declare",
         any(
             feature = "push",
             all(feature = "interest-answer", feature = "queryable")
@@ -2398,6 +2399,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "listen",
+                feature = "declare",
                 any(
                     feature = "push",
                     all(feature = "interest-answer", feature = "queryable")
@@ -2837,7 +2839,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "listen"))]
+            #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
             Command::DeclareSubscriberById(key, id) => {
                 use wz_session_core_test_support as fx;
                 let declare = fx::stamped(fx::declare(fx::decl_subscriber(id.into(), key, None)));
@@ -2847,7 +2849,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "listen"))]
+            #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
             Command::RebindKeyexpr(id, key) => {
                 use wz_session_core_test_support as fx;
                 let _ = self.actions.batch_start();
@@ -3649,7 +3651,8 @@ fn longer_than_a_ring() -> Vec<u8> {
 }
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
-/// of itself.
+/// of itself. A droppable message behind another send's wait for room is dropped at once, as
+/// zenoh-pico's is, whatever the build's `tx-held-wait`: a test of that wait states it.
 pub(crate) fn client_config() -> Stated {
     Stated::of(CoopConfig {
         endpoints: crate::open_source::Counted::default(),
@@ -3663,10 +3666,13 @@ pub(crate) fn client_config() -> Stated {
         keep_alive: KeepAliveConf::PICO,
         sn_resolution: wz_session_core::policy::SnResolution::default(),
         link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf::pico_of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::defaults(),
-        ),
+        tx_queue: TxQueueConf {
+            held_drop: wz_session_core::session_init_params::HeldDrop::DropAtOnce,
+            ..TxQueueConf::pico_of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::defaults(),
+            )
+        },
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
@@ -8875,6 +8881,15 @@ mod host_dtls;
 ))]
 #[cfg(feature = "push")]
 mod host_tls;
+// The `tls/` links of sessions of the simulated world: the certificate each listener presents, and
+// the end of a link at its peer's expiry.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen",
+    feature = "threads",
+    feature = "push"
+))]
+mod tls_keys;
 // Two sessions over a `ws/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     feature = "push",
@@ -9206,6 +9221,15 @@ mod ends_in_the_call;
     feature = "queryable"
 ))]
 mod unasked;
+// The one wait of a message that may be dropped for a peer that takes nothing or little.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "link-facts",
+    wz_drop_marks,
+    wz_owes_answers
+))]
+mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
