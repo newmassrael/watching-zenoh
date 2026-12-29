@@ -846,6 +846,12 @@ impl<F: CellFlag> LentByteCells<F> {
         self.class.capacity()
     }
 
+    /// The first byte of the table's first buffer, which the others follow; `None` for a table of
+    /// none.
+    pub fn first(&self) -> Option<NonNull<u8>> {
+        self.class.first()
+    }
+
     /// Whether a buffer of the table is free now, taking nothing.
     pub fn has_free(&self) -> bool {
         self.class.has_free()
@@ -2103,6 +2109,10 @@ mod tests {
         assert_eq!(claims.len(), 3);
         assert_eq!(starts[1] - starts[0], 8, "in order, one after another");
         assert_eq!(starts[2] - starts[1], 8);
+        assert_eq!(
+            table.first().map(|first| first.as_ptr() as usize),
+            Some(starts[0])
+        );
         claims[1].as_mut_slice().fill(9);
         drop(claims.remove(1));
         assert!(table.has_free());
@@ -2119,7 +2129,7 @@ mod tests {
     #[test]
     fn a_table_of_no_cell_lends_none_and_writes_nothing() {
         let none = LentByteCells::<Cell<bool>>::none();
-        assert!(none.claim().is_none());
+        assert!(none.claim().is_none() && none.first().is_none());
         assert_eq!((none.size(), none.capacity(), none.in_use()), (0, 0, 0));
         assert!(!none.has_free());
         let mut cell = [0u32; 1];

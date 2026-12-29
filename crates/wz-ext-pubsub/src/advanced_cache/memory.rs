@@ -2,9 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The memory caches keep their samples in (`CacheMemory`): an arena under one lock of its own, in
-//! which each cache declared there is a queue ([`CacheRows`]) and an advanced subscriber's
-//! hold-back a share. Whoever keeps the memory says where its bytes lie: a session's,
-//! which its caches and its subscribers' hold-backs share, lies where its keeper made it
+//! which each cache declared there is a queue ([`CacheRows`]). Whoever keeps the memory says where
+//! its bytes lie: a session's, which its caches share, lies where its keeper made it
 //! ([`CacheMemory::make_in`]); one program's bytes, sized for one cache's own depth, are lent to it
 //! ([`CacheMemory::lent`]). A cache reaches either the same way ([`CacheIn`]), and chooses what it
 //! does with a sample it has no room for.
@@ -21,7 +20,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use wz_heap::tlsf::GRANULE;
-use wz_session_core::cache_arena::{table_bytes, CacheLate, HOLD_BACK_BYTES};
+use wz_session_core::cache_arena::{table_bytes, CacheLate};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{SourceRef, TimestampHint};
@@ -97,8 +96,8 @@ impl CacheMemory {
     /// # Safety
     /// `place` is at least [`Self::HEAD`] long and aligned as it is, valid for reads and writes as
     /// far as `late` says it is committed, which is past the arena's control and a least block, and
-    /// nothing else reads or writes it while the memory made there stands. `late` is the one count
-    /// of its account that grows, and its block stands as long.
+    /// nothing else reads or writes it while the memory made there stands. Nothing else grows the
+    /// column `late` counts, and its block stands as long.
     pub unsafe fn make_in(place: NonNull<[u8]>, late: CacheLate) -> NonNull<Self> {
         let head = place.cast::<u8>();
         let table = place
@@ -132,31 +131,6 @@ impl CacheMemory {
     /// with a sample it has no room for; `None` when no block is free for the cache's queue.
     pub fn declare(&self, config: CacheConfig, overflow: Overflow) -> Option<CacheRows> {
         self.with_table(|table| CacheRows::declare(config, overflow, table))?
-    }
-
-    /// An advanced subscriber's share, an arena in one block of the memory's ([`HOLD_BACK_BYTES`]),
-    /// whose one holder takes and gives in it with no lock of the memory's until it gives it back
-    /// ([`Self::release`]); `None` when the memory's samples gathered leave no block that long
-    /// free.
-    pub fn reserve(&self) -> Option<CacheTable> {
-        self.with_table(|table| {
-            let (id, bytes) = records::take(table, HOLD_BACK_BYTES).or_else(|| {
-                records::gather(table).then(|| records::take(table, HOLD_BACK_BYTES))?
-            })?;
-            let block = records::at(table.area(), id).cast::<u8>();
-            // SAFETY: the block just taken, past its head, the share's alone until it is given back.
-            unsafe { CacheTable::over(block.add(GRANULE), bytes - GRANULE) }
-        })?
-    }
-
-    /// Give back a share [`Self::reserve`] took, whose every record was let go of.
-    ///
-    /// # Safety
-    /// The share is this memory's, taken by [`Self::reserve`], and nothing reaches it or a block of
-    /// it again.
-    pub unsafe fn release(&self, share: CacheTable) {
-        // SAFETY: the caller's: the share's span is a block of the memory's past its head.
-        self.with_table(|table| unsafe { table.give(share.base().sub(GRANULE)) });
     }
 
     /// How many bytes of the memory's blocks are free.

@@ -83,8 +83,9 @@ unsafe fn report(session: *const z_loaned_session_t) -> (zext_session_memory_t, 
 }
 
 /// Holds that all `summary` counts is committed but, where the build commits a session's block in
-/// parts, the bytes of its keys no key has reached, those of its advanced caches no sample has and
-/// the rows its peers share, less the pages each shares with what lies beside it. What each face is kept of the peers' rows is committed:
+/// parts, the bytes of its keys no key has reached, those of its advanced caches no sample has, the
+/// places of its advanced entities none was declared in and the rows its peers share, less the pages
+/// each shares with what lies beside it. What each face is kept of the peers' rows is committed:
 /// how many they are is the engine's own to hold (`late_rows`), and here they are the lesser part.
 fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     summary: &zext_session_memory_t,
@@ -108,9 +109,9 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     } else {
         0
     };
-    let caches: usize = if in_parts {
+    let advanced: usize = if in_parts {
         rows.iter()
-            .filter(|row| row.basis.contains("ADVANCED_CACHE_BYTES"))
+            .filter(|row| row.basis.contains("ADVANCED"))
             .map(|row| row.door.total_bytes)
             .sum()
     } else {
@@ -118,9 +119,9 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     };
     let waiting = summary.total_bytes - summary.committed_bytes;
     assert!(
-        waiting <= far + caches + pools && waiting + 4 * PAGE >= far + caches + pools / 2,
-        "{waiting} bytes wait of {far} of the keys, {caches} of the caches and {pools} of the \
-         peers' rows: {summary:?}"
+        waiting <= far + advanced + pools && waiting + 8 * PAGE >= far + advanced + pools / 2,
+        "{waiting} bytes wait of {far} of the keys, {advanced} of the caches and the advanced \
+         entities and {pools} of the peers' rows: {summary:?}"
     );
 }
 
@@ -418,6 +419,87 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         world.close(dialer);
         world.close(listener);
     }
+}
+
+/// The declaration of an advanced subscriber commits the few pages it writes, however long the bytes
+/// it holds samples back in are, and one in a place a subscriber gave back commits none. Turned red by
+/// a declaration that commits the bytes it may hold samples back in.
+#[cfg(all(feature = "advanced", feature = "commit-rows"))]
+#[test]
+fn an_advanced_subscribers_declaration_commits_the_few_pages_it_writes() {
+    use wz_capi_pico::advanced::{
+        ze_advanced_subscriber_move, ze_advanced_subscriber_options_default,
+        ze_declare_advanced_subscriber, ze_owned_advanced_subscriber_t,
+        ze_undeclare_advanced_subscriber,
+    };
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_loaned_sample_t, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan,
+    };
+    /// More than one declaration writes, and far less than the bytes it holds samples back in.
+    const MOST: usize = 64 * 1024;
+    const { assert!(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES >= 4 * MOST) };
+    unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut std::ffi::c_void) {}
+    let _program = crate::programs::admit();
+    with_two_sessions(|_, session| {
+        // SAFETY: the session is open for the closure's length, and each handle is this frame's.
+        let committed = || unsafe { report(session) }.0.committed_bytes;
+        // SAFETY: as above.
+        let declare = || unsafe {
+            let mut key = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"probe/held".as_ptr()),
+                Z_OK
+            );
+            let mut options = std::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut options);
+            options.recovery.is_enabled = true;
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(unheard), None, std::ptr::null_mut()),
+                Z_OK
+            );
+            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_subscriber(
+                    session,
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_sample_move(&mut closure),
+                    &mut options,
+                ),
+                Z_OK
+            );
+            subscriber
+        };
+        let mut held = vec![committed()];
+        let mut subscribers: Vec<_> = (0..3)
+            .map(|_| {
+                let subscriber = declare();
+                held.push(committed());
+                subscriber
+            })
+            .collect();
+        eprintln!("session memory: {held:?} bytes committed, before and after each declaration");
+        assert!(
+            held.windows(2).all(|of| of[1] - of[0] <= MOST),
+            "{held:?}: a declaration commits at most {MOST}"
+        );
+        let mut last = subscribers.pop().expect("three were declared");
+        // SAFETY: the subscriber is this frame's, given up by this call.
+        let gone =
+            unsafe { ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut last)) };
+        assert_eq!(gone, Z_OK);
+        subscribers.push(declare());
+        assert_eq!(committed(), held[3], "the pages of the place given back");
+        for mut subscriber in subscribers {
+            // SAFETY: as above.
+            let gone = unsafe {
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+            };
+            assert_eq!(gone, Z_OK);
+        }
+    });
 }
 
 /// A session opened with a document that guarantees one row of each table reports what it reserved
