@@ -463,14 +463,13 @@ pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTEREST
 
 /// The interests of a table that lays its rows out in itself, on a policy with no pool and no
 /// allocator behind it: [`MAX_INBOUND_SUB_INTERESTS`], but 16 where a host's build bounds a peer by
-/// more than 1,024, as [`INLINE_REMOTE_DECLS`] is held.
-pub const INLINE_SUB_INTERESTS: usize = if MAX_INBOUND_SUB_INTERESTS > 1024
-    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
-{
-    16
-} else {
-    MAX_INBOUND_SUB_INTERESTS
-};
+/// more than 1,024, and no more than [`SESSION_MAX_INBOUND_SUB_INTERESTS`], as
+/// [`INLINE_REMOTE_DECLS`] is held.
+pub const INLINE_SUB_INTERESTS: usize = inline_rows(
+    MAX_INBOUND_SUB_INTERESTS,
+    16,
+    SESSION_MAX_INBOUND_SUB_INTERESTS,
+);
 
 /// Maximum number of a peer's Interests in key expressions one link keeps under the
 /// `south-on-interest` value of `key-declaration-demand`
@@ -498,14 +497,29 @@ pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
 /// The aliases of a table that lays its rows out in itself, on a policy with no pool and no
 /// allocator behind it: [`MAX_PEER_KEYEXPR_ALIASES`], but the 16 of a microcontroller's image where
 /// a host's build bounds a peer by more than 1,024, whose rows are addresses in a pool and would be
-/// memory of every face here.
-pub const INLINE_KEY_ALIASES: usize = if MAX_PEER_KEYEXPR_ALIASES > 1024
-    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
-{
-    16
-} else {
-    MAX_PEER_KEYEXPR_ALIASES
-};
+/// memory of every face here; and no more than a session holds of all its peers
+/// ([`SESSION_MAX_PEER_KEYEXPR_ALIASES`]), which no pool counts there.
+pub const INLINE_KEY_ALIASES: usize = inline_rows(
+    MAX_PEER_KEYEXPR_ALIASES,
+    16,
+    SESSION_MAX_PEER_KEYEXPR_ALIASES,
+);
+
+/// The rows a table that lays them out in itself has for one peer: `peer`, a peer's bound, but
+/// `few` where a host's build bounds a peer by more than 1,024; and never more than `session`, the
+/// bound of all the session's peers together, as no pool counts them for such a table.
+const fn inline_rows(peer: usize, few: usize, session: usize) -> usize {
+    let rows = if peer > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        few
+    } else {
+        peer
+    };
+    if rows < session {
+        rows
+    } else {
+        session
+    }
+}
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is
@@ -532,13 +546,8 @@ pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
 /// The declarations of one kind of a table that lays its rows out in itself, on a policy with no pool
 /// and no allocator behind it: [`MAX_REMOTE_DECLS`], but 256 where a host's build bounds a peer by
-/// more than 1,024, as [`INLINE_KEY_ALIASES`] is held.
-pub const INLINE_REMOTE_DECLS: usize =
-    if MAX_REMOTE_DECLS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
-        256
-    } else {
-        MAX_REMOTE_DECLS
-    };
+/// more than 1,024, and no more than [`SESSION_MAX_REMOTE_DECLS`], as [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_REMOTE_DECLS: usize = inline_rows(MAX_REMOTE_DECLS, 256, SESSION_MAX_REMOTE_DECLS);
 
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):

@@ -223,6 +223,13 @@ pub trait Storage: 'static {
     /// keeps its rows inline in the table, and the growable one's sequences move theirs as they grow.
     const ROWS_STAY_APART: bool;
 
+    /// Whether a table of what a peer writes keeps its rows in itself, a fixed count of them, so no
+    /// pool of the session's counts what all its peers hold: such tables are held to the session's
+    /// bound of a kind beside the peer's own (`PeerTables::limit_to`). The growable policy's rows
+    /// are as many as the allocator grants, and the lent one's lie in the session's pools with
+    /// `peer-row-pools`.
+    const PEER_ROWS_INLINE: bool;
+
     /// When a table of this policy takes the memory its rows lie in ([`Taken`]).
     const TAKEN: Taken;
 
@@ -1200,6 +1207,7 @@ impl Storage for Heap {
     const ENFORCES_CAPACITY: bool = false;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = false;
+    const PEER_ROWS_INLINE: bool = false;
     const TAKEN: Taken = Taken::AsItGrows;
     type Scratch = Heap;
     type Seq<T, const N: usize> = Vec<T>;
@@ -1265,6 +1273,7 @@ impl Storage for Static {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = false;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtBuild;
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
@@ -1331,6 +1340,7 @@ impl Storage for Lent {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = true;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = !cfg!(feature = "peer-row-pools");
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
@@ -1415,6 +1425,7 @@ impl Storage for Region {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = true;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = NoRows<T>;
@@ -1500,6 +1511,7 @@ impl Storage for OnUse {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtFirstUse;
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;

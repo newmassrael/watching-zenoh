@@ -5664,6 +5664,12 @@ impl<P: Storage> SubscriberPeer<P> {
         self.interests.quota = quota;
     }
 
+    /// The bound [`Self::limit_interests_to`] stated.
+    #[cfg(all(test, feature = "interest-future"))]
+    pub(crate) fn interest_quota(&self) -> crate::limits::MaxInboundSubInterestsHeld {
+        self.interests.quota
+    }
+
     /// The counted refusals of the answers to this peer's interests. All zero on the growable
     /// backing with no quota stated; see [`SubInterestRefusals`].
     pub fn interest_refusals(&self) -> SubInterestRefusals {
