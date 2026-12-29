@@ -288,15 +288,104 @@ pub unsafe fn destination_told(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u3
         return (None, None);
     }
     // SAFETY: the caller's contract.
-    unsafe { destination_of(msg) }
+    unsafe { told_of(msg) }.map_or((None, None), |told| (Some(told.to), told.interface))
 }
 
-/// The destination address and arrival interface the control messages of `msg` give, `None` for
-/// either a message does not give.
+/// The address of this host the sender of `msg`'s datagram reached, which an answer to it leaves
+/// from ([`send_from`]): the one the datagram was sent to, and, for one sent to a broadcast address
+/// or a group, the host's own on Linux and Android, whose kernel names it; `None` where
+/// [`destination_told`] tells none.
 ///
 /// # Safety
 /// `msg` is a header `recvmsg` filled, whose control buffer is live.
-unsafe fn destination_of(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
+pub unsafe fn answer_address(msg: &libc::msghdr) -> Option<IpAddr> {
+    if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+        return None;
+    }
+    // SAFETY: the caller's contract.
+    unsafe { told_of(msg) }.map(|told| told.answers)
+}
+
+/// Send `bytes` to the address of `to_len` bytes at `to` from the address `own` of this host, on a
+/// socket bound to every address of it: `sendmsg` with the source in `IP_PKTINFO` or
+/// `IPV6_PKTINFO`, and no interface named, so the kernel's routes pick the way. What `sendmsg`
+/// answers: the bytes sent, or a negative count with the calling thread's `errno` set.
+///
+/// # Safety
+/// `to` points to a live socket address of `to_len` bytes, of `own`'s family.
+pub unsafe fn send_from(
+    socket: RawSocket,
+    own: IpAddr,
+    to: *const libc::sockaddr,
+    to_len: libc::socklen_t,
+    bytes: &[u8],
+) -> isize {
+    // Zero past the message, which the kernel reads no further than the length given.
+    let mut control = [0u64; DESTINATION_WORDS];
+    let mut iov = libc::iovec {
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
+    };
+    // SAFETY: an all-zero `msghdr` is a valid value of it; its pointers are set below.
+    let mut msg: libc::msghdr = unsafe { core::mem::zeroed() };
+    msg.msg_name = to.cast_mut().cast();
+    msg.msg_namelen = to_len;
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    // SAFETY: an all-zero `in_pktinfo` and `in6_pktinfo` are valid values of them, naming no
+    // interface and no address.
+    let (mut v4, mut v6): (libc::in_pktinfo, libc::in6_pktinfo) = unsafe { core::mem::zeroed() };
+    let (level, kind, info, size) = match own {
+        IpAddr::V4(own) => {
+            v4.ipi_spec_dst.s_addr = u32::from_ne_bytes(own.octets());
+            (
+                libc::IPPROTO_IP,
+                libc::IP_PKTINFO,
+                (&v4 as *const libc::in_pktinfo).cast::<u8>(),
+                size_of::<libc::in_pktinfo>(),
+            )
+        }
+        IpAddr::V6(own) => {
+            v6.ipi6_addr.s6_addr = own.octets();
+            (
+                libc::IPPROTO_IPV6,
+                libc::IPV6_PKTINFO,
+                (&v6 as *const libc::in6_pktinfo).cast::<u8>(),
+                size_of::<libc::in6_pktinfo>(),
+            )
+        }
+    };
+    // SAFETY: `CMSG_SPACE` and `CMSG_LEN` only compute. The control buffer has the room of the larger
+    // message, so the one header and its data lie in it, aligned as the buffer's words are; `info`
+    // points to a live value of `size` bytes. The caller answers for `to`, and `sendmsg` writes
+    // through none of the pointers.
+    unsafe {
+        msg.msg_controllen = libc::CMSG_SPACE(size as c_uint) as _;
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = level;
+        (*cmsg).cmsg_type = kind;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(size as c_uint) as _;
+        core::ptr::copy_nonoverlapping(info, libc::CMSG_DATA(cmsg), size);
+        libc::sendmsg(socket, &msg, 0)
+    }
+}
+
+/// What the control messages of one datagram tell of it.
+struct Told {
+    /// The address it was sent to.
+    to: IpAddr,
+    /// The address of this host an answer to it leaves from.
+    answers: IpAddr,
+    /// The interface it arrived on.
+    interface: Option<u32>,
+}
+
+/// What the control messages of `msg` tell, `None` where none tells a destination.
+///
+/// # Safety
+/// `msg` is a header `recvmsg` filled, whose control buffer is live.
+unsafe fn told_of(msg: &libc::msghdr) -> Option<Told> {
     // SAFETY: the caller's contract; each header the walk gives lies in the control buffer.
     let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(msg) };
     while !cmsg.is_null() {
@@ -316,12 +405,17 @@ unsafe fn destination_of(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
         {
             // SAFETY: the message holds a whole `in_pktinfo`, read where it lies, unaligned.
             let info: libc::in_pktinfo = unsafe { core::ptr::read_unaligned(data.cast()) };
-            return (
-                Some(IpAddr::V4(Ipv4Addr::from(
-                    info.ipi_addr.s_addr.to_ne_bytes(),
-                ))),
-                index_of(info.ipi_ifindex),
-            );
+            let address = |at: libc::in_addr| IpAddr::V4(Ipv4Addr::from(at.s_addr.to_ne_bytes()));
+            let to = address(info.ipi_addr);
+            return Some(Told {
+                to,
+                answers: if cfg!(any(target_os = "linux", target_os = "android")) {
+                    address(info.ipi_spec_dst)
+                } else {
+                    to
+                },
+                interface: index_of(info.ipi_ifindex),
+            });
         }
         if level == libc::IPPROTO_IPV6
             && kind == libc::IPV6_PKTINFO
@@ -329,15 +423,17 @@ unsafe fn destination_of(msg: &libc::msghdr) -> (Option<IpAddr>, Option<u32>) {
         {
             // SAFETY: the message holds a whole `in6_pktinfo`, read where it lies, unaligned.
             let info: libc::in6_pktinfo = unsafe { core::ptr::read_unaligned(data.cast()) };
-            return (
-                Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr))),
-                index_of(info.ipi6_ifindex),
-            );
+            let to = IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr));
+            return Some(Told {
+                to,
+                answers: to,
+                interface: index_of(info.ipi6_ifindex),
+            });
         }
         // SAFETY: `cmsg` is a header of `msg`'s buffer.
         cmsg = unsafe { libc::CMSG_NXTHDR(msg, cmsg) };
     }
-    (None, None)
+    None
 }
 
 /// A length as the host's field gives it, of whichever integer type its header declares
