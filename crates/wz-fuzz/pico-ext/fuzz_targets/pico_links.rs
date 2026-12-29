@@ -1333,6 +1333,7 @@ unsafe fn cause_of(event: *const zext_loaned_link_event_with_cause_t) -> zext_li
                 | ZEXT_LINK_CAUSE_OVERREAD
                 | ZEXT_LINK_CAUSE_MID_FRAME
                 | ZEXT_LINK_CAUSE_BROKEN_STATE
+                | ZEXT_LINK_CAUSE_PROTOCOL
                 | ZEXT_LINK_CAUSE_OTHER
         ),
         "a link event's cause of kind {}",
