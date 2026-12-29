@@ -2161,12 +2161,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
     /// have joined after the last one left, and drops what a node it does not know sends, so what
-    /// the program sends from here on reaches it. Where the last that
-    /// answered one left too lately for it (`MulticastDispatcher::join_due_ms`) none goes yet: the
-    /// group's step sends one at its time, for
-    /// every member met by then, or the program's next message takes it ahead
-    /// (`GroupTx::join_if_awaited`). Under the group row's send place, waited for while another thread holds it, with the session's lock
-    /// let go of (`Self::answer_member`). Whether none is owed any more: not where the socket had
+    /// the program sends from here on reaches it. Where the member was met again and the last answer
+    /// left too lately for it (`MulticastDispatcher::join_due_ms`) none goes yet: the group's step
+    /// sends one at its time, for every member met by then, or the program's next message takes it
+    /// ahead (`GroupTx::join_if_awaited`). Under the group row's send place, waited for while
+    /// another thread holds it, with the session's lock let go of (`Self::answer_member`). Whether none is owed any more: not where the socket had
     /// no room for it.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]

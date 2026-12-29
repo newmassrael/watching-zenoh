@@ -647,6 +647,16 @@ struct StepWalk {
     deadline_us: u64,
 }
 
+/// When the JOIN owed at `due_ms` leaves under the holder `H`: then, or at once under one whose own
+/// sends take none ahead (`GroupHost::JOINS_AHEAD`), which would lose what they say till then.
+fn answer_due_ms<L: GroupLink + ?Sized, H: GroupHost<L>>(due_ms: u64) -> u64 {
+    if H::JOINS_AHEAD || due_ms == u64::MAX {
+        due_ms
+    } else {
+        0
+    }
+}
+
 /// How the reads of a step run ([`GroupStep::waits_until`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StepRun {
@@ -919,9 +929,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// what the socket holds at the step's reading, as with no call.
     ///
     /// The run ends at a wait that kept nothing, inside a datagram the socket keeps, at a hand that
-    /// takes no other (a closed session's) or reads on no further, at the deadline, and where the
-    /// hand owes the session a turn (`EventSink::owes_turn`), however many more datagrams the group
-    /// holds. The hand is told before each wait (`EventSink::waits`), and the clock is read through
+    /// takes no other (a closed session's) or reads on no further, at the deadline, at the time of a
+    /// JOIN owed the members met ([`MulticastDispatcher::join_due_ms`]), and where the hand owes the
+    /// session a turn (`EventSink::owes_turn`), however many more datagrams the group holds. The hand is told before each wait (`EventSink::waits`), and the clock is read through
     /// the reads' ([`Self::reads`]): reads with none wait for nothing.
     pub fn waits_until(&mut self, since_us: u64, deadline_us: u64) {
         let walk = &mut self.walk;
@@ -1231,17 +1241,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // due under it.
         let events = Held::of(events);
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
-        // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`): once the
-        // last is old enough, under a holder whose own sends do not lose what they say by it.
+        // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`), or
+        // one met again once the last is old enough, under a holder whose own sends do not lose
+        // what they say by it.
         let members = table.get(events.hold());
         if let Some(soon) = members.tells_owed_join() {
             parts.host.join_awaited(soon);
         }
-        self.answer_due_ms = match members.join_due_ms() {
-            u64::MAX => u64::MAX,
-            due_ms if H::JOINS_AHEAD => due_ms,
-            _ => 0,
-        };
+        self.answer_due_ms = answer_due_ms::<L, H>(members.join_due_ms());
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
         // held, as may the first of those the walk left. A datagram the socket keeps is read on at
         // once.
@@ -1460,6 +1467,7 @@ where
                     if self.step.holds_whole_unit() && sink.takes_another() && self.read(sink) {
                         return true;
                     }
+                    let answer_due_ms = answer_due_ms::<L, H>(self.parts.table.join_due_ms());
                     let walk = &mut self.step.walk;
                     if walk.run == StepRun::Held {
                         return false;
@@ -1467,6 +1475,7 @@ where
                     walk.run = if walk.kept
                         || !sink.takes_another()
                         || walk.now_us >= walk.deadline_us
+                        || walk.now_ms >= answer_due_ms
                         || sink.owes_turn(walk.now_us)
                     {
                         StepRun::Over
@@ -1482,8 +1491,13 @@ where
                     // Before each wait, which may last to the run's deadline.
                     self.judge_owed(sink);
                     sink.waits();
+                    // A JOIN the reads of the run came to owe later is sent by the next step, so no
+                    // wait lasts past its time.
+                    let answer_due_ms = answer_due_ms::<L, H>(self.parts.table.join_due_ms());
                     let walk = &self.step.walk;
-                    let left_us = walk.deadline_us.saturating_sub(walk.now_us);
+                    let answer_us =
+                        (answer_due_ms.saturating_sub(walk.now_ms)).saturating_mul(1000);
+                    let left_us = (walk.deadline_us.saturating_sub(walk.now_us)).min(answer_us);
                     let kept = self
                         .parts
                         .link
@@ -1572,7 +1586,7 @@ where
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::multicast_dispatch::{MulticastConfig, JOIN_SOON_MS};
+    use crate::multicast_dispatch::{MulticastConfig, JOIN_AGAIN_MS};
     use crate::multicast_join::encode_join;
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use alloc::collections::VecDeque;
@@ -2176,6 +2190,48 @@ mod tests {
         fn takes_units(&mut self, _begun: bool) {}
     }
 
+    /// Members that keep no chain, each JOIN owed at once to one met taken as it is met, as the hand
+    /// of an arrival sends it.
+    #[cfg(feature = "session-unicast")]
+    struct AnsweredAsMet;
+
+    #[cfg(feature = "session-unicast")]
+    impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS, G, W>
+        for AnsweredAsMet
+    {
+        type Resume = core::convert::Infallible;
+
+        fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
+            &mut self,
+            table: &mut TableRef<'_, MAX_PEERS, G, W>,
+            params: &MulticastParams,
+            read: GroupRead<'_, Self::Resume>,
+            events: &mut E,
+            stats: &R,
+        ) -> Option<Self::Resume> {
+            let resume = NoChains.walk(table, params, read, events, stats);
+            let _ = table.get(Held::of(events).hold()).take_owed_join();
+            resume
+        }
+
+        fn sweep<F: EventSink + ?Sized>(
+            &mut self,
+            table: &mut TableRef<'_, MAX_PEERS, G, W>,
+            now_ms: u64,
+            events: &mut Held<'_, F>,
+        ) {
+            NoChains.sweep(table, now_ms, events);
+        }
+
+        fn due_ms(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn let_go_every(&mut self) {}
+
+        fn bound_messages(&mut self, _max_bytes: usize) {}
+    }
+
     /// One step of a session at `since_us` whose reads are one run from there up to
     /// `deadline_us`, `most` datagrams after each wait, the clock read from `clock`: the
     /// datagrams it read.
@@ -2197,7 +2253,7 @@ mod tests {
             table: &mut table,
             link: wire,
             host: &mut Beacon,
-            chains: &mut NoChains,
+            chains: &mut AnsweredAsMet,
         };
         let now_ms = clock.ask(ClockAsk::MsAt(since_us));
         step.reading(now_ms, most, &*parts.link, false);
@@ -2596,6 +2652,57 @@ mod tests {
         );
     }
 
+    /// A JOIN a run's reads come to owe a member met again leaves at its time, however long the run
+    /// may wait: the wait behind the datagram that owed it lasts no longer, and a run whose waits
+    /// go on keeping datagrams ends there. The CONTROLs are the waits before it, each for what is
+    /// left of the run's time, and the step after the run, which sends the JOIN. Turned red by a run
+    /// that waits to its deadline (`StepReads::take_run` without the time of the JOIN owed).
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_waits_no_longer_than_a_join_it_came_to_owe() {
+        for goes_on in [false, true] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let join = join_of([0x11, 0x22, 0x33, 0x44]);
+            wire.waiting = [(join.clone(), at(7447)), (join.clone(), at(7448))].into();
+            if goes_on {
+                wire.waiting
+                    .extend([(join.clone(), at(7448)), (join, at(7448))]);
+            }
+            let read = run_at(
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                NonZeroUsize::MIN,
+                1_000_000,
+                1_100_000,
+                &Readings::of(&[1_001_000, 1_002_000, 1_006_000]),
+                &mut RunHand::default(),
+            );
+            assert_eq!(
+                wire.waits,
+                [
+                    (100_000, 1_000_000),
+                    (99_000, 1_001_000),
+                    (4_000, 1_002_000)
+                ],
+                "{goes_on}"
+            );
+            assert_eq!(read, 2 + usize::from(goes_on));
+            assert_eq!(wire.waiting.len(), usize::from(goes_on), "the next step's");
+            let due_ms = 1_001 + JOIN_AGAIN_MS;
+            assert_eq!(step.held_due_ms(), Some(due_ms), "{goes_on}");
+            assert_eq!(wire.sent.len(), 1, "CONTROL: the open's");
+            let mut quiet = |_: IterationEvent<'_, '_>| {};
+            assert!(
+                step_at(&mut dispatcher, &mut wire, &mut step, due_ms, 1, &mut quiet).is_none()
+            );
+            assert_eq!(wire.sent.len(), 2, "the JOIN at its time: {goes_on}");
+        }
+    }
+
     /// Chains whose walk of a datagram stops inside it the first time where `stops`, and reads its
     /// rest the second.
     #[cfg(feature = "session-unicast")]
@@ -2826,22 +2933,21 @@ mod tests {
         assert_eq!(wire.sent.len(), 3, "CONTROL: the asked JOIN left");
     }
 
-    /// The members met in the reads of one step are answered with one JOIN: at the next step where
-    /// the session's last is [`JOIN_SOON_MS`] old, and once it is where it is not, the step due
-    /// then. The CONTROL is the first beacon and both members admitted. Turned red by a step that
-    /// leaves a member met to the next beacon, one that sends a JOIN for each
-    /// (`MulticastDispatcher::take_owed_join`), or one that sends it sooner
-    /// (`JoinDebt::owe`).
+    /// The members met in the reads of one step are answered with one JOIN at the next step, however
+    /// lately the session's last left, and one met again waits until that is [`JOIN_AGAIN_MS`] old,
+    /// the step due then. The CONTROL is the first beacon and both members admitted. Turned red by
+    /// a step that leaves a member met to the next beacon, one that sends a JOIN for each
+    /// (`MulticastDispatcher::take_owed_join`), or one that holds a new member back or answers one met
+    /// again as soon (`JoinDebt::owe`).
     #[test]
     fn the_members_met_in_one_step_are_answered_with_one_join() {
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut wire = Wire::default();
         let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
             GroupStep::opened(&mut dispatcher, &mut wire, None);
-        let mut takes = |now_ms, met: &[u8]| {
-            for id in met {
-                wire.inbound
-                    .push_back((join_of([*id; 4]), at(7400 + u16::from(*id))));
+        let mut takes = |now_ms, met: &[(u8, u16)]| {
+            for (id, port) in met {
+                wire.inbound.push_back((join_of([*id; 4]), at(*port)));
             }
             let mut quiet = |_: IterationEvent<'_, '_>| {};
             assert!(
@@ -2849,14 +2955,17 @@ mod tests {
             );
             (wire.sent.len(), step.held_due_ms())
         };
-        let due = Some(JOIN_SOON_MS);
-        assert_eq!(takes(0, &[0x11, 0x22]), (1, due), "CONTROL: the beacon");
-        assert_eq!(takes(1, &[]), (1, due), "too soon for another");
-        assert_eq!(takes(JOIN_SOON_MS, &[]).0, 2, "one for the two");
-        assert_eq!(takes(JOIN_SOON_MS + 1, &[]).0, 2);
-        assert_eq!(takes(300, &[0x33, 0x44]), (2, None), "the last is old");
-        assert_eq!(takes(301, &[]).0, 3, "one for the two, at once");
-        assert_eq!(takes(302, &[]).0, 3);
+        let two = [(0x11, 7447), (0x22, 7448)];
+        assert_eq!(takes(0, &two), (1, None), "CONTROL: the beacon");
+        assert_eq!(takes(1, &[]).0, 2, "one for the two, at once");
+        assert_eq!(takes(2, &[]).0, 2);
+        assert_eq!(takes(3, &[(0x33, 7449)]), (2, None), "one more is met");
+        assert_eq!(takes(4, &[]).0, 3, "at once all the same");
+        let due_ms = 4 + JOIN_AGAIN_MS;
+        assert_eq!(takes(5, &[(0x33, 7450)]), (3, Some(due_ms)), "met again");
+        assert_eq!(takes(due_ms - 1, &[]).0, 3, "too soon for another");
+        assert_eq!(takes(due_ms, &[]).0, 4);
+        assert_eq!(takes(due_ms + 1, &[]).0, 4);
         assert_eq!(dispatcher.active_peers(), 4, "CONTROL: every one admitted");
     }
 
@@ -2881,69 +2990,55 @@ mod tests {
         }
     }
 
-    /// A member met right behind a beacon of a step is answered by the next step, however lately the
-    /// beacon left, as one that comes back past its lease is by a session that woke past its own: a
-    /// beacon answers none. The CONTROL is the JOIN the session opened with, which those that open
-    /// with it are gathered behind. Turned red by a beacon that holds back what is owed behind it
+    /// A member met right behind a beacon of a step, or behind the JOIN the session opened with, is
+    /// answered by the next step, one met again too: a beacon answers none. The CONTROLs are the
+    /// two beacons. Turned red by a beacon that holds back what is owed behind it
     /// (`JoinDebt::left`).
     #[test]
     fn a_member_met_right_behind_a_beacon_is_answered_by_the_next_step() {
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
-        let beats_ms = mine.join_interval_ms;
+        let next_ms = 2 * mine.join_interval_ms;
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut wire = Wire::default();
         let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
             GroupStep::opened(&mut dispatcher, &mut wire, None);
-        let mut takes = |now_ms, met: Option<u8>| {
-            if let Some(id) = met {
-                wire.inbound
-                    .push_back((join_of([id; 4]), at(7400 + u16::from(id))));
+        let mut takes = |now_ms, met: Option<u16>| {
+            if let Some(port) = met {
+                wire.inbound.push_back((join_of([0x11; 4]), at(port)));
             }
-            let outcome = step.step(
-                StepInput {
-                    params: &mine,
-                    now_ms,
-                    most: NonZeroUsize::MIN,
-                    stop: false,
-                },
-                StepParts {
-                    table: &mut TableRef::of(&mut dispatcher),
-                    link: &mut wire,
-                    host: &mut Holder::<true>(None),
-                    chains: &mut NoChains,
-                },
-                &mut |_: IterationEvent<'_, '_>| {},
-                &(),
+            let mut quiet = |_: IterationEvent<'_, '_>| {};
+            assert!(
+                step_at(&mut dispatcher, &mut wire, &mut step, now_ms, 1, &mut quiet).is_none()
             );
-            assert!(outcome.is_none());
             wire.sent.len()
         };
-        assert_eq!(takes(0, Some(0x11)), 1, "CONTROL: the open's");
-        assert_eq!(takes(1, None), 1, "CONTROL: gathered behind it");
-        assert_eq!(takes(JOIN_SOON_MS, None), 2);
-        let next_ms = JOIN_SOON_MS + 2 * beats_ms;
-        assert_eq!(takes(next_ms, Some(0x22)), 3, "the beacon");
-        assert_eq!(takes(next_ms, None), 4, "the answer, the same instant");
+        assert_eq!(takes(0, Some(7447)), 1, "CONTROL: the open's");
+        assert_eq!(takes(0, None), 2, "the answer, the same instant");
+        assert_eq!(takes(next_ms, Some(7448)), 3, "CONTROL: the beacon");
+        assert_eq!(takes(next_ms, None), 4, "one met again as well");
         assert_eq!(takes(next_ms + 1, None), 4);
     }
 
-    /// A holder whose own sends take no JOIN ahead has one owed to a member met leave at the next step,
-    /// however lately the last left, and one a holder sent between two steps is no step's to send
-    /// again: owed still where another member was met since. The CONTROL is the first beacon. Turned
-    /// red by a JOIN kept from such a holder (`GroupStep::settle`), or by one that left unread
+    /// A holder whose own sends take no JOIN ahead has one owed to a member met again leave at the
+    /// next step, however lately the last left, and one a holder sent between two steps is no
+    /// step's to send again: owed still where another member was met since. The CONTROL is the first
+    /// step's count, the beacon and the JOIN that answered the member as it was new. Turned red by
+    /// a JOIN kept from such a holder (`GroupStep::settle`), or by one that left unread
     /// (`GroupHost::joined_beside`).
     #[test]
     fn a_join_waits_for_no_holder_that_takes_none_ahead_and_is_sent_once() {
-        /// How many JOINs left by the steps at 0, where a member is met, at 1, before which the holder
-        /// sent `beside`, and at `last_ms`.
+        /// How many JOINs left by the steps at 1, where a member is met again, at 2, before which the
+        /// holder sent `beside`, and at `last_ms`.
         fn sent<const AHEAD: bool>(beside: Option<bool>, last_ms: u64) -> [usize; 3] {
             let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let mut wire = Wire::default();
             let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
                 GroupStep::opened(&mut dispatcher, &mut wire, None);
-            wire.inbound.push_back((join_of([0x11; 4]), at(7447)));
-            [(0, None), (1, beside), (last_ms, None)].map(|(now_ms, beside)| {
+            let mut takes = |now_ms, met: Option<u16>, beside| {
+                if let Some(port) = met {
+                    wire.inbound.push_back((join_of([0x11; 4]), at(port)));
+                }
                 let outcome = step.step(
                     StepInput {
                         params: &mine,
@@ -2962,14 +3057,26 @@ mod tests {
                 );
                 assert!(outcome.is_none());
                 wire.sent.len()
-            })
+            };
+            takes(0, Some(7447), None);
+            [
+                takes(1, Some(7448), None),
+                takes(2, None, beside),
+                takes(last_ms, None, None),
+            ]
         }
-        assert_eq!(sent::<false>(None, 2), [1, 2, 2], "at the next step");
-        assert_eq!(sent::<true>(None, JOIN_SOON_MS), [1, 1, 2], "at its time");
-        let past = JOIN_SOON_MS + 1;
-        assert_eq!(sent::<true>(Some(true), past), [1, 1, 1], "sent beside");
-        assert_eq!(sent::<true>(Some(false), past - 1), [1, 1, 1], "too soon");
-        assert_eq!(sent::<true>(Some(false), past), [1, 1, 2], "one met since");
+        assert_eq!(sent::<false>(None, 3), [2, 3, 3], "at the next step");
+        let due_ms = 1 + JOIN_AGAIN_MS;
+        assert_eq!(sent::<true>(None, due_ms - 1), [2, 2, 2], "too soon");
+        assert_eq!(sent::<true>(None, due_ms), [2, 2, 3], "at its time");
+        assert_eq!(sent::<true>(Some(true), due_ms), [2, 2, 2], "sent beside");
+        let next_ms = 2 + 2 * JOIN_AGAIN_MS;
+        assert_eq!(
+            sent::<true>(Some(false), next_ms - 1),
+            [2, 2, 2],
+            "one met since, whose own waits twice as long"
+        );
+        assert_eq!(sent::<true>(Some(false), next_ms), [2, 2, 3]);
     }
 
     /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
