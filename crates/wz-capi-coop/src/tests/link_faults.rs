@@ -695,8 +695,10 @@ fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
             let (sim, (listener, _), (client, _), at) = linked(seed);
             let told = Arc::new(Mutex::new((Vec::new(), None)));
             let into = told.clone();
-            declare(&client, ASKED, move |engine, query, row| {
-                let kept = keeps.then(|| engine.keep_query(row).expect("room to keep the query"));
+            declare(client.hold(), ASKED, move |engine, query, row| {
+                let kept = keeps
+                    .then(|| engine.keep_query(row).expect("room to keep the query"))
+                    .flatten();
                 let made: Vec<_> = (0..REPLIES)
                     .map(|number| reply_own(engine, query, row, &[number; 100]).is_ok())
                     .collect();
