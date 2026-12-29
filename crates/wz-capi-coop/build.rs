@@ -294,6 +294,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_drop_marks)");
@@ -808,6 +809,11 @@ fn main() {
     let replies_wait = owes_answers && peer_progress;
     if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
+        // One made in its query's callback reads on the links nothing else reads meanwhile
+        // (`Session::read_on`), where a link of the runtime is read ahead of its step.
+        if stated(LINK_OWES) == Some(true) {
+            println!("cargo:rustc-cfg=wz_reads_on");
+        }
     }
     // The answers to a link stand in one line: one that waits for the link's room and those the
     // session's reader holds for it take turns at that room, where another thread's sends wait beside

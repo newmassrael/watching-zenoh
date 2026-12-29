@@ -126,7 +126,11 @@ typedef struct zext_session_step_report_t {
  * on a quiet link bounds it as well), keeps each lease, dials a lost link
  * again, runs what is due, and hands what it read to the callbacks before the
  * call returns. While a dial is under way the same timeout_ms bounds the wait
- * for its answer, and a step with 0 returns at once.
+ * for its answer, and a step with 0 returns at once. That holds of the replies
+ * its callbacks make too: since revision @abi-revision(callback-reply-waits)
+ * one its link has no room for, past those the library keeps for that link, is
+ * refused at once whatever the callback-reply-waits policy says, and is counted
+ * lost there (messages_lost_this_life, zext/links.h).
  * @arm(multi-threaded)
  * The program picks it at the open: z_open with auto_start_read_task false in
  * its z_open_options_t, then a step each cycle where the read task would run.
