@@ -2452,10 +2452,10 @@ fn no_reply_of_two_peers_is_lost_to_a_callback_slower_than_their_links() {
 }
 
 /// What three, six and eight peers declare at once is told a declaration watch whole while its calls
-/// run, each of them a millisecond: of the links read beside a call, the one whose Declare the
+/// run, each of them slower than the links: of the links read beside a call, the one whose Declare the
 /// watches' room has no place for is left at it, and read on at a call's end, so each peer's
-/// queryables come once and in the order declared, none counted lost. The first call returns once a
-/// link was left, or once every link but the one whose reader makes the call was read, which a read
+/// queryables come once and in the order declared, none counted lost. Each call returns once a
+/// link is left, or once every link but the one whose reader makes the call was read, which a read
 /// that leaves none comes to. CONTROL: a link was left. Turned red by a read that asks for no place
 /// (`DirectSink::leaves_declare`), and by an end that reads no link on
 /// (`Session::read_left_declares`), whose last declarations never come.
@@ -2473,15 +2473,12 @@ fn a_slow_watch_is_told_each_of(count: usize) {
     use wz_capi_port::DeclWatchSink;
     use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
     const EACH: usize = 4;
-    const CALL: Duration = Duration::from_millis(1);
     let ids: Vec<u8> = (0xc1..).take(count).collect();
 
     let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = count;
         config.lease_ms = 60_000;
     });
-    #[cfg(wz_owners)]
-    two_owners(&listener);
     let peers: Vec<Stepped> = ids.iter().map(|&id| client(&endpoint, id)).collect();
     until("every peer's face", || listener.faces_up() == count);
     let told = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2491,22 +2488,17 @@ fn a_slow_watch_is_told_each_of(count: usize) {
             DeclPlane::Queryables,
             DeclWatchKey::default(),
             DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
-                let first = {
-                    let mut told = into.lock().unwrap();
-                    told.push(match event {
-                        DeclWatchEvent::Declared { keyexpr, .. } => keyexpr.to_owned(),
-                        DeclWatchEvent::Lost { count } => format!("lost {count}"),
-                        _ => return,
-                    });
-                    told.len() == 1
-                };
-                if let Some(engine) = session.upgrade().filter(|_| first) {
+                into.lock().unwrap().push(match event {
+                    DeclWatchEvent::Declared { keyexpr, .. } => keyexpr.to_owned(),
+                    DeclWatchEvent::Lost { count } => format!("lost {count}"),
+                    _ => return,
+                });
+                if let Some(engine) = session.upgrade() {
                     let last = format!("demo/late/*/{}", EACH - 1);
                     until("a link to be left, or every other one read", || {
                         engine.links_behind() > 0 || engine.peers_answering(&last) + 1 >= count
                     });
                 }
-                std::thread::sleep(CALL);
             }),
         )
         .expect("a watch of a kind this build hears");

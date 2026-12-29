@@ -70,9 +70,10 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
     feature = "declarations-synced-event"
 ))]
 mod watched {
-    use std::sync::Mutex;
 
     use wz_capi_port::SessionDrive;
+    // The checker's own where the searched tests run: it sees a thread wait for it.
+    use wz_host_sync::Mutex;
 
     use super::super::sim::IpEngine;
     use super::super::{Command, ROUTER_ZID};
@@ -119,7 +120,7 @@ mod watched {
                     DeclWatchEvent::Synced { .. } => Seen::Synced,
                     DeclWatchEvent::Lost { count } => Seen::Lost(count),
                 };
-                into.lock().unwrap().push(Told {
+                into.lock().push(Told {
                     what,
                     peer: event.peer().map(<[u8]>::to_vec),
                     phase: event.phase(),
@@ -133,7 +134,6 @@ mod watched {
         fn events(&self) -> Vec<Seen> {
             self.seen
                 .lock()
-                .unwrap()
                 .iter()
                 .map(|told| told.what.clone())
                 .collect()
@@ -142,7 +142,6 @@ mod watched {
         fn peers(&self) -> Vec<Option<Vec<u8>>> {
             self.seen
                 .lock()
-                .unwrap()
                 .iter()
                 .map(|told| told.peer.clone())
                 .collect()
@@ -150,12 +149,7 @@ mod watched {
 
         /// The phase of each event, in the order told.
         fn phases(&self) -> Vec<Option<DeclPhase>> {
-            self.seen
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|told| told.phase)
-                .collect()
+            self.seen.lock().iter().map(|told| told.phase).collect()
         }
 
         /// The key each retraction named, in the order told.
@@ -163,7 +157,6 @@ mod watched {
         fn retracted_keys(&self) -> Vec<Option<String>> {
             self.seen
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|told| matches!(told.what, Seen::Undeclared(_)))
                 .map(|told| told.keyexpr.clone())
@@ -222,7 +215,7 @@ mod watched {
                     wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                            into.lock().unwrap().push("sample".to_owned());
+                            into.lock().push("sample".to_owned());
                         }),
                     ),
                 )
@@ -249,7 +242,7 @@ mod watched {
                     DeclWatchEvent::Lost { count } => format!("lost {count}"),
                     _ => "other".to_owned(),
                 };
-                into.lock().unwrap().push(what);
+                into.lock().push(what);
             });
             engine
                 .declare_decl_watch(
@@ -259,7 +252,7 @@ mod watched {
                 )
                 .expect("a watch of a kind this build hears");
             sim.reads_until(&engine, "the sample", || {
-                order.lock().unwrap().iter().any(|seen| seen == "sample")
+                order.lock().iter().any(|seen| seen == "sample")
             });
             let mut told: Vec<String> = (1..)
                 .zip(KEYS)
@@ -267,7 +260,7 @@ mod watched {
                 .collect();
             told.push("sample".to_owned());
             assert_eq!(
-                *order.lock().unwrap(),
+                *order.lock(),
                 told,
                 "every declaration once, in order, none lost, and the sample after them"
             );
@@ -930,7 +923,7 @@ mod watched {
                     let Some(engine) = session.upgrade() else {
                         return;
                     };
-                    let mut slot = into.lock().unwrap();
+                    let mut slot = into.lock();
                     if slot.is_none() {
                         *slot = Some(engine.declare_decl_watch(
                             DeclPlane::Queryables,
@@ -954,7 +947,7 @@ mod watched {
                 || late.has(&held),
             );
             assert!(
-                matches!(*declared_inside.lock().unwrap(), Some(Ok(_))),
+                matches!(*declared_inside.lock(), Some(Ok(_))),
                 "declared from inside the call, not refused"
             );
             assert_eq!(late.events(), [held]);
@@ -979,7 +972,7 @@ mod watched {
                 let order = Arc::clone(&order);
                 Arc::new(move |event: DeclWatchEvent<'_>| {
                     if matches!(event, DeclWatchEvent::Declared { .. }) {
-                        order.lock().unwrap().push("declared");
+                        order.lock().push("declared");
                     }
                 })
             };
@@ -998,7 +991,7 @@ mod watched {
                     wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                         let order = Arc::clone(&order);
                         SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                            order.lock().unwrap().push("sample");
+                            order.lock().push("sample");
                         })
                     }),
                 )
@@ -1006,9 +999,9 @@ mod watched {
             router.send(Command::DeclareSubscriber(3, "demo/w/order"));
             router.send(Command::Push("demo/w/order", b"x"));
             sim.reads_until(&engine, "the declaration and the sample", || {
-                order.lock().unwrap().len() >= 2
+                order.lock().len() >= 2
             });
-            assert_eq!(*order.lock().unwrap(), ["declared", "sample"]);
+            assert_eq!(*order.lock(), ["declared", "sample"]);
         });
     }
 
@@ -1038,16 +1031,13 @@ mod watched {
                     let DeclWatchEvent::Declared { id, keyexpr, .. } = event else {
                         return;
                     };
-                    told.lock()
-                        .unwrap()
-                        .push(Seen::Declared(id, keyexpr.to_owned()));
+                    told.lock().push(Seen::Declared(id, keyexpr.to_owned()));
                     let Some(engine) = session.upgrade() else {
                         return;
                     };
-                    if let Some(own) = own.lock().unwrap().take() {
+                    if let Some(own) = own.lock().take() {
                         undeclared
                             .lock()
-                            .unwrap()
                             .push(engine.undeclare_entity(own) == Retraction::Retracted);
                     }
                 })
@@ -1059,11 +1049,11 @@ mod watched {
                     DeclWatchSink::Shared(Arc::clone(&sink)),
                 )
                 .expect("a watch of subscribers");
-            *own.lock().unwrap() = Some(id);
+            *own.lock() = Some(id);
 
             router.send(Command::DeclareSubscriber(3, "demo/w/first"));
             sim.reads_until(&engine, "the undeclare from inside the call", || {
-                !undeclared.lock().unwrap().is_empty()
+                !undeclared.lock().is_empty()
             });
             router.send(Command::DeclareSubscriber(4, "demo/w/second"));
             let second = Seen::Declared(4, "demo/w/second".to_owned());
@@ -1071,9 +1061,9 @@ mod watched {
                 kept.has(&second)
             });
             sim.rest(&engine);
-            assert_eq!(*undeclared.lock().unwrap(), [true]);
+            assert_eq!(*undeclared.lock(), [true]);
             assert_eq!(
-                *told.lock().unwrap(),
+                *told.lock(),
                 [Seen::Declared(3, "demo/w/first".to_owned())],
                 "told nothing after its undeclare"
             );
