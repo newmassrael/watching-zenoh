@@ -142,7 +142,7 @@ runners and build hosts do not give, and a cgroup holds the programs the tool ru
 * a table names no tool, or a flag its tool does not name, or is out of the form;
 * a `--selftest` run of a tool the change touches (of every tool when the table changes; with
   `--all`, of every tool whose selftest is no leg of Layer C0) held more than its table allows,
-  or failed. A selftest that is a leg of the lane holds itself to its table there, and a run past
+  or failed where no other lane runs it to say so. A selftest that is a leg of the lane holds itself to its table there, and a run past
   it ends that leg, so the lane does not run it twice.
 
 The first three are asked with no selftest run of what a landing changes (`--range`, by
