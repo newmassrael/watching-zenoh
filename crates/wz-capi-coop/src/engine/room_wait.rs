@@ -700,14 +700,11 @@ impl SendWait {
         !drops
     }
 
-    /// The wait of a message that may not be dropped and that the session's router sent, whose links
-    /// `took` it on one of them at least: its passes are the router's, done before it is read.
+    /// The session's router sent the message as it routed it, and a link of a face took it where
+    /// `took`.
     #[cfg(feature = "router")]
-    pub(super) fn of_routes(took: bool) -> Self {
-        Self {
-            took: core::cell::Cell::new(took),
-            ..Self::of(false)
-        }
+    pub(super) fn routed(&self, took: bool) {
+        self.took.set(self.took.get() || took);
     }
 
     /// Wait as a `first` message, one sent block-first: a link with no room keeps the one that asks
@@ -2811,7 +2808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the sends of this side's program, and a get there for its Final, for as long as they keep
     /// the link full.
     #[cfg(all(wz_behind_waiters, feature = "queryable"))]
-    fn owed_first(&self, at: usize) -> bool {
+    pub(super) fn owed_first(&self, at: usize) -> bool {
         self.face_owes(at)
     }
 
@@ -2869,7 +2866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(wz_passes_over, wz_behind_waiters),
         not(all(wz_behind_waiters, feature = "queryable"))
     ))]
-    fn owed_first(&self, _at: usize) -> bool {
+    pub(super) fn owed_first(&self, _at: usize) -> bool {
         false
     }
 

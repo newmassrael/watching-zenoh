@@ -37,7 +37,8 @@
 //! blocking one does, and no send of the node waits inside the tables.
 //!
 //! What each send came to is the publisher's to know ([`PublishSends`]): it is the one that can send
-//! again, and no one else says that a destination never got the push.
+//! again, and no one else says that a destination never got the push. A publisher whose faces' links
+//! wait in no send of theirs makes the owed sends itself ([`OwnSends::make`]).
 //!
 //! A push whose payload is in shared memory keeps the send it had, as the relay's mapping of the
 //! payload for the destination cannot be undone and retried.
@@ -96,26 +97,48 @@ impl PublishSends {
 
 /// What the publisher still owes, in the order the route produced it.
 pub(super) enum Owed<F: FaceIo> {
-    Send(WaitingPush<F>),
+    Send(OwedPush<F>),
     /// A gateway left out of the route, to be looked at once the sends before it were made.
     LeftOut(super::handing_over::PassedGateway),
 }
 
 /// A send the publisher still owes: the destination, and the message that found no room.
-pub(super) struct WaitingPush<F: FaceIo> {
-    actions: F,
-    msg: NetworkMessage,
-    reliable: bool,
-    express: bool,
-    priority: Priority,
+pub struct OwedPush<F: FaceIo> {
+    /// The face the push goes to.
+    pub face: F,
+    /// The push.
+    pub msg: NetworkMessage,
+    /// Whether it goes on the reliable lane.
+    pub reliable: bool,
+    /// Whether it leaves its batch at once.
+    pub express: bool,
+    /// The lane it goes on.
+    pub priority: Priority,
 }
 
-impl<F: FaceIo> WaitingPush<F> {
+/// Makes the sends a publisher owes, in their order and with no table held, each until it left or
+/// its wait is spent. What the links made of them it tells there, or keeps.
+pub type MakesSends<'a, F> = dyn Fn(Vec<OwedPush<F>>, &mut PublishSends) + 'a;
+
+/// Where a put of the node's own session goes and how it is sent, beside its key and options
+/// ([`super::FaceRouter::publish_own`]).
+pub struct OwnSends<'a, F: FaceIo> {
+    /// The one node the put is addressed to; `None` for one routed by its key.
+    pub to: Option<&'a [u8]>,
+    /// The faces the put goes to alone, for a publisher whose history gates its links; asked with
+    /// the tables read.
+    #[cfg(feature = "link-history-gate")]
+    pub goes: Option<&'a dyn Fn(crate::face::FaceId) -> bool>,
+    /// Makes the sends that found no room; `None` where each face's own send waits for it.
+    pub make: Option<&'a MakesSends<'a, F>>,
+}
+
+impl<F: FaceIo> OwedPush<F> {
     /// Make the send, waiting for room as long as the message's congestion control allows, and
     /// what the link answered; how long it waited is read on `clock`, the router's.
     pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) -> Result<(), SendWireError> {
         let began = clock();
-        let sent = self.actions.send_network_message_qos(
+        let sent = self.face.send_network_message_qos(
             self.msg,
             self.reliable,
             self.express,
@@ -380,8 +403,8 @@ pub(super) fn send_or_owe<F: FaceIo>(
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
         Err(Unsent::NoRoom | Unsent::Chain) => {
-            let owed = Owed::Send(WaitingPush {
-                actions: actions.clone(),
+            let owed = Owed::Send(OwedPush {
+                face: actions.clone(),
                 msg,
                 reliable,
                 express,

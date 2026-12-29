@@ -290,7 +290,7 @@ pub(in crate::engine) struct PutOn<'a> {
 impl<'a> PutOn<'a> {
     /// The bytes the put carries, its payload and its attachment.
     #[cfg(not(any(wz_send_lock, wz_one_link)))]
-    fn carries(&self) -> usize {
+    pub(in crate::engine) fn carries(&self) -> usize {
         let attachment = match self.by {
             PutBy::Options(opts) => opts.attachment,
             PutBy::Bare(..) => self.by.body().and_then(|body| body.attachment),
@@ -2409,29 +2409,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sent.is_ok()
         }
-    }
-
-    /// What `put`, which the session's router sent its faces, is answered, `sends` being what
-    /// their links made of it: what the session's own legs on them answer (`SendWait::answer`). A
-    /// `droppable` one is answered as sent: no one is owed it, and its router does not tell every
-    /// link that took it.
-    #[cfg(feature = "router")]
-    pub(in crate::engine) fn routed_answer(
-        &self,
-        put: &PutOn<'_>,
-        droppable: bool,
-        sends: wz_router_core::router_forward::PublishSends,
-    ) -> Result<usize, FanoutError> {
-        if droppable {
-            return Ok(0);
-        }
-        let wait = SendWait::of_routes(sends.took);
-        #[cfg(all(wz_link_pipeline, wz_send_waits))]
-        wait.goes_first(put.by.block_first());
-        #[cfg(not(all(wz_link_pipeline, wz_send_waits)))]
-        let _ = put;
-        let failed = (sends.failed).and_then(|error| leg_failure(error, self.answers_unsent()));
-        wait.answer(failed.map_or(Ok(0), Err))
     }
 
     /// Whether the session's own subscribers are handed a put no link took
@@ -7881,7 +7858,7 @@ fn spent_after(told: Result<usize, FanoutError>) -> FanoutError {
 /// went, fails it there (`FanoutError::LinkLost`) and is skipped elsewhere, a link that is up but
 /// took nothing within the deadline fails it, and anything else is a message no link could have
 /// carried; `None` where it fails none, small enough to come back in a register.
-fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
+pub(in crate::engine) fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
     // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
     // down, as its publish error reads it, a blocking put would be answered as sent and never
     // reach the peer; it is a send that failed, as the refusal of a declaration is.
@@ -7958,7 +7935,7 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// What a send of a put's leg that answered `sent` on the link of `actions` came to, and the
 /// publish's failure it means, if any ([`leg_failure`]). `uncounted` where the link leaves the count of
 /// a put it refused past its wait to its sender ([`counts_refused_itself`]).
-fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
+pub(in crate::engine) fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     sent: Result<Probed, SendWireError>,
     uncounted: bool,

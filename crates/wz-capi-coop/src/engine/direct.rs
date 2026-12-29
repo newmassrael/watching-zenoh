@@ -8781,6 +8781,9 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(feature = "router")]
     fn row(&self) -> usize;
 
+    #[cfg(feature = "router")]
+    fn link_since(&self) -> u64;
+
     #[cfg(all(feature = "router", feature = "group"))]
     fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool;
 
@@ -8921,6 +8924,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(feature = "router")]
     fn row(&self) -> usize {
         self.at()
+    }
+
+    /// The first take that could find up the link the face holds (`DirectWords::up_from_take`),
+    /// which another link of the row changes.
+    #[cfg(feature = "router")]
+    fn link_since(&self) -> u64 {
+        self.words.up_from_take.load(Ordering::Relaxed)
     }
 
     // A group's row as the engine's router reaches it (`router_role::CoopHost::group_push`).

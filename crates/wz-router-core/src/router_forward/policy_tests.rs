@@ -294,7 +294,13 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
         fwd.publish("demo/none", b"own").expect("a put");
         let puts = sent().map(|(puts, _)| puts);
         assert_eq!(puts, [reached, reached], "{scope:?}: the node's put");
-        fwd.publish_to("demo/none", b"own", &PublishOptions::put(), &PEER)
+        let to_peer = OwnSends {
+            to: Some(&PEER),
+            #[cfg(feature = "link-history-gate")]
+            goes: None,
+            make: None,
+        };
+        fwd.publish_own("demo/none", b"own", &PublishOptions::put(), &to_peer)
             .expect("a put to one node");
         let puts = sent().map(|(puts, _)| puts);
         assert_eq!(puts, [reached, 0], "{scope:?}: the put to the peer");
