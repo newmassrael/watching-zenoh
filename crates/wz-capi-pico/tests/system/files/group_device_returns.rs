@@ -681,16 +681,16 @@ fn a_member_sends_from_the_ipv6_address_its_device_holds_now() {
 struct Left {
     endpoint: &'static CStr,
     by_name: &'static CStr,
-    /// The address of a device that is down, of one that carries no multicast, of the first that is
-    /// fit, and of the one behind it.
-    addresses: [&'static str; 4],
+    /// The address of a device without a carrier, of one that is down, of one that carries no
+    /// multicast, of the first that is fit, and of the one behind it.
+    addresses: [&'static str; 5],
     /// One of the other family, which the group is not carried on.
     other_family: &'static str,
 }
 
 /// A member whose endpoint leaves the group's device to the host (`#iface=auto`) is in the group on
-/// the first device that is up, carries multicast, is no loopback and holds an address of the
-/// group's family, as the host lists them: it hears and is heard by a member that names that
+/// the first device that is up with a carrier, carries multicast, is no loopback and holds an
+/// address of the group's family, as the host lists them: it hears and is heard by a member that names that
 /// device, and its link names it too. The session opens under `listen-in-background`
 /// whichever device there is, so an open that answers tells nothing of it. Turned red by a word read
 /// as the name of a device the host has not, and by a device taken that is not fit or is behind.
@@ -714,6 +714,7 @@ fn a_group_left_to_the_host_is_joined_on_its_first_fit_device() {
             endpoint: c"udp/239.255.77.87:7447#iface=auto",
             by_name: c"udp/239.255.77.87:7447#iface=wzauto4",
             addresses: [
+                "10.251.40.6/32",
                 "10.251.40.1/32",
                 "10.251.40.2/32",
                 "10.251.40.4/32",
@@ -725,6 +726,7 @@ fn a_group_left_to_the_host_is_joined_on_its_first_fit_device() {
             endpoint: c"udp/[ff05::4d57]:7447#iface=auto",
             by_name: c"udp/[ff05::4d57]:7447#iface=wzauto4",
             addresses: [
+                "fd00:77:90::6/128",
                 "fd00:77:90::1/128",
                 "fd00:77:90::2/128",
                 "fd00:77:90::4/128",
@@ -733,14 +735,21 @@ fn a_group_left_to_the_host_is_joined_on_its_first_fit_device() {
             other_family: "10.251.40.3/32",
         },
     ] {
-        let [down, silent, fit, behind] = left.addresses;
-        let names = ["wzauto1", "wzauto2", "wzauto3", "wzauto4", "wzauto5"];
-        for (name, address) in names
-            .iter()
-            .zip([down, silent, left.other_family, fit, behind])
+        let [unplugged, down, silent, fit, behind] = left.addresses;
+        let names = [
+            "wzauto0", "wzauto1", "wzauto2", "wzauto3", "wzauto4", "wzauto5",
+        ];
+        for (name, address) in
+            names
+                .iter()
+                .zip([unplugged, down, silent, left.other_family, fit, behind])
         {
             device(name, &[address]);
         }
+        ip("link set wzauto0 carrier off");
+        stall::until("the device to be without a carrier", || {
+            told("link", "wzauto0").contains("NO-CARRIER")
+        });
         ip("link set wzauto1 down");
         ip("link set wzauto2 multicast off");
         let pair = [
@@ -829,9 +838,15 @@ fn open_answer(endpoint: &CStr) -> ZResult {
 /// Whether the device `name` is in the group of address `group`, as the host tells it.
 #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
 fn is_joined(name: &str, group: &str) -> bool {
+    told("maddr", name).contains(group)
+}
+
+/// What the host tells of the device `name` as `object`: its link, or the groups it is in.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+fn told(object: &str, name: &str) -> String {
     let told = Command::new("ip")
-        .args(["maddr", "show", "dev", name])
+        .args([object, "show", "dev", name])
         .output()
         .expect("run ip");
-    String::from_utf8_lossy(&told.stdout).contains(group)
+    String::from_utf8_lossy(&told.stdout).into_owned()
 }
