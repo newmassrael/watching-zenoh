@@ -136,6 +136,7 @@ use {wz_router_core::interceptor::InterceptorChain, wz_session_core::link::LinkS
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
 use super::room_wait::GroupsSent;
+use wz_session_core::session_actions::RoomAsk;
 
 /// The rows of each group's member table made with it (`MAX_GROUP_MEMBERS`, or none where each is made
 /// as a member takes it: `crate::arena::GROUP_MEMBERS` is how many the table holds). Where what the
@@ -483,6 +484,8 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
             steps: RowSteps {
                 wake,
                 answered_ms: Cell::new(None),
+                #[cfg(any(wz_peer_progress, wz_owes_answers))]
+                taken: Cell::new(1),
                 #[cfg(wz_group_beside)]
                 dues: Cell::new(KeptDues::NONE_YET),
             },
@@ -2569,7 +2572,7 @@ impl<
     #[cfg(feature = "liveliness-get")]
     pub(super) fn ask_tokens(
         &self,
-        push: &GroupTx<K, C>,
+        (push, room): (&GroupTx<K, C>, RoomAsk),
         id: wz_session_core::wire_id::InterestId,
         keyexpr: &str,
         wire: &WireKey,
@@ -2587,8 +2590,8 @@ impl<
             return GroupAsked::Denied;
         }
         let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
-        let asked = |message: &OutboundMessage<'_>| push.push(message);
-        let written = ask(
+        let asked = |message: &OutboundMessage<'_>| push.push(message, room);
+        ask(
             asked,
             u64::from(id),
             InterestKinds::TOKENS,
@@ -2596,8 +2599,7 @@ impl<
             false,
             key,
         )
-        .is_some_and(|sent| !unwritable(sent));
-        GroupAsked::written_if(written)
+        .map_or(GroupAsked::Unwritten, |sent| GroupAsked::of(sent, room))
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -2608,11 +2610,11 @@ impl<
     /// multicast transport, its timestamp stack included. One asked from inside another push's wait is kept by the
     /// stage and framed after it. A query whose value lies in the buffer of shared memory `shm` is
     /// sent, on a group of shared memory, with the buffer's descriptor for its value
-    /// (`Self::ask_shm`).
+    /// (`Self::ask_shm`). The group's room is asked for as `room` says.
     #[cfg(feature = "query")]
     pub(super) fn ask(
         &self,
-        push: &GroupTx<K, C>,
+        (push, room): (&GroupTx<K, C>, RoomAsk),
         rid: RequestId,
         keyexpr: &str,
         wire: &WireKey,
@@ -2647,7 +2649,12 @@ impl<
                 _ => query,
             }
         };
-        let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
+        let named = if push.owes_telling() {
+            (0, Some(keyexpr))
+        } else {
+            wire.names_in(keyexpr)
+        };
+        let key = self.declarations().names(keyexpr, named);
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
             return GroupAsked::Unwritten;
@@ -2655,11 +2662,11 @@ impl<
         let parts = GetParts { rid, key, query };
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm.filter(|_| push.is_shm()) {
-            return GroupAsked::written_if(Self::ask_shm(push, parts, self.query_form(), buffer));
+            return Self::ask_shm((push, room), parts, self.query_form(), buffer);
         }
         let writer = RequestWriter::new(parts, self.query_form());
-        let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message));
-        GroupAsked::written_if(!unwritable(sent))
+        let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message, room));
+        GroupAsked::of(sent, room)
     }
 
     /// The form the group's session writes the Request of a query in: its parameters'
@@ -2677,13 +2684,13 @@ impl<
     /// group took the request, and given back otherwise.
     #[cfg(all(feature = "query", feature = "transport-shm"))]
     fn ask_shm(
-        push: &GroupTx<K, C>,
+        (push, room): (&GroupTx<K, C>, RoomAsk),
         parts: GetParts<'_>,
         form: wz_session_core::policy::QueryForm,
         buffer: &wz_session_core::extshm::ShmSendHandle,
-    ) -> bool {
+    ) -> GroupAsked {
         let Ok((request, reservation)) = super::shm_request(parts, form, buffer) else {
-            return false;
+            return GroupAsked::Unwritten;
         };
         let send = OwnedSend::new(
             wz_session_core::network_message::NetworkMessage::Request(alloc::boxed::Box::new(
@@ -2692,13 +2699,16 @@ impl<
             true,
             parts.query.qos.priority(),
         );
-        match with_send(&send, push.declare_form(), |message| push.push(&message)) {
-            Some(PushOutcome::Pushed | PushOutcome::Lost) => {
+        let sent = with_send(&send, push.declare_form(), |message| {
+            push.push(&message, room)
+        });
+        match sent {
+            Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
                 reservation.commit();
-                true
+                GroupAsked::of(sent, room)
             }
-            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => true,
-            Some(PushOutcome::Refused(_)) | None => false,
+            Some(PushOutcome::Refused(_)) | None => GroupAsked::Unwritten,
+            Some(sent) => GroupAsked::of(sent, room),
         }
     }
 
@@ -2935,13 +2945,13 @@ impl<
 
     /// End the last ask of what the members declared (`Self::ask_returned`), where it is not ended:
     /// whether nothing is to be asked after it, no member owing an answer
-    /// (`MulticastDispatcher::ends_ask`). Under the row's send place and the session's lock.
+    /// (`MulticastDispatcher::ends_ask`). One the group has no room for is not ended, so the next look
+    /// ends it. Under the row's send place and the session's lock.
     pub(super) fn end_ask(&self, push: &GroupTx<K, C>) -> bool {
         let Some(table) = self.table().filter(|table| table.asking()) else {
             return false;
         };
         let over = table.ends_ask();
-        table.note_ask_ended();
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -2952,10 +2962,16 @@ impl<
             },
             None,
         ) {
+            table.note_ask_ended();
             return over;
         }
         let id = u64::from(self.cells().asked_returned.get());
-        multicast_tx_interest(&interest_final(id), |message| push.push(message));
+        let sent = multicast_tx_interest(&interest_final(id), |message| {
+            push.push(message, RoomAsk::Tries)
+        });
+        if found_room(sent) {
+            table.note_ask_ended();
+        }
         over
     }
 
@@ -2968,7 +2984,7 @@ impl<
 
     /// Ask the group by `interest_id` for the tokens its members hold on `keyexpr`, a liveliness
     /// subscriber's key, as one of them owes some (`Self::owes_tokens`). Whether it was asked: not
-    /// where the session's egress rules refuse it. Under the row's send place and the session's lock.
+    /// where the session's egress rules refuse it, nor where the group had no room for it. Under the row's send place and the session's lock.
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_tokens_again(
         &self,
@@ -2991,14 +3007,13 @@ impl<
         // Named whole: a member may have lost the declaration of the key. Those a token is named by
         // are asked for with it, as this session may have lost one.
         let key = self.declarations().names(keyexpr, (0, Some(keyexpr)));
-        let send = |message: &OutboundMessage<'_>| push.push(message);
+        let send = |message: &OutboundMessage<'_>| push.push(message, RoomAsk::Tries);
         let kinds = if self.declarations().declares_keyexprs() {
             InterestKinds::TOKENS | InterestKinds::KEYEXPRS
         } else {
             InterestKinds::TOKENS
         };
-        let _ = ask(send, u64::from(interest_id), kinds, true, false, key);
-        true
+        ask(send, u64::from(interest_id), kinds, true, false, key).is_none_or(found_room)
     }
 
     /// Ask the group by `interest_id` for all its members declared and hold, as what one of them
@@ -3010,7 +3025,8 @@ impl<
     /// held alone (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `Current interests may only refer to tokens (illegal)`), and a member says them anyway;
     /// `Self::end_ask` ends it. Whether it was asked: not where the session's egress rules refuse
-    /// it. Under the row's send place and the session's lock.
+    /// it, nor where the group had no room for it, which is asked it behind the session's next JOIN.
+    /// Under the row's send place and the session's lock.
     pub(super) fn ask_returned(
         &self,
         push: &GroupTx<K, C>,
@@ -3035,7 +3051,10 @@ impl<
         } else {
             entities
         };
-        self.ask_held(push, u64::from(interest_id), kinds, true);
+        if !self.ask_held(push, u64::from(interest_id), kinds, true) {
+            self.cells().await_join(AWAITS_OWN_ASK);
+            return false;
+        }
         self.cells().asked_returned.set(interest_id);
         if let Some(table) = self.table() {
             table.note_asked(tokens.taken, tokens.made);
@@ -3044,13 +3063,22 @@ impl<
     }
 
     /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
-    /// ones held now, and with `future` the ones to come.
-    fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds, future: bool) {
-        if let Ok(interest) =
-            interest_exact(interest_id, kinds, /*current=*/ true, future, None)
-        {
-            multicast_tx_interest(&interest, |message| push.push(message));
-        }
+    /// ones held now, and with `future` the ones to come. Whether the group had room for it.
+    fn ask_held(
+        &self,
+        push: &GroupTx<K, C>,
+        interest_id: u64,
+        kinds: InterestKinds,
+        future: bool,
+    ) -> bool {
+        interest_exact(interest_id, kinds, /*current=*/ true, future, None).map_or(
+            true,
+            |interest| {
+                found_room(multicast_tx_interest(&interest, |message| {
+                    push.push(message, RoomAsk::Tries)
+                }))
+            },
+        )
     }
 }
 
@@ -3075,6 +3103,11 @@ struct RowSteps {
     wake: super::direct::RowWake,
     /// When the last JOIN a member met waited for left (`GroupTx::join_met`).
     answered_ms: Cell<Option<u64>>,
+    /// How often the group's link took something of a message, a count that wraps: what says to a
+    /// send that waits for the group's room that the link goes on. The numbers of its frames do not
+    /// say it, as one the link drops takes a number too.
+    #[cfg(any(wz_peer_progress, wz_owes_answers))]
+    taken: Cell<u32>,
     /// When the group's own sends are due next, as the last of them left it: whichever makes them,
     /// a step of the group or a sender beside it ([`GroupTx::keep_beside`]), reads them here under
     /// the row's send place, so each is made once.
@@ -3158,12 +3191,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// of (`zenoh/src/net/routing/namespace.rs` @ `impl Primitives for Namespace {`). The one door
     /// every message the group is sent whole leaves by; a put under a promise is decorated where it
     /// is made (`LinkLeg::promise_to`).
-    fn send(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
+    fn send(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(feature = "routing-namespace")]
         if let Some(namespace) = self.actions.egress_namespace() {
-            return self.send_under(namespace, message, at_once);
+            return self.send_under(namespace, message, ask);
         }
-        self.send_on_link(message, at_once)
+        self.send_on_link(message, ask)
     }
 
     /// [`Self::send`] under `namespace`: `message` read back as the owned message the decorator
@@ -3175,7 +3208,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         &self,
         namespace: &wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
         message: &OutboundMessage<'_>,
-        at_once: bool,
+        ask: RoomAsk,
     ) -> PushOutcome {
         let decorated = OwnedSend::written(message).and_then(|mut send| {
             wz_session_core::namespace::apply_egress(namespace, send.message_mut()?)?;
@@ -3183,7 +3216,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         });
         match decorated {
             Ok(send) => with_send(&send, self.actions.declare_form(), |message| {
-                self.send_on_link(&message, at_once)
+                self.send_on_link(&message, ask)
             })
             // A kind this build frames no owned form of names no key, and no session sends one.
             .unwrap_or(PushOutcome::Refused(
@@ -3197,17 +3230,60 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// link keeps after it leaves the row due, so a step writes it (`GroupPump::due_us`), and so does
     /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
-    fn send_on_link(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
+    fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(wz_group_beside)]
         self.join_if_let_go();
         self.join_if_awaited();
-        let sent = self.actions.send_message(message, at_once);
+        #[cfg(any(wz_peer_progress, wz_owes_answers))]
+        let numbered = self.actions.frames_numbered();
+        let sent = self.actions.send_message(message, ask);
+        // A frame refused numbers nothing under `Tries`, and one dropped as its wait ends does.
+        #[cfg(any(wz_peer_progress, wz_owes_answers))]
+        if ask == RoomAsk::Tries || matches!(sent, PushOutcome::Pushed) {
+            self.note_taken(numbered);
+        }
         self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         if self.actions.link_pace_due_ms().is_some() {
             self.arm_row();
         }
         sent
+    }
+
+    /// The link's frames were `numbered` before a send that numbers none its link did not take: count
+    /// it where the link took one since (`Self::taken`).
+    #[cfg(any(wz_peer_progress, wz_owes_answers))]
+    fn note_taken(&self, numbered: u32) {
+        if self.actions.frames_numbered() != numbered {
+            let taken = &self.steps.taken;
+            taken.set(taken.get().wrapping_add(1));
+        }
+    }
+
+    /// How often the group's link took something of a message, a count that wraps and is no other
+    /// while it takes nothing.
+    #[cfg(any(wz_peer_progress, wz_owes_answers))]
+    pub(super) fn taken(&self) -> u32 {
+        self.steps.taken.get()
+    }
+
+    /// `send`, its messages named by `sender` (`SessionLinkActions::set_chain_sender`).
+    #[cfg(all(
+        wz_send_waits,
+        not(wz_one_link),
+        any(feature = "query", wz_face_places)
+    ))]
+    pub(super) fn named<T>(&self, sender: u64, send: impl FnOnce() -> T) -> T {
+        let named = self.actions.set_chain_sender(sender);
+        let sent = send();
+        self.actions.set_chain_sender(named);
+        sent
+    }
+
+    /// Whether the group is owed a declaration it had no room for (`Self::owe_telling`), so its
+    /// members may not know the id of a key.
+    fn owes_telling(&self) -> bool {
+        self.cells().untold.load(Ordering::Relaxed) != 0
     }
 
     /// Have the session's next step end the group where a send met the end of its link
@@ -3315,31 +3391,33 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); one not joined yet lost nothing. The
-    /// group took the put where its link was open, still is and the send did not fail.
+    /// group took the put where its link was open, still is and the send did not fail. Its room is
+    /// asked for as `ask` says: `None`, with nothing dropped, where there was none for a put that
+    /// tries, which its caller offers again.
     // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
     // their own.
     #[inline(never)]
-    pub(super) fn publish(&self, put: &GroupPut<'_>) -> GroupsSent {
+    pub(super) fn publish(&self, put: &GroupPut<'_>, ask: RoomAsk) -> Option<GroupsSent> {
         let sent = if self.is_live() {
-            let sent = self.write_put(put);
+            let sent = self.write_put(put, ask);
             // A put the link lost or dropped was noted as it was (`Self::dropped_put`).
             #[cfg(feature = "call-cause")]
-            if let Err(failed @ FanoutError::ExceedsCapacity) = sent {
+            if let Some(Err(failed @ FanoutError::ExceedsCapacity)) = sent {
                 self.note_unsent(failed);
             }
-            GroupsSent::row(sent, sent.is_ok())
+            sent.map(|sent| GroupsSent::row(sent, sent.is_ok()))
         } else {
-            GroupsSent::NONE
+            Some(GroupsSent::NONE)
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
             // A send that met the loss was noted by what its stack said.
             #[cfg(feature = "call-cause")]
-            if !sent.failed() {
+            if !sent.is_some_and(|sent| sent.failed()) {
                 self.actions
                     .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             }
-            GroupsSent::row(Err(FanoutError::LinkLost), false)
+            Some(GroupsSent::row(Err(FanoutError::LinkLost), false))
         } else {
             sent
         }
@@ -3347,7 +3425,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Write `put` on the group's open link ([`Self::publish`]).
     #[inline]
-    fn write_put(&self, put: &GroupPut<'_>) -> Result<usize, FanoutError> {
+    fn write_put(&self, put: &GroupPut<'_>, ask: RoomAsk) -> Option<Result<usize, FanoutError>> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -3360,7 +3438,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         ));
         #[cfg(feature = "access-acl-multicast")]
         if verdict == EgressVerdict::Refuse {
-            return Ok(0);
+            return Some(Ok(0));
         }
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let overwritten;
@@ -3383,10 +3461,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             _ => put,
         };
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
-        // engine's group is; any other by its literal.
-        let key = self
-            .declarations()
-            .names(put.keyexpr, put.wire.names_in(put.keyexpr));
+        // engine's group is; any other by its literal, as is one whose declaration the group may be
+        // owed still.
+        let named = if self.owes_telling() {
+            (0, Some(put.keyexpr))
+        } else {
+            put.wire.names_in(put.keyexpr)
+        };
+        let key = self.declarations().names(put.keyexpr, named);
         // Written from its parts, the bytes of the owned Push the builders would make; a key, a
         // payload or a field past its bound is refused as the builders refuse it.
         let suffix = match key.mapping_id {
@@ -3398,7 +3480,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             .shm
             .filter(|_| self.facts().shm && put.kind == SampleKind::Put)
         {
-            return self.publish_shm(put, key.mapping_id, suffix, buffer);
+            return self.publish_shm(put, (key.mapping_id, suffix), buffer, ask);
         }
         let mut droppable = false;
         #[cfg(wz_two_ways)]
@@ -3423,13 +3505,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.priority,
             |message| {
                 droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-                self.push_in_line(message)
+                self.push_in_line(message, ask)
             },
         );
         if unwritable(sent) {
-            return Err(FanoutError::ExceedsCapacity);
+            return Some(Err(FanoutError::ExceedsCapacity));
         }
-        self.dropped_put(sent, droppable)
+        self.dropped_put(sent, droppable, ask)
     }
 }
 
@@ -3448,43 +3530,45 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn publish_shm(
         &self,
         put: &GroupPut<'_>,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
+        (mapping_id, suffix): (wz_session_core::wire_id::ExprId, Option<&str>),
         buffer: &wz_session_core::extshm::ShmSendHandle,
-    ) -> Result<usize, FanoutError> {
+        ask: RoomAsk,
+    ) -> Option<Result<usize, FanoutError>> {
         let reservation = buffer.reserve_for_receiver();
         let descriptor = reservation.descriptor();
         let push = match (mapping_id, suffix) {
             (0, Some(keyexpr)) => {
                 wz_session_core::push_build::build_push_shm_literal(keyexpr, &descriptor, put.meta)
             }
-            (0, None) => return Err(FanoutError::ExceedsCapacity),
+            (0, None) => return Some(Err(FanoutError::ExceedsCapacity)),
             (mapping_id, suffix) => wz_session_core::push_build::build_push_shm_aliased(
                 mapping_id,
                 suffix,
                 &descriptor,
                 put.meta,
             ),
-        }
-        .map_err(|_| FanoutError::ExceedsCapacity)?;
+        };
+        let Ok(push) = push else {
+            return Some(Err(FanoutError::ExceedsCapacity));
+        };
         let send = OwnedSend::publication(push, put.reliable, put.priority);
         // A Push the group dropped for want of room is answered as one of bytes is, the reference
         // given back with the reservation.
         let mut droppable = false;
         match with_send(&send, self.actions.declare_form(), |message| {
             droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-            self.push(&message)
+            self.push(&message, ask)
         }) {
             // The frame the link lost may be one the message was not in: the reference stays the
             // members', as of one sent.
             Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
                 reservation.commit();
-                self.dropped_put(sent, droppable)
+                self.dropped_put(sent, droppable, ask)
             }
             Some(
                 sent @ (PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held),
-            ) => self.dropped_put(sent, droppable),
-            Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
+            ) => self.dropped_put(sent, droppable, ask),
+            Some(PushOutcome::Refused(_)) | None => Some(Err(FanoutError::ExceedsCapacity)),
         }
     }
 
@@ -3495,30 +3579,41 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// lost (a datagram longer than the socket sends) is told as a drop whatever the queue profile
     /// says, as a put on a link that lost its frame alone is (`leg_failure_on`): a send answers a
     /// loss only in a session that tells of one (`SessionLinkActions::fails_unsent`), and a group
-    /// whose link went with it is answered so by the caller.
-    fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
+    /// whose link went with it is answered so by the caller. `None` for one that tries and found no
+    /// room, which is dropped by none (`Self::publish`).
+    fn dropped_put(
+        &self,
+        sent: PushOutcome,
+        droppable: bool,
+        ask: RoomAsk,
+    ) -> Option<Result<usize, FanoutError>> {
         if matches!(sent, PushOutcome::Lost) {
             #[cfg(feature = "call-cause")]
             self.actions
                 .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
-            return Err(FanoutError::HeldConduit);
+            return Some(Err(FanoutError::HeldConduit));
         }
         let dropped = matches!(
             sent,
             PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held
         );
-        if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
-            Ok(0)
-        } else {
-            let failed = if droppable {
-                FanoutError::HeldConduit
-            } else {
-                FanoutError::Expired
-            };
-            #[cfg(feature = "call-cause")]
-            self.note_unsent(failed);
-            Err(failed)
+        if dropped && ask == RoomAsk::Tries {
+            return None;
         }
+        Some(
+            if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
+                Ok(0)
+            } else {
+                let failed = if droppable {
+                    FanoutError::HeldConduit
+                } else {
+                    FanoutError::Expired
+                };
+                #[cfg(feature = "call-cause")]
+                self.note_unsent(failed);
+                Err(failed)
+            },
+        )
     }
 
     /// The group's link did not take the calling thread's put, which came to `failed` on it.
@@ -3527,36 +3622,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         super::room_wait::note_leg(&self.actions, failed);
     }
 
-    /// How long `message` waits where the room it needs is an all-or-none put's
-    /// (`SessionLinkActions::room_is_anothers`), some of the link's room being `promised`: the wait
-    /// of its class, as its send waits for the link's room. `None` where it need not wait.
-    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
-    pub(super) fn behind_whole_put_us(&self, message: GroupMessage, promised: bool) -> Option<u64> {
+    /// The wait of a get's message to the group for its room, begun at `now_us`: of its query of
+    /// `qos`, or of the Interest of a get of tokens, which states none.
+    #[cfg(all(wz_send_waits, not(wz_one_link), feature = "query"))]
+    pub(super) fn asked_wait(
+        &self,
+        qos: Option<wz_session_core::sample::QosLevel>,
+        now_us: u64,
+    ) -> super::room_wait::AskWait {
         let queue = &self.actions.params.tx_queue;
-        let wait_us = if message.droppable {
-            queue.wait_before_drop_us
-        } else {
-            queue.wait_before_close_us
-        };
-        (self.is_live()
-            && self
-                .actions
-                .room_is_anothers(message.reliable, message.priority, promised))
-        .then_some(wait_us)
-    }
-
-    /// What a get's message to the group rides and waits as: its query of `qos`, or the Interest of
-    /// a get of tokens, which states none.
-    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "query"))]
-    pub(super) fn asked_as(&self, qos: Option<wz_session_core::sample::QosLevel>) -> GroupMessage {
-        let reliable = true;
         let congestion = qos
             .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
             .congestion();
-        GroupMessage {
-            reliable,
-            priority: qos.map_or(Priority::Control, |qos| qos.priority()),
-            droppable: self.actions.params.tx_queue.drops(reliable, congestion),
+        let droppable = queue.drops(/*reliable=*/ true, congestion);
+        super::room_wait::AskWait {
+            droppable,
+            whole_us: if droppable {
+                queue.wait_before_drop_us
+            } else {
+                queue.wait_before_close_us
+            },
+            window_us: queue.no_progress_us,
+            from_us: now_us,
         }
     }
 
@@ -3675,8 +3762,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sent
     }
 
+    /// How many fragments left of the chain the group's link keeps for the send `sender` names.
+    #[cfg(all(wz_face_places, wz_send_waits))]
+    pub(super) fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        self.actions.kept_chain_sent(sender)
+    }
+
     /// Whether the group's link keeps a chain of the send `sender` names, which it goes on with.
-    #[cfg(wz_atomic_tx)]
+    #[cfg(any(wz_atomic_tx, all(wz_face_places, wz_send_waits)))]
     pub(super) fn keeps_chain_for(&self, sender: u64) -> bool {
         self.actions.keeps_chain_for(sender)
     }
@@ -3710,7 +3803,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.is_live()
             && matches!(
                 with_send(send, self.actions.declare_form(), |message| self
-                    .push(&message)),
+                    .push(&message, RoomAsk::Spent)),
                 Some(PushOutcome::Pushed)
             )
     }
@@ -3873,7 +3966,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// Offer `message`, a reply lent for the call, at once, with no wait for the socket.
     fn offer(&self, message: &OutboundMessage<'_>) -> ReplyOffer {
-        reply_offer(self.send(message, true))
+        reply_offer(self.send(message, RoomAsk::Tries))
     }
 
     /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
@@ -3961,28 +4054,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     /// What is sent once the group's link was let go is lost with it. A batch window that holds
     /// the message hands it over at its flush.
-    pub(super) fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
-        self.push_in_line(message)
+    ///
+    /// All of that holds where `ask` waits. A session whose sends wait with nothing held has each ask
+    /// once: one that tries is its sender's to offer again, and counted by none.
+    pub(super) fn push(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        self.push_in_line(message, ask)
     }
 
     /// [`Self::push`] in its caller's own frame: a put's, the one message a program sends under all
     /// of its own call (`Self::publish`).
     #[inline(always)]
-    fn push_in_line(&self, message: &OutboundMessage<'_>) -> PushOutcome {
-        let sent = self.leaving_open(|| self.send(message, false));
-        if matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired) {
+    fn push_in_line(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        let sent = self.leaving_open(|| self.send(message, ask));
+        if ask != RoomAsk::Tries
+            && matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired)
+        {
             self.cells().count_told_drop();
         }
         sent
     }
 
-    /// Send `message`, which tells the group what the session declares or asks: as it is made, within
-    /// its wait for the group's room (`Self::push`), and again, offered at once, as the walk of the
-    /// group's row that tells it holds the session (`GroupNotes::tell_untold`).
+    /// Send `message`, which tells the group what the session declares or asks, offered at once: its
+    /// teller holds the session or the turn of every change after it, and the group is owed what it
+    /// had no room for (`GroupNotes::tell_untold`). Where nothing is told again (`wz_told_at_once`)
+    /// one told as it is made waits for the group's room instead.
     fn tells(&self, message: &OutboundMessage<'_>, telling: Telling) -> PushOutcome {
         match telling {
-            Telling::AsMade => self.push(message),
-            Telling::Again => self.send(message, true),
+            #[cfg(wz_told_at_once)]
+            Telling::AsMade => self.push(message, RoomAsk::Waits),
+            #[cfg(not(wz_told_at_once))]
+            Telling::AsMade => self.push(message, RoomAsk::Tries),
+            Telling::Again => self.send(message, RoomAsk::Tries),
         }
     }
 
@@ -4186,7 +4288,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
                 Some(true) => {}
             }
         }
-        let sent = reply.encoded(|message| self.0.send(message, true));
+        let sent = reply.encoded(|message| self.0.send(message, RoomAsk::Tries));
         self.1.set(match sent {
             Some(PushOutcome::Pushed) => Ok(()),
             None | Some(PushOutcome::Refused(_)) => Err(ReplyError::Unwritable),
@@ -6203,16 +6305,25 @@ pub(super) enum GroupAsked {
     Denied,
     /// Nothing was queued: its key names none, or it cannot be written.
     Unwritten,
+    /// The group had no room for it, which its asker waits for with nothing held.
+    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    NoRoom,
 }
 
 #[cfg(feature = "query")]
 impl GroupAsked {
-    /// [`Self::Written`] where `written`, [`Self::Unwritten`] otherwise.
-    fn written_if(written: bool) -> Self {
-        if written {
-            Self::Written
-        } else {
+    /// What came of a get whose send came to `sent`, the group's room asked for as `room` says.
+    fn of(sent: PushOutcome, room: RoomAsk) -> Self {
+        #[cfg(all(wz_send_waits, not(wz_one_link)))]
+        if room == RoomAsk::Tries && !found_room(sent) {
+            return Self::NoRoom;
+        }
+        #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+        let _ = room;
+        if unwritable(sent) {
             Self::Unwritten
+        } else {
+            Self::Written
         }
     }
 }
@@ -6308,7 +6419,7 @@ const ENDS_ALONE: usize = usize::MAX;
 /// every place of that walk.
 const DECLARATIONS_ALONE: usize = 1 << (usize::BITS - 1);
 
-/// Tell a group `change` as it is made ([`tell_group`]), waiting for the group's room: one the group
+/// Tell a group `change` as it is made ([`tell_group`], `GroupTx::tells`): one the group
 /// had no room for is owed it, told again by the walk of its row (`GroupTx::owe_telling`). An end is
 /// told so where no row is kept past its going (`wz_told_at_once`), so none told again would be it.
 fn tell_group_as_made<K: ?Sized + DynSink, C: ClockSource + 'static>(
@@ -6589,17 +6700,6 @@ pub(super) fn gone_of<K: KeyBacking>(facts: &Retracting<K>) -> Gone<'_> {
         wire: facts.wire_form().into(),
         complete: facts.complete(),
     }
-}
-
-/// What a message to a group rides and waits as, for a sender that asks whether the room it needs
-/// is an all-or-none put's (`GroupTx::behind_whole_put_us`).
-#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
-#[derive(Clone, Copy)]
-pub(super) struct GroupMessage {
-    pub(super) reliable: bool,
-    pub(super) priority: Priority,
-    /// Whether it may be dropped for want of room (`TxQueueConf::drops`).
-    pub(super) droppable: bool,
 }
 
 /// One publication the session puts on its groups.

@@ -454,12 +454,6 @@ pub trait DatagramSocket: Sized {
         (true, 0)
     }
 
-    /// The send that follows is made under a promise of room, after which its message is not taken
-    /// back: a socket that refuses a datagram at once holds that one send until it takes it. The
-    /// provided form does nothing, for a socket whose send holds its sender by itself.
-    #[cfg(all(wz_room_promises, feature = "app-link"))]
-    fn hold_next_send(&self) {}
-
     /// What a thread with nothing of the session held waits on for the room
     /// [`Self::wait_to_send`] waits for; `None`, the provided answer, when the platform gives
     /// none.

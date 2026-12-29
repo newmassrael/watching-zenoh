@@ -304,6 +304,8 @@ use wz_session_core::policy::{
 use wz_session_core::policy_binding::OutsideDomain;
 #[cfg(wz_program_writes)]
 use wz_session_core::send_wire_error::SendWireError;
+#[cfg(all(feature = "group", feature = "query"))]
+use wz_session_core::session_actions::RoomAsk;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::{
     CookieKey, HeldDrop, KeepAliveConf, LentInitParams, LinkRxConf, SessionZid, TxQueueConf,
@@ -7235,7 +7237,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// The table's mark now.
-    #[cfg(all(feature = "push", wz_held_waits))]
+    #[cfg(any(
+        all(feature = "push", wz_held_waits),
+        all(feature = "group", wz_face_places, wz_send_waits)
+    ))]
     fn mark(&self) -> u64 {
         lock(&self.rooms).mark
     }
@@ -26072,8 +26077,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // Whether the session closed, or a link's end closed it, before the get was settled.
             let mut closed = false;
+            // The wait of the get's leg to the group at hand, once a round found no room there: the
+            // rounds after it ask that group again. And how such a leg asks for the room, under the
+            // one name its asks go by.
+            #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+            let mut asking: Option<room_wait::AskWait> = None;
+            #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+            let (mut room, sender) = if asks_groups && !self.waits_for_no_room() {
+                (RoomAsk::Tries, self.chain_sender())
+            } else {
+                (RoomAsk::Spent, 0)
+            };
+            #[cfg(all(feature = "group", not(all(wz_send_waits, not(wz_one_link)))))]
+            let room = {
+                #[cfg(wz_room_asks)]
+                let waits = !self.waits_for_no_room();
+                #[cfg(not(wz_room_asks))]
+                let waits = true;
+                if waits {
+                    RoomAsk::Waits
+                } else {
+                    RoomAsk::Spent
+                }
+            };
             while unsettled {
                 cold_path();
+                #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+                if let Some((wait, (at, _))) = asking.as_ref().zip(row) {
+                    if self.rest_for_group(at, wait) {
+                        room = RoomAsk::Spent;
+                    }
+                }
                 // Run between the rounds and after the last, never in one: a round holds its row's place
                 // and what it was taken after, the session's lock in the one-lock form, to its end.
                 #[cfg(test)]
@@ -26085,11 +26119,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A row whose place holds no send part is a group no join was seated in yet.
                 #[cfg(feature = "group")]
                 let mut place = row.and_then(|(_, row)| row.group_place(key));
-                #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "group"))]
-                if let Some((_, row)) = row {
-                    let qos = request.map(|request| request.qos);
-                    place = self.asked_past_whole_puts(place, qos, row, key);
-                }
+                // Whether the round's group had no room for the get, which waits for it.
+                #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+                let mut again = false;
                 #[cfg(all(test, feature = "group"))]
                 if place.is_some() {
                     self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
@@ -26198,9 +26230,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .filter(|_| owed)
                             .map_or(group::GroupAsked::Unwritten, |(group, tx)| {
                                 let drawn = send.rid.get();
-                                match request {
+                                let ask = || match request {
                                     Some(request) => group.ask(
-                                        tx,
+                                        (tx, room),
                                         wz_session_core::wire_id::RequestNames::on_group(
                                             self.zid.as_slice(),
                                         )
@@ -26212,21 +26244,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         shm,
                                     ),
                                     #[cfg(feature = "liveliness-get")]
-                                    None => group.ask_tokens(tx, drawn, keyexpr, sent),
+                                    None => group.ask_tokens((tx, room), drawn, keyexpr, sent),
                                     #[cfg(not(feature = "liveliness-get"))]
                                     None => group::GroupAsked::Unwritten,
+                                };
+                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                let asked = tx.named(sender, ask);
+                                #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                                let asked = ask();
+                                #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                if asked == group::GroupAsked::NoRoom {
+                                    again = true;
+                                    if asking.is_none() {
+                                        let qos = request.map(|request| request.qos);
+                                        asking = Some(tx.asked_wait(qos, self.due.now_us()));
+                                    }
                                 }
+                                asked
                             });
                         // A group whose leg was owed is reported with its write.
                         #[cfg(feature = "link-report")]
-                        if let Some(reported) = reported.as_ref().filter(|_| owed) {
+                        let told = reported.as_ref().filter(|_| owed);
+                        #[cfg(all(feature = "link-report", wz_send_waits, not(wz_one_link)))]
+                        let told = told.filter(|_| !again);
+                        #[cfg(feature = "link-report")]
+                        if let Some(reported) = told {
                             let outcome = match made {
                                 group::GroupAsked::Written => link_report::LinkOutcome::Sent,
                                 #[cfg(feature = "access-acl-multicast")]
                                 group::GroupAsked::Denied => link_report::LinkOutcome::Refused(
                                     link_report::LinkRefusal::Gate,
                                 ),
-                                group::GroupAsked::Unwritten => link_report::LinkOutcome::Dropped,
+                                _ => link_report::LinkOutcome::Dropped,
                             };
                             reported.note_group_of(
                                 link_sets::group_at(at),
@@ -26243,17 +26292,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 send.cut_by(GetFate::Unasked);
                             }
                             // Nothing was queued: the leg goes back with the hold's others, and with it
-                            // its members' count on the get's row.
+                            // its members' count on the get's row. One that waits for the group's room
+                            // is owed anew as it is asked again.
                             let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
                         }
                     }
-                    #[cfg(feature = "multicast-beside-unicast")]
-                    {
-                        row = rows.next();
-                    }
-                    #[cfg(not(feature = "multicast-beside-unicast"))]
-                    {
-                        row = None;
+                    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                    let goes_on = !again;
+                    #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                    let goes_on = true;
+                    if goes_on {
+                        #[cfg(feature = "multicast-beside-unicast")]
+                        {
+                            row = rows.next();
+                        }
+                        #[cfg(not(feature = "multicast-beside-unicast"))]
+                        {
+                            row = None;
+                        }
+                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                        if asking.take().is_some() && room == RoomAsk::Spent {
+                            room = RoomAsk::Tries;
+                        }
                     }
                 }
                 #[cfg(feature = "group")]
