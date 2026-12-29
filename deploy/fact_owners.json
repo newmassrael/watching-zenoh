@@ -492,6 +492,7 @@
         "wz-capi-pico::session_places",
         "wz-capi-pico::handlers",
         "wz-capi-c::string_array",
+        "wz-capi-c::transfer_endpoint",
         "wz-capi-c::shm",
         "wz-capi-c::handlers",
         "wz-capi-c::sync",

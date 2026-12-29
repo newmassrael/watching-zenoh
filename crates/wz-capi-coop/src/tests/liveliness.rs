@@ -884,12 +884,7 @@ fn a_token_past_the_limit_is_told_in_the_log_and_the_ones_within_it_are_heard() 
     type States = fn(&mut SessionLimits) -> Result<(), OutsideLimitDomain>;
     let of_one_peer: States = |limits| limits.select_max_remote_decls(Quota::at_most(MOST));
     let of_all: States = |limits| limits.select_session_max_remote_decls(Quota::at_most(MOST));
-    // A build whose faces keep their peers' rows in themselves holds each peer to its own bound.
-    let shares = wz_session_core::peer_tables::SHARES_ROWS;
-    for states in [Some(of_one_peer), shares.then_some(of_all)]
-        .into_iter()
-        .flatten()
-    {
+    for states in [of_one_peer, of_all] {
         let mut limits = SessionLimits::defaults();
         if wz_session_core::caps::MAX_REMOTE_DECLS <= MOST || states(&mut limits).is_err() {
             // The build holds fewer, or its domain is one value.
@@ -925,9 +920,9 @@ fn a_token_past_the_limit_is_told_in_the_log_and_the_ones_within_it_are_heard() 
         let warned = warned.into_inner();
         assert_eq!(warned.len(), 1, "{warned:?}");
         for named in [
-            "kept no row of a liveliness token the peer declared",
-            "(MAX_REMOTE_DECLS)",
-            "(SESSION_MAX_REMOTE_DECLS)",
+            "kept no row of a peer's liveliness token (",
+            "(MAX_REMOTE_DECLS, ",
+            " SESSION_MAX_REMOTE_DECLS, ",
             "; 1 so far",
         ] {
             assert!(warned[0].contains(named), "{warned:?}");

@@ -10,10 +10,14 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use super::{LastWord, MessageSlot, PlaceSlot, ReceiverSlot, Storage};
+use super::{LastWord, ListenerSlot, MessageSlot, PlaceSlot, ReceiverSlot, Storage};
 use crate::json_doc::DocError;
-use crate::transfer_plan::TransferPlan;
+use crate::transfer_plan::{Class, To, TransferPlan};
 use crate::transfer_protocol::TransferProtocol;
+
+/// The most nodes the pieces of one message put to the key are told apart by: as many as a session
+/// has links.
+const LISTENERS: usize = 64;
 
 /// What an endpoint borrows but the room of the messages it receives.
 pub struct Parts<'w> {
@@ -22,6 +26,7 @@ pub struct Parts<'w> {
     messages: Vec<Option<MessageSlot<'w>>>,
     receivers: Vec<Option<ReceiverSlot>>,
     last_words: Vec<Option<LastWord>>,
+    listeners: Vec<ListenerSlot>,
     places: Vec<PlaceSlot>,
 }
 
@@ -40,10 +45,16 @@ impl<'w> Parts<'w> {
             messages: (0..messages).map(|_| None).collect(),
             receivers: (0..receivers).map(|_| None).collect(),
             last_words: (0..receivers).map(|_| None).collect(),
+            listeners: Vec::new(),
             places: (0..places).map(|_| PlaceSlot::default()).collect(),
         });
         // The protocol is read where it stays.
         parts.protocol.parse_in(text)?;
+        let piece = parts.protocol.plan().class(Class::Piece).map(|row| row.to);
+        if piece == Some(To::Key) {
+            let count = messages.saturating_mul(LISTENERS);
+            parts.listeners = (0..count).map(|_| ListenerSlot::default()).collect();
+        }
         Ok(parts)
     }
 
@@ -53,6 +64,7 @@ impl<'w> Parts<'w> {
             messages: &mut self.messages,
             receivers: &mut self.receivers,
             last_words: &mut self.last_words,
+            listeners: &mut self.listeners,
             places: &mut self.places,
             room,
         };

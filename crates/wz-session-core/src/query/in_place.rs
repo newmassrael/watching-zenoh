@@ -53,7 +53,9 @@ use crate::driver_loop::InPlaceRecord;
 use crate::driver_loop::OwedToProjection;
 use crate::network_message::RequestRead;
 use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
-use crate::wireexpr_resolve::{KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts};
+use crate::wireexpr_resolve::{
+    KeyexprBuf, KeyexprOut, KeyexprPastBound, MappingSpaces, ViewedParts,
+};
 
 /// The target and the QoS a Request's extension chain carries, each by the rule the owned path
 /// reads it by (`read_target_of`, `read_qos_of`), off the entries its view kept as its read
@@ -568,7 +570,7 @@ impl QueryPeer {
         &mut self,
         record: &InPlaceRecord<'q, 'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
-        room: Option<&'q mut KeyexprBuf>,
+        room: Option<KeyexprOut<'q>>,
         pending_final_rids: &mut S,
     ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection>
     where
@@ -610,7 +612,7 @@ impl QueryPeer {
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
         let resolved = match room {
-            Some(room) => ask.key.resolve(spaces, room.into()),
+            Some(room) => ask.key.resolve(spaces, room),
             None => ask.key.resolve_whole(&spaces),
         };
         let (query, keyexpr) = match (&ask.query, resolved) {
@@ -1407,7 +1409,7 @@ mod tests {
             let pinned = QueryPeer::default().pin_request_in_place(
                 &record,
                 &peer,
-                Some(&mut room),
+                Some((&mut room).into()),
                 &mut finals.of_link(1, 0),
             );
             let staged: Vec<_> = owed(&mut finals);
@@ -1522,7 +1524,7 @@ mod tests {
                 QueryPeer::default().pin_request_in_place(
                     &record,
                     &peer,
-                    Some(&mut room),
+                    Some((&mut room).into()),
                     &mut pinned_finals.of_link(1, 0),
                 )
             };
@@ -1725,7 +1727,7 @@ mod tests {
                 let pinned = QueryPeer::default().pin_request_in_place(
                     &record,
                     &peer,
-                    Some(&mut room),
+                    Some((&mut room).into()),
                     &mut finals.of_link(1, 0),
                 );
                 assert!(
@@ -2033,7 +2035,7 @@ mod tests {
                         .pin_request_in_place(
                             &record,
                             &peer,
-                            Some(&mut room),
+                            Some((&mut room).into()),
                             &mut finals.of_link(1, 0),
                         )
                         .expect("CONTROL: the lent form holds it with a room")
@@ -2064,7 +2066,7 @@ mod tests {
             .pin_request_in_place(
                 &record,
                 MappingSpaces::with_own(&peer, &own),
-                Some(&mut room),
+                Some((&mut room).into()),
                 &mut finals.of_link(1, 0),
             )
             .expect("the lent form holds it")
@@ -2090,7 +2092,7 @@ mod tests {
         let pinned = QueryPeer::default().pin_request_in_place(
             &record,
             MappingSpaces::peer_only(&peer),
-            Some(&mut room),
+            Some((&mut room).into()),
             &mut finals.of_link(1, 0),
         );
         assert!(matches!(pinned, Ok(None)));

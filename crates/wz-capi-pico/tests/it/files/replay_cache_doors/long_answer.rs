@@ -393,6 +393,66 @@ fn a_peer_that_stops_reading_holds_up_its_own_answers_alone() {
     }
 }
 
+/// Every query is answered whole, with no error, where more come at once than the cache answers at
+/// once: one that finds no place begins once another's is free. So where the two peers that ask read
+/// all along, and where they stopped reading, so the queries behind the first of each came in one go
+/// and none of those answers is over before the last of its peer began. Each has the frames of the
+/// rings as they stood when it began: the first of each peer none of those recorded meanwhile, every
+/// other them all. The CONTROL is that the peers that stopped were told no end. Turned red by a query
+/// answered with an error alone for want of a place, or by one that waits for a place nobody gives it.
+#[test]
+fn more_queries_at_once_than_a_cache_answers_at_once_are_each_answered_whole() {
+    /// As many as a session of the build has under way.
+    const EACH: usize = 20;
+    const { assert!(2 * EACH > wz_session_core::replay_publisher::MOST_ANSWERS) };
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        for stopped in [false, true] {
+            let pair = Pair::new();
+            let stop = |stopped| {
+                for to in [pair.asks, pair.asks + 1] {
+                    pair.streams.stop_reading(pair.answers, to, stopped);
+                }
+            };
+            stop(stopped);
+            let asked: Vec<_> = (0..EACH)
+                .flat_map(|_| [ask(&pair.asker), ask(&pair.other)])
+                .collect();
+            let ended = |asked: &Arc<Mutex<Asked>>| asked.lock().unwrap().done;
+            let mut later = 0..FRAMES;
+            if stopped {
+                pair.world.for_ms(100);
+                assert!(!asked.iter().any(ended), "CONTROL: none is over");
+                for at in FRAMES..FRAMES + FRAMES / 2 {
+                    pair.record(at);
+                }
+                later = FRAMES / 2..FRAMES + FRAMES / 2;
+                stop(false);
+            }
+            pair.world.until("every answer", || asked.iter().all(ended));
+            let errors: Vec<_> = asked
+                .iter()
+                .map(|asked| asked.lock().unwrap().errors)
+                .collect();
+            assert_eq!(errors, [0; 2 * EACH], "stopped: {stopped}");
+            for (at, asked) in asked.iter().enumerate() {
+                let asked = asked.lock().unwrap();
+                let whole = if at < 2 { 0..FRAMES } else { later.clone() };
+                assert!(
+                    asked.bytes == joined(whole),
+                    "query {at}, stopped: {stopped}: {:?}",
+                    frames_in(&asked.bytes)
+                );
+            }
+            pair.until_over();
+            let counts = pair.counts();
+            assert_eq!((counts.answers, counts.answers_short), (2 * EACH as u64, 0));
+            pair.finish();
+        }
+    }
+}
+
 /// A cache dropped while the answers to two askers go on tells both an
 /// error before their finals and reads nothing more of the program's storage, which the test writes
 /// over. The CONTROL is what came before the error: whole frames of the answer and not all of them.
@@ -1162,6 +1222,86 @@ mod held {
                     .until("the get to end", || asked.lock().unwrap().done);
                 pair.world.for_ms(100);
                 assert_eq!(heard.lock().unwrap().bytes.len(), 1, "CONTROL: it was sent");
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [[0, 1, 2]; 2]
+                );
+                z_undeclare_subscriber(z_subscriber_move(&mut hears));
+                stopped.finish();
+            });
+        }
+    }
+
+    /// What a callback that drops a cache is handed: the cache, and the link its asker reads again.
+    struct Drops {
+        cache: *mut zext_owned_replay_publisher_t,
+        streams: Arc<Streams>,
+        link: (usize, usize),
+        calls: std::cell::Cell<usize>,
+    }
+
+    /// Have the asker's link take what comes from here on, and drop the cache.
+    unsafe extern "C" fn on_said(_: *const z_loaned_sample_t, context: *mut c_void) {
+        let drops = &*context.cast_const().cast::<Drops>();
+        drops
+            .streams
+            .stop_reading(drops.link.0, drops.link.1, false);
+        zext_replay_publisher_drop(zext_replay_publisher_move(drops.cache));
+        drops.calls.set(drops.calls.get() + 1);
+    }
+
+    /// A cache dropped inside a callback of its session, on the thread that reads the session, sends a
+    /// link that has room what was put for it, each frame once and in order: nothing else looks at the
+    /// link while the callback runs. The CONTROL is that nothing of it went before. Turned red by a drop
+    /// that leaves the look to the step the callback holds up, and counts the frames as lost.
+    #[test]
+    fn a_cache_dropped_in_a_callback_looks_at_its_links() {
+        const SAID: &CStr = c"demo/said";
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above; what the callback reads outlives its subscriber.
+        unsafe {
+            each(|mut stopped| {
+                let drops = Drops {
+                    cache: &raw mut stopped.pair.peer.cache,
+                    streams: Arc::clone(&stopped.pair.streams),
+                    link: (stopped.pair.answers, stopped.pair.asks),
+                    calls: Default::default(),
+                };
+                let mut said = std::mem::zeroed();
+                let context = std::ptr::from_ref(&drops).cast_mut().cast();
+                let made = z_closure_sample(&mut said, Some(on_said), None, context);
+                assert_eq!(made, Z_OK);
+                let mut hears: z_owned_subscriber_t = std::mem::zeroed();
+                let declared = z_declare_subscriber(
+                    z_session_loan(&*stopped.pair.peer.session),
+                    &mut hears,
+                    z_view_keyexpr_loan(&view(SAID)),
+                    z_closure_sample_move(&mut said),
+                    std::ptr::null(),
+                );
+                assert_eq!(declared, Z_OK);
+                stopped.pair.world.for_ms(100);
+                stopped.put(0..3);
+                assert_eq!(stopped.live_frames(0), [0usize; 0], "CONTROL");
+                let pair = &stopped.pair;
+                let mut payload = std::mem::zeroed();
+                let copied = z_bytes_copy_from_buf(&mut payload, [1].as_ptr(), 1);
+                assert_eq!(copied, Z_OK);
+                // The stack of a peer that reads takes what comes, which is not stepped in the drop.
+                pair.streams.keep_refused(1 << 20);
+                let put = z_put(
+                    z_session_loan(&*pair.other),
+                    z_view_keyexpr_loan(&view(SAID)),
+                    z_bytes_move(&mut payload),
+                    std::ptr::null(),
+                );
+                assert_eq!(put, Z_OK);
+                pair.world
+                    .until("the callback to end", || drops.calls.get() == 1);
+                let asked = &stopped.asked;
+                pair.world
+                    .until("the get to end", || asked.lock().unwrap().done);
+                pair.world.for_ms(100);
                 assert_eq!(
                     [0, 1].map(|whose| stopped.live_frames(whose)),
                     [[0, 1, 2]; 2]

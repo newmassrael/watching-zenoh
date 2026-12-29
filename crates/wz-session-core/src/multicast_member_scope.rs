@@ -52,7 +52,7 @@ pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'
     // Narrowed as upstream narrows it, so no id a member sends reaches another's rows.
     let raw = *id & u64::from(u32::MAX);
     if raw != 0 {
-        *id = (sender << TAG_SHIFT) | raw;
+        *id = crate::wire_id::sender_entity_id(sender, raw);
     }
 }
 
@@ -166,9 +166,10 @@ impl MemberRows {
                 DeclKind::Token => Some(Table::Token),
                 DeclKind::Keyexpr => None,
             };
+            let ids = self.from..=self.end;
             let next = match table {
-                Some(table) => self.first(tables.declared_ids(table)),
-                None => self.first(tables.alias_ids()),
+                Some(table) => tables.least_declared(table, ids),
+                None => tables.least_alias(ids),
             };
             if let Some(id) = next {
                 self.from = id.saturating_add(1);
@@ -177,19 +178,6 @@ impl MemberRows {
             self.kind = kind.next();
             self.from = self.start;
         }
-    }
-
-    /// The least of `ids` the walk has not passed.
-    // Counted down from past every member's id and not `Iterator::min`, which lays the walk of
-    // each table out twice: once to the first id, once past it.
-    fn first(&self, ids: impl Iterator<Item = u64>) -> Option<u64> {
-        let mut least = MEMBER_IDS_END;
-        for id in ids {
-            if (self.from..=self.end).contains(&id) {
-                least = least.min(id);
-            }
-        }
-        (least < MEMBER_IDS_END).then_some(least)
     }
 }
 
@@ -263,6 +251,7 @@ impl Retraction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::id_map::{least_bound, FixedIdMap, IdMap};
     use alloc::vec::Vec;
 
     /// The lent Declare a frame read in place carries for `declare`.
@@ -312,16 +301,61 @@ mod tests {
     #[test]
     fn a_walk_finds_the_least_id_it_has_not_passed() {
         let id = |sender: u64, id: u64| (sender << 32) | id;
+        let first = |rows: &MemberRows, held: &[u64]| {
+            let mut table = FixedIdMap::<(), 8>::default();
+            for id in held {
+                table.bind(*id, ()).expect("room for the row");
+            }
+            least_bound(&table, rows.from..=rows.end)
+        };
         let mut rows = MemberRows::of(2);
-        let held = [id(2, 9), id(1, 3), id(2, 4), id(3, 1), id(2, 7)];
-        assert_eq!(rows.first(held.into_iter()), Some(id(2, 4)));
-        rows.from = id(2, 5);
-        assert_eq!(rows.first(held.into_iter()), Some(id(2, 7)));
+        let held = [id(2, 900), id(1, 3), id(2, 400), id(3, 1), id(2, 700)];
+        assert_eq!(first(&rows, &held), Some(id(2, 400)));
+        rows.from = id(2, 401);
+        assert_eq!(first(&rows, &held), Some(id(2, 700)));
+        rows.from = id(2, 690);
+        assert_eq!(first(&rows, &held), Some(id(2, 700)), "one it looks up");
         let last = id(2, u64::from(u32::MAX));
         rows.from = last;
-        assert_eq!(rows.first(held.into_iter()), None);
-        assert_eq!(rows.first([last, id(3, 0)].into_iter()), Some(last));
-        assert_eq!(rows.first(core::iter::empty()), None);
+        assert_eq!(first(&rows, &held), None);
+        assert_eq!(first(&rows, &[last, id(3, 0)]), Some(last));
+        assert_eq!(first(&rows, &[id(3, 0)]), None, "none past the end");
+        assert_eq!(first(&rows, &[]), None);
+    }
+
+    /// A walk that takes a member's rows in turn reads every row of the table for the end of the walk
+    /// alone while the ids count up, whatever the member's tag, and once more for each run of ids none
+    /// of the last one's neighbours is bound past. Turned red by a walk that reads the table for each
+    /// row it takes: a member's departure is then the square of what it declared.
+    #[test]
+    fn a_walk_of_ids_that_count_up_reads_the_table_once() {
+        const ROWS: usize = 200;
+        let taken = |ids: &[u64]| {
+            let mut table = FixedIdMap::<(), ROWS>::default();
+            for id in ids {
+                table.bind((2 << 32) | *id, ()).expect("room for the row");
+            }
+            let mut rows = MemberRows::of(2);
+            crate::slot_map::finds::of(|| {
+                let mut met = Vec::new();
+                while let Some(id) = least_bound(&table, rows.from..=rows.end) {
+                    met.push(id & u64::from(u32::MAX));
+                    rows.from = id + 1;
+                }
+                met
+            })
+        };
+        // An application's one count, of which this kind has every other id.
+        let near: Vec<u64> = (0..ROWS as u64).map(|at| 1 + 2 * at).collect();
+        assert_eq!(taken(&near), (1, near), "the end of the walk alone");
+        let apart: Vec<u64> = (0..4)
+            .flat_map(|run| [1000 * run + 1, 1000 * run + 2])
+            .collect();
+        assert_eq!(
+            taken(&apart),
+            (4, apart),
+            "each run but the first, and the end"
+        );
     }
 
     /// A member's keyexprs are counted by its tag: at its bound one more is past it, while one it

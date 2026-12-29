@@ -19,7 +19,9 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, turn_beside, Sim, StandIn, SESSION_HOST};
+#[cfg(wz_keeps_between)]
+use super::sim::each_seed;
+use super::sim::{turn_beside, Sim, StandIn, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine};
 use crate::EngineHold;
 
@@ -155,6 +157,7 @@ fn subscribe(engine: &MemberEngine, key: &str, call: impl Fn(usize) + Send + Syn
 }
 
 /// The policy of a session no task sends the keep-alives of beside its read.
+#[cfg(wz_keeps_between)]
 fn read_alone(policy: &mut SessionPolicy) {
     #[cfg(feature = "lease-beside-read")]
     policy
@@ -170,6 +173,7 @@ fn read_alone(policy: &mut SessionPolicy) {
 /// speech. The callbacks are of the group's own member, or of a peer on a link the same read reads.
 /// CONTROL: one callback longer than the lease, which no read can speak in, loses it. Turned red by
 /// a read that speaks for its links alone between two callbacks (`Session::send_keep_alives_due`).
+#[cfg(wz_keeps_between)]
 #[test]
 fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
     const LEASE_MS: u64 = 1_000;
@@ -228,6 +232,7 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
 /// with nothing to hear, neither fewer nor one twice. Turned red by a step that sends again what
 /// left beside it (`RowSends::dues_beside`), or a sender beside that counts its next due from the
 /// time it sent at (`GroupTx::keep_beside`).
+#[cfg(wz_keeps_between)]
 #[test]
 fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
     use super::sim::SimUdpSocket;
@@ -301,6 +306,67 @@ mod by_the_lease_task {
     use super::super::own_lease::{a_tick_passes, read_until, HELD_TICKS, LEASE_MS};
     use super::super::sim::drawn_schedules;
     use super::*;
+
+    /// A group whose place another thread holds costs the lease task no turn while it is held, and
+    /// what the group owes leaves as the place is let go of: the task is rung then, and sleeps
+    /// until then. The holder stands for a send that waits for its socket. CONTROL: the group owed
+    /// a KeepAlive in the hold, none of which left. Turned red by a task that looks at a held place
+    /// again and again (`Session::keep_groups_beside`), and by a place whose holder rings nobody
+    /// (`Session::lease_ringer`), whose group is kept at the task's next tick.
+    #[cfg(all(wz_group_rings, feature = "app-transport"))]
+    #[test]
+    fn a_group_whose_place_is_held_is_kept_as_it_is_let_go_of() {
+        use super::super::sim::addressed_beside;
+        use super::super::world_group::GROUP_AT;
+
+        /// The ticks of the hold, short of the lease.
+        const TICKS: usize = 2;
+        drawn_schedules(|sim| {
+            let scene = Scene::made(sim, (LEASE_MS, 600_000), |policy| {
+                policy
+                    .select_lease_beside_read(LeaseBesideRead::On)
+                    .expect("the build's domain holds it");
+            });
+            let other_at = SocketAddr::new(host(4), GROUP_AT.port());
+            scene.calls(Caller::Link, 1);
+            sim.turns_to_rest();
+            sim.waits_block();
+            let over = Arc::<Parker>::default();
+            {
+                let (session, clock) = (EngineHold::downgrade(&scene.own), sim.clock());
+                let over = over.clone();
+                subscribe(&scene.own, KEY, move |_| {
+                    let own = session.upgrade().expect("the session that calls back");
+                    let turns = || own.takes.lease_turns.load(Ordering::SeqCst);
+                    // The hold begins with the task asleep.
+                    a_tick_passes(&clock);
+                    let (sent, turned) = own
+                        .holding_the_group_place(|| {
+                            let (sent, turned) = (addressed_beside(other_at), turns());
+                            for _ in 0..TICKS {
+                                a_tick_passes(&clock);
+                            }
+                            assert_eq!(addressed_beside(other_at), sent, "CONTROL: held");
+                            (sent, turns() - turned)
+                        })
+                        .expect("the group's row holds its send part");
+                    // `a_tick_passes` sleeps two ticks of the task's, each of which it turns in.
+                    assert!(
+                        (TICKS..=2 * TICKS + 1).contains(&turned),
+                        "{turned} turns in {TICKS} ticks of a hold"
+                    );
+                    wz_host_sync::sleep_ms(1);
+                    assert!(
+                        addressed_beside(other_at) > sent,
+                        "kept as it was let go of"
+                    );
+                    over.unpark();
+                });
+            }
+            read_until(&scene.own, &over);
+            SessionDrive::close(&*scene.own);
+        });
+    }
 
     /// A callback that blocks past the lease leaves the session a member of its group: the other
     /// member holds it at the end of every tick of the callback, and hears what the callback puts

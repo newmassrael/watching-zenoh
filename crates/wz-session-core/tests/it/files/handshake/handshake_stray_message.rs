@@ -246,6 +246,52 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
     }
 }
 
+/// A message only a standing session sends, a KeepAlive, a Frame or a Fragment, that comes where the
+/// OpenAck is due ends the attempt under `fail` told as an OpenAck lost, since its sender opened. The
+/// CONTROLS end it told as a message refused: the same messages where the InitAck is due, whose
+/// sender opened nothing, and a handshake message where the OpenAck is. Turned red by either told as
+/// the other (`step_verdict`).
+#[test]
+fn a_standing_sessions_message_where_the_open_ack_is_due_tells_the_open_ack_was_lost() {
+    use wz_session_wire_fixtures::craft_initsyn_wire;
+    if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
+        return;
+    }
+    let standing = [vec![0x04], vec![0x25, 0x00], vec![0x26, 0x00]];
+    let handshake = [craft_initsyn_wire(), craft_initack_wire(&[0x11; 8])];
+    let cases = standing
+        .iter()
+        .map(|wire| (wire, true, HandshakeLoss::OpenAckLost))
+        .chain(
+            standing
+                .iter()
+                .map(|wire| (wire, false, HandshakeLoss::MessageRefused)),
+        )
+        .chain(
+            handshake
+                .iter()
+                .map(|wire| (wire, true, HandshakeLoss::MessageRefused)),
+        );
+    for (wire, init_acked, told) in cases {
+        let case = format!("{wire:02x?}, the InitAck came {init_acked}");
+        let (actions, mut engine) =
+            session_under(HandshakeStrayMessage::Fail).expect("the build's domain holds the value");
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+        if init_acked {
+            let _ = deliver(&actions, &mut engine, craft_initack_wire(&[0x11; 8]));
+            assert_eq!(engine.get_current_state(), S::GotInitAck, "{case}");
+        }
+        let outcome = deliver(&actions, &mut engine, wire.clone());
+        assert!(
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayRejected),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(engine.get_current_state(), S::Closing, "{case}");
+        assert_eq!(actions.handshake_loss(), Some(told), "{case}");
+    }
+}
+
 /// Under `ignore` an InitAck repeated while the initiator waits for its OpenAck takes nothing from
 /// the session: the zid, the role and the sizing caps recorded from the InitAck its step took stay
 /// as they were, though the repeat names another node, another role and a narrower batch. The
