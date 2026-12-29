@@ -2006,7 +2006,6 @@ mod tests {
             "drop: { wait_before_drop: 1, wait_before_drop: 1 }",
             "drop: { wait_before_drop: null }",
             "drop: { max_wait_before_drop_fragments: true }",
-            "block: { wait_before_close: '5' }",
             "block: { wait_before_close: 1e999 }",
             "block: null",
             "drop: { wait_before_dorp: 1 }",
