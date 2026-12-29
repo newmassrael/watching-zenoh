@@ -9371,7 +9371,7 @@ mod wake_budget_tests {
             over(link, |SessionPump { record, peer, .. }| {
                 let past_ms = START_US / 1_000 + record.session.actions().adopted_lease_ms() + 1;
                 if hears {
-                    record.hear_unread(past_ms, false);
+                    record.hear_unread(past_ms);
                 }
                 let rx = PumpRx {
                     session: &mut record.session,
@@ -9441,7 +9441,7 @@ mod wake_budget_tests {
                         "a lease with time left"
                     );
                     let mut judge = |at_ms: u64| {
-                        record.hear_unread(at_ms, false);
+                        record.hear_unread(at_ms);
                         let rx = PumpRx {
                             session: &mut record.session,
                             transport: &mut record.transport,
