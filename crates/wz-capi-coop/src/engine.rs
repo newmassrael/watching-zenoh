@@ -24477,37 +24477,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                         let literal = WireKey::literal();
                         let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
-                        let written = owed
-                            && group
-                                .zip(place.as_mut().and_then(|place| place.tx()))
-                                .is_some_and(|(group, tx)| {
-                                    let id = wz_session_core::wire_id::RequestNames::on_group(
-                                        self.zid.as_slice(),
-                                    )
-                                    .turned(send.rid.get());
-                                    match request {
-                                        Some(request) => group.ask(
-                                            tx,
-                                            id,
-                                            keyexpr,
-                                            sent,
-                                            request,
-                                            #[cfg(feature = "transport-shm")]
-                                            shm,
-                                        ),
-                                        #[cfg(feature = "liveliness-get")]
-                                        None => group.ask_tokens(tx, id, keyexpr, sent),
-                                        #[cfg(not(feature = "liveliness-get"))]
-                                        None => false,
-                                    }
-                                });
+                        let made = group
+                            .zip(place.as_mut().and_then(|place| place.tx()))
+                            .filter(|_| owed)
+                            .map_or(group::GroupAsked::Unwritten, |(group, tx)| {
+                                let id = wz_session_core::wire_id::RequestNames::on_group(
+                                    self.zid.as_slice(),
+                                )
+                                .turned(send.rid.get());
+                                match request {
+                                    Some(request) => group.ask(
+                                        tx,
+                                        id,
+                                        keyexpr,
+                                        sent,
+                                        request,
+                                        #[cfg(feature = "transport-shm")]
+                                        shm,
+                                    ),
+                                    #[cfg(feature = "liveliness-get")]
+                                    None => group.ask_tokens(tx, id, keyexpr, sent),
+                                    #[cfg(not(feature = "liveliness-get"))]
+                                    None => group::GroupAsked::Unwritten,
+                                }
+                            });
                         // A group whose leg was owed is reported with its write.
                         #[cfg(feature = "link-report")]
                         if let Some(reported) = reported.as_ref().filter(|_| owed) {
-                            let outcome = if written {
-                                link_report::LinkOutcome::Sent
-                            } else {
-                                link_report::LinkOutcome::Dropped
+                            let outcome = match made {
+                                group::GroupAsked::Written => link_report::LinkOutcome::Sent,
+                                #[cfg(feature = "access-acl-multicast")]
+                                group::GroupAsked::Denied => link_report::LinkOutcome::Refused(
+                                    link_report::LinkRefusal::Gate,
+                                ),
+                                group::GroupAsked::Unwritten => link_report::LinkOutcome::Dropped,
                             };
                             reported.note_group_of(
                                 link_sets::group_at(at),
@@ -24515,10 +24518,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 outcome,
                             );
                         }
-                        if written {
+                        if made == group::GroupAsked::Written {
                             issued = issued.saturating_add(1);
                         } else if owed {
-                            send.cut_by(GetFate::Unasked);
+                            // A get the rules keep from the group is told of no peer left out, as one
+                            // a link's gate refused is not.
+                            if made == group::GroupAsked::Unwritten {
+                                send.cut_by(GetFate::Unasked);
+                            }
                             // Nothing was queued: the leg goes back with the hold's others, and with it
                             // its members' count on the get's row.
                             let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
