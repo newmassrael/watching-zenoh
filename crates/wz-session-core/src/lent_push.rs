@@ -733,6 +733,43 @@ fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
     }
 }
 
+/// Name the key of the Push whose `len` bytes begin `out`, which names it by an id alone, by its whole
+/// `text` instead, the bytes [`write_plain_put`] and [`write_publication`] write for a literal: how
+/// many they are, or `None`, the bytes then of no use, where `out` has no room for them, the Push
+/// names a suffix, or the text is past the protocol's bound.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+pub(crate) fn name_whole(out: &mut [u8], len: usize, text: &str) -> Option<usize> {
+    let header = *out.first()?;
+    if header & FLAG_PUSH_N != 0 || text.len() > SUFFIX_MAX {
+        return None;
+    }
+    let id_ends = out.get(1..len)?.iter().position(|byte| byte & 0x80 == 0)?;
+    // Past the header and the id.
+    let rest = id_ends.saturating_add(2);
+    let head = whole_name_len(text);
+    let whole = len.saturating_sub(rest).saturating_add(head);
+    if whole > out.len() {
+        return None;
+    }
+    out.copy_within(rest..len, head);
+    crate::tx_buf::over_slice(out.get_mut(..head)?, |out| {
+        out.byte(header | FLAG_PUSH_N);
+        out.vle(0);
+        out.zbuf(text.as_bytes());
+        Ok(())
+    })
+    .ok()?;
+    Some(whole)
+}
+
+/// The bytes of a Push's header and of its key named by its whole `text`.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+pub(crate) fn whole_name_len(text: &str) -> usize {
+    vle_len(text.len() as u64)
+        .saturating_add(text.len())
+        .saturating_add(2)
+}
+
 /// Whether a write may be sent of its body's bytes alone ([`KeptBody::Laid`]): not in a build whose
 /// links judge a write or count it, which read its fields.
 ///
@@ -1193,6 +1230,40 @@ mod tests {
             }
         }
         assert_eq!(compared, 7 * 5 * 5);
+    }
+
+    /// A Push named by an id, named by its whole text where it lies, is the bytes the direct writer
+    /// writes for the literal: for ids of every VLE width and texts of one and two bytes of length;
+    /// one the room is a byte short for, and one that names a suffix, are refused. Turned red by an
+    /// id's bytes left behind, or by a header without its `N` flag.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_push_named_whole_where_it_lies_is_the_literals_bytes() {
+        let value = crate::byte_run::RunRef::of(&[7u8; 40]);
+        let long = "k".repeat(200);
+        for raw in [0x1a_u8, crate::sample::QosLevel::DEFAULT.raw] {
+            let qos = crate::sample::QosLevel::from_raw(raw);
+            let write = |out: &mut [u8], id, suffix: Option<&str>| {
+                crate::tx_buf::over_slice(out, |out| write_plain_put(out, id, suffix, &value, qos))
+                    .expect("it fits")
+            };
+            for id in [1u16, 127, 128, 16_384, 65_535] {
+                for text in ["a", "home/room", long.as_str()] {
+                    let mut want = [0u8; 300];
+                    let whole = write(&mut want, 0, Some(text));
+                    let mut got = [0u8; 300];
+                    let len = write(&mut got, id, None);
+                    let mut short = got;
+                    assert_eq!(name_whole(&mut got, len, text), Some(whole), "id {id}");
+                    assert_eq!(got.get(..whole), want.get(..whole), "id {id}, {text}");
+                    let room = short.get_mut(..whole - 1).expect("shorter than the room");
+                    assert_eq!(name_whole(room, len, text), None, "a byte short");
+                }
+            }
+            let mut suffixed = [0u8; 300];
+            let len = write(&mut suffixed, 9, Some("tail"));
+            assert_eq!(name_whole(&mut suffixed, len, "a"), None, "a suffix");
+        }
     }
 
     /// A Put laid from its head into a window is what the direct writer lays there, and a window one
