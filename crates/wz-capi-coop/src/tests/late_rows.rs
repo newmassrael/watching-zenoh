@@ -447,8 +447,9 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 /// A receive buffer the links share past the first two has its pages committed as a link first holds it:
 /// each of several links that took part of a batch holds one. Where the memory has no page for the next,
 /// that link's input waits in its stream and the others go on, and it is read once one of theirs is free.
-/// Run over as many links as the build holds, up to a few. Turned red by a buffer lent before its pages
-/// are committed (the test ends), by an open that commits them all, or by a link the refusal ends.
+/// Run with the longest batch the build holds, whose buffers the fewest share a chunk of pages. Turned
+/// red by a buffer lent before its pages are committed (the test ends), by an open that commits them
+/// all, or by a link the refusal ends.
 #[cfg(all(
     feature = "listen",
     feature = "link-admission",
@@ -460,16 +461,21 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 #[test]
 fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     use super::listen::{answer_init_ack, closed_by_peer, init_acked, raw_dial};
+    use wz_heap::late_commit::CHUNK;
     use wz_runtime_coop::stream_link::StreamSocket;
     /// The Close of a session, behind the stream's two bytes of length: its header and its reason.
     const CLOSE: [u8; 4] = [2, 0, 0x23, 0];
     /// Its bytes a link sends first.
     const PART: usize = 3;
-    /// The links that hold a buffer, and those that then find none, at most.
-    const HOLD: usize = 6;
-    let links = caps::MAX_FACES.min(2 * HOLD);
+    /// The longest batch the build holds buffers for.
+    const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
+    /// The links that hold a buffer: one past the two the open commits.
+    const HELD: usize = 3;
+    // Those that then ask for one: more than a chunk of pages holds buffers.
+    let links = HELD + CHUNK.div_ceil(BATCH) + 1;
     let sim = Sim::new(0x5eed_c0e7);
     let limits = lowered(|l| {
+        l.select_pico_unicast_batch_bytes(BATCH)?;
         l.select_max_faces(Quota::at_most(links))?;
         l.select_rx_pool_buffers(links)
     });
@@ -480,8 +486,7 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
                 whatami: wz_session_core::WhatAmI::Peer,
                 max_faces: links,
                 accept_pending: 1,
-                // A buffer of the longest batch fills a chunk of pages, so each takes a commit.
-                batch_size: u16::MAX,
+                batch_size: u16::try_from(BATCH).expect("a batch's length is two bytes"),
                 ..config
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")])
@@ -508,7 +513,7 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     assert_eq!(engine.faces_up(), links);
     let _ = committed();
     let opened = engine.waiting_bytes();
-    let (held, refused) = streams.split_at(links / 2);
+    let (held, refused) = streams.split_at(HELD);
     let speak = |streams: &[super::sim::SimStream], bytes: &[u8]| {
         for stream in streams {
             assert!(matches!(StreamSocket::write(stream, bytes), Ok(n) if n == bytes.len()));
