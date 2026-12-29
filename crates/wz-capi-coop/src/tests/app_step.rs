@@ -963,6 +963,60 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
     }
 }
 
+/// A reply of a session its program steps waits for no room, made in the callback of its query or outside
+/// every callback: only the program's own steps make the room, so it is refused at once and the program
+/// goes on. The CONTROL is that the link took no write. Turned red by a wait that does not ask who drives
+/// the session (`Session::reply_waits`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers,
+    wz_send_waits,
+    not(wz_one_link)
+))]
+#[test]
+fn a_reply_of_a_session_its_program_steps_waits_for_nothing() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::query_sink::ReplyError;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    const INSIDE: &str = "demo/inside";
+
+    let (world, row, _replies) = asked();
+    let engine = &world.subject.engine;
+    let told: Arc<Mutex<Option<ReplyError>>> = Arc::default();
+    let into = Arc::clone(&told);
+    super::queryable::declare(engine, INSIDE, move |engine, query, row| {
+        *into.lock().unwrap() = (0..REPLIES_AT_MOST)
+            .find_map(|_| super::queryable::reply_own(engine, query, row, &[0x5a; 512]).err());
+    });
+    world.settles("the queryable to cross", |_| true);
+    let spent = || {
+        let waits = engine.takes.room_waits.load(Ordering::SeqCst);
+        (waits, world.clock.now_us())
+    };
+    let before = spent();
+    world.net.take_only(SUBJECT, 0);
+    let opts = super::get::remote_get();
+    let issued = world.peers[0].engine.issue_get(
+        &GetOrder::plain(INSIDE, &WireKey::literal(), GetOf::Query(opts.ask())),
+        None,
+        ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+    );
+    assert_eq!(issued, Ok(1), "the get is asked of the session");
+    world.steps_as_reported("the callback to return", |_| told.lock().unwrap().is_some());
+    assert_eq!(*told.lock().unwrap(), Some(ReplyError::NoRoom), "CONTROL");
+    assert_eq!(spent(), before, "in the callback");
+    let refused = (0..REPLIES_AT_MOST).find_map(|_| answers(engine, row, &[0xa5; 512]).err());
+    assert_eq!(refused, Some(ReplyError::NoRoom), "CONTROL");
+    assert_eq!(spent(), before, "outside every callback");
+    world.net.take_again(SUBJECT);
+    engine.release_query(row);
+}
+
 /// A query the program lets go of from inside its own transport's send has its Final: left in the
 /// query's row by a call that can write no link, and sent by the steps after it. Turned red by an
 /// end of an answer that takes what the send it is made inside of holds, and by one that leaves the
