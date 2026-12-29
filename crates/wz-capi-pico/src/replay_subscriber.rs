@@ -782,7 +782,7 @@ impl Shared {
     /// new one does and is let go of as that call returns. Refused there, the session holding as many
     /// listeners as it admits, the old one stays and this is tried again at the next event or poll;
     /// from a poll the old one's place is given back first. One made while another thread, or this one
-    /// further up, declares the watch leaves it to that one.
+    /// further up, declares the watch leaves it to that one, or to the next event or poll.
     ///
     /// # Safety
     /// The session is one the program keeps open while the subscriber lives, and with `in_call` a call
