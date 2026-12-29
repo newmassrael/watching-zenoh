@@ -6062,10 +6062,11 @@ mod tests {
             (false, false, true) => Original::Zenoh,
             _ => Original::ZenohPico,
         };
-        let mut own = SessionPolicy::of_original(held);
-        if held == Original::ZenohPico {
-            own = crate::profile_table::at_zenoh_picos_own(own);
-        }
+        let opened = SessionPolicy::of_original(held);
+        let ruled = |policy| match held {
+            Original::ZenohPico => crate::profile_table::ruled_apart(policy),
+            Original::ZenohC | Original::Zenoh => None,
+        };
         for base in [
             SessionPolicy::defaults(),
             SessionPolicy::of_original(Original::Zenoh),
@@ -6087,7 +6088,7 @@ mod tests {
                 let policy = entry.id();
                 assert_eq!(
                     entry.value_in(&resolved.policy),
-                    entry.value_in(&own),
+                    ruled(policy).unwrap_or(entry.value_in(&opened)),
                     "{policy}"
                 );
                 assert_eq!(
