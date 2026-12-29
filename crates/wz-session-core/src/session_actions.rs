@@ -11601,6 +11601,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::with_mutex_mut(&self.link.link_lease, |slot| *slot = Some(lease));
     }
 
+    /// Tell the admission this link has a place in that it was taken on the listened endpoint in row
+    /// `port`, which holds at most `most` links at once
+    /// ([`crate::link_admission::LinkAdmission::taken_on`]): after its place is installed and before
+    /// its handshake runs. Nothing for a link the node does not guard.
+    #[cfg(all(feature = "link-capacity", target_has_atomic = "ptr"))]
+    pub fn state_taken_on(&self, port: u8, most: u16) {
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            if let Some(lease) = slot {
+                lease.taken_on(port, most);
+            }
+        });
+    }
+
     /// The node's answer to the remote's zid, once known; `true` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::reserve`].
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -15174,7 +15187,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::try_reserve_wire_room`] for `frames` frames at once, on the same link
     /// ([`BoxedLinkDriver::try_reserve_rooms_for`]): the room of a whole chain, or `Ok(None)` and
     /// nothing held when the lane cannot take all of it.
-    #[cfg(feature = "codec-push")]
+    #[cfg(wz_data_send)]
     #[cfg(feature = "alloc")]
     pub fn try_reserve_wire_frames(
         &self,

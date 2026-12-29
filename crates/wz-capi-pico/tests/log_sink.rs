@@ -431,6 +431,115 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
     unset();
 }
 
+/// The names a config's document states and its session does not read are told as the session opens,
+/// in one line, of every session opened over it, and not as the document is handed; a protection no
+/// session gives is told by its name and refuses the open; and no value of either is told. Turned
+/// red by a member stepped over in silence, by a line told of a document alone or of the first
+/// session's alone, by a line of each name, or by a line that holds a value.
+#[cfg(all(
+    feature = "config-document",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
+    use streams::{Answers, Streams};
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
+    let told = || {
+        wz_session_core::diag::flush();
+        let mut told = kept.messages("session");
+        told.retain(|(_, message)| message.contains("read:") || message.contains("protect"));
+        told
+    };
+    // How many lines stood as the open began.
+    let handed = Cell::new(0);
+    // What the open of a config of `document` and `keys` answered: its dial is refused, so none
+    // stays open.
+    let open = |document: &str, keys: &[(u8, &str)]| {
+        streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
+        // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session
+        // the failed open left unopened.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let loaned = z_config_loan_mut(&mut cfg);
+            assert_eq!(
+                zext_config_apply_document(loaned, text(document).as_ptr()),
+                Z_OK,
+                "{document}"
+            );
+            let dialled = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR.as_ptr());
+            assert_eq!(dialled, Z_OK);
+            for (key, value) in keys {
+                assert_eq!(zp_config_insert(loaned, *key, text(value).as_ptr()), Z_OK);
+            }
+            handed.set(told().len());
+            streams.carry(&mut cfg);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+        }
+    };
+    assert_ne!(
+        open("{ transport: { unicast: null } }", &[]),
+        Z_OK,
+        "the dial is refused"
+    );
+    assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
+
+    const UNREAD: &str = "{ adminspace: { enabled: true }, \
+                            transport: { unicast: { accept_pending: 4711 } } }";
+    for session in 0..2 {
+        assert_ne!(open(UNREAD, &[]), Z_OK, "the dial is refused");
+        assert_eq!(handed.get(), session, "the document alone tells nothing");
+        let told = told();
+        assert_eq!(told.len(), session + 1, "{told:?}");
+        assert_eq!(
+            told.last(),
+            Some(&(
+                ZEXT_LOG_LEVEL_WARN,
+                "z_open: the config's document states what this session does not read: \
+                 adminspace, transport/unicast"
+                    .to_owned()
+            ))
+        );
+    }
+
+    const ASKS: &str = "{ transport: { auth: { usrpwd: { user: 'alice' } } } }";
+    assert_eq!(
+        open(ASKS, &[(0x43, "alice"), (0x44, "secret")]),
+        ZEXT_ERR_UNSUPPORTED
+    );
+    let told = told();
+    assert_eq!(
+        told.get(2..),
+        Some(
+            &[(
+                ZEXT_LOG_LEVEL_WARN,
+                "z_open: this library does not protect a session by transport/auth, \
+                 Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY, which its config asks for"
+                    .to_owned()
+            )][..]
+        )
+    );
+    unset();
+}
+
 /// An open whose endpoint refuses the dial tells the library's log why, named by the endpoint,
 /// and the record reaches the sink by the open's return. Turned red by a refusal kept with no
 /// record, or a record left in the ring past the open.
@@ -706,6 +815,139 @@ fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
         "the refusal reached the sink by the open's return: {told:?}"
     );
     unset();
+}
+
+/// At the level that tells the most, nothing the library logs of a `dtls/` or a `tls/` endpoint of a
+/// pre-shared key holds the key, as the hex the endpoint states or as its bytes: not of a session
+/// that opened and carried a put, not of a dial refused for another key or answered by no one, and not
+/// of an endpoint refused for what stands beside its key. CONTROL: a record names an endpoint, or
+/// nothing here was told of them. Turned red by a record that writes an endpoint's config or its
+/// material. A build of one thread opens no session with a listener of its own process.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-dtls",
+    feature = "peer",
+    feature = "multi-thread"
+))]
+#[test]
+fn no_record_at_any_level_holds_the_key_of_an_endpoint() {
+    use wz_capi_pico::log_sink::ZEXT_LOG_LEVEL_TRACE;
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_close, z_config_default, z_config_loan_mut,
+        z_config_move, z_open, z_owned_bytes_t, z_owned_config_t, z_owned_session_t, z_put,
+        z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    };
+    use wz_host_test_support::kept_port::KeptPort;
+    use wz_host_test_support::socket_place::{datagram_port_at, own_address};
+
+    const KEY: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    const OTHER_KEY: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f91";
+    /// What of either key a record would show: the hex of its first bytes, and those bytes as a
+    /// list, in tens or in hex.
+    const SHOWN: [&str; 3] = ["a1b2c3d4", "161, 178, 195", "a1, b2, c3"];
+
+    /// The session of the one endpoint `at`, or its open's refusal.
+    fn open(key: u8, at: &str) -> Result<z_owned_session_t, ZResult> {
+        let at = std::ffi::CString::new(at).expect("an endpoint holds no NUL");
+        // SAFETY: a fresh config, moved into the open, and a session handed on only once opened.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let inserted = zp_config_insert(z_config_loan_mut(&mut cfg), key, at.as_ptr());
+            assert_eq!(inserted, Z_OK);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            match z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) {
+                Z_OK => Ok(session),
+                refused => Err(refused),
+            }
+        }
+    }
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_TRACE), Z_OK);
+    for scheme in ["dtls", "tls"] {
+        let keyed = |at: &str, key: &str| format!("{scheme}/{at}#psk={key};psk_identity=n");
+        let (kept, nobody) = (KeptPort::take(), KeptPort::take());
+        let address = own_address();
+        let listen_at = match scheme {
+            "dtls" => format!("{address}:0"),
+            _ => format!("127.0.0.1:{}", kept.port()),
+        };
+        let mut listener =
+            open(Z_CONFIG_LISTEN_KEY, &keyed(&listen_at, KEY)).expect("the listener opens");
+        let port = match scheme {
+            "dtls" => format!("{address}:{}", datagram_port_at(address)),
+            _ => listen_at,
+        };
+        let mut client = open(Z_CONFIG_CONNECT_KEY, &keyed(&port, KEY)).expect("the dial opens");
+        // SAFETY: sessions of this frame, closed and let go of once.
+        unsafe {
+            let mut key: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/log".as_ptr()),
+                Z_OK
+            );
+            let mut payload: z_owned_bytes_t = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, c"told".as_ptr()), Z_OK);
+            let put = z_put(
+                z_session_loan(&client),
+                z_view_keyexpr_loan(&key),
+                z_bytes_move(&mut payload),
+                std::ptr::null(),
+            );
+            assert_eq!(put, Z_OK);
+        }
+        // A `dtls/` dial that no one answers waits for its budget of the host's time.
+        if scheme == "tls" {
+            for (at, why) in [
+                (keyed(&port, OTHER_KEY), "another key"),
+                (
+                    keyed(&format!("127.0.0.1:{}", nobody.port()), KEY),
+                    "no listener",
+                ),
+            ] {
+                assert!(open(Z_CONFIG_CONNECT_KEY, &at).is_err(), "{why}");
+            }
+        }
+        for beside in [
+            format!("psk={KEY}"),
+            format!("pks={KEY};psk_identity=n"),
+            format!("psk={KEY}zz;psk_identity=n"),
+            format!("psk={KEY};psk_identity=n;min_tls_version=1.1"),
+            format!("psk_identity=n;psk={KEY};psk={KEY};unheard_of={KEY}"),
+        ] {
+            for role in [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY] {
+                // Refused or not, what is told of it is what is read below.
+                if let Ok(mut session) = open(role, &format!("{scheme}/127.0.0.1:0#{beside}")) {
+                    // SAFETY: a session of this frame, closed and let go of once.
+                    unsafe { z_session_drop(z_session_move(&mut session)) };
+                }
+            }
+        }
+        for session in [&mut client, &mut listener] {
+            // SAFETY: a session of this frame, closed and let go of once.
+            unsafe {
+                z_close(z_session_loan_mut(session), std::ptr::null());
+                z_session_drop(z_session_move(session));
+            }
+        }
+    }
+    wz_session_core::diag::flush();
+    unset();
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let records = kept.records.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(
+        records.iter().any(|seen| seen.message.contains("tls/")),
+        "CONTROL: {records:?}"
+    );
+    for seen in records.iter() {
+        let message = seen.message.to_lowercase();
+        assert!(!SHOWN.iter().any(|part| message.contains(part)), "{seen:?}");
+    }
 }
 
 /// In sessions the application drives, every record is handed on their drive thread, the end of
