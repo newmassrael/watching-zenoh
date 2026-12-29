@@ -10035,6 +10035,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                 crate::pubsub::KeptTold {
                     subscribers: interest.aggregate && interest.kept.is_some(),
                     queryables: None,
+                    whole: true,
                 }
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
@@ -10290,7 +10291,7 @@ fn subscriber_moved(
         &|_, _| None,
         &mut |_, id, at, now| tell(id, at, now.is_some()),
     );
-    peer.tells_itself(&keys, key)
+    peer.tells_itself(&keys, EntityId::MAX, key)
 }
 
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
@@ -10343,8 +10344,9 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
         });
         held
     };
-    assert!(!peer.tells_itself(&keys, "b/x"), "CONTROL: asked by none");
-    assert!(peer.tells_itself(&keys, "a/b/c"), "the plain one asks");
+    let itself = |key: &str| peer.tells_itself(&keys, EntityId::MAX, key);
+    assert!(!itself("b/x"), "CONTROL: asked by none");
+    assert!(itself("a/b/c"), "the plain one asks");
     let mut told = Vec::new();
     let none = of_build::<Sinks>();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
@@ -10410,6 +10412,72 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     assert!(end(&mut peer, true), "and once told is told no more");
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
+}
+
+/// What a peer that asked plain Interests is told of a subscriber itself: by one in what comes later
+/// alone, one numbered after it and none held as it came; by one that asks for the ones held too,
+/// each, and until its answer was written whole in part, as is one that found no row's. One asked
+/// again with the other half asks both. The CONTROL is a key none asks for. Turned red by a
+/// subscriber told by its key alone (`InboundSubInterest::itself`), or by an answer not held
+/// (`InboundSubInterest::hold`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_plain_interest_in_what_comes_later_is_told_none_of_what_was_held() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{Itself, KeptTold, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    // One a change made the peers' since may be numbered before the Interest too.
+    let untold = if cfg!(feature = "entity-change") {
+        Itself::InPart
+    } else {
+        Itself::No
+    };
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let ask = |peer: &mut SubscriberPeer, tables: &mut _, current: bool, whole: bool| {
+        let asks = (current, true, false);
+        let wire = lent_interest(7, InterestKinds::SUBSCRIBERS, asks, "a/**");
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        peer.take_link_interest(
+            &keys,
+            tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| KeptTold {
+                whole,
+                ..KeptTold::default()
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+    };
+    let declare = |tables: &mut SessionTables<Sinks, Built>, key| {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), Counted::default())
+            .unwrap()
+            .id
+    };
+    let held = declare(&mut tables, "a/b");
+    ask(&mut peer, &mut *tables, false, true);
+    let later = declare(&mut tables, "a/c");
+    let of = |peer: &SubscriberPeer, id| peer.itself(&keys, id, "a/b");
+    assert_eq!(of(&peer, later), Itself::Asked, "CONTROL: one after");
+    assert_eq!(peer.itself(&keys, later, "b/x"), Itself::No, "CONTROL");
+    assert_eq!(of(&peer, held), untold, "none held as it came");
+    ask(&mut peer, &mut *tables, true, false);
+    assert_eq!(peer.interest_count(&keys), 1, "the one row, asked again");
+    assert_eq!(of(&peer, held), Itself::InPart, "an answer not whole yet");
+    assert!(!peer.tells_itself(&keys, held, "a/b"));
+    ask(&mut peer, &mut *tables, true, true);
+    assert_eq!(of(&peer, held), Itself::Asked, "told as it stood");
+    assert!(peer.tells_itself(&keys, held, "a/b"));
 }
 
 /// The declaration that answers a peer's Interest in the queryables on a key is told again only where
@@ -10538,7 +10606,7 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
         answered.expect("a CURRENT Interest is answered")
     };
     let told = |peer: &mut SubscriberPeer| {
-        let itself = peer.tells_itself(&keys, "b/x");
+        let itself = peer.tells_itself(&keys, EntityId::MAX, "b/x");
         let none = of_build::<Sinks>();
         let declared = subscriber_moved(peer, &none, ("b/x", true), &mut |_, _, _| true);
         assert_eq!(

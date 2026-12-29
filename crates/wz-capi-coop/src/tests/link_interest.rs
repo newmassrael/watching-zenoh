@@ -901,7 +901,7 @@ fn an_aggregate_future_interest_is_told_once_and_retracted_after_the_last_match(
 /// AGGREGATE Interest it asks beside them is answered by its own declaration. The CONTROL is the
 /// listener that ends no push, whose client is told none before it asks. Turned red by a client told
 /// the end of declarations it was told none of (`Replays::start_link_replay`), or by a retraction
-/// with its declaration ahead (`SubscriberPeer::tells_every`).
+/// with its declaration ahead (`Itself::InPart`).
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_sent_the_end_of_a_push_is_told_every_subscriber_before_it() {
@@ -1030,10 +1030,14 @@ fn a_clients_first_answer_waits_for_no_subscriber_it_is_told_unasked() {
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`), and once the link has
 /// room it holds one aggregated declaration for each Interest an entity that stands meets, and each
 /// queryable itself, and each subscriber where it was sent the end of the push, and nothing else.
-/// Every sequence of five steps, of the subscribers and of the queryables. Turned red by a retraction told past a message its link did
+/// One that asks its Interest plain holds each subscriber that stands itself, where it asks for
+/// the ones held too, and otherwise each declared since. Every sequence of five steps, of the
+/// subscribers and of the queryables. Turned red by a retraction told past a message its link did
 /// not take (`replay::tell_asked`), by an answer told for an entity that went before its face was
 /// told it and never ended (`Replay::unsettled`), and by one that names a subscriber gone while it
-/// waited (`LinkAnswer::end`).
+/// waited (`LinkAnswer::end`); and, of the plain ones, by the end of a subscriber that stood before
+/// the Interest (`InboundSubInterest::itself`), or of one gone before its answer came to it
+/// (`Itself::InPart`).
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -1049,22 +1053,25 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
     const ROOM: usize = ENTITIES.len();
     // A link whose room is withheld is stepped for as long as it is, so the world never rests.
     const TURNS: usize = 8;
-    const ASKED_FIRST: u64 = 2;
-    const INTERESTS: u64 = ASKED_FIRST + 1;
     let (subscribers, queryables) = (AskedKind::Subscriber, AskedKind::Queryable);
     // Of a client sent the end of the push, which is told every subscriber itself too, and of one
-    // told what it asks alone.
-    for (kind, ended) in [
-        (subscribers, false),
-        (subscribers, true),
-        (queryables, false),
+    // told what it asks alone, by an AGGREGATE Interest or by a plain one, the late one alone, in
+    // the ones held and in what comes later or in the latter.
+    for (kind, ended, current, aggregate) in [
+        (subscribers, false, true, true),
+        (subscribers, true, true, true),
+        (queryables, false, true, true),
+        (subscribers, false, true, false),
+        (subscribers, false, false, false),
     ] {
+        let asked_first = if aggregate { 2 } else { 0 };
+        let interests = asked_first + 1;
         let initial_final = if ended {
             crate::InitialFinal::EVERY_PEER_LINK
         } else {
             crate::InitialFinal::NO_LINK
         };
-        let told_itself = matches!(kind, AskedKind::Queryable) || ended;
+        let told_itself = matches!(kind, AskedKind::Queryable) || ended || !aggregate;
         for sequence in 0..CHOICES.pow(STEPS) {
             let steps: Vec<u32> = (0..STEPS)
                 .map(|at| sequence / CHOICES.pow(at) % CHOICES)
@@ -1075,7 +1082,7 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
             {
                 continue;
             }
-            let case = format!("{kind:?} {steps:?}, told itself {told_itself}");
+            let case = format!("{kind:?} {steps:?}, {ended} {current} {aggregate}");
             let sim = Sim::new(0x5eed_0001);
             let (listener, client, _heard) = a_client_dials_the_listener_that(
                 &sim,
@@ -1088,35 +1095,39 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
             let before: Vec<u64> = held_by(&client).into_keys().collect();
             let ask = |at: u64| {
                 let ask = InterestAsk {
+                    current,
                     future: true,
-                    aggregate: true,
+                    aggregate,
                     ..kind.ask()
                 };
                 client.send(Command::Ask(at + 1, ask, publisher_key(at)));
             };
-            (0..ASKED_FIRST).for_each(ask);
+            (0..asked_first).for_each(ask);
             sim.turns_to_rest();
             let at = sim
                 .dialled_from(CLIENT_HOST, LISTENER_AT)
                 .expect("the client dialled");
             sim.withhold_room(at);
-            let mut standing = [None; ENTITIES.len()];
+            // Its row, its id, and whether the Interest asks for it.
+            let mut standing: [Option<(wz_capi_port::EntityRow, u64, bool)>; ENTITIES.len()] =
+                [None; ENTITIES.len()];
             let mut late = false;
             for step in steps {
                 match step as usize {
                     entity if entity < ENTITIES.len() => match standing[entity].take() {
-                        Some((row, _)) => {
+                        Some((row, ..)) => {
                             listener.undeclare_entity(row);
                         }
                         None => {
                             let row = kind.declare(&listener, ENTITIES[entity]);
-                            standing[entity] = Some((row, wire_id(&listener, row)));
+                            let told = current || late;
+                            standing[entity] = Some((row, wire_id(&listener, row), told));
                         }
                     },
                     ROOM => super::sim::room_for_one_write(at),
                     _ if !late => {
                         late = true;
-                        ask(ASKED_FIRST);
+                        ask(asked_first);
                     }
                     _ => {}
                 }
@@ -1124,11 +1135,13 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
             }
             sim.give_room(at);
             if !late {
-                ask(ASKED_FIRST);
+                ask(asked_first);
             }
-            sim.turns_until("every Interest answered", || {
-                client.seen(|s| (1..=INTERESTS).all(|id| s.interest_finals.contains(&id)))
-            });
+            if current {
+                sim.turns_until("every Interest answered", || {
+                    client.seen(|s| (1..=interests).all(|id| s.interest_finals.contains(&id)))
+                });
+            }
             sim.turns_to_rest();
             let mut held = std::collections::BTreeSet::new();
             for (declared, id) in client.seen(|s| match kind {
@@ -1145,12 +1158,13 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
                 assert!(held.remove(&id) || matches!(kind, AskedKind::Queryable));
             }
             if told_itself {
-                for (_, id) in standing.iter().flatten() {
-                    assert!(held.remove(id), "{case}: {id} is told itself");
+                for (_, id, told) in standing.iter().flatten() {
+                    assert_eq!(held.remove(id), *told, "{case}: {id} is told itself");
                 }
             }
             let met = match standing {
-                [Some(_), _] => INTERESTS as usize,
+                _ if !aggregate => 0,
+                [Some(_), _] => interests as usize,
                 [None, Some(_)] => 1,
                 [None, None] => 0,
             };

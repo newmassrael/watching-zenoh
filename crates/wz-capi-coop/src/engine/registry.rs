@@ -5355,6 +5355,7 @@ mod tests {
                 KeptTold {
                     subscribers: true,
                     queryables: None,
+                    whole: true,
                 }
             }),
             (&mut wz_session_core::wireexpr_resolve::KeyexprBuf::new()).into(),
