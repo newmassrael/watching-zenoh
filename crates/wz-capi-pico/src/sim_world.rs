@@ -572,6 +572,7 @@ impl World {
                 feature = "replay-cache",
                 feature = "link-facts"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -914,6 +915,7 @@ impl World {
                 feature = "replay-cache",
                 feature = "link-facts"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -946,6 +948,7 @@ impl World {
                 feature = "replay-cache",
                 feature = "link-facts"
             ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
