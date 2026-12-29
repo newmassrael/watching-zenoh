@@ -115,6 +115,10 @@ impl DatagramSocket for Session {
         self.due.get()
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.wait
     }
@@ -324,7 +328,8 @@ fn a_dial_makes_its_dtls_link_at_once_and_its_handshake_seals_it() {
 
 /// A `dtls/` link its owner waits on waits on the input of its session's socket, and is stepped
 /// at its session's timer, read as it stands: what the dial's handshake wakes its owner by. Turned
-/// red by a link that hides its socket's timer (`StreamFlow::step_due_ms`).
+/// red by a link that hides its socket's timer (`StreamFlow::step_due_ms`), or that
+/// says it keeps none (`StreamFlow::keeps_timer`).
 #[test]
 fn a_dtls_link_waits_on_its_sockets_input_and_its_sessions_timer() {
     let open = TestOpen::default();
@@ -336,6 +341,7 @@ fn a_dtls_link_waits_on_its_sockets_input_and_its_sessions_timer() {
         .expect("a link made at once");
     assert_eq!(link.pump().input_wait(), Some(WaitOn::Socket(5)));
     assert_eq!(link.pump().step_due_ms(), Some(40));
+    assert!(link.pump().keeps_timer(), "a link asked for its timer");
     open.0.dial_due.set(Some(0));
     assert_eq!(link.pump().step_due_ms(), Some(0), "read as it stands");
 }

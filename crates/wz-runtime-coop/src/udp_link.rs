@@ -616,6 +616,14 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether the socket ever names such a time: one that answers [`Self::step_due_ms`] with one
+    /// says so here, or no wait on a link over it asks. The provided answer is a socket with no
+    /// timer.
+    #[cfg(feature = "dtls")]
+    fn keeps_timer(&self) -> bool {
+        false
+    }
+
     /// Whether the socket carries the session's datagrams yet: a socket whose own layer makes the
     /// link first (a DTLS dial, whose handshake comes before the session's first message) steps
     /// that making here without waiting, `Ok(false)` while it is under way and the failure once
@@ -5950,9 +5958,7 @@ mod tests {
     #[test]
     fn a_datagram_link_read_on_into_a_store_hands_over_each_datagram_in_order() {
         use crate::session_drive::{KeptInput, ReadBy};
-        let link: DatagramLink =
-            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32))
-                .expect("the place holds the socket's type");
+        let link: DatagramLink = driver(LoopState::default());
         let queue = |bytes: &[u8], from| {
             let mut inbound = link.looped().inbound.borrow_mut();
             inbound.push_back((bytes.to_vec(), from));

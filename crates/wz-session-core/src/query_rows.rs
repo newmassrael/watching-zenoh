@@ -12,7 +12,7 @@ use crate::bounded::{BoundedVec, SeqsGrow, Static, Storage};
 use crate::caps;
 use crate::limits::MaxPendingFinalsHeld;
 use crate::reply_acceptance::ReplyKeyExpr;
-use crate::reply_stage::RequestFinals;
+use crate::reply_stage::{ReplyKey, ReplyPrint, RequestFinals};
 use crate::sample::QosLevel;
 use crate::wire_dialect::WireDialect;
 use crate::wire_id::RequestId;
@@ -44,9 +44,12 @@ pub struct FinalHold {
     /// What else the row tells of its query, a bit each.
     marks: Marks,
     /// The replies refused for want of room and not made again yet, while `marks` says there are
-    /// ([`Went::Refused`]): each by its digest ([`print_of`]), a zero for none, and marked while it is
-    /// counted lost nowhere ([`UNSAID`]).
-    refused: [u16; REFUSED_KEPT],
+    /// ([`Went::Refused`]): each by its print, [`ReplyPrint::NONE`] for none.
+    refused: [ReplyPrint; REFUSED_KEPT],
+    /// Which of `refused` no link counts lost yet ([`FinalHolds::say_refused`]), a bit each
+    /// ([`refused_bit`]).
+    #[cfg(feature = "link-loss-count")]
+    unsaid: u8,
 }
 
 /// The replies refused for want of room a query knows as they are made again: as many as the queryables
@@ -54,43 +57,48 @@ pub struct FinalHold {
 /// goes after all, which says too much and loses nothing. Fewer where memory is a target's own.
 pub(crate) const REFUSED_KEPT: usize = if cfg!(target_os = "none") { 2 } else { 4 };
 
-/// The bit beside a refused reply's digest that says no link counts it lost
-/// ([`FinalHolds::say_refused`]); the bits of the digest are the rest.
-const UNSAID: u16 = if cfg!(feature = "link-loss-count") {
-    1 << 15
-} else {
-    0
-};
-
-/// The place of `refused` that keeps `print`, said or not ([`UNSAID`]), or for zero the first empty one.
-// Out of line: a reply refused, one said lost and one that went find theirs by this one body.
-#[inline(never)]
-fn refused_at(refused: &mut [u16; REFUSED_KEPT], print: u16) -> Option<&mut u16> {
-    refused.iter_mut().find(|kept| **kept & !UNSAID == print)
+/// The bit of `FinalHold::unsaid` that is of the place `at` of `FinalHold::refused`.
+#[cfg(feature = "link-loss-count")]
+const fn refused_bit(at: usize) -> u8 {
+    1u8.wrapping_shl(at as u32)
 }
 
-/// The digest `print` of a reply as a query's row keeps it: never the zero of an empty place.
-const fn print_of(print: u32) -> u16 {
-    let folded = (print ^ (print >> 16)) as u16 & !UNSAID;
-    if folded == 0 {
-        1
-    } else {
-        folded
-    }
+/// The place of `refused` that keeps `print`, or for [`ReplyPrint::NONE`] the first empty one, and where
+/// it is.
+// Out of line: a reply refused, one said lost and one that went find theirs by this one body.
+#[inline(never)]
+fn refused_at<'r>(
+    refused: &'r mut [ReplyPrint; REFUSED_KEPT],
+    print: &ReplyPrint,
+) -> Option<(usize, &'r mut ReplyPrint)> {
+    refused
+        .iter_mut()
+        .enumerate()
+        .find(|(_, kept)| *kept == print)
 }
 
 impl FinalHold {
-    /// How many of the replies refused and not made again are counted lost nowhere ([`UNSAID`]).
+    /// How many of the replies refused and not made again are counted lost nowhere.
     #[cfg(feature = "link-loss-count")]
-    fn unsaid(&self) -> u32 {
-        let unsaid = self.refused.iter().filter(|kept| **kept & UNSAID != 0);
-        u32::try_from(unsaid.count()).unwrap_or(u32::MAX)
+    const fn unsaid(&self) -> u32 {
+        self.unsaid.count_ones()
     }
 
     /// No link of the build counts a lost reply.
     #[cfg(not(feature = "link-loss-count"))]
     const fn unsaid(&self) -> u32 {
         0
+    }
+
+    /// The reply refused at the place `at` of `refused` is not to be counted lost: it went, or its link
+    /// counted it.
+    const fn settle_refused(&mut self, at: usize) {
+        #[cfg(feature = "link-loss-count")]
+        {
+            self.unsaid &= !refused_bit(at);
+        }
+        #[cfg(not(feature = "link-loss-count"))]
+        let _ = at;
     }
 
     /// Whether the query still answers to its id: its Final has not begun to leave. A row nothing
@@ -175,7 +183,7 @@ impl Marks {
 enum Went {
     /// Each went.
     Whole,
-    /// Those the row keeps the digests of were refused for want of room, which their makers may make
+    /// Those the row keeps the prints of were refused for want of room, which their makers may make
     /// again ([`FinalHolds::reply_went`]).
     Refused,
     /// More than a row keeps were, or one was that no room lets go.
@@ -395,6 +403,8 @@ pub struct FinalHolds<P: Storage> {
     /// query's QoS ([`WireDialect::final_qos`]): as the session's creator states it
     /// ([`Self::write_finals_in`]), zenoh's until then.
     dialect: WireDialect,
+    /// What the prints of the replies refused are taken under ([`Self::print_under`]).
+    reply_key: ReplyKey,
 }
 
 impl<P: Storage> Default for FinalHolds<P> {
@@ -406,7 +416,7 @@ impl<P: Storage> Default for FinalHolds<P> {
 // SAFETY: the rows are a sequence of a policy whose sequences are empty at all zero bytes
 // (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of nothing
 // until the session states it (`FinalHolds::limit_to`); no Final is kept leaving; the dialect is zenoh's, the zero discriminant,
-// until the session states it.
+// until the session states it; the key of the reply prints is `ReplyKey::NONE`, a zero, until then.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for FinalHolds<P> {}
 
 /// The rows the queries answered lie in, of the policy `P`.
@@ -424,6 +434,7 @@ impl<P: Storage> FinalHolds<P> {
             quota: MaxPendingFinalsHeld::build_default(),
             keeps: false,
             dialect: WireDialect::Zenoh,
+            reply_key: ReplyKey::NONE,
         }
     }
 
@@ -454,6 +465,7 @@ impl FinalHolds<Static> {
             quota,
             keeps: false,
             dialect: WireDialect::Zenoh,
+            reply_key: ReplyKey::NONE,
         }
     }
 }
@@ -581,7 +593,9 @@ impl<P: Storage> FinalHolds<P> {
                         qos,
                         due: QosLevel::DEFAULT,
                         marks,
-                        refused: [0; REFUSED_KEPT],
+                        refused: [ReplyPrint::NONE; REFUSED_KEPT],
+                        #[cfg(feature = "link-loss-count")]
+                        unsaid: 0,
                     },
                 }),
                 Ok(true)
@@ -642,24 +656,34 @@ impl<P: Storage> FinalHolds<P> {
         })
     }
 
-    /// A reply to the query of `rid` on link `generation` was refused to its maker: with its digest
-    /// (`print`, [`crate::reply_stage::ReplyParts::digest`]) where its link had no room for it, and
+    /// Take the prints of replies under `key`, the session's own, drawn at its open.
+    pub fn print_under(&mut self, key: ReplyKey) {
+        self.reply_key = key;
+    }
+
+    /// The key a reply's print is taken under for [`Self::refuse_reply`], [`Self::say_refused`] and
+    /// [`Self::reply_went`].
+    pub const fn reply_key(&self) -> ReplyKey {
+        self.reply_key
+    }
+
+    /// A reply to the query of `rid` on link `generation` was refused to its maker: with its print
+    /// (`print`, [`crate::reply_stage::ReplyParts::print`]) where its link had no room for it, and
     /// with none where no room lets it go. The query's Final leaves behind an Err, though it takes
     /// others, unless each reply refused goes as it is made again ([`Self::reply_went`]): refused
-    /// again meanwhile, it is one still. A query that holds no row is left as it is.
-    pub fn refuse_reply(&mut self, generation: u64, rid: RequestId, print: Option<u32>) {
+    /// again meanwhile, it is one still. One the row has no place for leaves the query short for good. A
+    /// query that holds no row is left as it is.
+    pub fn refuse_reply(&mut self, generation: u64, rid: RequestId, print: Option<ReplyPrint>) {
         let Some(row) = self.row(generation, rid) else {
             return;
         };
-        let print = print
-            .map(print_of)
-            .filter(|_| row.marks.went() <= Went::Refused);
+        let print = print.filter(|_| row.marks.went() <= Went::Refused);
         let kept = print.is_some_and(|print| {
-            if refused_at(&mut row.refused, print).is_some() {
+            if refused_at(&mut row.refused, &print).is_some() {
                 return true;
             }
-            match refused_at(&mut row.refused, 0) {
-                Some(place) => {
+            match refused_at(&mut row.refused, &ReplyPrint::NONE) {
+                Some((_, place)) => {
                     *place = print;
                     true
                 }
@@ -670,7 +694,7 @@ impl<P: Storage> FinalHolds<P> {
         row.marks.set_went(row.marks.went().max(went));
     }
 
-    /// Of the reply of digest `print` its maker is refused for want of room, asked before the row says
+    /// Of the reply of print `print` its maker is refused for want of room, asked before the row says
     /// so ([`Self::refuse_reply`]), whether its link counts it lost nowhere (`unsaid`). It is lost
     /// only where its maker does not make it again ([`Self::reply_went`]), which the query's Final
     /// says for each the row keeps ([`RowFinal::unsaid`]). What is answered is whether it is to be
@@ -680,7 +704,7 @@ impl<P: Storage> FinalHolds<P> {
         &mut self,
         generation: u64,
         rid: RequestId,
-        print: u32,
+        print: ReplyPrint,
         unsaid: bool,
     ) -> bool {
         let row = self
@@ -689,17 +713,17 @@ impl<P: Storage> FinalHolds<P> {
         let Some(row) = row else {
             return unsaid;
         };
-        let print = print_of(print);
-        if let Some(kept) = refused_at(&mut row.refused, print) {
+        if let Some((at, _)) = refused_at(&mut row.refused, &print) {
             // Counted by its link now or before, it is counted once.
             if !unsaid {
-                *kept = print;
+                row.settle_refused(at);
             }
             return false;
         }
-        match refused_at(&mut row.refused, 0).filter(|_| unsaid) {
-            Some(place) => {
-                *place = print | UNSAID;
+        match refused_at(&mut row.refused, &ReplyPrint::NONE).filter(|_| unsaid) {
+            Some((at, place)) => {
+                *place = print;
+                row.unsaid |= refused_bit(at);
                 false
             }
             None => unsaid,
@@ -710,22 +734,22 @@ impl<P: Storage> FinalHolds<P> {
     #[cfg(feature = "link-loss-count")]
     pub fn refused_said(&mut self, of: &UnsentFinal) {
         if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
-            row.refused.iter_mut().for_each(|kept| *kept &= !UNSAID);
+            row.unsaid = 0;
         }
     }
 
-    /// A reply to the query of `rid` on link `generation`, of digest `print`, went: where it is one
+    /// A reply to the query of `rid` on link `generation`, of print `print`, went: where it is one
     /// refused before ([`Self::refuse_reply`]), it is missing no more, and the query is whole again
     /// once none is. Another leaves the query as it is, each refused one still to be made.
-    pub fn reply_went(&mut self, generation: u64, rid: RequestId, print: u32) {
+    pub fn reply_went(&mut self, generation: u64, rid: RequestId, print: ReplyPrint) {
         let Some(row) = self.row(generation, rid) else {
             return;
         };
-        let print = print_of(print);
-        if let Some(place) = refused_at(&mut row.refused, print) {
-            *place = 0;
+        if let Some((at, place)) = refused_at(&mut row.refused, &print) {
+            *place = ReplyPrint::NONE;
+            row.settle_refused(at);
         }
-        if row.marks.went() == Went::Refused && row.refused == [0; REFUSED_KEPT] {
+        if row.marks.went() == Went::Refused && row.refused == [ReplyPrint::NONE; REFUSED_KEPT] {
             row.marks.set_went(Went::Whole);
         }
     }
