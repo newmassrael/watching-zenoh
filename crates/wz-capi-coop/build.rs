@@ -284,6 +284,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
@@ -804,6 +805,15 @@ fn main() {
         (send_waits || one_link || in_place || owes_answers) && stated(LINK_OWES) == Some(true);
     if window_waits {
         println!("cargo:rustc-cfg=wz_window_waits");
+    }
+    // A message its last pass left with no room on a link is lost on that link by no send of the
+    // link's own: a sender's that waits for none, and a retried put's or an all-or-none put's, whose
+    // offers and askings count nothing.
+    let gives_up = pushes
+        && set("CARGO_FEATURE_LISTEN")
+        && (set("CARGO_FEATURE_ADMISSION_RETRY") || set("CARGO_FEATURE_ATOMIC_TX"));
+    if set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up) {
+        println!("cargo:rustc-cfg=wz_counts_refused");
     }
     // A put that passes a face again, after a wait for its room or a retry's pause, may find the
     // link it waited on gone, and is then the send that link failed.
