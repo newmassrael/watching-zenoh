@@ -3418,8 +3418,8 @@ mod tests {
     /// An `InitSyn` from the address of a link not open yet is that link's, and from an open one's
     /// opens a link beside it, which takes each `InitSyn` and `OpenSyn` from there on and sends its two
     /// answers alone, the old link going on. Its answer to the Open ends the old one, and it reads
-    /// nothing until that one is gone, whose end its reader is told of. Turned red by a row that ends
-    /// at an `InitSyn` anyone may send, or a new link read beside the one it ended.
+    /// nothing until that one is gone, whose end its reader is told of. Turned red by a
+    /// `PortRows::forget` that names the address free with the new link standing there.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn an_open_links_peer_opens_another_beside_it_whose_answer_ends_it() {

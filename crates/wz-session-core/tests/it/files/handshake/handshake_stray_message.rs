@@ -250,8 +250,8 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
 /// OpenAck is due ends the attempt under `fail` told as an OpenAck lost, since its sender opened. Where
 /// the InitAck is due it is told, over datagrams, as a session its sender holds with this address
 /// from before. The CONTROLS end it told as a message refused: the same messages there over a stream,
-/// which carries one session alone, and a handshake message where the OpenAck is. Turned red by any
-/// told as another (`step_verdict`).
+/// which carries one session alone, and a handshake message where the OpenAck is. Turned red by the
+/// stream's told as a session held (`step_verdict`).
 #[test]
 fn a_standing_sessions_message_where_the_open_ack_is_due_tells_the_open_ack_was_lost() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
