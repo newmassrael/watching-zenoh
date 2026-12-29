@@ -152,18 +152,20 @@ fn a_refused_answer_names_its_cause_and_tells_the_peer() {
     }
 }
 
-/// What `program` says when the peer it dials answers under the program's own id, and the message it
-/// wrote to that peer next, whose handshake goes on where that message is an OpenSyn.
-fn answered_by_itself(program: &Path) -> (String, Vec<u8>) {
+/// What `program` says when the peer it dials answers under the id `named` reads out of the
+/// program's InitSyn, and the message it wrote to that peer next, whose handshake goes on where that
+/// message is an OpenSyn.
+fn answered_under(program: &Path, named: impl FnOnce(&[u8]) -> Vec<u8>) -> (String, Vec<u8>) {
     let (listener, locator) = listener();
     let mut program = run(program, &["none", &locator]);
     let mut link = dial_of(&mut program, &listener).expect("the program dials its one locator");
     let init_syn = read_message(&mut link);
-    // The role and the length of the id, then the id: the InitAck repeats both.
-    let id = init_syn[2] >> 4;
+    // The byte of the role and of the id's length less one, then the id, of four as crafted.
+    let id = named(&init_syn);
     let mut reply = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x0a, 1024);
-    reply[2] = id << 4 | reply[2] & 0x0f;
-    reply.splice(3..7, init_syn[3..4 + usize::from(id)].iter().copied());
+    let length = u8::try_from(id.len() - 1).expect("an id of sixteen bytes at most");
+    reply[2] = length << 4 | reply[2] & 0x0f;
+    reply.splice(3..7, id);
     send(&mut link, &reply);
     let next = read_message(&mut link);
     let message = next[0] & 0x1f;
@@ -189,6 +191,11 @@ fn answered_by_itself(program: &Path) -> (String, Vec<u8>) {
 fn an_answer_of_the_clients_own_id_opens_no_session() {
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let (on_pico, on_wz) = programs(dir.path());
+    let answered_by_itself = |program: &Path| {
+        answered_under(program, |init_syn| {
+            init_syn[3..4 + usize::from(init_syn[2] >> 4)].to_vec()
+        })
+    };
     each_its_own(
         &[JudgedCell::named("z_open 0 scene-own-id")],
         Answer {
@@ -198,6 +205,35 @@ fn an_answer_of_the_clients_own_id_opens_no_session() {
         Answer {
             said: answered_by_itself(&on_wz),
             own: ("open=-102\n".to_owned(), vec![T_MID_CLOSE, 0x07]),
+        },
+    );
+}
+
+/// A client answered under an id of zero bytes, which names no node, opens a session with it on
+/// zenoh-pico, which reads the id nowhere, and none on wz, whose Close tells the peer its message
+/// was not one, as zenoh's decoder refuses it whole: cell `z_open 0 scene-peer-of-a-zero-id`. The
+/// CONTROL is the same answer with one byte of the id that is not zero. Turned red by an id of zero
+/// read as a node's.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn an_answer_of_a_zero_id_opens_no_session() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
+    let (on_pico, on_wz) = programs(dir.path());
+    let opened = || ("open=0\n".to_owned(), vec![T_MID_OPEN]);
+    let node = answered_under(&on_wz, |_| vec![0, 0, 0, 1]);
+    assert_eq!(node, opened(), "CONTROL");
+    let of_zero = |program: &Path| answered_under(program, |_| vec![0; 4]);
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-peer-of-a-zero-id")],
+        Answer {
+            said: of_zero(&on_pico),
+            own: opened(),
+        },
+        Answer {
+            said: of_zero(&on_wz),
+            own: ("open=-102\n".to_owned(), vec![T_MID_CLOSE, 0x02]),
         },
     );
 }
