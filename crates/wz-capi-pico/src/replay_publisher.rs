@@ -2497,9 +2497,10 @@ mod tests {
         use crate::pubsub::{
             z_closure_sample, z_closure_sample_move, z_declare_publisher, z_declare_subscriber,
             z_loaned_sample_t, z_owned_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t,
-            z_publisher_drop, z_publisher_loan, z_publisher_move, z_sample_payload,
-            z_subscriber_drop, z_subscriber_move,
+            z_publisher_drop, z_publisher_loan, z_publisher_move, z_put, z_put_options_default,
+            z_put_options_t, z_sample_payload, z_subscriber_drop, z_subscriber_move,
         };
+        use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
         use crate::query::{z_declare_queryable, z_queryable_drop};
         use crate::sim_world::{Node, World};
         use crate::{
@@ -2600,9 +2601,17 @@ mod tests {
 
             /// The same of the last `depth` frames of each of `instances`, which sends as `reply` says.
             unsafe fn shaped(reply: ReplayReplyShape, depth: u32, instances: u32) -> Self {
-                let segmented = reply == ReplayReplyShape::Segmented;
                 let world = World::new();
                 let peer = world.listening();
+                Self::holds_sends(&world, reply);
+                let session = world.dialling();
+                Self::over(world, session, peer, reply, depth, instances)
+            }
+
+            /// Have the next session the world opens hold the puts of its caches for an answer, which they
+            /// send as `reply` says.
+            fn holds_sends(world: &World, reply: ReplayReplyShape) {
+                let segmented = reply == ReplayReplyShape::Segmented;
                 world.configure_next_open(move |config| {
                     let shape = if segmented {
                         c"segmented"
@@ -2624,7 +2633,18 @@ mod tests {
                         assert_eq!(stated, Z_OK, "a test build's domain holds it");
                     }
                 });
-                let session = world.dialling();
+            }
+
+            /// [`Self::shaped`], on `session` of `world`, heard by `peer`.
+            unsafe fn over(
+                world: Arc<World>,
+                session: Node,
+                peer: Node,
+                reply: ReplayReplyShape,
+                depth: u32,
+                instances: u32,
+            ) -> Self {
+                let segmented = reply == ReplayReplyShape::Segmented;
                 let heard = Box::<Heard>::default();
                 let key = view(KEY);
                 let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
@@ -2745,6 +2765,11 @@ mod tests {
 
             /// Ask `key` from the peer, the world not turned.
             unsafe fn asks(&self, key: &CStr) -> Arc<Get> {
+                self.asks_from(&self.peer, key)
+            }
+
+            /// Ask `key` from `node`, the world not turned.
+            unsafe fn asks_from(&self, node: &Node, key: &CStr) -> Arc<Get> {
                 let get = Arc::new(Get {
                     all: Arc::clone(&self.ended),
                     ..Get::default()
@@ -2761,7 +2786,7 @@ mod tests {
                 options.consolidation = z_query_consolidation_none();
                 assert_eq!(
                     z_get(
-                        z_session_loan(self.peer.place()),
+                        z_session_loan(node.place()),
                         z_view_keyexpr_loan(&key),
                         core::ptr::null(),
                         z_closure_reply_move(&mut closure),
@@ -2802,6 +2827,49 @@ mod tests {
                 let queries = core::mem::take(&mut *kept.lock().expect("no test failed in it"));
                 assert_eq!(queries.len(), count, "CONTROL: each is kept");
                 (gets, queries, queryable)
+            }
+
+            /// Declare a queryable of the cache's session on `key`, answered by `callback`.
+            unsafe fn answers(
+                &self,
+                key: &CStr,
+                callback: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+                context: *mut c_void,
+            ) -> z_owned_queryable_t {
+                let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_query(&mut closure, Some(callback), None, context),
+                    Z_OK
+                );
+                let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_queryable(
+                        z_session_loan(self.session.place()),
+                        &mut queryable,
+                        z_view_keyexpr_loan(&view(key)),
+                        z_closure_query_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                queryable
+            }
+
+            /// What the peer heard, in one, each sample from `header` on, but for what filled its link.
+            fn heard_from(&self, header: usize) -> Vec<u8> {
+                let heard = self.heard.lock().expect("no test failed in it");
+                let of_frames = heard.iter().filter(|of| !FILLS.contains(&of.len()));
+                of_frames.flat_map(|of| of[header..].to_vec()).collect()
+            }
+
+            /// The frames the cache gave up, deferred ones and periodic ones.
+            unsafe fn given_up(&self) -> [u64; 2] {
+                let mut counts = zext_replay_publisher_counts_t::default();
+                assert_eq!(
+                    zext_replay_publisher_get_counts(self.loan(), &mut counts),
+                    Z_OK
+                );
+                [counts.deferred_overwritten, counts.periodic_replaced]
             }
 
             fn heard(&self) -> usize {
@@ -3306,6 +3374,194 @@ mod tests {
             }
         }
 
+        /// The first `frames` frames an answer by hand puts, in one.
+        fn whole(frames: usize) -> Vec<u8> {
+            (0..frames as u64).flat_map(u64::to_le_bytes).collect()
+        }
+
+        /// The key of the queryable inside whose callback a test ends an answer by hand.
+        const ENDS: &CStr = c"demo/replay/ends";
+
+        /// The lengths of the puts that fill a link, the last one shorter than any of a frame: a link that
+        /// refused one of each has no room for a frame.
+        const FILLS: [usize; 2] = [1_000, 1];
+
+        /// The key of the queryable whose queries a test keeps, one node waiting for the end of each.
+        const OTHERS: &CStr = c"demo/replay/others";
+
+        /// An answer by hand that is ended inside a callback of the cache's session, its links full, and
+        /// the other queries of that session that are waited for meanwhile.
+        struct Ends {
+            by: Box<ByHand>,
+            world: Arc<World>,
+            session: *const z_loaned_session_t,
+            /// Whether a put of each length was refused before the answer ended.
+            full: std::sync::Mutex<[bool; FILLS.len()]>,
+            node: UnsafeCell<zext_after_answer_t>,
+            others: std::sync::Mutex<Vec<Kept>>,
+            /// How often `node` ran.
+            ran: AtomicUsize,
+            /// Asked to wait for one query more, as the answer ends, and what that was told.
+            one_more: UnsafeCell<zext_after_answer_t>,
+            told: std::sync::Mutex<Option<ZResult>>,
+        }
+
+        unsafe extern "C" fn counts_a_run(context: *mut c_void) {
+            (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+        }
+
+        unsafe extern "C" fn keeps_one(query: *const z_loaned_query_t, context: *mut c_void) {
+            let ends = &*context.cast_const().cast::<Ends>();
+            let Some(kept) = Kept::of(query) else {
+                return;
+            };
+            (*ends.node.get()).context = core::ptr::from_ref(&ends.ran).cast_mut().cast();
+            if zext_interface_after_answer(query, ends.node.get()) == Z_OK {
+                ends.others.lock().expect("no test failed in it").push(kept);
+            }
+        }
+
+        unsafe extern "C" fn ends_by_hand(query: *const z_loaned_query_t, context: *mut c_void) {
+            let ends = &*context.cast_const().cast::<Ends>();
+            ends.world.cap_sends(0);
+            let mut options: z_put_options_t = core::mem::zeroed();
+            z_put_options_default(&mut options);
+            options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            let key = view(KEY);
+            *ends.full.lock().expect("no test failed in it") = FILLS.map(|len| {
+                (0..10_000).any(|_| {
+                    let fill = alloc::vec![0; len];
+                    let put = with_payload(&fill, |payload| {
+                        z_put(ends.session, z_view_keyexpr_loan(&key), payload, &options)
+                    });
+                    put != Z_OK
+                })
+            });
+            (*ends.one_more.get()).context = core::ptr::from_ref(&ends.ran).cast_mut().cast();
+            *ends.told.lock().expect("no test failed in it") =
+                Some(zext_interface_after_answer(query, ends.one_more.get()));
+            ends.by.ends();
+        }
+
+        /// What was held for every link while a query was answered reaches a link with no room, though the
+        /// answer ends on the thread that reads the session, which waits for no room, its asker's link
+        /// gone, and though the session waits for as many other queries as it may: each frame once and in
+        /// order, and none given up. The CONTROLS are that the frames are held as the asker is gone, that
+        /// the link is full, and that the session waits for one query more in the one case and not in the
+        /// other. Turned red by an end that puts them as any other put, which such a thread gives up where
+        /// a link is full.
+        #[test]
+        fn what_an_answer_held_reaches_a_full_link_behind_its_end() {
+            const EVENTS: usize = 3;
+            const FRAMES: usize = EVENTS + INSTANCES as usize;
+            let shapes = [
+                ReplayReplyShape::FramePerSample,
+                ReplayReplyShape::Segmented,
+            ];
+            let each = shapes
+                .into_iter()
+                .flat_map(|shape| [(shape, 0), (shape, MOST_QUERIES)]);
+            for (shape, others) in each {
+                let case = std::format!("{shape:?}, {others} others waited for");
+                // SAFETY: handles of this frame, over sessions of the world's, let go of below; what the
+                // queryables are lent outlives them, and the nodes run for each query before it goes.
+                unsafe {
+                    let world = World::new();
+                    Served::holds_sends(&world, shape);
+                    let session = world.listening();
+                    let peer = world.dialling();
+                    let mut asker = world.dialling();
+                    let served =
+                        Served::over(Arc::clone(&world), session, peer, shape, 8, INSTANCES);
+                    let ends = Ends {
+                        by: Box::new(ByHand {
+                            shared: served.shared(),
+                            cache: served.loan(),
+                            now_ms: world.now_ms(),
+                            apart: false,
+                            events: EVENTS,
+                            told: std::sync::Mutex::default(),
+                            asked: std::sync::Mutex::default(),
+                        }),
+                        world: Arc::clone(&world),
+                        session: z_session_loan(served.session.place()),
+                        full: std::sync::Mutex::default(),
+                        node: UnsafeCell::new(awaiting(counts_a_run, ZEXT_AFTER_ANSWER_OVER)),
+                        others: std::sync::Mutex::default(),
+                        ran: AtomicUsize::new(0),
+                        one_more: UnsafeCell::new(awaiting(counts_a_run, ZEXT_AFTER_ANSWER_OVER)),
+                        told: std::sync::Mutex::default(),
+                    };
+                    let by_hand = core::ptr::from_ref(&*ends.by).cast_mut().cast();
+                    let context = core::ptr::from_ref(&ends).cast_mut().cast();
+                    let mut queryables = [
+                        served.answers(BY_HAND, answers_by_hand, by_hand),
+                        served.answers(ENDS, ends_by_hand, context),
+                        served.answers(OTHERS, keeps_one, context),
+                    ];
+                    world.turns_to_rest();
+                    for _ in 0..others {
+                        let _other = served.asks_from(&asker, OTHERS);
+                        world.turns_to_rest();
+                    }
+                    let kept = || ends.others.lock().expect("no test failed in it").len();
+                    assert_eq!(kept(), others, "CONTROL: {case}");
+                    let _asked = served.asks_from(&asker, BY_HAND);
+                    world.turns_to_rest();
+                    assert_eq!(world.close(&mut asker), Z_OK);
+                    world.turns_to_rest();
+                    let puts: Vec<_> = ends.by.told.lock().expect("no test failed in it").clone();
+                    assert!(
+                        puts.len() == FRAMES
+                            && puts
+                                .iter()
+                                .all(|&(code, told)| code == Z_OK && told != ZEXT_REPLAY_SENT)
+                            && served.heard() == 0,
+                        "CONTROL: held as the asker is gone, {case}: {puts:?}"
+                    );
+                    let _told = served.asks(ENDS);
+                    world.turns_until("the answer to end", || {
+                        ends.by
+                            .asked
+                            .lock()
+                            .expect("no test failed in it")
+                            .is_none()
+                    });
+                    let full = *ends.full.lock().expect("no test failed in it");
+                    assert_eq!(full, [true; FILLS.len()], "CONTROL: a full link, {case}");
+                    let one_more = if others == 0 { Z_OK } else { ZEXT_ERR_BUSY };
+                    let told = *ends.told.lock().expect("no test failed in it");
+                    assert_eq!(told, Some(one_more), "CONTROL: {case}");
+                    world.take_sends_whole();
+                    world.turns_to_rest();
+                    let header = match shape {
+                        ReplayReplyShape::FramePerSample => 0,
+                        ReplayReplyShape::Segmented => PIECE_HEADER,
+                    };
+                    assert_eq!(
+                        (served.heard_from(header), served.given_up()),
+                        (whole(FRAMES), [0, 0]),
+                        "{case}"
+                    );
+                    for other in ends.others.lock().expect("no test failed in it").drain(..) {
+                        other.let_go(Settled::ended(Told::short()));
+                    }
+                    world.turns_to_rest();
+                    let ran = ends.ran.load(Ordering::Relaxed);
+                    assert_eq!(
+                        ran,
+                        others.max(1),
+                        "a run for each query waited for, {case}"
+                    );
+                    for queryable in &mut queryables {
+                        z_queryable_drop(z_queryable_move(queryable));
+                    }
+                    world.let_go(asker);
+                    served.end();
+                }
+            }
+        }
+
         /// Whatever of the library puts in a run goes on past the count of the run's puts, though every
         /// link has room: what a link is owed and what every link is, in whole frames and in pieces, the
         /// count ending between two of a frame, and what is left as the cache is dropped while such a
@@ -3343,23 +3599,8 @@ mod tests {
                         told: std::sync::Mutex::default(),
                         asked: std::sync::Mutex::default(),
                     });
-                    let mut closure: z_owned_closure_query_t = core::mem::zeroed();
                     let context = core::ptr::from_ref(&*by).cast_mut().cast();
-                    assert_eq!(
-                        z_closure_query(&mut closure, Some(answers_by_hand), None, context),
-                        Z_OK
-                    );
-                    let mut queryable: z_owned_queryable_t = core::mem::zeroed();
-                    assert_eq!(
-                        z_declare_queryable(
-                            z_session_loan(served.session.place()),
-                            &mut queryable,
-                            z_view_keyexpr_loan(&view(BY_HAND)),
-                            z_closure_query_move(&mut closure),
-                            core::ptr::null(),
-                        ),
-                        Z_OK
-                    );
+                    let mut queryable = served.answers(BY_HAND, answers_by_hand, context);
                     served.world.turns_to_rest();
                     let _get = served.asks(BY_HAND);
                     served.world.turns_to_rest();
@@ -3385,23 +3626,9 @@ mod tests {
                         ReplayReplyShape::FramePerSample => 0,
                         ReplayReplyShape::Segmented => PIECE_HEADER,
                     };
-                    let heard: Vec<u8> = served
-                        .heard
-                        .lock()
-                        .expect("no test failed in it")
-                        .iter()
-                        .flat_map(|sample| sample[header..].to_vec())
-                        .collect();
-                    let whole: Vec<u8> = (0..frames as u64).flat_map(u64::to_le_bytes).collect();
-                    assert_eq!(heard, whole, "{case}");
+                    assert_eq!(served.heard_from(header), whole(frames), "{case}");
                     if !dropped {
-                        let mut counts = zext_replay_publisher_counts_t::default();
-                        assert_eq!(
-                            zext_replay_publisher_get_counts(served.loan(), &mut counts),
-                            Z_OK
-                        );
-                        let given_up = [counts.deferred_overwritten, counts.periodic_replaced];
-                        assert_eq!(given_up, [0, 0], "{case}");
+                        assert_eq!(served.given_up(), [0, 0], "{case}");
                     }
                     z_queryable_drop(z_queryable_move(&mut queryable));
                     served.end();
