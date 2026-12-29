@@ -183,16 +183,7 @@ const READ_BY_A_LISTENER: u32 = key_bit(crate::config::Z_CONFIG_LISTEN_TIMEOUT_K
 /// A config as its open read it, for the judgement of its keys.
 struct Read<'r, 'cfg> {
     cfg: &'r ConfigState,
-    open: &'r OpenConfig<'cfg>,
-    /// What a build with a TLS link judges its keys by.
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    endpoints: &'r ReadEndpoints<'cfg>,
-    /// Whether the open scouts for its node.
-    scouts: bool,
+    reading: &'r OpenReading<'r, 'cfg>,
 }
 
 impl Read<'_, '_> {
@@ -276,7 +267,7 @@ impl Read<'_, '_> {
     /// a peer whatever its mode says (`crate::session::open_config`).
     fn is_peer_for_its_listener(&self) -> bool {
         let mode = self.cfg.get(Z_CONFIG_MODE_KEY);
-        self.open.listen.is_some() && mode.is_some_and(|mode| mode != "peer")
+        self.reading.open.listen.is_some() && mode.is_some_and(|mode| mode != "peer")
     }
 }
 
@@ -357,6 +348,7 @@ pub(crate) fn tell_task_attributes(door: &str) {
 mod tests {
     use super::*;
     use crate::result::Z_OK;
+    use crate::session::ReadEndpoints;
     use alloc::vec::Vec;
 
     fn config(keys: &[(u8, &str)]) -> ConfigState {
@@ -372,16 +364,12 @@ mod tests {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
         let mut endpoints = ReadEndpoints::unread();
         endpoints.fill(&open, None, false);
+        let mut reading = OpenReading::unasked(&open, &mut endpoints, None, cfg.policies.policy());
+        reading.scouts =
+            names_no_link(cfg, &open) && cfg.get(MULTICAST_SCOUTING_KEY) != Some("false");
         let read = Read {
             cfg,
-            open: &open,
-            #[cfg(any(
-                feature = "tls-mbedtls",
-                feature = "transport-link-tls",
-                feature = "transport-link-quic"
-            ))]
-            endpoints: &endpoints,
-            scouts: names_no_link(cfg, &open) && cfg.get(MULTICAST_SCOUTING_KEY) != Some("false"),
+            reading: &reading,
         };
         let heard = read.keys_read();
         let held = cfg.entries.keys();
