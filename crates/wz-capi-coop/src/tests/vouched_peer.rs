@@ -768,17 +768,24 @@ fn a_put_kept_for_a_vouched_peer_names_an_entry_declared_once_before_it() {
 }
 
 /// A key as the stand-in names it to the session: an id of the dictionary, of the session's space
-/// (`ours`, `M=0`) or of the stand-in's own.
-fn by_number(ours: bool, id: ExprId) -> wz_session_core::wire::parts::WireexprOwnedVariant {
-    use wz_session_core::wire::parts::{WireexprLocalOwned, WireexprOwnedVariant};
-    if ours {
-        return super::receivers_id(id);
+/// (`ours`, `M=0`) or of the stand-in's own, in the storage the message it goes in holds.
+fn by_number<S: wz_codecs::wireexpr::WireexprStorage>(
+    ours: bool,
+    id: ExprId,
+) -> wz_codecs::wireexpr::WireexprOwnedVariant<S> {
+    use wz_codecs::wireexpr::WireexprOwnedVariant;
+    use wz_codecs::wireexpr_local::WireexprLocalOwned;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned;
+    match ours {
+        true => WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
+            id,
+            ..Default::default()
+        }),
+        false => WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
+            id,
+            ..Default::default()
+        }),
     }
-    WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
-        id,
-        suffix_len: Default::default(),
-        suffix: Default::default(),
-    })
 }
 
 /// Whether the build lets a session answer its peer's Interests (`interest-answer`).
@@ -944,7 +951,7 @@ fn heard_by_number(
     let Some(wz_codecs::interest::InterestHeaderCOrF::C { body }) = &mut asks.header_c_or_f else {
         panic!("an Interest of what is declared now");
     };
-    body.keyexpr = Some(wz_session_core::wire::parts::WireexprOwned {
+    body.keyexpr = Some(wz_codecs::wireexpr::WireexprOwned {
         body: by_number(ours, 41),
     })
     .into();
