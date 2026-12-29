@@ -798,9 +798,16 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * An advanced publisher's cache keeps whole samples (key, payload, encoding,
  * attachment, timestamp, source info, kind) and answers zenoh's cache
  * queries with them on the reply QoS of its cache options. By default it
- * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), fixed
- * chunks every cache of the session takes from, each cache a queue of its
- * own that lets go of its own oldest samples alone, never another cache's.
+ * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), which the
+ * caches of the session share evenly: a cache may keep more than its share
+ * (the bytes, over as many caches as are declared) while the memory has room,
+ * and where it has none the cache that is furthest past its share lets its
+ * oldest samples go. A cache within its share loses no sample to another's
+ * put. One that has let its own go to keep to its share, and holds more than
+ * seven eighths of it, may let one more of its own go for its own put where
+ * the free room lies in pieces. A sample longer than its cache's share, while
+ * the others are within theirs, is sent and not kept, and the log is told. The
+ * room of a put still under way is counted in no cache's share until it ends.
  * A program can lend a cache bytes of its own instead, sized for that
  * publisher's depth, and choose what a full cache does with a new sample.
  * It can also set the clock one session's history stamps are read
