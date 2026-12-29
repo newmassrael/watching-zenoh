@@ -1144,6 +1144,7 @@ impl RecordQueue {
                 giver = match shares.giver {
                     Some(giver) => giver,
                     None if gather(table) => continue,
+                    None if self.len(table) == 0 => return Err(refused),
                     None => (*self, 1),
                 };
             }
@@ -1157,9 +1158,6 @@ impl RecordQueue {
             let early = !(own && self.is_at_depth(table));
             let free = table.free_bytes();
             if !queue.evict_oldest(table) {
-                if own {
-                    return Err(refused);
-                }
                 giver.1 = 0;
                 continue;
             }
