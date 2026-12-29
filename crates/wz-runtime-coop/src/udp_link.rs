@@ -1748,6 +1748,28 @@ impl<H> PortRows<H> {
         Some(old.waker.take())
     }
 
+    /// What wakes the reader of the link of `port` that the answer to the Open of the one whose reader
+    /// `opening` wakes puts an end to ([`Self::opened`]): another of that one's peer at the address.
+    fn beside(&self, port: u32, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        let own = self.peers.iter().find(|row| {
+            row.port == port
+                && row
+                    .waker
+                    .as_ref()
+                    .is_some_and(|waker| waker.data() == opening.data())
+        })?;
+        self.peers
+            .iter()
+            .find(|row| {
+                row.share != own.share
+                    && row.port == port
+                    && row.peer == own.peer
+                    && row.stage != PeerStage::Replaced
+            })?
+            .waker
+            .clone()
+    }
+
     // The queue is read only for a peer that has a datagram in it, which its row tells.
     fn take_for(&mut self, share: u32) -> Option<(SocketAddr, H)> {
         if self.behind(share) {
@@ -2127,6 +2149,12 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         if held {
             self.keep_links_room();
         }
+    }
+
+    /// What wakes the reader of the link the one whose reader `opening` wakes opens beside
+    /// ([`crate::session_drive::LinkListener::link_beside`]).
+    pub(crate) fn beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        self.with_book(|book| book.rows.beside(self.id, opening))
     }
 
     /// Have the source that waits in the last room the ports' links are read into, if one does, give
@@ -3691,6 +3719,35 @@ mod tests {
         assert!(!rows.looked(new) && !rows.holds_for(new));
         assert!(!rows.in_turn(0));
         assert_eq!(rows.forget(new).0, Some(PEER));
+    }
+
+    /// The link another is opened beside is known by its reader's waker, asked by the reader's of the
+    /// one that opens: the one of the same port and address, until it is over. Turned red by a
+    /// `PortRows::beside` that names a link of another port, of another address, or its own.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn the_link_another_opens_beside_is_named_by_its_readers_waker() {
+        let mut rows = lent_rows(5, 5);
+        let mut link = |port, peer| {
+            let share = rows.take(port, peer, None, b"syn".to_vec()).expect("a row");
+            let waker = core::task::Waker::from(std::sync::Arc::new(Wakes::default()));
+            rows.row_mut(share).expect("its row").waker = Some(waker.clone());
+            (share, waker)
+        };
+        let (_, elsewhere) = link(1, PEER);
+        let (_, stranger) = link(0, STRANGER);
+        let (old, olds) = link(0, PEER);
+        let (new, news) = link(0, PEER);
+        let named = |rows: &PortRows<Vec<u8>>, port, by: &core::task::Waker| {
+            rows.beside(port, by).map(|waker| waker.data())
+        };
+        assert_eq!(named(&rows, 0, &news), Some(olds.data()));
+        assert_eq!(named(&rows, 0, &stranger), None, "alone at its address");
+        assert_eq!(named(&rows, 1, &elsewhere), None, "alone on its port");
+        assert_eq!(named(&rows, 1, &news), None, "no link of that port");
+        rows.row_mut(old).expect("its row").open = true;
+        assert!(rows.opened(new).is_some());
+        assert_eq!(named(&rows, 0, &news), None, "the old one is over");
     }
 
     /// The number of a row passes over those that stand once the count came round. Turned red by two
