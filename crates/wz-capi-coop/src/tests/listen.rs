@@ -589,11 +589,12 @@ pub(super) fn holding_at_most(config: &mut crate::tests::Stated, most: Option<u1
     config.state_links(statements);
 }
 
-/// Of two peers whose handshakes run at once with an address that states one link, the first to end
-/// its own is the address's link and the second is refused as it ends its: no watcher of the faces
-/// is told of it and it counts among none, though the session holds room for more. Once the first
-/// goes, the next peer is taken. The CONTROL is an address that states no count, where both come up.
-/// Turned red by a handshake that counts as a link (the first refused), a link past the count that
+/// Of two peers that dial an address that states one link, the first to end its handshake is the
+/// address's link and the second is refused as it ends its: no watcher of the faces is told of it and
+/// it counts among none, though the session holds room for more. Once the first goes, the next peer
+/// is taken. The CONTROL is an address that states no count, where both come up. Run with one
+/// handshake after the other, and with both under way at once where the build admits two. Turned red
+/// by a handshake that counts as a link (the first refused), a link past the count that
 /// comes up before it is refused (a second `Up` told), or a count kept for a link that went. Run
 /// under each seed of `SEEDS`.
 #[cfg(all(feature = "link-capacity", feature = "connectivity"))]
@@ -601,10 +602,14 @@ pub(super) fn holding_at_most(config: &mut crate::tests::Stated, most: Option<u1
 fn a_link_past_the_count_its_address_states_never_comes_up() {
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     each_seed(|seed| {
-        for most in [Some(1), None] {
+        for (at_once, most) in [(1, Some(1)), (1, None), (2, Some(1)), (2, None)] {
+            if at_once > wz_session_core::caps::MAX_ACCEPT_PENDING {
+                continue;
+            }
             let sim = Sim::new(seed);
             let (listener, endpoint) = world_listening(&sim, |config| {
                 config.max_faces = 3;
+                config.accept_pending = at_once;
                 holding_at_most(config, most);
             });
             let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
@@ -620,9 +625,10 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
             let mut first = raw_dial(&endpoint, 3);
             let mut second = raw_dial(&endpoint, 4);
             let first_ack = init_acked(&sim, &mut first, 0xc1);
-            let second_ack = init_acked(&sim, &mut second, 0xc2);
+            let beside = (at_once == 2).then(|| init_acked(&sim, &mut second, 0xc2));
             answer_init_ack(&mut first, &first_ack);
             sim.turns_until("the first link to come up", || listener.faces_up() == 1);
+            let second_ack = beside.unwrap_or_else(|| init_acked(&sim, &mut second, 0xc2));
             answer_init_ack(&mut second, &second_ack);
             if most.is_none() {
                 sim.turns_until("CONTROL: the second to come up", || {
