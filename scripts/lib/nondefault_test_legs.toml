@@ -3366,6 +3366,17 @@
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
 
+# A droppable put behind one that waits for a full group's room with the group's place held, on two
+# threads, searched (`model`): 8 s.
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a app-transport" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a group" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a listen" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a model" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a query" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a queryable" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
+
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
 # (`tests::group_held::`, 1).
@@ -8012,6 +8023,17 @@
 "wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a replay-cache" = ""
 "wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a session-step" = ""
 "wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a time-base" = ""
+
+
+# A replay subscriber whose declaration watch told of a loss reads its peers from the start again,
+# over the simulated world's sessions.
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056" = "wz-capi-pico|hook|replay_subscriber::watch_tests::|"
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056 app-transport" = ""
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056 config-drive" = ""
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056 connectivity" = ""
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056 replay-cache" = ""
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056 session-step" = ""
+"wz-capi-pico:replay_subscriber::watch_tests:::4e1d8056 time-base" = ""
 
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
