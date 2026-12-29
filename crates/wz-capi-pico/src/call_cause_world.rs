@@ -5,7 +5,7 @@
 //! whose link the network took. Each failure is the thread's next, told by its own code and kind,
 //! whatever failed before it.
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem::{zeroed, ManuallyDrop};
 use core::ptr::{null, null_mut};
@@ -39,9 +39,8 @@ use crate::pubsub::{
 use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop,
-    z_query_move, z_queryable_drop, z_queryable_move,
+    z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+    z_owned_queryable_t, z_queryable_drop, z_queryable_move,
 };
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -56,6 +55,7 @@ use crate::{
     z_owned_subscriber_t, z_put, z_session_loan, z_subscriber_drop, z_subscriber_move,
     z_undeclare_subscriber,
 };
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 use crate::{z_closure_reply, z_closure_reply_move, z_get, z_owned_closure_reply_t};
 
 /// A declaration of a program's, by what it declares.
@@ -458,15 +458,6 @@ unsafe extern "C" fn hears(_: *const crate::z_loaned_sample_t, context: *mut c_v
     (*context.cast::<Cell<usize>>()).set((*context.cast::<Cell<usize>>()).get() + 1);
 }
 
-/// A query kept unanswered in the vector at `context`.
-unsafe extern "C" fn keeps(query: *const z_loaned_query_t, context: *mut c_void) {
-    let mut kept: z_owned_query_t = zeroed();
-    assert_eq!(z_query_clone(&mut kept, query), Z_OK);
-    (*context.cast::<RefCell<Vec<z_owned_query_t>>>())
-        .borrow_mut()
-        .push(kept);
-}
-
 /// A write on a session that is closed tells the session's state; an undeclaration through the handle
 /// of a subscriber let go of, whose place another holds, tells a stale handle, and the other hears on;
 /// a put through such a publisher's handle is sent for neither it nor the one in its place; a get past
@@ -547,40 +538,27 @@ fn a_call_on_what_is_gone_or_full_tells_which() {
         assert_eq!(put(&publisher), (Z_OK, 1), "the ones in their places stand");
         z_subscriber_drop(z_subscriber_move(&mut subscriber));
 
-        let asked = RefCell::new(Vec::new());
-        let mut closure: z_owned_closure_query_t = zeroed();
-        let context = core::ptr::from_ref(&asked).cast_mut().cast();
-        assert_eq!(
-            z_closure_query(&mut closure, Some(keeps), None, context),
-            Z_OK
-        );
-        let mut queryable: z_owned_queryable_t = zeroed();
-        let answers = z_closure_query_move(&mut closure);
-        assert_eq!(
-            z_declare_queryable(far, &mut queryable, &on, answers, null()),
-            Z_OK
-        );
-        world.turns_to_rest();
-        let before = fail_for_a_key();
-        let mut waiting = 0;
-        let code = loop {
-            let mut closure: z_owned_closure_reply_t = zeroed();
-            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
-            let closure = z_closure_reply_move(&mut closure);
-            let code = z_get(zs, &on, c"".as_ptr(), closure, null_mut());
-            if code != Z_OK {
-                break code;
-            }
-            waiting += 1;
-            assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
-            // The peer reads the query and keeps it, so the get waits on and its link has room.
-            world.turn();
-        };
-        told(before, code, LinkCauseKind::PendingLimit, "a get too many");
-        for mut query in asked.take() {
-            z_query_drop(z_query_move(&mut query));
+        // The peer reads none of the queries, so none ends, and its link takes each.
+        #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+        {
+            world.stop_reading(&answering, usize::MAX);
+            let before = fail_for_a_key();
+            let mut waiting = 0;
+            let code = loop {
+                let mut closure: z_owned_closure_reply_t = zeroed();
+                assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+                let closure = z_closure_reply_move(&mut closure);
+                let code = z_get(zs, &on, c"".as_ptr(), closure, null_mut());
+                if code != Z_OK {
+                    break code;
+                }
+                waiting += 1;
+                assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
+            };
+            told(before, code, LinkCauseKind::PendingLimit, "a get too many");
+            world.read_again();
+            world.turns_to_rest();
         }
-        z_queryable_drop(z_queryable_move(&mut queryable));
         z_publisher_drop(z_publisher_move(&mut publisher));
 
         assert_eq!(world.close(&mut sending), Z_OK);
