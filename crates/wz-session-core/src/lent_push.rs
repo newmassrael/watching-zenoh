@@ -737,7 +737,11 @@ fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
 /// `text` instead, the bytes [`write_plain_put`] and [`write_publication`] write for a literal: how
 /// many they are, or `None`, the bytes then of no use, where `out` has no room for them, the Push
 /// names a suffix, or the text is past the protocol's bound.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
 pub(crate) fn name_whole(out: &mut [u8], len: usize, text: &str) -> Option<usize> {
     let header = *out.first()?;
     if header & FLAG_PUSH_N != 0 || text.len() > SUFFIX_MAX {
@@ -763,7 +767,11 @@ pub(crate) fn name_whole(out: &mut [u8], len: usize, text: &str) -> Option<usize
 }
 
 /// The bytes of a Push's header and of its key named by its whole `text`.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
 pub(crate) fn whole_name_len(text: &str) -> usize {
     vle_len(text.len() as u64)
         .saturating_add(text.len())
@@ -1236,7 +1244,7 @@ mod tests {
     /// writes for the literal: for ids of every VLE width and texts of one and two bytes of length;
     /// one the room is a byte short for, and one that names a suffix, are refused. Turned red by an
     /// id's bytes left behind, or by a header without its `N` flag.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
     #[test]
     fn a_push_named_whole_where_it_lies_is_the_literals_bytes() {
         let value = crate::byte_run::RunRef::of(&[7u8; 40]);
