@@ -541,10 +541,10 @@ fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
     });
 }
 
-/// The connect timeout the sessions of [`dialling_past`] state, a tenth of the time their handshake
-/// has.
+/// The connect timeouts the sessions of [`dialling_past`] state, each less than the time their
+/// handshake has.
 #[cfg(all(feature = "push", feature = "listen"))]
-const STATED_MS: u64 = 1_000;
+const STATED_MS: [u64; 2] = [1_000, 5_000];
 
 /// Who dials: a client, a peer told to fail on its endpoints, and one that goes on without them.
 #[cfg(all(feature = "push", feature = "listen"))]
@@ -564,12 +564,13 @@ const LEAVING: [Option<OpenUntil>; 3] = [
     Some(OpenUntil::DialBegun),
 ];
 
-/// A session of `role` in zenoh-pico's dialect that states [`STATED_MS`] and dials `before` in their
+/// A session of `role` in zenoh-pico's dialect that states `stated_ms` and dials `before` in their
 /// order, then the stand-in's address where `there`.
 #[cfg(all(feature = "push", feature = "listen"))]
 fn dialling_past(
     sim: &Sim,
     (whatami, connect_required): (wz_session_core::WhatAmI, bool),
+    stated_ms: u64,
     before: &[&str],
     there: bool,
 ) -> super::Stated {
@@ -585,9 +586,9 @@ fn dialling_past(
             },
             whatami,
             wire_dialect: WireDialect::Pico,
-            open_timeout_ms: 10 * STATED_MS,
+            open_timeout_ms: 10_000,
             persistence: OpenPersistence {
-                connect: OpenRetry::For { ms: STATED_MS },
+                connect: OpenRetry::For { ms: stated_ms },
                 connect_required,
                 ..config.persistence
             },
@@ -626,28 +627,31 @@ fn stepped_ms(
 /// A session that needs its link, a client or a peer told to fail on its endpoints, ends once each
 /// of them had the connect timeout it states and none answered, though its open answered before the
 /// dials: one silent endpoint at that time, two at twice it, and one that refuses each try at it, as
-/// the open that waits for its links fails. Why is kept as that open's answer where the steps opened. The CONTROL is the
-/// peer not told so, which is open past them all. Turned red by a retry that loses its time behind
+/// the open that waits for its links fails. Why is kept as that open's answer where the steps
+/// opened. The CONTROL is the peer not told so, which is open past them all. Turned red by a retry that loses its time behind
 /// the open (`UnicastLink::dial_behind`), which gives each endpoint the handshake's own time and
 /// tries them without end.
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
     const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
-    let scenes: [(&[&str], u64); 3] = [
-        (&SILENT[..1], STATED_MS),
-        (&SILENT, 2 * STATED_MS),
-        (&["tcp/10.0.0.77:7447"], STATED_MS),
+    let nobody: [(&[&str], u64); 3] = [
+        (&SILENT[..1], 1),
+        (&SILENT, 2),
+        (&["tcp/10.0.0.77:7447"], 1),
     ];
+    let scenes = STATED_MS
+        .into_iter()
+        .flat_map(|stated_ms| nobody.map(|(nobody, times)| (stated_ms, nobody, times * stated_ms)));
     let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
         for role in DIALLERS {
             let needs = role != DIALLERS[2];
-            for (nobody, over_ms) in scenes {
-                let told = format!("seed {seed:#x}: {role:?}, {nobody:?}");
+            for (stated_ms, nobody, over_ms) in scenes.clone() {
+                let told = format!("seed {seed:#x}: {role:?}, {stated_ms} ms, {nobody:?}");
                 let sim = Sim::new(seed);
                 sim.spend_idle_waits();
-                let engine = sim.assembled_ip(dialling_past(&sim, role, nobody, false));
+                let engine = sim.assembled_ip(dialling_past(&sim, role, stated_ms, nobody, false));
                 let from_us = sim.clock().now_us();
                 let waited = engine.open_links_until(OpenUntil::LinkUp);
                 let took_ms = (sim.clock().now_us() - from_us) / 1000;
@@ -659,9 +663,9 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
 
                 for until in LEAVING {
                     let sim = Sim::new(seed);
-                    let config = dialling_past(&sim, role, nobody, false);
+                    let config = dialling_past(&sim, role, stated_ms, nobody, false);
                     let (engine, took_ms) =
-                        stepped_ms(&sim, config, until, 3 * STATED_MS, |engine| {
+                        stepped_ms(&sim, config, until, 3 * stated_ms, |engine| {
                             SessionDrive::is_closed(engine)
                         });
                     // An open that began the dial answered for itself (`Session::opening_failed`).
@@ -669,13 +673,11 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
                         None => until == Some(OpenUntil::DialBegun),
                         Some(why) => matches!(why, OpenError::Unreachable(_)),
                     };
-                    let ended = SessionDrive::is_closed(&*engine)
-                        && (over_ms..=over_ms + 4).contains(&took_ms)
-                        && why;
-                    if ended != needs {
+                    let closed = SessionDrive::is_closed(&*engine);
+                    let in_time = (over_ms..=over_ms + 4).contains(&took_ms);
+                    if closed != needs || needs && !(in_time && why) {
                         wrong.borrow_mut().push(format!(
-                            "{told}, {until:?}: closed {} at {took_ms} ms, {:?}",
-                            SessionDrive::is_closed(&*engine),
+                            "{told}, {until:?}: closed {closed} at {took_ms} ms, {:?}",
                             engine.opening_failed()
                         ));
                     }
@@ -690,7 +692,8 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
 
 /// An endpoint that answers is dialled once each silent one stated before it had the connect timeout
 /// the session states, whoever dials and however the open left its dials: past one at that time, past
-/// two at twice it. Turned red by a dial given the handshake's own time where no open waits for it
+/// two at twice it. The CONTROL is the open that waits for its links, of a session no silent endpoint
+/// ends it for. Turned red by a dial given the handshake's own time where no open waits for it
 /// (`UnicastLink::dial_behind`).
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
@@ -699,18 +702,36 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
     let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
         for role in DIALLERS {
-            for (silent, at_ms) in [(1, STATED_MS), (2, 2 * STATED_MS)] {
+            for (stated_ms, silent) in STATED_MS.into_iter().flat_map(|ms| [(ms, 1), (ms, 2)]) {
+                let at_ms = silent as u64 * stated_ms;
+                let told = format!("seed {seed:#x}: {role:?}, {stated_ms} ms, past {silent}");
+                if role != DIALLERS[1] {
+                    let sim = Sim::new(seed);
+                    sim.spend_idle_waits();
+                    let _there = sim.tcp_stand_in(STAND_IN_AT, 0x0b, CatchAll::None);
+                    let config = dialling_past(&sim, role, stated_ms, &SILENT[..silent], true);
+                    let engine = sim.assembled_ip(config);
+                    let from_us = sim.clock().now_us();
+                    assert_eq!(engine.open_links_until(OpenUntil::LinkUp), Ok(()), "{told}");
+                    let took_ms = (sim.clock().now_us() - from_us) / 1000;
+                    if !(at_ms..=at_ms + 20).contains(&took_ms) {
+                        wrong
+                            .borrow_mut()
+                            .push(format!("CONTROL: {told}: {took_ms} ms"));
+                    }
+                    SessionDrive::close(&*engine);
+                }
                 for until in LEAVING {
                     let sim = Sim::new(seed);
                     let _there = sim.tcp_stand_in(STAND_IN_AT, 0x0b, CatchAll::None);
-                    let config = dialling_past(&sim, role, &SILENT[..silent], true);
+                    let config = dialling_past(&sim, role, stated_ms, &SILENT[..silent], true);
                     let (engine, took_ms) =
-                        stepped_ms(&sim, config, until, 4 * STATED_MS, |engine| {
+                        stepped_ms(&sim, config, until, 4 * stated_ms, |engine| {
                             engine.faces_up() == 1
                         });
                     if !(at_ms..=at_ms + 20).contains(&took_ms) || engine.faces_up() != 1 {
                         wrong.borrow_mut().push(format!(
-                            "seed {seed:#x}: {role:?}, past {silent}, {until:?}: {} up at {took_ms} ms",
+                            "{told}, {until:?}: {} up at {took_ms} ms",
                             engine.faces_up()
                         ));
                     }
