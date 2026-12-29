@@ -147,11 +147,22 @@ fn asked(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn, told: &Told
     sim.rest(engine);
     sim.withhold_room(STAND_IN_AT);
     let began = sim.clock().now_us();
-    router.send(Command::Query(RID, "demo/long/a"));
+    router.send(asks(RID, "demo/long/a"));
     sim.steps_until(engine, 0, "the callback to return", || {
         told.lock().unwrap().len() >= usize::from(REPLIES)
     });
     began
+}
+
+/// The query `rid` on `key`, whose replies are not to be dropped.
+fn asks(rid: u32, key: &'static str) -> Command {
+    use wz_session_core::qos::{CongestionControl, Priority};
+    let block = wz_session_core::sample::QosLevel::from_parts(
+        Priority::Data,
+        CongestionControl::Block,
+        false,
+    );
+    Command::QueryOf(rid, key, block)
 }
 
 /// The messages the session counts lost by its links.
@@ -319,6 +330,7 @@ fn a_reply_that_may_be_dropped_waits_as_long_as_such_a_put() {
                 told.lock().unwrap().len() == usize::from(REPLIES)
             });
             let told = told.lock().unwrap().clone();
+            assert_eq!(engine.faces_up(), 1, "the reply ends no link, {of}");
             let refused: Vec<_> = told.iter().filter(|(came, _)| came.is_err()).collect();
             let first = refused.first().expect("CONTROL: a reply was refused");
             assert_eq!(first.0, Err(ReplyError::NoRoom), "{of}");
@@ -405,7 +417,7 @@ fn a_peer_behind_stays_behind_after_a_callback_waited_for_it() {
             );
             assert_eq!(put(&sim, &engine), (1, 0), "CONTROL: it is behind, {of}");
             let began = sim.clock().now_us();
-            router.send(Command::Query(RID, "demo/long/a"));
+            router.send(asks(RID, "demo/long/a"));
             sim.steps_until(&engine, 0, "the callback to return", || {
                 told.lock().unwrap().len() == usize::from(REPLIES)
             });
@@ -460,7 +472,7 @@ fn a_callback_that_waited_leaves_a_droppable_put_no_wait_of_its_own() {
         );
         assert_eq!(held_us(), 0, "the next waits for nothing, seed {seed:#x}");
         let began = clock.now_us();
-        router.send(Command::Query(RID, "demo/long/a"));
+        router.send(asks(RID, "demo/long/a"));
         sim.steps_until(&engine, 0, "the callback to return", || {
             told.lock().unwrap().len() == usize::from(REPLIES)
         });
@@ -901,7 +913,7 @@ fn a_cache_that_goes_on_by_itself_waits_in_none_of_its_replies() {
         sim.beside_withheld_room(move || waits.set(true));
         sim.withhold_room(STAND_IN_AT);
         let began = sim.clock().now_us();
-        router.send(Command::Query(RID, Cache::KEY));
+        router.send(asks(RID, Cache::KEY));
         sim.steps_until(&engine, 0, "the callback to return", || {
             cache.row.lock().unwrap().is_some()
         });
@@ -936,12 +948,12 @@ fn a_reply_waits_beside_another_link_and_reads_it() {
         let other = std::rc::Rc::new(sim.tcp_stand_in(beside, 0xc9, CatchAll::None));
         let (engine, told) = answering(&sim, &[STAND_IN_AT, beside]);
         assert_eq!(engine.faces_up(), 2, "CONTROL");
-        let asks = other.clone();
+        let second = other.clone();
         let made = std::rc::Rc::new(std::cell::Cell::new(None));
         let (waits, by_then) = (made.clone(), told.clone());
         sim.beside_withheld_room(move || {
-            asks.send(Command::Query(RID, "demo/long/b"));
-            asks.turn_alone();
+            second.send(asks(RID, "demo/long/b"));
+            second.turn_alone();
             beside_the_next_withheld_room(move || {
                 waits.set(Some(by_then.lock().unwrap().len()));
                 room_again(STAND_IN_AT);
@@ -1189,7 +1201,7 @@ fn an_end_beside_a_waiting_reply_hands_over_nothing_kept() {
             });
             sim.rest(&engine);
             sim.withhold_room(STAND_IN_AT);
-            router.send(Command::Query(RID, "demo/long/a"));
+            router.send(asks(RID, "demo/long/a"));
             if closes {
                 sim.steps_until_closed(&engine, "the close");
             } else {
@@ -1266,7 +1278,7 @@ fn a_queryable_undeclared_beside_its_own_waiting_reply_answers_to_its_end() {
         let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
         assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
         assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
-        router.send(Command::Query(RID + 1, "demo/long/a"));
+        router.send(asks(RID + 1, "demo/long/a"));
         sim.rest(&engine);
         assert_eq!(heard_of(&router, RID + 1), (0, 0, 1), "seed {seed:#x}");
         assert_eq!(told.lock().unwrap().len(), usize::from(REPLIES));
@@ -1448,7 +1460,7 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
         sim.record_writes_from(super::sim::SESSION_HOST);
         sim.fill_stack_of(STAND_IN_AT, Some(US_A_BYTE));
         let began = sim.clock().now_us();
-        router.send(Command::Query(RID, "demo/long/a"));
+        router.send(asks(RID, "demo/long/a"));
         sim.steps_until(&engine, 0, "the callback to return", || {
             told.lock().unwrap().len() == usize::from(REPLIES)
         });
