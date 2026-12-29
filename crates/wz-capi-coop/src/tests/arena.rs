@@ -5502,7 +5502,7 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
 fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     use wz_capi_port::{KindRows, PlaceRow};
     use wz_heap::late_commit::PAGE;
-    use wz_session_core::cache_arena::first_bytes;
+    use wz_session_core::cache_arena::first_bytes_borrowing;
     let rows = [PlaceRow::session_cache(
         core::alloc::Layout::new::<[u64; 3]>(),
     )];
@@ -5517,7 +5517,7 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     };
     let (at, cache) = waits(64 * PAGE);
     let bytes = 24 + 64 * PAGE;
-    let kept = 24 + first_bytes(bytes);
+    let kept = 24 + first_bytes_borrowing();
     assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
     assert_eq!(waits(1632).1, None);
 }

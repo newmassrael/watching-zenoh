@@ -23,7 +23,7 @@ use core::ptr::NonNull;
 
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::{LateRows, PAGE};
-use wz_heap::tlsf::{GRANULE, LEAST_BLOCK};
+use wz_heap::tlsf::{Spans, GRANULE, LEAST_BLOCK};
 
 use crate::cache_arena::{first_bytes, CacheLate, CacheTable, ALIGN, HOLD_BACK_BYTES};
 
@@ -137,10 +137,11 @@ impl HoldBackPlace {
         // Saturating, so a place past the address space has no layout and stops the build.
         let late_at = object.size().next_multiple_of(HEAD.align());
         let span_at = late_at.saturating_add(HEAD.size()).next_multiple_of(ALIGN);
-        let align = if object.align() > ALIGN {
+        // Two places that touch are one run of an arena's granules.
+        let align = if object.align() > GRANULE {
             object.align()
         } else {
-            ALIGN
+            GRANULE
         };
         let bytes = span_at
             .saturating_add(HOLD_BACK_BYTES)
@@ -262,12 +263,12 @@ impl LateAt {
     }
 }
 
-/// The places of a table of a session's subscribers as its caches borrow them: the bytes a place holds
-/// samples back in belong to its subscriber while there is one, and to the caches' samples while there
+/// The places of a table of a session's subscribers as its caches borrow them: a place is its
+/// subscriber's while there is one, and the caches' samples', its object's bytes among them, while there
 /// is none ([`CacheTable::borrow`]). Kept beside the caches' arena and reached under its lock, for the
 /// table itself is the session's, which the caches do not wait for.
 ///
-/// A place is told of as its table lends it ([`Self::hold`]) and as its subscriber is gone
+/// A place is told of as its table lends it ([`Self::hold`]) and as its subscriber reaches nothing of it
 /// ([`Self::give`]). One given back without a word is held until its next subscriber gives it.
 #[derive(Debug)]
 pub struct SparePlaces {
@@ -285,14 +286,8 @@ pub struct SparePlaces {
     /// The place opened that nobody holds and no arena has joined, one past its index, zero for none:
     /// its bytes start with the next one's.
     idle: u32,
-    /// The arena's first block and the first of its own, past every place, as it counts them
-    /// (`Tlsf::count_from`).
-    low: u32,
-    own: u32,
-    /// The granules of a place's bytes the arena joins.
-    span: u32,
-    /// How many places the arena has joined.
-    joined: u32,
+    /// The places the arena has joined; none until it may join any.
+    spans: Option<Spans>,
     /// The admitted puts whose blocks were moved out of a place taken back, which hold where the block
     /// was: kept for the caches' own.
     moved: u32,
@@ -310,10 +305,7 @@ unsafe impl Send for SpareAt {}
 
 impl SparePlaces {
     /// Whether the build's places hold bytes enough to lend.
-    pub const LENDS: bool = Self::SPAN as usize * GRANULE >= LEAST_BLOCK + GRANULE;
-
-    /// The whole granules in a place's bytes, wherever on their alignment they lie.
-    const SPAN: u32 = (HOLD_BACK_BYTES.saturating_sub(GRANULE - ALIGN) / GRANULE) as u32;
+    pub const LENDS: bool = HOLD_BACK_BYTES >= 2 * LEAST_BLOCK;
 
     /// The `count` places of the layout `place` that start at `first`, none of them ever lent and
     /// committed as far as `late` says.
@@ -340,12 +332,14 @@ impl SparePlaces {
             lent: 0,
             top: count,
             idle: 0,
-            low: 0,
-            own: 0,
-            span: 0,
-            joined: 0,
+            spans: None,
             moved: 0,
         }
+    }
+
+    /// The bytes of the table, which an arena that borrows them all has in one run.
+    pub const fn bytes(&self) -> usize {
+        (self.count as usize).saturating_mul(self.place.layout.size())
     }
 
     /// The place `index` of the table.
@@ -363,24 +357,10 @@ impl SparePlaces {
         before.checked_div(self.place.layout.size()).unwrap_or(0) as u32
     }
 
-    /// The bytes of the blocks an arena has in a place it joined: its granules but the last, the head
-    /// past them.
-    const fn block_bytes(&self) -> usize {
-        (self.span as usize).wrapping_sub(1).wrapping_mul(GRANULE)
-    }
-
-    /// The first granule of the bytes the place `index` holds samples back in.
-    fn start(&self, index: u32) -> NonNull<u8> {
-        // SAFETY: the bytes lie in the place, and hold their first granule ([`Self::SPAN`]).
-        unsafe {
-            let bytes = self.place_at(index).add(self.place.span_at);
-            bytes.add(bytes.as_ptr().align_offset(GRANULE))
-        }
-    }
-
     /// The word a place nobody holds names the next one by.
     fn next_of(&self, index: u32) -> NonNull<u32> {
-        self.start(index).cast()
+        // SAFETY: the bytes held back lie in the place, and hold a word ([`Self::LENDS`]).
+        unsafe { self.place_at(index).add(self.place.span_at) }.cast()
     }
 
     /// Open the place `index`, never opened before.
@@ -457,14 +437,15 @@ impl SparePlaces {
         }
         let index = self.idle.checked_sub(1)?;
         #[cfg(wz_rows_late)]
-        // SAFETY: an opened place, reached by nobody else, says how far it is committed.
+        // SAFETY: an opened place, reached by nobody else, says how far it is committed, up to the page
+        // the next one's opening commits.
         unsafe {
             let (bytes, late) = self.place.span(self.place_at(index));
             let mut rows = late.read().rows;
-            if !rows.reach(bytes.cast(), HOLD_BACK_BYTES) {
+            let reached = self.place.layout.size().wrapping_sub(self.place.span_at);
+            if !rows.reach(bytes.cast(), reached) {
                 return None;
             }
-            late.keep(|| Some(CacheLate::of(rows)));
         }
         // SAFETY: as in `Self::hold`.
         self.idle = unsafe { self.next_of(index).read() };
@@ -483,19 +464,24 @@ impl CacheTable {
     pub unsafe fn borrow_from(&mut self, spare: NonNull<SparePlaces>) {
         // SAFETY: the caller's.
         let places = unsafe { &mut *spare.as_ptr() };
-        let span = SparePlaces::SPAN.min(self.blocks.longest());
-        let past = places.place_at(places.count);
         if places.count == 0
-            || (span as usize * GRANULE) < LEAST_BLOCK + GRANULE
-            || past > self.blocks.base()
+            || !SparePlaces::LENDS
+            || places.place_at(places.count) > self.blocks.base()
         {
             return;
         }
-        let Some(own) = self.blocks.count_from(places.start(0)) else {
-            return;
+        // Past them the page the next place starts on may wait for it to be opened.
+        let ends = places.place.span_at.wrapping_add(HOLD_BACK_BYTES);
+        let control = (self.blocks.area().as_ptr() as usize)
+            .wrapping_sub(self.blocks.base().as_ptr() as usize);
+        // SAFETY: the arena's control lies past the places, the arena's blocks after it (`table_over`).
+        places.spans = unsafe {
+            self.blocks
+                .spans_from(places.first, (places.place.layout.size(), ends), control)
         };
-        (places.low, places.own, places.span) = (own, own, span);
-        self.spare = Some(SpareAt(spare));
+        if places.spans.is_some() {
+            self.spare = Some(SpareAt(spare));
+        }
     }
 
     /// The places the arena borrows.
@@ -505,31 +491,36 @@ impl CacheTable {
         self.spare.map(|spare| unsafe { &*spare.0.as_ptr() })
     }
 
+    /// The places the arena has joined.
+    #[inline(always)]
+    fn spans(&self) -> Option<&Spans> {
+        self.spare()?.spans.as_ref()
+    }
+
     /// The first block of the arena, as its allocator counts them.
     fn low(&self) -> u32 {
-        self.spare().map_or(0, |spare| spare.low)
+        self.spans().map_or(0, Spans::low)
     }
 
     /// The bytes from where the blocks are counted to the arena's own.
     pub(crate) fn below_own(&self) -> usize {
-        self.spare().map_or(0, |spare| spare.own as usize * GRANULE)
+        self.spans()
+            .map_or(0, |spans| (spans.own() as usize).wrapping_mul(GRANULE))
     }
 
-    /// How many places the arena has borrowed.
-    pub(crate) fn borrowed_places(&self) -> usize {
-        self.spare().map_or(0, |spare| spare.joined as usize)
+    /// How many blocks of nobody's lie between the arena's, one past each run of places it borrowed.
+    pub(crate) fn gaps(&self) -> usize {
+        self.spans().map_or(0, Spans::runs)
     }
 
     /// The bytes of the blocks it has in them.
     pub(crate) fn borrowed_bytes(&self) -> usize {
-        self.spare().map_or(0, |spare| {
-            (spare.joined as usize).wrapping_mul(spare.block_bytes())
-        })
+        self.spans().map_or(0, Spans::bytes)
     }
 
     /// Whether a block of the arena may lie in a place it borrowed.
     pub fn is_borrowing(&self) -> bool {
-        self.spare().is_some_and(|spare| spare.low != spare.own)
+        self.gaps() != 0
     }
 
     /// Whether the arena may borrow at all.
@@ -537,80 +528,119 @@ impl CacheTable {
         self.spare.is_some()
     }
 
-    /// Join a place nobody holds to the arena, for a block of `bytes`: whether it did, which it does not
-    /// for one longer than a place's bytes.
+    /// Whether a block of `bytes` lies across the places borrowed that touch: one that would leave more of
+    /// a place it has alone than an eighth, or is longer than it.
+    #[inline(always)]
+    pub(crate) fn spans_places(&self, bytes: usize) -> bool {
+        bytes > HOLD_BACK_BYTES / 8 && self.spare.is_some()
+    }
+
+    /// Have the arena reach further for a block of `bytes`: whether it does. For one that lies across
+    /// places ([`Self::spans_places`]) those it has that touch are made one run; past that a place nobody
+    /// holds is joined, but for a block as long as no run of them all could be.
     pub fn borrow(&mut self, bytes: usize) -> bool {
         let Some(spare) = self.spare else {
             return false;
         };
+        let across = self.spans_places(bytes);
         // SAFETY: `Self::borrow_from`'s.
         let places = unsafe { &mut *spare.0.as_ptr() };
-        if bytes > places.block_bytes() {
-            return false;
-        }
-        let Some(index) = places.borrow() else {
+        let bound = places.bytes();
+        let Some(mut spans) = places.spans.take() else {
             return false;
         };
-        // SAFETY: nobody holds the place, which lies below the arena and is committed whole; it is given
-        // up before anybody does (`Self::give_up`).
-        places.low = unsafe {
-            self.blocks
-                .join(places.low, places.start(index), places.span)
+        // SAFETY: every place joined is committed up to the next one, which was opened where it is joined
+        // too (`SparePlaces::borrow`).
+        let reached = if across && unsafe { self.blocks.close_up(&mut spans) } {
+            true
+        } else if bytes > bound {
+            false
+        } else if let Some(index) = places.borrow() {
+            // SAFETY: nobody holds the place, which lies below the arena and is committed; it is given up
+            // before anybody does (`Self::give_up`).
+            unsafe {
+                self.blocks.join(&mut spans, index);
+                if across {
+                    // First, so what its neighbour has left lies beside the block taken.
+                    self.blocks.close_up(&mut spans);
+                }
+            }
+            true
+        } else {
+            false
         };
-        places.joined = places.joined.wrapping_add(1);
-        true
+        places.spans = Some(spans);
+        reached
     }
 
-    /// The blocks the arena has in the place at `at`, from the first to past the last, where it
-    /// borrowed it.
-    pub fn borrowed(&self, at: NonNull<u8>) -> Option<(NonNull<u8>, NonNull<u8>)> {
-        let spare = self.spare()?;
-        let start = spare.start(spare.index_of(at));
-        // SAFETY: `Self::borrow` joined every place of that length, whose last granule is the head past
-        // its blocks.
-        unsafe {
-            self.blocks
-                .is_joined(spare.low, start, spare.span)
-                .then(|| (start, start.add(spare.block_bytes())))
-        }
+    /// What `with` answers of the place at `at` by its number and the places the arena has joined; `None`
+    /// where it may join none.
+    fn with_spans<R>(
+        &mut self,
+        at: NonNull<u8>,
+        with: impl FnOnce(&mut crate::cache_arena::Blocks, &mut Spans, u32) -> R,
+    ) -> Option<R> {
+        // SAFETY: `Self::borrow_from`'s.
+        let places = unsafe { &mut *self.spare?.0.as_ptr() };
+        let index = places.index_of(at);
+        Some(with(&mut self.blocks, places.spans.as_mut()?, index))
+    }
+
+    /// Whether the arena borrowed the place at `at`.
+    pub fn is_borrowed(&self, at: NonNull<u8>) -> bool {
+        self.spare().is_some_and(|places| {
+            let joined = |spans| self.blocks.is_joined(spans, places.index_of(at));
+            places.spans.as_ref().is_some_and(joined)
+        })
+    }
+
+    /// Hold every free byte of the place at `at`, which the arena borrowed, and tell `held` each block, so
+    /// none is taken there, and answer where the first block that lies in it starts and the last ends.
+    /// Its neighbours make no run with it until it is given up ([`Self::give_up`]) or stays
+    /// ([`Self::stays`]).
+    pub fn set_aside(
+        &mut self,
+        at: NonNull<u8>,
+        held: &mut dyn FnMut(NonNull<u8>),
+    ) -> Option<(NonNull<u8>, NonNull<u8>)> {
+        self.with_spans(at, |blocks, spans, index| {
+            // SAFETY: the places joined are the arena's alone.
+            unsafe { blocks.hold_span(spans, index, held) }
+        })?
+    }
+
+    /// The place [`Self::set_aside`] cleared stays the arena's.
+    pub fn stays(&mut self, at: NonNull<u8>) {
+        self.with_spans(at, |blocks, spans, _| blocks.stays(spans));
     }
 
     /// Give up the place at `at`, which the arena borrowed, to the subscriber its table lent it to.
     ///
     /// # Safety
-    /// Every block the arena has there is held ([`Self::set_aside`]) and reached no more.
-    pub unsafe fn give_up(&mut self, at: NonNull<u8>) {
-        let Some(spare) = self.spare else {
-            return;
-        };
-        // SAFETY: `Self::borrow_from`'s; the place was joined.
-        unsafe {
-            let places = &mut *spare.0.as_ptr();
-            let start = places.start(places.index_of(at));
-            places.low = self.blocks.leave(places.low, start, places.span);
-            places.joined = places.joined.wrapping_sub(1);
+    /// `blocks` is what [`Self::set_aside`] answered of it last, and every block between the two is held
+    /// and reached no more.
+    pub unsafe fn give_up(&mut self, at: NonNull<u8>, blocks: (NonNull<u8>, NonNull<u8>)) {
+        self.with_spans(at, |arena, spans, index| {
+            // SAFETY: the caller's.
+            unsafe { arena.leave(spans, index, blocks) }
+        });
+        #[cfg(wz_rows_late)]
+        if let Some(places) = self.spare() {
+            // Blocks lay over the word; the arena borrowed the place committed.
+            // SAFETY: the place is the caller's from here, and nobody's else.
+            unsafe {
+                let (_, late) = places.place.span(at);
+                late.keep(|| Some(CacheLate::WHOLE));
+            }
         }
-    }
-
-    /// Hold every free block between `from` and `to`, and tell `held` each, so none is taken there.
-    ///
-    /// # Safety
-    /// They are what [`Self::borrowed`] answered.
-    pub unsafe fn set_aside(
-        &mut self,
-        (from, to): (NonNull<u8>, NonNull<u8>),
-        held: &mut dyn FnMut(NonNull<u8>),
-    ) {
-        // SAFETY: the caller's: the head past the span's blocks lies before the arena's own.
-        unsafe { self.blocks.hold_free(from, to, held) };
     }
 
     /// [`Self::take`] of a block that stays where it is while the places borrowed go back: one of the
     /// arena's own bytes.
     pub fn take_own(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        match self.spare() {
-            Some(spare) if spare.low != spare.own => {
-                let own = spare.own;
+        match self.spans() {
+            Some(spans) if spans.runs() != 0 => {
+                let own = spans.own();
                 // SAFETY: where its own blocks start; all of them are committed, as the arena borrows
                 // once it runs out.
                 unsafe { self.blocks.take_past(own, bytes) }
@@ -693,7 +723,6 @@ mod tests {
         use crate::cache_arena::{first_bytes, table_bytes};
         use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit};
         const PLACES: usize = 4;
-        // Longer than a place's bytes: an arena borrows no more of one than it has itself.
         const OWN: usize = table_bytes(2 * HOLD_BACK_BYTES);
         const PLACE: &HoldBackPlace = &HoldBackPlace::past(Layout::new::<[u64; 40]>());
         let stride = PLACE.layout().size();
@@ -713,7 +742,7 @@ mod tests {
         // SAFETY: the places and the arena past them lie in the block, which these alone reach.
         let (spare, mut arena) = unsafe {
             let spare = SparePlaces::new(block.0, PLACES, PLACE, TableLate::of(rows));
-            let own = CacheTable::over_late(block.0.add(own_at), OWN, 0, CacheLate::of(own));
+            let own = CacheTable::over_late(block.0.add(own_at), OWN, 0, CacheLate::of(own), 0);
             (
                 std::boxed::Box::into_raw(std::boxed::Box::new(spare)),
                 own.expect("an arena"),
@@ -750,18 +779,115 @@ mod tests {
             }
         }
         assert_eq!(taken, whole / SAMPLE, "its own bytes first");
-        assert!(arena.borrowed(at(3)).is_some(), "the last place first");
-        assert!(arena.borrowed(at(2)).is_none());
+        assert!(arena.is_borrowed(at(3)), "the last place first");
+        assert!(!arena.is_borrowed(at(2)));
         let free = arena.free_bytes();
         assert!(free > HOLD_BACK_BYTES - 2 * SAMPLE, "{free} free");
         while arena.take(SAMPLE).is_some() {}
-        assert!(arena.borrowed(at(2)).is_some() && arena.borrowed(at(1)).is_none());
+        assert!(arena.is_borrowed(at(2)) && !arena.is_borrowed(at(1)));
         // SAFETY: as above.
         unsafe { (*spare).give(at(1)) };
         assert!(arena.take(SAMPLE).is_some());
-        assert!(arena.borrowed(at(1)).is_some());
+        assert!(arena.is_borrowed(at(1)));
         assert!(hold(0), "lent again");
         let mut committed = recorded::taken();
+        committed.sort_unstable();
+        assert!(committed
+            .windows(2)
+            .all(|pair| pair[0].0 + pair[0].1 <= pair[1].0));
+        drop(arena);
+        // SAFETY: the box made above, which nothing reaches now.
+        drop(unsafe { std::boxed::Box::from_raw(spare) });
+    }
+
+    /// A block longer than a place lies across places that touch, every page of it committed and none
+    /// twice, though a place joins as the one after it still waits; and one a subscriber then takes from
+    /// among them says its bytes are committed whole. Turned red by a block that reaches the page only the
+    /// next place's opening commits, or by a subscriber that commits again what the arena did.
+    #[cfg(wz_rows_late)]
+    #[test]
+    fn a_block_across_places_lies_in_pages_committed_once() {
+        use crate::cache_arena::{first_bytes, table_bytes};
+        use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit};
+        const PLACES: usize = 4;
+        const OWN: usize = table_bytes(16 * PAGE);
+        const PLACE: &HoldBackPlace = &HoldBackPlace::past(Layout::new::<[u64; 40]>());
+        let stride = PLACE.layout().size();
+        let long_bytes = 2 * stride + HOLD_BACK_BYTES / 2;
+        let own_at = PLACES * stride;
+        let pages = (own_at + OWN).div_ceil(PAGE);
+        let block = recorded::Block::of(pages);
+        let account = LateBlock::new(recorded::door);
+        // SAFETY: the account and the block outlive the walk and what it hands back.
+        let (rows, own) = unsafe {
+            let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
+            let rows = walk.column(0, stride, PLACES, 0).expect("the door answers");
+            let own = walk.column(own_at, 1, OWN, first_bytes(OWN + own_at));
+            assert!(walk.finish(pages * PAGE));
+            (rows, own.expect("the door answers"))
+        };
+        // SAFETY: the places and the arena past them lie in the block, which these alone reach.
+        let (spare, mut arena) = unsafe {
+            let spare = SparePlaces::new(block.0, PLACES, PLACE, TableLate::of(rows));
+            let late = CacheLate::of(own);
+            let own = CacheTable::over_late(block.0.add(own_at), OWN, 0, late, spare.bytes());
+            (
+                std::boxed::Box::into_raw(std::boxed::Box::new(spare)),
+                own.expect("an arena"),
+            )
+        };
+        // SAFETY: the box is given back past the arena, below.
+        unsafe { arena.borrow_from(NonNull::new(spare).expect("a box")) };
+        // SAFETY: a place of the block's; and the arena is reached by no other call beside one of these.
+        let at = |index: usize| unsafe { block.0.add(index * stride) };
+        let mut committed = recorded::taken();
+        // Its own bytes run out in short blocks, so a place joins alone, the first, given back, before the
+        // one after it was ever opened.
+        // SAFETY: as above.
+        unsafe {
+            assert!((*spare).hold(at(0)));
+            (*spare).give(at(0));
+        }
+        let mut short = std::vec::Vec::new();
+        while !arena.is_borrowing() {
+            short.push(arena.take(PAGE).expect("a page more").0);
+        }
+        assert!(arena.is_borrowed(at(0)) && !arena.is_borrowed(at(1)));
+        committed.extend(recorded::taken());
+        let covered = |committed: &[(usize, usize)], from: usize, bytes: usize| {
+            let pages = from / PAGE..(from + bytes).div_ceil(PAGE);
+            pages.into_iter().all(|page| {
+                let of = |&(at, len): &(usize, usize)| at <= page * PAGE && page * PAGE < at + len;
+                committed.iter().filter(|commit| of(commit)).count() == 1
+            })
+        };
+        let from = |block_at: NonNull<u8>| block_at.as_ptr() as usize - block.0.as_ptr() as usize;
+        let alone = HOLD_BACK_BYTES - LEAST_BLOCK;
+        assert!(covered(&committed, 0, alone), "the first place's blocks");
+        let (long, bytes) = arena.take(long_bytes).expect("a block across places");
+        committed.extend(recorded::taken());
+        assert!(
+            (from(long) + bytes) / stride > from(long) / stride + 1,
+            "CONTROL: across three"
+        );
+        assert!(covered(&committed, from(long), bytes));
+        // SAFETY: the block is the arena's, reached no more; and as its caller clears a place.
+        unsafe {
+            arena.give(long);
+            let blocks = arena.set_aside(at(2), &mut |_| ()).expect("borrowed");
+            arena.give_up(at(2), blocks);
+            let (span, late) = PLACE.span(at(2));
+            let mut theirs = CacheTable::over_late(span.cast(), span.len(), 0, late.read(), 0)
+                .expect("an arena");
+            while theirs.take(PAGE).is_some() {}
+            late.keep(|| Some(theirs.late()));
+            assert_eq!(recorded::taken(), [], "committed whole");
+            assert_eq!(arena.take(long_bytes), None, "a place lies between them");
+            committed.extend(recorded::taken());
+            (*spare).give(at(2));
+        }
+        assert!(arena.take(long_bytes).is_some());
+        committed.extend(recorded::taken());
         committed.sort_unstable();
         assert!(committed
             .windows(2)
@@ -827,7 +953,7 @@ mod tests {
             let (span, late) = unsafe { place.span(at(index)) };
             let laid = || {
                 // SAFETY: as above: one arena at a time over the place's bytes.
-                unsafe { CacheTable::over_late(span.cast(), span.len(), 0, late.read()) }
+                unsafe { CacheTable::over_late(span.cast(), span.len(), 0, late.read(), 0) }
                     .expect("an arena")
             };
             let mut arena = laid();

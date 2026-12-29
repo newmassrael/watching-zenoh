@@ -217,13 +217,17 @@ choice WZ_POLICY_SEND_WITHOUT_LINK
 	prompt "send-without-link"
 	default WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
 	help
-	  What a write tells its program where its link failed it: a put, a
-	  delete, a publisher's put or a get whose link was gone or failed the write,
-	  and the flush or the stop of a batch window whose link failed what it held,
-	  where no other link or group took it. `refuse`, as zenoh-pico's client does,
-	  answers that the transport did not send it, and hands the session's own
+	  What a write tells its program where its link failed it: a put, a delete or
+	  a publisher's put whose link was gone or failed the write, a get whose link
+	  failed it, and the flush or the stop of a batch window whose link failed what
+	  it held, where no other link or group took it. `refuse`, as zenoh-pico's client
+	  does, answers that the transport did not send it, and hands the session's own
 	  subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
-	  a get so answered reached nobody. A peer answers a put, a delete and a step
+	  a get so answered reached nobody. A get made with no link to ask is answered as
+	  sent under either value, its end told by the drop of its callback. A
+	  declaration a client makes once its link was lost is refused under `refuse`, as
+	  zenoh-pico's client refuses it, and kept for the next link under `accept`; one
+	  made before the first link is kept under either. A peer answers a put, a delete and a step
 	  of a window as a client does where a link it waited on failed and no other
 	  took the message; one made as its last link had ended, or with none, answers
 	  it sent under either value. A peer's get is answered as sent whatever
@@ -272,7 +276,13 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	  everything it depends on; the retraction of one the peer was never told of
 	  sends nothing. Until the replay ended, a query of that peer waits for its
 	  answer, and a message longer than a batch waits to be sent on that link: a
-	  peer may end a link on a fragment that comes before that end. Where the
+	  peer may end a link on a fragment that comes before that end. A put of one that
+	  may not be dropped returns once the turns left were taken: after the
+	  declarations left, divided by DECLARATION_SYNC_BURST_MESSAGES, times
+	  DECLARATION_SYNC_INTERVAL_MS. The declarations that go out are its progress, so
+	  wait_before_close ends neither the put nor the link meanwhile. One that may be
+	  dropped waits its wait_before_drop at most: it is then dropped on that link
+	  alone, which counts it lost, and goes to every other. Where the
 	  replay ends with the DeclareFinal of the initial interest, the
 	  declaration-sync-final-in-burst policy says which turn sends it.
 	  Upstream: Replays every declaration it holds to a new peer in one call, as
@@ -3435,6 +3445,45 @@ config WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_GROUP_LINK_ONCE
+	bool "group-link-once"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_GROUP_LINK_ONCE
+	help
+	  Whether a put or a delete that reaches a node both on a link and through a group
+	  is handed to its program once. Off, as zenoh and zenoh-pico, both copies are.
+	  On, what the session sends both ways carries one number on both copies, and of a
+	  node the session hears both ways it hands on the copy that comes first and
+	  passes over the other, known by its number. Nothing is passed over on a guess: a
+	  copy whose other never came, whatever kept it, is handed on, and so is one more
+	  than 64 numbers behind the other way, which is then handed on twice. The number
+	  is left out where it would cost a message another fragment. Both sessions have it
+	  on, and a session of links alone or of groups alone sends and hears as with it
+	  off. A get that reaches a node both ways is still answered by it twice, and its
+	  program hears both answers unless the get keeps the latest reply of each key. A
+	  build without the group-link-once capability has only off.
+	  Upstream: Hands its program each message each transport brings, a node reached
+	  by a link and by a group both copies: a sequence number is a transport's and
+	  none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `fn trigger_callback(`).
+
+config WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_OFF
+	bool "group-link-once allows off" if WZ_POLICY_GROUP_LINK_ONCE
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON
+	bool "group-link-once allows on" if !WZ_POLICY_GROUP_LINK_ONCE
+	default y
+	depends on WZ_CAP_GROUP_LINK_ONCE
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GOVERN_MULTICAST
 	bool "govern-multicast"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -4727,9 +4776,13 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  What the program declared meanwhile goes out in each link's first replay. A
 	  write made meanwhile is answered as on a session with no link where the session
 	  dials, and as on one whose listener waits for a peer where it only listens. A
-	  get made before the session's dials and groups have come up or been given up is
-	  told so by an error reply at its end (`get-tells-cut-short`), under
-	  `dials-at-first-run` too.
+	  get made before each of the session's first dials was answered or refused and its
+	  groups were joined is told so by an error reply at its end
+	  (`get-tells-cut-short`), whatever link it was asked on, and after that one that
+	  had no link or group to ask while an endpoint that never answered is still
+	  dialled, under `dials-at-first-run` too. Under `at-open` that last is told of a
+	  session its program drives, whose open begins its dial and returns, and nothing
+	  of one whose open waited for its links.
 	  `dials-at-first-run` has the open bind the listeners and join the groups, and
 	  fail where one it requires does not come up, and leaves the dials to the first
 	  step, as `at-first-run` leaves all three: a peer reaches the session and a write

@@ -74,6 +74,9 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_codecs::wire_const::{
+    T_MID_CLOSE, T_MID_FRAGMENT, T_MID_FRAME, T_MID_INIT, T_MID_KEEP_ALIVE, T_MID_OPEN,
+};
 use wz_host_test_support::{child_test, ran_alone};
 use wz_session_core::caps;
 
@@ -587,6 +590,137 @@ struct Pending {
     event: zext_link_event_t,
 }
 
+/// The batches one side sends on one link, read as they cross it: a stream batch is its two-byte
+/// little-endian length and its bytes, a datagram is a batch whole.
+#[derive(Clone, Copy, Default)]
+struct Batches {
+    /// How many bytes of the length under way were read.
+    length_read: u8,
+    /// The bytes of the batch still to come, or its length as far as it was read.
+    left: usize,
+    /// The message the batch under way begins with.
+    first: Option<u8>,
+}
+
+impl Batches {
+    /// Read `bytes` on: `told` each batch that begins in them by the message it begins with, and
+    /// each that ends in them, with whether it is the end.
+    fn read(&mut self, shape: Shape, bytes: &[u8], mut told: impl FnMut(u8, bool)) {
+        /// The bits of a header that name its message.
+        const MID: u8 = 0x1F;
+        if shape == Shape::Datagram {
+            if let Some(header) = bytes.first() {
+                told(header & MID, false);
+                told(header & MID, true);
+            }
+            return;
+        }
+        let mut at = 0;
+        while at < bytes.len() {
+            if self.length_read < 2 {
+                self.left |= usize::from(bytes[at]) << (8 * self.length_read);
+                self.length_read += 1;
+                at += 1;
+                continue;
+            }
+            let first = *self.first.get_or_insert_with(|| {
+                let first = bytes[at] & MID;
+                told(first, false);
+                first
+            });
+            let read = self.left.min(bytes.len() - at);
+            self.left -= read;
+            at += read;
+            if self.left == 0 {
+                told(first, true);
+                *self = Self::default();
+            }
+        }
+    }
+}
+
+/// A link of the dialling side, as what crossed the pipe tells it and not as the library says.
+#[derive(Clone, Copy, Default)]
+struct Dialled {
+    /// The link at each end, by `Side::index`.
+    ends: [u64; 2],
+    /// What each end has sent on it, by `Side::index`.
+    sent: [Batches; 2],
+    /// The listening side's answer to the open reached the dialling side.
+    answered: bool,
+    /// The dialling side sent a frame or a fragment of one: the link stands for its session. A
+    /// KeepAlive says less, as the link's own drive sends one before the session holds the link.
+    spoke: bool,
+    /// The pair was cut or closed, or an end said its Close.
+    over: bool,
+}
+
+impl Dialled {
+    /// `side` offers `bytes`. A Close among them ends the link whether or not they are taken: its
+    /// sender has given it up, and its reader may have by the time the pipe is told they were taken.
+    fn offered(&mut self, shape: Shape, side: Side, bytes: &[u8]) {
+        let mut ahead = self.sent[side.index()];
+        ahead.read(shape, bytes, |message, _| {
+            self.over |= message == T_MID_CLOSE;
+        });
+    }
+
+    /// `bytes` of `side`'s are about to reach the other: marked first, since the other session
+    /// may stand by them, and lose the link again, before the call that hands them returns.
+    fn reaching(&mut self, shape: Shape, side: Side, bytes: &[u8]) {
+        let mut ahead = self.sent[side.index()];
+        ahead.read(shape, bytes, |message, whole| {
+            self.answered |= side == Side::Listening && whole && message == T_MID_OPEN;
+        });
+    }
+
+    /// `bytes` of `side`'s left it.
+    fn sent(&mut self, shape: Shape, side: Side, bytes: &[u8]) {
+        let mut reader = self.sent[side.index()];
+        reader.read(shape, bytes, |message, whole| {
+            self.spoke |=
+                side == Side::Dialling && whole && matches!(message, T_MID_FRAME | T_MID_FRAGMENT);
+        });
+        self.sent[side.index()] = reader;
+    }
+}
+
+/// What the pipe knows at one moment of the links one dialling session has dialled.
+#[derive(Clone, Copy, Debug, Default)]
+struct LinksNow {
+    /// The dial whose link stands for the session, as far as the pipe can tell.
+    stands: Option<usize>,
+    /// A link that was answered its open is over.
+    lost: bool,
+    /// A link was answered its open.
+    answered: bool,
+}
+
+/// What became of a dialling session's links over a call on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Links {
+    /// No link the session dialled was ever answered its open.
+    NeverUp,
+    /// One link stood from before the call until past it, or the one answered was not lost.
+    Kept,
+    /// The session lost a link, before the call or under it, and no link stood all through it.
+    Lost,
+}
+
+impl Links {
+    fn over_a_call(before: LinksNow, after: LinksNow) -> Self {
+        if !after.answered {
+            return Links::NeverUp;
+        }
+        let stood = before.stands.is_some() && before.stands == after.stands;
+        if after.lost && !stood {
+            Links::Lost
+        } else {
+            Links::Kept
+        }
+    }
+}
+
 /// The pipe between the two transports, and what it saw.
 struct Pipe {
     shape: Shape,
@@ -596,6 +730,9 @@ struct Pipe {
     listener: AtomicU64,
     /// Each open link and the link at the other end of it.
     peers: Mutex<HashMap<(Side, u64), u64>>,
+    /// The links the dialling side dialled, in their order. Taken inside `peers` where a pair is
+    /// made or ended, so no pair is up that is not among them, and none ended that is not over.
+    dialled: Mutex<Vec<Dialled>>,
     /// The address each datagram link sends from.
     sources: Mutex<HashMap<(Side, u64), CString>>,
     /// A link that refused bytes for being full, and the link whose send waits for it to drain.
@@ -615,9 +752,6 @@ struct Pipe {
     drains: AtomicUsize,
     closes: AtomicUsize,
     orphans: AtomicUsize,
-    /// How many links of each side ended (cut, or closed by either end) while paired, counted
-    /// before either end is told.
-    ends: [AtomicUsize; 2],
     drops: AtomicUsize,
 }
 
@@ -629,6 +763,7 @@ impl Pipe {
             transports: ProgramTransports::default(),
             listener: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
+            dialled: Mutex::new(Vec::new()),
             sources: Mutex::new(HashMap::new()),
             waiting: Mutex::new(HashMap::new()),
             faulty: AtomicBool::new(false),
@@ -646,7 +781,6 @@ impl Pipe {
             drains: AtomicUsize::new(0),
             closes: AtomicUsize::new(0),
             orphans: AtomicUsize::new(0),
-            ends: [AtomicUsize::new(0), AtomicUsize::new(0)],
             drops: AtomicUsize::new(0),
         });
         let teller = Arc::clone(&pipe);
@@ -762,9 +896,7 @@ impl Pipe {
             let peer = peers.remove(&(side, link));
             if let Some(peer) = peer {
                 peers.remove(&(side.other(), peer));
-                for end in [side, side.other()] {
-                    self.ends[end as usize].fetch_add(1, Ordering::SeqCst);
-                }
+                self.of_link(side, link, |dialled| dialled.over = true);
             }
             peer
         };
@@ -795,8 +927,8 @@ impl Pipe {
             let mut peers = self.peers.lock().unwrap();
             let ends: Vec<(Side, u64)> = peers.keys().copied().collect();
             peers.clear();
-            for (side, _) in &ends {
-                self.ends[*side as usize].fetch_add(1, Ordering::SeqCst);
+            for dialled in self.dialled.lock().unwrap().iter_mut() {
+                dialled.over = true;
             }
             ends
         };
@@ -812,17 +944,34 @@ impl Pipe {
         cut
     }
 
-    /// What a call on `side`'s session reads of its links before and after it: how many of the
-    /// side's links have ended so far, and whether one is paired now.
-    fn link_view(&self, side: Side) -> (usize, bool) {
-        let ended = self.ends[side as usize].load(Ordering::SeqCst);
-        let paired = self
-            .peers
-            .lock()
-            .unwrap()
-            .keys()
-            .any(|(end, _)| *end == side);
-        (ended, paired)
+    /// Run `f` on the dialled link whose end on `side` is `link`: the newest, since a number may
+    /// name a link again once its last one is closed.
+    fn of_link(&self, side: Side, link: u64, f: impl FnOnce(&mut Dialled)) {
+        let mut dialled = self.dialled.lock().unwrap();
+        if let Some(dialled) = dialled
+            .iter_mut()
+            .rev()
+            .find(|dialled| dialled.ends[side.index()] == link)
+        {
+            f(dialled);
+        }
+    }
+
+    /// How many links the dialling side has dialled: a session opened from here on dialled those
+    /// from this number on.
+    fn dialled(&self) -> usize {
+        self.dialled.lock().unwrap().len()
+    }
+
+    /// What the links of the dialling session opened at `first` ([`Self::dialled`]) are now.
+    fn links_from(&self, first: usize) -> LinksNow {
+        let dialled = self.dialled.lock().unwrap();
+        let own = dialled.iter().enumerate().skip(first);
+        own.fold(LinksNow::default(), |now, (dial, link)| LinksNow {
+            stands: (link.spoke && !link.over).then_some(dial).or(now.stands),
+            lost: now.lost || link.answered && link.over,
+            answered: now.answered || link.answered,
+        })
     }
 
     fn summary(&self) -> String {
@@ -924,6 +1073,10 @@ unsafe fn accept_and_pair(pipe: &Arc<Pipe>, link: u64) -> bool {
     let mut peers = pipe.peers.lock().unwrap();
     peers.insert((Side::Dialling, link), accepted);
     peers.insert((Side::Listening, accepted), link);
+    let mut dialled = Dialled::default();
+    dialled.ends[Side::Dialling.index()] = link;
+    dialled.ends[Side::Listening.index()] = accepted;
+    pipe.dialled.lock().unwrap().push(dialled);
     true
 }
 
@@ -942,7 +1095,11 @@ unsafe extern "C" fn on_send(
         pipe.orphans.fetch_add(1, Ordering::SeqCst);
         return ZEXT_LINK_CLOSED;
     };
-    let datagram = pipe.shape == Shape::Datagram;
+    let shape = pipe.shape;
+    let datagram = shape == Shape::Datagram;
+    // SAFETY: the library lends `len` readable bytes for the length of the call.
+    let bytes = std::slice::from_raw_parts(data, len);
+    pipe.of_link(side, link, |dialled| dialled.offered(shape, side, bytes));
     let take = match pipe.draw(len) {
         Fault::None => len,
         Fault::WouldBlock => {
@@ -962,10 +1119,13 @@ unsafe extern "C" fn on_send(
         }
         Fault::Loss => {
             pipe.losses.fetch_add(1, Ordering::SeqCst);
+            pipe.of_link(side, link, |dialled| dialled.sent(shape, side, bytes));
             *written = len;
             return ZEXT_LINK_OK;
         }
     };
+    let taken = &bytes[..take];
+    pipe.of_link(side, link, |dialled| dialled.reaching(shape, side, taken));
     let source = if datagram {
         pipe.sources.lock().unwrap().get(&(side, link)).cloned()
     } else {
@@ -996,6 +1156,7 @@ unsafe extern "C" fn on_send(
     pipe.waiting.lock().unwrap().remove(&(side.other(), peer));
     match rc {
         Z_OK => {
+            pipe.of_link(side, link, |dialled| dialled.sent(shape, side, taken));
             *written = take;
             ZEXT_LINK_OK
         }
@@ -1003,6 +1164,7 @@ unsafe extern "C" fn on_send(
         ZEXT_ERR_LINK_FULL => {
             pipe.fulls.fetch_add(1, Ordering::SeqCst);
             pipe.losses.fetch_add(1, Ordering::SeqCst);
+            pipe.of_link(side, link, |dialled| dialled.sent(shape, side, taken));
             *written = len;
             ZEXT_LINK_OK
         }
@@ -1299,6 +1461,8 @@ struct Held {
     probe: Option<Probe>,
     /// The session's gets of the workers that stand: asked, or being asked, and not yet ended.
     gets: Arc<AtomicUsize>,
+    /// The first dial of the session's own, for a dialling one ([`Pipe::dialled`]).
+    first_dial: usize,
 }
 
 // SAFETY: the session and the entities are handles of the pico ABI's multi-threaded arm, whose
@@ -1388,6 +1552,8 @@ unsafe fn open_side(pipe: &Arc<Pipe>, side: Side, tallies: &Tallies) -> Option<B
     };
     let mut cfg = config_over(key, pipe.shape.locator(), pipe.owned(side));
     let mut session: z_owned_session_t = std::mem::zeroed();
+    // The side's session before it is freed by now, so every dial from here on is this one's.
+    let first_dial = pipe.dialled();
     if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) != Z_OK {
         return None;
     }
@@ -1396,6 +1562,7 @@ unsafe fn open_side(pipe: &Arc<Pipe>, side: Side, tallies: &Tallies) -> Option<B
         session,
         probe,
         gets: Arc::default(),
+        first_dial,
     }))
 }
 
@@ -1531,11 +1698,14 @@ unsafe fn get(held: &Held, key: &CStr, tallies: &Tallies, timeout: Duration) -> 
     )
 }
 
+/// Declare a subscriber on `key` for `hold`, and answer what its declaration did. `declared` runs
+/// as the declaration has returned, before anything after it, as in the two below.
 unsafe fn subscriber_for(
     session: &z_owned_session_t,
     key: &CStr,
     tallies: &Tallies,
     hold: Duration,
+    declared: impl FnOnce(),
 ) -> ZResult {
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -1556,6 +1726,7 @@ unsafe fn subscriber_for(
         z_closure_sample_move(&mut closure),
         std::ptr::null(),
     );
+    declared();
     std::thread::sleep(hold);
     z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
     rc
@@ -1566,6 +1737,7 @@ unsafe fn queryable_for(
     key: &CStr,
     tallies: &Tallies,
     hold: Duration,
+    declared: impl FnOnce(),
 ) -> ZResult {
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -1588,12 +1760,18 @@ unsafe fn queryable_for(
         z_closure_query_move(&mut closure),
         &opts,
     );
+    declared();
     std::thread::sleep(hold);
     z_undeclare_queryable(z_queryable_move(&mut queryable));
     rc
 }
 
-unsafe fn token_for(session: &z_owned_session_t, key: &CStr, hold: Duration) -> ZResult {
+unsafe fn token_for(
+    session: &z_owned_session_t,
+    key: &CStr,
+    hold: Duration,
+    declared: impl FnOnce(),
+) -> ZResult {
     let ke = view(key);
     let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
     let rc = z_liveliness_declare_token(
@@ -1602,6 +1780,7 @@ unsafe fn token_for(session: &z_owned_session_t, key: &CStr, hold: Duration) -> 
         z_view_keyexpr_loan(&ke),
         std::ptr::null(),
     );
+    declared();
     std::thread::sleep(hold);
     let _ = z_liveliness_undeclare_token(z_liveliness_token_move(&mut token));
     rc
@@ -1728,7 +1907,7 @@ fn quiet_pair(shape: Shape, run: &Run, watch: &Watch, beat: &Beat) {
         );
         beat.mark(Op::Subscriber);
         assert_eq!(
-            subscriber_for(&dialler.session, EVERY_KEY, &tallies, Duration::ZERO),
+            subscriber_for(&dialler.session, EVERY_KEY, &tallies, Duration::ZERO, || ()),
             Z_OK
         );
         beat.mark(Op::Queryable);
@@ -1737,13 +1916,19 @@ fn quiet_pair(shape: Shape, run: &Run, watch: &Watch, beat: &Beat) {
                 &dialler.session,
                 c"stress/ask/quiet",
                 &tallies,
-                Duration::ZERO
+                Duration::ZERO,
+                || ()
             ),
             Z_OK
         );
         beat.mark(Op::Token);
         assert_eq!(
-            token_for(&dialler.session, c"stress/alive/quiet", Duration::ZERO),
+            token_for(
+                &dialler.session,
+                c"stress/alive/quiet",
+                Duration::ZERO,
+                || ()
+            ),
             Z_OK
         );
         beat.mark(Op::Teardown);
@@ -1789,13 +1974,17 @@ enum Cause {
     /// it answers as zenoh-pico's client answers a send on a link that failed: a declaration and
     /// a get `_Z_ERR_TRANSPORT_TX_FAILED`.
     LinkEnded,
+    /// The dialling session had lost its one link and no other stood yet, so it refuses a
+    /// declaration as zenoh-pico's client refuses one while its transport is cleared
+    /// (`_Z_ERR_TRANSPORT_NOT_AVAILABLE`).
+    Unlinked,
     /// A get refused as zenoh-pico refuses a pending query its memory cannot hold
     /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), with the session's standing gets at the build's bound of
     /// them (`MAX_PENDING_QUERIES`), as [`get_or_full`] finds them.
     Full,
-    /// None of these: a refusal the run cannot explain, which fails it, with whether a link of the
-    /// side ended under the call, which a red's reader needs first.
-    Unexplained { link_ended: bool },
+    /// None of these: a refusal the run cannot explain, which fails it, with what became of the
+    /// dialling session's links over the call, which a red's reader needs first.
+    Unexplained { links: Option<Links> },
 }
 
 /// What the run saw around one call, which a refusal of it is read by.
@@ -1803,19 +1992,17 @@ enum Cause {
 struct Seen {
     /// The chaos thread was closing the call's session by the time the call returned.
     closing: bool,
-    /// A link of the side ended, or none was paired, at the call's start or end.
-    link_ended: bool,
+    /// What became of the session's links over the call, for the dialling one. The listening
+    /// session, a peer, passes over a link that ended under a call, so none is read for it and
+    /// no refusal of its is explained by one.
+    links: Option<Links>,
     /// The call was a get refused with its session's standing gets at their bound.
     gets_full: bool,
 }
 
-/// The cause of a refusal of `op` with `rc` on `side`'s session, by what the run `seen` around
-/// it. The listening session, a peer, passes over a link that ended under a call, so only the
-/// dialling one is refused for it.
-fn cause_of(op: usize, side: Side, rc: ZResult, seen: Seen) -> Cause {
-    let unexplained = Cause::Unexplained {
-        link_ended: seen.link_ended,
-    };
+/// The cause of a refusal of `op` with `rc`, by what the run `seen` around it.
+fn cause_of(op: usize, rc: ZResult, seen: Seen) -> Cause {
+    let unexplained = Cause::Unexplained { links: seen.links };
     if seen.closing {
         return Cause::Closing;
     }
@@ -1829,10 +2016,13 @@ fn cause_of(op: usize, side: Side, rc: ZResult, seen: Seen) -> Cause {
     if op == GET && rc == Z_ERR_SYSTEM_OUT_OF_MEMORY && seen.gets_full {
         return Cause::Full;
     }
-    if side == Side::Dialling && seen.link_ended && rc == Z_ERR_TRANSPORT_TX_FAILED {
-        Cause::LinkEnded
-    } else {
-        unexplained
+    if seen.links != Some(Links::Lost) {
+        return unexplained;
+    }
+    match rc {
+        Z_ERR_TRANSPORT_TX_FAILED => Cause::LinkEnded,
+        Z_ERR_TRANSPORT_NOT_AVAILABLE if op != GET => Cause::Unlinked,
+        _ => unexplained,
     }
 }
 
@@ -1856,7 +2046,7 @@ impl OpCounts {
         self.calls[op].fetch_add(1, Ordering::Relaxed);
         if rc != Z_OK {
             self.refused[op].fetch_add(1, Ordering::Relaxed);
-            let cause = cause_of(op, side, rc, seen);
+            let cause = cause_of(op, rc, seen);
             *self
                 .codes
                 .lock()
@@ -2006,28 +2196,36 @@ fn worker(storm: &Storm, index: usize, seed: u64, beat: &Beat) {
             1 + rng.below(LARGEST_SMALL_PUT as u64) as usize
         };
         beat.mark(mark);
-        let before = storm.pipe.link_view(side);
         let rc = storm.slots.of(side).with_closing(|held| unsafe {
             let session = &held.session;
-            match op {
+            let links = || storm.pipe.links_from(held.first_dial);
+            let before = links();
+            // Read as the call the refusal is of returns: a declaration goes on to its hold and
+            // its undeclaration, and a link that ends under those explains nothing of it.
+            let mut after = None;
+            let returned = || after = Some(links());
+            let tallies = &storm.tallies;
+            let (rc, gets_full) = match op {
                 PUT => (put(session, &data_key, &payload[..size]), false),
-                GET => get_or_full(held, &storm.tallies, GET_TIMEOUT * scale),
+                GET => get_or_full(held, tallies, GET_TIMEOUT * scale),
                 2 => (
-                    subscriber_for(session, EVERY_KEY, &storm.tallies, hold),
+                    subscriber_for(session, EVERY_KEY, tallies, hold, returned),
                     false,
                 ),
                 3 => (
-                    queryable_for(session, &ask_key, &storm.tallies, hold),
+                    queryable_for(session, &ask_key, tallies, hold, returned),
                     false,
                 ),
-                _ => (token_for(session, &alive_key, hold), false),
-            }
+                _ => (token_for(session, &alive_key, hold, returned), false),
+            };
+            let after = after.unwrap_or_else(links);
+            let links = (side == Side::Dialling).then(|| Links::over_a_call(before, after));
+            (rc, gets_full, links)
         });
-        let after = storm.pipe.link_view(side);
-        if let Some(((rc, gets_full), closing)) = rc {
+        if let Some(((rc, gets_full, links), closing)) = rc {
             let seen = Seen {
                 closing,
-                link_ended: before.0 != after.0 || !before.1 || !after.1,
+                links,
                 gets_full,
             };
             storm.counts.count(op, side, rc, seen);
@@ -2279,8 +2477,8 @@ fn storm(shape: Shape, run: &Run, watch: &Watch, main: &Beat, beats: &[Arc<Beat>
         "a get's closure was dropped {late_ms} ms past its timeout"
     );
     // Every refusal has a cause the run names: a session being closed, a put dropped behind a held
-    // link, the dialling session's link ending under the call, or a get past the bound of standing
-    // ones. Any other is a defect.
+    // link, the dialling session's link ending under the call or lost before it, or a get past the
+    // bound of standing ones. Any other is a defect.
     let unexplained = storm.counts.unexplained();
     assert_eq!(
         unexplained,
@@ -2350,8 +2548,9 @@ fn storm_run(shape: Shape) {
 /// The run's reading of a refusal: a session being closed explains any code; a put is explained
 /// only as one dropped behind a held link; a get refused for want of memory only with its
 /// session's standing gets at their bound; a declaration or a get otherwise only on the dialling
-/// session, once a link of the side ended, and only with the code its link's end answers. Turned
-/// red by an arm of `cause_of` that explains a code, a call or a side it should not.
+/// session, once it lost its link, and only with the codes its link's end answers, the one of a
+/// session with no transport left to a declaration alone. Turned red by an arm of `cause_of` that
+/// explains a code, a call or a state of the links it should not.
 #[test]
 #[ignore = "read with the storms it judges; Layer S runs via --ignored"]
 fn a_refusal_is_explained_by_its_cause_alone() {
@@ -2362,116 +2561,172 @@ fn a_refusal_is_explained_by_its_cause_alone() {
         closing: true,
         ..none
     };
-    let ended = Seen {
-        link_ended: true,
-        ..none
-    };
     let full = Seen {
         gets_full: true,
         ..none
     };
+    let with = |links| Seen {
+        links: Some(links),
+        ..none
+    };
+    let unexplained = |links| Cause::Unexplained { links: Some(links) };
+    let unread = Cause::Unexplained { links: None };
+    let (lost, kept, never) = (Links::Lost, Links::Kept, Links::NeverUp);
     let cases = [
-        (GET, Side::Listening, OUT_OF_MEMORY, closing, Cause::Closing),
+        (GET, OUT_OF_MEMORY, closing, Cause::Closing),
+        (PUT, Z_ERR_TRANSPORT_TX_FAILED, none, Cause::Dropped),
         (
             PUT,
-            Side::Dialling,
-            Z_ERR_TRANSPORT_TX_FAILED,
-            none,
-            Cause::Dropped,
-        ),
-        (
-            PUT,
-            Side::Dialling,
             Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            ended,
-            Cause::Unexplained { link_ended: true },
+            with(lost),
+            unexplained(lost),
+        ),
+        (GET, Z_ERR_TRANSPORT_TX_FAILED, with(lost), Cause::LinkEnded),
+        (
+            GET,
+            Z_ERR_TRANSPORT_TX_FAILED,
+            with(kept),
+            unexplained(kept),
         ),
         (
             GET,
-            Side::Dialling,
+            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            with(lost),
+            unexplained(lost),
+        ),
+        (GET, Z_ERR_TRANSPORT_NOT_AVAILABLE, none, unread),
+        (GET, Z_ERR_TRANSPORT_NOT_AVAILABLE, full, unread),
+        (
+            DECLARE,
             Z_ERR_TRANSPORT_TX_FAILED,
-            ended,
+            with(lost),
             Cause::LinkEnded,
         ),
+        (DECLARE, Z_ERR_TRANSPORT_TX_FAILED, none, unread),
         (
             DECLARE,
-            Side::Dialling,
-            Z_ERR_TRANSPORT_TX_FAILED,
-            ended,
-            Cause::LinkEnded,
-        ),
-        (
-            GET,
-            Side::Dialling,
             Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            none,
-            Cause::Unexplained { link_ended: false },
+            with(lost),
+            Cause::Unlinked,
         ),
         (
             DECLARE,
-            Side::Listening,
-            Z_ERR_TRANSPORT_TX_FAILED,
-            ended,
-            Cause::Unexplained { link_ended: true },
-        ),
-        (
-            GET,
-            Side::Dialling,
             Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            ended,
-            Cause::Unexplained { link_ended: true },
+            with(kept),
+            unexplained(kept),
         ),
         (
             DECLARE,
-            Side::Dialling,
-            OUT_OF_MEMORY,
-            ended,
-            Cause::Unexplained { link_ended: true },
-        ),
-        (GET, Side::Listening, OUT_OF_MEMORY, full, Cause::Full),
-        (GET, Side::Dialling, OUT_OF_MEMORY, full, Cause::Full),
-        (
-            GET,
-            Side::Listening,
-            OUT_OF_MEMORY,
-            ended,
-            Cause::Unexplained { link_ended: true },
-        ),
-        (
-            GET,
-            Side::Dialling,
-            OUT_OF_MEMORY,
-            none,
-            Cause::Unexplained { link_ended: false },
-        ),
-        (
-            GET,
-            Side::Dialling,
             Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            full,
-            Cause::Unexplained { link_ended: false },
+            with(never),
+            unexplained(never),
         ),
-        (
-            PUT,
-            Side::Listening,
-            OUT_OF_MEMORY,
-            full,
-            Cause::Unexplained { link_ended: false },
-        ),
-        (
-            DECLARE,
-            Side::Dialling,
-            OUT_OF_MEMORY,
-            full,
-            Cause::Unexplained { link_ended: false },
-        ),
+        (DECLARE, Z_ERR_TRANSPORT_NOT_AVAILABLE, none, unread),
+        (DECLARE, OUT_OF_MEMORY, with(lost), unexplained(lost)),
+        (DECLARE, OUT_OF_MEMORY, full, unread),
+        (GET, OUT_OF_MEMORY, full, Cause::Full),
+        (GET, OUT_OF_MEMORY, with(lost), unexplained(lost)),
+        (GET, OUT_OF_MEMORY, none, unread),
+        (PUT, OUT_OF_MEMORY, full, unread),
     ];
-    for (op, side, rc, seen, cause) in cases {
+    for (op, rc, seen, cause) in cases {
         assert_eq!(
-            cause_of(op, side, rc, seen),
+            cause_of(op, rc, seen),
             cause,
-            "{} on {side:?}, rc {rc}, {seen:?}",
+            "{}, rc {rc}, {seen:?}",
             OP_NAMES[op]
+        );
+    }
+}
+
+/// The run's reading of a dialled link, from the bytes that cross the pipe: it was answered once
+/// the listening side's whole answer to the open reached the dialling side, it stands once the
+/// dialling side sent a whole frame or fragment, and it is over as soon as either side offers its
+/// Close, in both shapes. Turned red by a batch read as begun where only its length or a part of
+/// it crossed, by a handshake or a KeepAlive read as the session's word that its link stands, or
+/// by a Close that ends the link only once it was taken.
+#[test]
+#[ignore = "read with the storms it judges; Layer S runs via --ignored"]
+fn a_dialled_link_is_read_by_what_crossed_the_pipe() {
+    /// An answer's flag on an OPEN, which the reading of its message passes over.
+    const ANSWER_FLAG: u8 = 0x20;
+    let batch = |shape, header: u8| match shape {
+        Shape::Stream => vec![3, 0, header, 0, 0],
+        Shape::Datagram => vec![header, 0, 0],
+    };
+    let marks = |link: &Dialled| (link.answered, link.spoke, link.over);
+    for shape in [Shape::Stream, Shape::Datagram] {
+        let mut link = Dialled::default();
+        for handshake in [T_MID_INIT, T_MID_OPEN] {
+            link.sent(shape, Side::Dialling, &batch(shape, handshake));
+        }
+        assert_eq!(marks(&link), (false, false, false), "dialling: {shape:?}");
+        let answer = batch(shape, T_MID_OPEN | ANSWER_FLAG);
+        if shape == Shape::Stream {
+            // All but the last byte of the answer, in two sends.
+            for part in [&answer[..1], &answer[1..4]] {
+                link.reaching(shape, Side::Listening, part);
+                link.sent(shape, Side::Listening, part);
+            }
+            assert!(!link.answered, "a part of an answer is none");
+            link.reaching(shape, Side::Listening, &answer[4..]);
+            link.sent(shape, Side::Listening, &answer[4..]);
+        } else {
+            link.reaching(shape, Side::Listening, &answer);
+            link.sent(shape, Side::Listening, &answer);
+        }
+        assert_eq!(marks(&link), (true, false, false), "answered: {shape:?}");
+        link.sent(shape, Side::Listening, &batch(shape, T_MID_FRAME));
+        assert!(!link.spoke, "the other end's word is not the dialler's");
+        link.sent(shape, Side::Dialling, &batch(shape, T_MID_KEEP_ALIVE));
+        assert!(
+            !link.spoke,
+            "a KeepAlive is the link's word, not its session's"
+        );
+        for message in [T_MID_FRAME, T_MID_FRAGMENT] {
+            let mut link = link;
+            link.sent(shape, Side::Dialling, &batch(shape, message));
+            assert_eq!(marks(&link), (true, true, false), "stands: {shape:?}");
+        }
+        link.sent(shape, Side::Dialling, &batch(shape, T_MID_FRAME));
+        link.offered(shape, Side::Dialling, &batch(shape, T_MID_FRAME));
+        assert!(!link.over, "a frame ends no link: {shape:?}");
+        for side in [Side::Listening, Side::Dialling] {
+            let mut link = link;
+            link.offered(shape, side, &batch(shape, T_MID_CLOSE));
+            assert_eq!(marks(&link), (true, true, true), "{side:?}'s: {shape:?}");
+        }
+    }
+}
+
+/// What became of a session's links over a call, from what the pipe knew at its start and end:
+/// one that stood all through it was kept, whatever was lost before; with none standing through
+/// it they were lost once one was; and a session whose dials were never answered had none, which
+/// excuses no refusal. Turned red by a loss read where a link stood on, or where none ever came up.
+#[test]
+#[ignore = "read with the storms it judges; Layer S runs via --ignored"]
+fn a_link_is_lost_only_where_one_was_up_and_none_stood_through_the_call() {
+    let up = |stands, lost| LinksNow {
+        stands,
+        lost,
+        answered: true,
+    };
+    let never = LinksNow::default();
+    let cases = [
+        (never, never, Links::NeverUp),
+        (never, up(None, false), Links::Kept),
+        (up(Some(0), false), up(Some(0), false), Links::Kept),
+        (up(Some(0), false), up(None, true), Links::Lost),
+        (up(None, true), up(None, true), Links::Lost),
+        (up(None, true), up(Some(1), true), Links::Lost),
+        (up(Some(0), false), up(Some(1), true), Links::Lost),
+        (up(Some(1), true), up(Some(1), true), Links::Kept),
+    ];
+    for (before, after, links) in cases {
+        assert_eq!(
+            Links::over_a_call(before, after),
+            links,
+            "{before:?} to {after:?}"
         );
     }
 }
