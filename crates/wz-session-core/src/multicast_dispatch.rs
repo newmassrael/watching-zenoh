@@ -1107,8 +1107,9 @@ struct PeerSlot<W: MemberRow> {
     told: W::Told,
     /// Whether what the member declared is owed, and where the asking for it stands.
     back: Return,
-    /// The next number of its reliable channel the member's JOIN heard last stated
-    /// ([`Self::began_again`]): its low bits, which the member's ring is read in.
+    /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
+    /// heard by then where that JOIN came behind it ([`Self::began_again`]): its low bits, which the
+    /// member's ring is read in.
     stated: u32,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
@@ -1254,7 +1255,27 @@ impl<W: MemberRow> PeerSlot<W> {
         qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
     ) {
         let mask = sn::mask_from_res(baseline.sn_res);
-        self.stated = sn::to_wire(next_reliable(&baseline, qos_next_sns.as_ref())) as u32;
+        let next = next_reliable(&baseline, qos_next_sns.as_ref());
+        // One that states more than the JOIN before it goes on: whatever number it states back of what
+        // was heard came behind the frames sent after it.
+        let anew = self.began_again(baseline.sn_res, next);
+        self.reseed(mask, &baseline, qos_next_sns, anew);
+        // One that came late says of the member what was heard of it by now, which its next is past.
+        let gates = self.rx.gates();
+        let late = !gates.admits(crate::qos::Priority::DEFAULT, true, next);
+        let past = gates.last_reliable().filter(|_| late).unwrap_or(next);
+        self.stated = sn::to_wire(past) as u32;
+        self.rx.hold_to(baseline.lease_ms);
+    }
+
+    /// The gates seeded from `baseline` and the pairs its JOIN states, going back only where `anew`.
+    fn reseed(
+        &self,
+        mask: sn::Sn,
+        baseline: &JoinBaseline,
+        qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+        anew: bool,
+    ) {
         // R311y227 — a qos peer's JOIN `ext_qos` carries a DISTINCT next-SN pair
         // per priority, so seed each conduit from its OWN origin (NOT the
         // single-origin unicast seed — that would stale-drop a high-priority
@@ -1264,8 +1285,7 @@ impl<W: MemberRow> PeerSlot<W> {
         // to the pre-R311y227 2-SN seed.
         #[cfg(feature = "transport-qos")]
         if let Some(pairs) = qos_next_sns {
-            self.rx.gates().seed_join_per_priority(mask, &pairs);
-            self.rx.hold_to(baseline.lease_ms);
+            self.rx.gates().seed_join_per_priority(mask, &pairs, anew);
             return;
         }
         #[cfg(not(feature = "transport-qos"))]
@@ -1274,14 +1294,14 @@ impl<W: MemberRow> PeerSlot<W> {
             mask,
             sn::from_wire(baseline.next_sn_reliable),
             sn::from_wire(baseline.next_sn_best_effort),
+            anew,
         );
-        self.rx.hold_to(baseline.lease_ms);
     }
 
-    /// Whether a JOIN of the member that states `sent` next, a number it was heard to send, on the ring
-    /// of `sn_res` is the first word of a member that began again: it states no more than the member's
-    /// JOIN before it did. One that arrives behind the frames it was sent ahead of states more, the
-    /// member having sent since.
+    /// Whether a JOIN of the member that states `sent` next on the ring of `sn_res` may be the first
+    /// word of a member that began again, as it is where it was heard to send that number: it states
+    /// no more than the member's JOIN before it did. One that arrives behind the frames it was sent
+    /// ahead of states more, the member having sent since.
     fn began_again(&self, sn_res: u8, sent: sn::Sn) -> bool {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
         let back = self.stated.wrapping_sub(sn::to_wire(sent) as u32) & ring;
@@ -2852,8 +2872,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.back.lost();
                 }
                 // One that numbers again from before what it sent opened its transport anew, and
-                // takes nothing of this session before its JOIN.
-                let opened_anew = peer.rx.gates().numbers_anew(sent);
+                // takes nothing of this session before its JOIN. Under zenoh's rule no JOIN restates the
+                // numbers, so none is told from one that came late.
+                let opened_anew = peer.rx.gates().numbers_anew(sent)
+                    && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
                 if now_ms >= self.asks_from_ms {
                     if peer.back.join() {
                         tell_given_up(src);
@@ -2865,7 +2887,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 if opened_anew {
                     self.owes_join.owe(now_ms, true);
-                    if !judges_rejoin && peer.began_again(baseline.sn_res, sent) {
+                    if !judges_rejoin {
                         peer.back.began_again();
                         self.asks_from_ms =
                             self.asks_from_ms.max(pause_after(now_ms, &self.config));
@@ -6849,6 +6871,40 @@ mod tests {
         }
     }
 
+    /// A JOIN that comes behind the frames it was sent ahead of, however many, asks nothing of its
+    /// member, owes it no JOIN and moves none of its numbers back: the frame after them is the next.
+    /// Turned red by the numbers of such a JOIN seeded back (`PeerSlot::seed_from_join`).
+    #[test]
+    fn a_join_behind_the_frames_it_was_sent_ahead_of_moves_no_number_back() {
+        for behind in [1, 2, 5] {
+            let mut d = running_dispatcher::<2>(5_000);
+            let join = |d: &mut MulticastDispatcher<2>, next, now| {
+                let baseline = JoinBaseline {
+                    next_sn_reliable: next,
+                    next_sn_best_effort: next,
+                    ..sn0()
+                };
+                d.ingest_join(ZID_A, SRC_A, baseline, now);
+                (d.asks_returned(), d.take_owed_join())
+            };
+            assert_eq!(join(&mut d, 0, 0), (false, true), "it is met");
+            d.note_joined(0, true);
+            let mut sent = 0;
+            for beat in 1..8 {
+                for _ in 0..behind + 3 {
+                    for reliable in [true, false] {
+                        let head = frame_head(reliable, sent);
+                        let judged = d.admit_member_head(SRC_A, head, beat * 1_000).verdict();
+                        assert_eq!(judged, Some(RxAdmit::Accept), "{sent}, {behind} behind");
+                    }
+                    sent += 1;
+                }
+                let met = join(&mut d, sent - behind, beat * 1_000);
+                assert_eq!(met, (false, false), "{sent}, {behind} behind");
+            }
+        }
+    }
+
     /// A member whose JOIN states the number it sent last, as one that is sending may, is asked
     /// nothing at any of its JOINs and owed no JOIN for them, under either rule of a known member's
     /// JOIN. The CONTROL loses a number between. Turned red by such a JOIN read as a number back
@@ -7455,16 +7511,27 @@ mod tests {
     }
 
     /// Under zenoh-pico's rule a known member's JOIN re-seeds its numbers, so a frame they precede
-    /// is admitted whatever was admitted before it. Turned red by a refresh that leaves the
-    /// baseline, under which a pico member that restarted its numbers stays unread for a lease.
+    /// is admitted whatever was admitted before it: at the JOIN where the member states no more than
+    /// at the one before, and at the next one that states less than was heard where it may have come
+    /// late. Turned red by a refresh that leaves the baseline, under which a pico member that
+    /// restarted its numbers stays unread for a lease, or by a JOIN read late whatever the one before
+    /// it said (`PeerSlot::stated`).
     #[test]
     fn a_members_join_reseeds_its_numbers_under_picos_rule() {
         let (mut d, late) = member_past_its_join();
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 2), JoinOutcome::Refreshed);
-        assert_eq!(
-            d.admit_member_head(SRC_A, frame_head(true, 1), 3).verdict(),
-            Some(RxAdmit::Accept)
-        );
+        let anew = JoinBaseline {
+            next_sn_reliable: 3,
+            ..late
+        };
+        for (join, sent, admitted) in [
+            (late, 1, RxAdmit::Stale),
+            (anew, 3, RxAdmit::Accept),
+            (sn0(), 0, RxAdmit::Accept),
+        ] {
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, join, 2), JoinOutcome::Refreshed);
+            let judged = d.admit_member_head(SRC_A, frame_head(true, sent), 3);
+            assert_eq!(judged.verdict(), Some(admitted), "{sent}");
+        }
     }
 
     /// Under zenoh's rule a known member's JOIN is a message heard from it and moves no number:
@@ -7908,7 +7975,7 @@ mod tests {
             "a duplicate is stale"
         );
         let rejoin = JoinBaseline {
-            next_sn_reliable: 0,
+            next_sn_reliable: 0x7F,
             ..baseline
         };
         assert_eq!(
@@ -7916,10 +7983,10 @@ mod tests {
             JoinOutcome::Refreshed
         );
         assert_eq!(
-            d.admit_member_head(SRC_A, frame_head(true, 0), 50)
+            d.admit_member_head(SRC_A, frame_head(true, 0x7F), 50)
                 .verdict(),
             Some(RxAdmit::Accept),
-            "the re-JOIN's seed makes the refused frame the next one"
+            "the re-JOIN's seed makes a frame heard before the next one"
         );
     }
 

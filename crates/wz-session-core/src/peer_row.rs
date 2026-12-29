@@ -346,7 +346,7 @@ mod common_tests {
     fn the_rows_gates_judge_each_channel_from_its_seed() {
         let mut peer = admitted(100, 0);
         peer.gates()
-            .seed_join(mask_from_res(2), from_wire(5), from_wire(9));
+            .seed_join(mask_from_res(2), from_wire(5), from_wire(9), true);
         assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Accept);
         assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Stale);
         assert_eq!(peer.admit_head(head(false, 9)), RxAdmit::Accept);
