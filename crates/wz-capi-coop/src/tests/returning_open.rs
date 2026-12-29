@@ -593,7 +593,7 @@ fn dialling_past(
             },
             ..config
         })
-        .dial(before.chain(last).collect())
+        .dial(before.chain(last))
 }
 
 /// Step `config`'s session, whose open left its dials as `until` says, a millisecond apart until
@@ -639,7 +639,7 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
         (&SILENT, 2 * STATED_MS),
         (&["tcp/10.0.0.77:7447"], STATED_MS),
     ];
-    let mut wrong = Vec::new();
+    let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
         for role in DIALLERS {
             let needs = role != DIALLERS[2];
@@ -668,7 +668,7 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
                         && (over_ms..=over_ms + 4).contains(&took_ms)
                         && matches!(engine.opening_failed(), Some(OpenError::Unreachable(_)));
                     if ended != needs {
-                        wrong.push(format!(
+                        wrong.borrow_mut().push(format!(
                             "{told}, {until:?}: closed {} at {took_ms} ms, {:?}",
                             SessionDrive::is_closed(&*engine),
                             engine.opening_failed()
@@ -679,6 +679,7 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
             }
         }
     });
+    let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -690,7 +691,7 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
 #[test]
 fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() {
     const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
-    let mut wrong = Vec::new();
+    let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
         for role in DIALLERS {
             for (silent, at_ms) in [(1, STATED_MS), (2, 2 * STATED_MS)] {
@@ -703,7 +704,7 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
                             engine.faces_up() == 1
                         });
                     if !(at_ms..=at_ms + 20).contains(&took_ms) || engine.faces_up() != 1 {
-                        wrong.push(format!(
+                        wrong.borrow_mut().push(format!(
                             "seed {seed:#x}: {role:?}, past {silent}, {until:?}: {} up at {took_ms} ms",
                             engine.faces_up()
                         ));
@@ -713,6 +714,7 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
             }
         }
     });
+    let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
