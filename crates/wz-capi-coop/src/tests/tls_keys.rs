@@ -77,6 +77,7 @@ fn listening(sim: &Sim, own: &[&CapiTlsConfig]) -> (EngineHold<Engine>, Vec<Stri
     let tls = SessionTls {
         session: CapiTlsConfig::default(),
         endpoints,
+        ..SessionTls::default()
     };
     let listener = open(sim, LISTENER, config, &tls)
         .unwrap_or_else(|refused| panic!("the listeners open: {refused:?}"));
@@ -101,7 +102,7 @@ fn dialling(
         .dial(vec![endpoint.to_owned()]);
     let tls = SessionTls {
         session: material.clone(),
-        endpoints: Vec::new(),
+        ..SessionTls::default()
     };
     open(sim, SESSION_HOST, config, &tls)
 }
