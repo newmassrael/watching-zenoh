@@ -217,8 +217,13 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     // What the tick this turn ended came to, told once its KeepAlive was tried.
     #[cfg(feature = "transport-keepalive")]
     let mut ended = None;
+    // A link told its end, or whose writer is gone, speaks no more and keeps no tick: one read here
+    // would be due at every step until the link's input ends it.
     #[cfg(feature = "transport-keepalive")]
-    if let Some(deadlines) = keepalive_deadlines(actions) {
+    let speaks = cfg!(not(feature = "session-unicast-accept"))
+        || actions.link.tx.transport_available.is_open();
+    #[cfg(feature = "transport-keepalive")]
+    if let Some(deadlines) = speaks.then(|| keepalive_deadlines(actions)).flatten() {
         match deadlines.earliest() {
             Some(deadline_ms) if now_ms >= deadline_ms => {
                 if let Some(sink) = &mut judge {

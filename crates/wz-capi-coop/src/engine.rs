@@ -10363,8 +10363,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 
     // A build that takes faces drains them side by side at the session's end, and ends one alone
-    // on the thread that judged it, which reads the others (a second link to a node in place of
-    // the first). A build of the dial role's face alone ends its link here.
+    // on the thread that reads the others. A build of the dial role's face alone ends its link here.
     fn end(&self) {
         if crate::arena::TAKES_FACES {
             self.actions.end_link_beside_others(CloseReason::Generic);
