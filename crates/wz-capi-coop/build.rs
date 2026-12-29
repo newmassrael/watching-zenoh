@@ -290,6 +290,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
