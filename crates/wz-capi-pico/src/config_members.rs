@@ -748,9 +748,9 @@ const TOP_MEMBERS: Members = Members {
 /// The path of the member at a place in the table: the names of the objects it lies in and its own,
 /// each parted from the next by a `/`.
 #[derive(Clone, Copy)]
-pub(crate) struct PathOf(usize);
+pub(crate) struct MemberPath(usize);
 
-impl fmt::Display for PathOf {
+impl fmt::Display for MemberPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let within = TABLE.reads.iter().position(|read| match read {
             Read::Object(Names::Members(members), _) => members.hold(self.0),
@@ -764,10 +764,10 @@ impl fmt::Display for PathOf {
 }
 
 /// Hand `each` the members of the table that ask for a protection, each by its guard and its path.
-pub(crate) fn each_guard(mut each: impl FnMut(Guard, PathOf) -> fmt::Result) -> fmt::Result {
+pub(crate) fn each_guard(mut each: impl FnMut(Guard, MemberPath) -> fmt::Result) -> fmt::Result {
     for (place, read) in TABLE.reads.iter().enumerate() {
         if let Read::Leaf(Leaf::Guard(guard)) = read {
-            each(*guard, PathOf(place))?;
+            each(*guard, MemberPath(place))?;
         }
     }
     Ok(())
@@ -836,7 +836,7 @@ impl Unread {
     fn write_nth(self, nth: usize, out: &mut dyn fmt::Write) -> fmt::Result {
         match (0..=NO_MEMBER).filter(|place| self.holds(*place)).nth(nth) {
             Some(NO_MEMBER) => out.write_str("a name zenoh's config has not"),
-            Some(place) => write!(out, "{}", PathOf(place)),
+            Some(place) => write!(out, "{}", MemberPath(place)),
             None => Ok(()),
         }
     }
@@ -1879,7 +1879,7 @@ mod tests {
                 continue;
             };
             passed += 1;
-            let path = PathOf(place).to_string();
+            let path = MemberPath(place).to_string();
             for nothing in ["null", "false", "{}", "[]", "{ a: null, b: { c: false } }"] {
                 assert_eq!(told(&within(&path, nothing)), "", "{path}: {nothing}");
             }
