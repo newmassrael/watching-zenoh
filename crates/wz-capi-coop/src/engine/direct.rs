@@ -211,7 +211,7 @@ mod row_site;
 /// What a put sends the groups it reaches (`Session::put_on_group_rows`), lent to each of its passes.
 #[cfg(all(wz_face_places, feature = "group"))]
 struct GroupLegs<'a> {
-    put: GroupPut<'a>,
+    put: &'a GroupPut<'a>,
     /// The groups the put's reach takes it to, `None` for every group.
     reached: Option<super::filter_scope::GroupPlaces>,
     /// The one wait of a put that may be dropped.
@@ -26100,7 +26100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn put_on_group_rows(
         &self,
-        put: GroupPut<'_>,
+        put: &GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
     ) -> GroupsSent {
@@ -26170,7 +26170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_for_no_room() {
             let last = super::Again::outside_the_lines(no_room, true);
             let mut left = DroppedOn::none(mark);
-            return self.group_pass(legs, RoomAsk::Spent, Some(&last), first, &mut left);
+            return self.groups_again(legs, RoomAsk::Spent, Some(&last), first, &mut left);
         }
         let mut kept = first;
         let mut sent = self.until_room(
@@ -26183,7 +26183,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     RoomAsk::Tries
                 };
-                kept = self.group_pass(legs, ask, again, kept, no_room);
+                kept = self.groups_again(legs, ask, again, kept, no_room);
                 kept
             }),
             |sent, _| sent,
@@ -26194,6 +26194,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent
     }
 
+    /// A pass of `legs` after the first, as `Self::group_pass` makes it.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn groups_again(
+        &self,
+        legs: &GroupLegs<'_>,
+        ask: RoomAsk,
+        again: Option<&super::Again>,
+        sent: GroupsSent,
+        no_room: &mut DroppedOn,
+    ) -> GroupsSent {
+        self.group_pass(legs, ask, again, sent, no_room)
+    }
+
     /// One pass of `legs` over the groups' rows, those of `again` after the first, each group's room
     /// asked for as `ask` says: what they came to beside `sent`, what those of the passes before it
     /// did, and in `no_room` the places that had none. Under each hold of a row's send place the put
@@ -26201,8 +26216,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// tried, and while another holder has it, waited for or the row passed over
     /// (`Self::leg_place_of`); any other pass waits for whatever holds the place now, and sends
     /// behind the waits that stand ahead of its own (`Self::passes_over_owing`).
+    // In line: each group's send would lie under a frame of the pass beside the one its wait is kept
+    // on. The passes after the first share one copy (`Self::groups_again`).
     #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(never)]
+    #[inline(always)]
     fn group_pass(
         &self,
         legs: &GroupLegs<'_>,
@@ -26248,7 +26265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(wz_send_waits)]
                             let leg = self.group_leg(group, at, legs, ask, again);
                             #[cfg(not(wz_send_waits))]
-                            let leg = self.group_leg_held(group, at, &legs.put, ask);
+                            let leg = self.group_leg_held(group, at, legs.put, ask);
                             if leg.is_none() {
                                 no_room.insert(at);
                                 continue;
@@ -26289,7 +26306,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let kept = self.kept_before(again, || group.kept_chain_sent(sender));
-        let sent = group.named(sender, || self.group_leg_held(group, at, &legs.put, ask));
+        let sent = group.named(sender, || self.group_leg_held(group, at, legs.put, ask));
         if sent.is_none() {
             legs.wait.kept(kept, group.kept_chain_sent(sender));
         }
@@ -26399,7 +26416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut send) = row.site.hold_send() else {
                 let lost = self.lost_group(row);
                 #[cfg(wz_write_reports)]
-                Self::note_group(put, at, lost.as_ref());
+                Self::note_group(&put, at, lost.as_ref());
                 if let Some(lost) = lost {
                     sent.and_row(lost);
                 }
@@ -26407,13 +26424,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let Some(group) = send.tx().and_then(|tx| tx.group()) else {
                 #[cfg(wz_write_reports)]
-                Self::note_group(put, at, None);
+                Self::note_group(&put, at, None);
                 continue;
             };
             // An ask that waits, or whose wait is spent, is answered in its call.
             let row = self.group_leg_held(group, at, &put, self.group_ask());
             #[cfg(wz_write_reports)]
-            Self::note_group(put, at, row.as_ref());
+            Self::note_group(&put, at, row.as_ref());
             sent.and_row(row.unwrap_or(GroupsSent::NONE));
         }
         sent
@@ -26540,7 +26557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leg `sent` came to: a group whose place held no send part yet took nothing of it, as a link
     /// that is down takes nothing.
     #[cfg(all(feature = "group", wz_write_reports))]
-    fn note_group(put: GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
+    fn note_group(put: &GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
         if let Some(report) = put.report {
             report.note_group(
                 at,
