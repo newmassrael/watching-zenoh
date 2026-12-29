@@ -366,8 +366,8 @@ const APART: [bool; 2] = [false, true];
 /// below an entry by the entry and the rest, and any other whole, though the session declared each and
 /// the program names it by that declaration; the entry is declared once, before the first message
 /// that names a key by it, whatever its kind, and whether or not the peer numbers keys of its own.
-/// Over datagrams each goes whole, with no declaration. So a peer that reads by what it was declared
-/// and one that reads by its list read each on its own key.
+/// Over datagrams each goes whole, with no declaration, to a router too. So a peer that reads by what
+/// it was declared and one that reads by its list read each on its own key.
 /// Turned red by an entry not declared first (`LinkKeys::owes_entry`), by one declared again
 /// (`LinkKeys::told_entry`), or by a message that names its key as the session does whatever its
 /// link's form.
@@ -380,7 +380,9 @@ fn every_message_to_a_vouched_peer_names_its_key_by_an_entry_it_was_declared_or_
     let asks = ["interest", "interest", "interest", "query", "put"];
     each_seed(|seed| {
         let cases = ROLES.map(|role| APART.map(|apart| OVER.map(|over| (role, apart, over))));
-        for (role, apart, over) in cases.concat().concat() {
+        let to_a_router = APART.map(|apart| (WhatAmI::Router, apart, Over::Datagrams));
+        let cases = cases.concat().concat().into_iter().chain(to_a_router);
+        for (role, apart, over) in cases {
             for (key, (named, entry)) in KEYS.into_iter().zip(to_a_silent_peer(over)) {
                 let what = format!("{key} to a {role:?} over {over:?}, apart: {apart} ({seed:#x})");
                 let of = |kinds: &[&'static str]| {
@@ -403,9 +405,11 @@ fn every_message_to_a_vouched_peer_names_its_key_by_an_entry_it_was_declared_or_
 }
 
 /// A peer that announced the session's dictionary is declared no entry of it, and reads each message
-/// by its list, which names a key by its id over datagrams as over a stream; one that announced another is declared each key as upstream declares it, and reads
-/// each by that. Turned red by an entry declared to a peer that holds it, or by an id of the
-/// dictionary sent undeclared to one that holds another (`LinkKeys::form`).
+/// by its list, which names a key by its id over datagrams as over a stream; one that announced
+/// another is declared each key as upstream declares it, and reads each by that, but over datagrams,
+/// where each goes whole. Neither is declared a key over datagrams. Turned red by an entry declared to
+/// a peer that holds it, or by an id of the dictionary sent undeclared to one that holds another
+/// (`LinkKeys::form`).
 #[test]
 fn a_peer_that_announced_a_dictionary_is_told_no_entry_of_the_same_and_every_key_of_another() {
     let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");
@@ -431,10 +435,19 @@ fn a_peer_that_announced_a_dictionary_is_told_no_entry_of_the_same_and_every_key
                         let entry = sent
                             .iter()
                             .find(|(kind, (id, _))| *kind == "key" && dictionary().reserves(*id));
-                        assert_eq!(entry.is_some(), !same && key == KEYS[0], "{what}");
-                        let mut messages = sent.iter().filter(|(kind, _)| *kind != "key");
-                        let by_ids = messages.all(|(_, named)| *named == by_id);
-                        assert!(by_ids || !same, "{what}: {sent:?}");
+                        let streams = over == Over::Stream;
+                        let declares = !same && streams && key == KEYS[0];
+                        assert_eq!(entry.is_some(), declares, "{what}");
+                        let (keys, messages): (Vec<_>, Vec<_>) =
+                            sent.iter().partition(|(kind, _)| *kind == "key");
+                        assert!(keys.is_empty() || streams, "{what}: {sent:?}");
+                        let as_named = |of: &Named| messages.iter().all(|(_, named)| named == of);
+                        let expected = match (same, streams) {
+                            (true, _) => as_named(&by_id),
+                            (false, false) => as_named(&whole(key)),
+                            (false, true) => true,
+                        };
+                        assert!(expected, "{what}: {sent:?}");
                     }
                 }
             }
@@ -498,35 +511,84 @@ fn a_link_with_no_room_for_an_entry_is_named_no_key_by_it() {
     });
 }
 
-/// A datagram lost to a peer that announced no dictionary costs it the message it carried and no
-/// other: each message after it is read on its own key. Turned red by an entry declared over datagrams
-/// (`LinkKeys::goes_whole`), whose loss leaves its id unknown to the peer for as long as the link lasts.
+/// Under `shared`, a datagram lost to a peer that holds no dictionary of the session's costs it the
+/// message it carried and no other, whatever its role: a key the program declared is named whole in
+/// each message after it, which the peer reads on it. The peers are one that announced no dictionary,
+/// one that announced another, and a router of each; the puts are the program's own by its declaration
+/// and a publisher's, whose filter keeps how the last went. The CONTROL is the `declared` form, upstream's: the
+/// datagram lost there is the key's declaration, and the peer reads no put by its id. Turned red by a
+/// key declared over datagrams under `shared` (`LinkKeys::goes_whole`).
 #[cfg(feature = "udp-listen")]
 #[test]
-fn a_datagram_lost_to_a_silent_peer_costs_the_one_message_it_carried() {
+fn a_datagram_lost_to_a_peer_costs_the_one_message_it_carried() {
+    let forms = [KeyWireForm::Shared, KeyWireForm::Declared];
+    let roles = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client];
     each_seed(|seed| {
-        for role in ROLES {
-            for key in KEYS {
-                let what = format!("{key} to a {role:?} (seed {seed:#x})");
+        let cases = roles.map(|role| forms.map(|form| [false, true].map(|of| (role, form, of))));
+        let puts = [false, true].map(|kept| KEYS.map(|key| (key, kept)));
+        for (role, form, announces) in cases.concat().concat() {
+            for (key, kept) in puts.concat() {
+                let what = format!(
+                    "{key} to a {role:?} under {form:?}, {announces}, kept: {kept} ({seed:#x})"
+                );
                 let sim = Sim::new(seed);
-                let (peer, engine) = beside(&sim, Over::Datagrams, WhatAmI::Peer, role);
+                if announces {
+                    let another = KeyIds::new([(41, "lab/else")]).expect("a valid dictionary");
+                    sim.stand_ins_hold(another);
+                }
+                let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
+                let mut policy = SessionPolicy::defaults();
+                policy
+                    .select_key_wire_form(form)
+                    .expect("a host build allows every value of the key-wire form");
+                let engine = dials_under(&sim, WhatAmI::Peer, sim.config(), policy);
                 peer.send(Command::DeclareSubscriber(1, "lab/**"));
                 sim.rest(&engine);
-                sim.lose_datagram(0);
-                let remote = PublishOptions::put().with_locality(Locality::Remote);
-                for _ in 0..3 {
+                let declared = form == KeyWireForm::Declared;
+                if declared {
+                    sim.lose_datagram(0);
+                }
+                let (held, id) = own_declaration(&engine, key);
+                let named = WireKey::aliased(id, None);
+                let filter = kept.then(|| {
+                    let (plane, remote) = (FilterPlane::Subscribers, Locality::Remote);
                     engine
-                        .publish_on_wire_all(key, &WireKey::literal(), b"value", &remote)
-                        .expect("a put the link carries");
+                        .declare_write_filter(plane, key, &named, None, remote, None)
+                        .expect("a row is free")
+                        .id
+                });
+                sim.rest(&engine);
+                if !declared {
+                    sim.lose_datagram(0);
+                }
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                let plain = PublishOptions::put()
+                    .plain_put_params()
+                    .expect("a plain put");
+                for _ in 0..3 {
+                    match filter {
+                        Some(filter) => assert!(matches!(
+                            engine.put_plain_filtered(filter, b"value", &plain),
+                            FilteredPut::Sent(Ok(_))
+                        )),
+                        None => engine
+                            .publish_on_wire_all(key, &named, b"value", &remote)
+                            .map(drop)
+                            .expect("a put the link carries"),
+                    }
                     sim.rest(&engine);
                 }
-                let read = read_by(false, &peer.seen(|seen| seen.names.clone()));
-                let put = ("put", Some(key.to_owned()));
-                assert_eq!(
-                    read,
-                    [put.clone(), put],
-                    "{what}: the two after the lost one"
-                );
+                let sent = peer.seen(|seen| seen.names.clone());
+                let told = sent.iter().any(|(kind, _)| *kind == "key");
+                assert!(!told, "{what}: {sent:?}");
+                let mut read = read_by(false, &sent);
+                read.retain(|(kind, _)| *kind == "put");
+                let expected = match declared {
+                    true => vec![("put", None); 3],
+                    false => vec![("put", Some(key.to_owned())); 2],
+                };
+                assert_eq!(read, expected, "{what}: what came after the lost one");
+                held.release(&*engine);
             }
         }
     });
@@ -756,9 +818,10 @@ fn numbers_told(
 /// A key a program declares is declared on its handle alone where the peer announced no dictionary:
 /// the peer is declared the two entries the puts name their keys by, and no other number, before or
 /// after it declares a key of its own, and is told none went, as an entry names its key while the
-/// link stands; over datagrams it is declared none. The CONTROL is the peer that announces the same dictionary, which is told the two
-/// keys outside it and that they went. Turned red by a key outside the dictionary told a silent peer
-/// (`LinkKeys::keys_told`), or by a retraction of one it was not told.
+/// link stands; over datagrams it is declared none. The CONTROL is the peer that announces the same
+/// dictionary, which is told the two keys outside it and that they went, over a stream alone. Turned red by a
+/// key outside the dictionary told a silent peer (`LinkKeys::keys_told`), or by a retraction of one it
+/// was not told.
 #[test]
 fn a_vouched_peer_is_told_no_key_expression_but_the_entries_it_is_named_keys_by() {
     each_seed(|seed| {
@@ -773,7 +836,10 @@ fn a_vouched_peer_is_told_no_key_expression_but_the_entries_it_is_named_keys_by(
                 assert_eq!((told, gone), (entries, Vec::new()), "{what}");
             }
             let (told, gone, ids) = numbers_told(seed, over, role, true, false);
-            let outside: Vec<_> = ids[..2].iter().map(|id| u64::from(*id)).collect();
+            let outside: Vec<_> = match over {
+                Over::Stream => ids[..2].iter().map(|id| u64::from(*id)).collect(),
+                Over::Datagrams => Vec::new(),
+            };
             assert_eq!((&told, &gone), (&outside, &outside), "CONTROL: a {role:?}");
         }
     });
@@ -782,8 +848,8 @@ fn a_vouched_peer_is_told_no_key_expression_but_the_entries_it_is_named_keys_by(
 /// A put through a publisher's filter, which keeps how its last put was written, names its key by
 /// the dictionary to a vouched peer, the entry declared once before the first, and goes on so past
 /// the peer's declaration of another key under an id of the dictionary: the entry is the session's
-/// own number to that peer. Over datagrams it names each key whole. Turned red by a put kept before its entry was told
-/// (`SessionLinkActions::known_on_link`).
+/// own number to that peer. Over datagrams it names each key whole. Turned red by a put
+/// kept before its entry was told (`SessionLinkActions::known_on_link`).
 #[test]
 fn a_put_kept_for_a_vouched_peer_names_an_entry_declared_once_before_it() {
     each_seed(|seed| {
