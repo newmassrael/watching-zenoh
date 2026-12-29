@@ -901,7 +901,7 @@ impl wz_capi_port::SessionApi for Script {
         // A cancellation made inside a walk of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
         let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
-            wz_capi_port::GetsOwner::of_column(core::ptr::without_provenance::<u8>(at)) == owner
+            owner.is_column_at(core::ptr::without_provenance::<u8>(at))
                 && thread == std::thread::current().id()
         });
         let wait = wait && !held_here;
@@ -1913,9 +1913,9 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
         );
         let owner = subscriber.rows.gets.expect("the part owns the gets");
         assert!(
-            tickers.iter().all(
-                |(_, _, tick)| tick.owner().map(wz_capi_port::GetsOwner::of_column) == Some(owner)
-            ),
+            tickers
+                .iter()
+                .all(|(_, _, tick)| tick.owner().is_some_and(|at| owner.is_column_at(at))),
             "each job is owned by the subscriber's part, which owns its gets"
         );
     }
@@ -2117,10 +2117,10 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
         assert_eq!(tickers[0].1, 500);
         assert!(matches!(tickers[0].2, Tick::Owned(_)));
         let owner = subscriber.rows.gets.expect("the part owns the gets");
-        assert_eq!(
-            tickers[0].2.owner().map(wz_capi_port::GetsOwner::of_column),
-            Some(owner)
-        );
+        assert!(tickers[0]
+            .2
+            .owner()
+            .is_some_and(|at| owner.is_column_at(at)));
     }
     assert!(script.tick(0), "the job goes on");
     assert_eq!(script.get_count(), 1);
