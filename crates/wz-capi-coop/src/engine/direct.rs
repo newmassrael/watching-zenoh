@@ -1009,6 +1009,8 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
             | IterationEvent::MulticastSource(_)
             | IterationEvent::MulticastPeerReturned
+            | IterationEvent::MulticastPeerMoved(_)
+            | IterationEvent::MulticastPeerUnsaid(_)
             | IterationEvent::AnswerOverlong(_)
     )
 }
@@ -1122,6 +1124,9 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
     /// declares (`DirectSink::let_go_unsaid`): 0 for none.
     answered: u64,
+    /// Whether the declaration being read is to be read again (`DirectSink::rebind_token`).
+    #[cfg(feature = "liveliness")]
+    rebinds: core::cell::Cell<bool>,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -1273,6 +1278,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(feature = "liveliness")]
                 left: false,
                 answered: 0,
+                #[cfg(feature = "liveliness")]
+                rebinds: core::cell::Cell::new(false),
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
@@ -2127,7 +2134,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_returned(at, tx);
+                    let in_doubt = |sender| group.notes.in_doubt(sender);
+                    held.0.ask_returned(at, tx, &in_doubt);
                 }
             }),
         );
@@ -2138,15 +2146,65 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the end of the frame (`Self::let_go_unsaid`). Under the session's lock.
     #[cfg(feature = "group")]
     #[inline(always)]
-    fn heard_returned(&mut self, declare: LentDeclare<'_, '_, '_>) {
+    fn heard_returned(
+        &mut self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) {
+        let at = self.records.face.at();
         let Some(group) = &mut self.group else {
             return;
         };
         if let Some(id) = wz_session_core::declare::remote::ended_interest(declare.view()) {
-            if group.notes.note_answered(declare.sender(), id) {
+            use wz_session_core::multicast_member_scope::MemberRows;
+            let sender = declare.sender();
+            let unsaid = || {
+                core.faces.get_mut(at).is_some_and(|place| {
+                    let mut tokens = MemberRows::unheard_tokens(sender);
+                    tokens.next_in(&place.row.peer).is_some()
+                })
+            };
+            if group.notes.note_answered(sender, id, unsaid) {
                 group.answered = declare.sender();
             }
         }
+    }
+
+    /// The member tagged `sender` opened its transport anew (`MulticastDispatcher::meet_join_seated`):
+    /// what it declared is in doubt until it says it again.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn doubt_member(&mut self, sender: u64) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        if let Some(mut held) = self.engine.live() {
+            if let Some(place) = held.0.faces.get_mut(at) {
+                place.row.peer.remote_mut().mark_unheard(&mut |_, row| {
+                    let of = row.map(|(id, _)| wz_session_core::wire_id::entity_sender(id));
+                    (of == Some(sender)).then_some(true)
+                });
+            }
+        }
+    }
+
+    /// Hand `record`, the declaration of a token a member in doubt gave the id of another, again once
+    /// that other is told gone (`DeclareCame::REBINDS`).
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn rebind_token(&mut self, record: InPlaceRecord<'_, '_>) {
+        use wz_session_core::multicast_member_scope::MemberRows;
+        let Some(declare) = record.lent_declare() else {
+            return;
+        };
+        let Some(id) = wz_session_core::declare::remote::declared_id(declare.view()) else {
+            return;
+        };
+        let held = wz_session_core::wire_id::sender_entity_id(declare.sender(), id);
+        self.retract_rows(MemberRows::unheard_token(held));
+        self.hand_record(RecordKind::Declare, record);
     }
 
     /// Hand out the retraction of what a member that said again all it declares, in the frame just
@@ -2347,7 +2405,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return false;
         };
         #[cfg(feature = "group")]
-        self.heard_returned(declare);
+        self.heard_returned(&mut held.0, declare);
         let moved = if declare.of_key() {
             self.declare_key(&mut held.0, declare)
         } else {
@@ -2362,6 +2420,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
+        }
+        #[cfg(all(feature = "group", feature = "liveliness"))]
+        if token
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.rebinds.take())
+        {
+            self.rebind_token(*record);
         }
         #[cfg(wz_leaves_answers)]
         self.answer_handed();
@@ -3193,6 +3260,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.notes.note_unread(declare.sender());
             }
         }
+        #[cfg(all(feature = "group", feature = "liveliness"))]
+        if came.rebinds() {
+            cold_path();
+            if let Some(group) = &self.group {
+                group.rebinds.set(true);
+            }
+        }
         self.tell_refused(core, declare, came.refused());
         came.moved()
     }
@@ -3400,7 +3474,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.notes.note(&event);
         }
         #[cfg(feature = "group")]
-        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+        if matches!(
+            event,
+            IterationEvent::MulticastPeerArrived(_) | IterationEvent::MulticastPeerMoved(_)
+        ) {
             let answered = self.answer_arrival();
             #[cfg(feature = "threads")]
             self.hold();
@@ -3444,6 +3521,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(sender) = left {
             self.retract_member(sender);
+        }
+        #[cfg(feature = "group")]
+        match event {
+            IterationEvent::MulticastPeerMoved(sender) => self.doubt_member(sender),
+            IterationEvent::MulticastPeerUnsaid(sender) => self.retract_rows(
+                wz_session_core::multicast_member_scope::MemberRows::unheard_of(sender),
+            ),
+            _ => {}
         }
         #[cfg(feature = "group")]
         if returned {
@@ -21444,7 +21529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 Turn::Unmark => {
-                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
+                    row.peer.remote_mut().mark_unheard(&mut |_, _| Some(false));
                     false
                 }
                 Turn::Ask => {
@@ -21453,7 +21538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     };
                     if ask(id, false) == Wrote::Took {
-                        row.peer.remote_mut().mark_unheard(&mut |_, _| true);
+                        row.peer.remote_mut().mark_unheard(&mut |_, _| Some(true));
                         reask.asked(id, now_us, &pace);
                         false
                     } else {
