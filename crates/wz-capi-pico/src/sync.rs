@@ -47,7 +47,7 @@
 use core::ffi::c_void;
 
 use crate::abi::TypeFacts;
-use crate::ffi::guard_val;
+use crate::ffi::guarded;
 use crate::os;
 use crate::platform::z_clock_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -89,7 +89,7 @@ unsafe fn destroy_mutex(block: *mut u8) -> ZResult {
 /// Initialise a mutex in the caller's storage (pico `z_mutex_init`).
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if m.is_null() {
             return Z_ERR_NULL;
         }
@@ -102,10 +102,12 @@ pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_drop(m: *mut z_moved_mutex_t) -> ZResult {
     crate::abi::owned_row!(drop z_owned_mutex_t, z_mutex_drop, facts || MUTEX);
-    if m.is_null() {
-        return Z_ERR_NULL;
-    }
-    crate::abi::obj_retire(m.cast(), Z_OK, MUTEX)
+    guarded(|| {
+        if m.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_retire(m.cast(), Z_OK, MUTEX)
+    })
 }
 
 /// Loan a mutex immutably (pico `z_mutex_loan`) — `&obj->_val`, offset 0.
@@ -144,7 +146,7 @@ pub unsafe extern "C" fn z_mutex_take(obj: *mut z_owned_mutex_t, src: *mut z_mov
 /// Lock, blocking (pico `z_mutex_lock`).
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_lock(m: *mut z_loaned_mutex_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if m.is_null() {
             return Z_ERR_NULL;
         }
@@ -160,7 +162,7 @@ pub unsafe extern "C" fn z_mutex_lock(m: *mut z_loaned_mutex_t) -> ZResult {
 /// happened to exercise, so the family goes out whole.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_try_lock(m: *mut z_loaned_mutex_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if m.is_null() {
             return Z_ERR_NULL;
         }
@@ -171,7 +173,7 @@ pub unsafe extern "C" fn z_mutex_try_lock(m: *mut z_loaned_mutex_t) -> ZResult {
 /// Unlock (pico `z_mutex_unlock`).
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_unlock(m: *mut z_loaned_mutex_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if m.is_null() {
             return Z_ERR_NULL;
         }
@@ -213,7 +215,7 @@ unsafe fn destroy_condvar(block: *mut u8) -> ZResult {
 /// load-bearing rather than incidental.
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if cv.is_null() {
             return Z_ERR_NULL;
         }
@@ -225,10 +227,12 @@ pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_drop(cv: *mut z_moved_condvar_t) -> ZResult {
     crate::abi::owned_row!(drop z_owned_condvar_t, z_condvar_drop, facts || CONDVAR);
-    if cv.is_null() {
-        return Z_ERR_NULL;
-    }
-    crate::abi::obj_retire(cv.cast(), Z_OK, CONDVAR)
+    guarded(|| {
+        if cv.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_retire(cv.cast(), Z_OK, CONDVAR)
+    })
 }
 
 /// Loan a condvar immutably (pico `z_condvar_loan`).
@@ -260,7 +264,7 @@ pub unsafe extern "C" fn z_condvar_take(obj: *mut z_owned_condvar_t, src: *mut z
 /// Wake one waiter (pico `z_condvar_signal`).
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_signal(cv: *mut z_loaned_condvar_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if cv.is_null() {
             return Z_ERR_NULL;
         }
@@ -274,7 +278,7 @@ pub unsafe extern "C" fn z_condvar_wait(
     cv: *mut z_loaned_condvar_t,
     m: *mut z_loaned_mutex_t,
 ) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if cv.is_null() || m.is_null() {
             return Z_ERR_NULL;
         }
@@ -295,7 +299,7 @@ pub unsafe extern "C" fn z_condvar_wait_until(
     m: *mut z_loaned_mutex_t,
     abstime: *const z_clock_t,
 ) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if cv.is_null() || m.is_null() || abstime.is_null() {
             return Z_ERR_NULL;
         }
@@ -350,7 +354,7 @@ pub unsafe extern "C" fn z_task_init(
     fun: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
     arg: *mut c_void,
 ) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if task.is_null() {
             return Z_ERR_NULL;
         }
@@ -368,7 +372,7 @@ pub unsafe extern "C" fn z_task_init(
 /// `task` must be null or a valid moved task this crate started.
 #[no_mangle]
 pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
-    guard_val(|| {
+    guarded(|| {
         if task.is_null() {
             return Z_ERR_NULL;
         }
@@ -404,10 +408,12 @@ unsafe fn detach_task(block: *mut u8) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_task_detach(task: *mut z_moved_task_t) -> ZResult {
     crate::abi::owned_row!(drop z_owned_task_t, z_task_detach, facts || TASK);
-    if task.is_null() {
-        return Z_ERR_NULL;
-    }
-    crate::abi::obj_retire(task.cast(), Z_OK, TASK)
+    guarded(|| {
+        if task.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_retire(task.cast(), Z_OK, TASK)
+    })
 }
 
 /// Drop a task (pico `z_task_drop`) — upstream documents this as EXACTLY

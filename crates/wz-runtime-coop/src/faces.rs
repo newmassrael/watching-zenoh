@@ -2966,19 +2966,24 @@ fn on_written_link<R: SiteRow, U>(
     }
 }
 
+/// [`on_written_link`] for a read of the link beside its steps, one body for each kind of it.
+#[cfg(wz_link_owes)]
+#[cold]
+#[inline(never)]
+fn on_link_aside<R: SiteRow>(row: &R, f: &mut dyn FnMut(&LentLink<'_, SessionOf<R>>)) {
+    let _ = on_written_link(row, |link| f(&link));
+}
+
 /// [`SessionDatagramLink::read_ahead`] of the link placed from `row`, and the face's read told what
 /// the link then holds. Nothing is read while another holder has the place.
 #[cfg(wz_link_owes)]
 fn look_ahead_at<R: SiteRow>(row: &R, by: ReadBy<'_>) -> Option<bool> {
-    let read = on_written_link(row, |link| {
-        let ahead = link.facts.fact_read_ahead(by);
-        tell_held(row.site().facts(), &link);
-        ahead
+    let mut ahead = Some(false);
+    on_link_aside(row, &mut |link| {
+        ahead = link.facts.fact_read_ahead(by);
+        tell_held(row.site().facts(), link);
     });
-    match read {
-        Lend::Lent(ahead) => ahead,
-        Lend::Held | Lend::Empty => Some(false),
-    }
+    ahead
 }
 
 /// Read ahead the link placed from `row` for a wait of the thread that holds the face's read
@@ -2989,7 +2994,7 @@ fn look_ahead_at<R: SiteRow>(row: &R, by: ReadBy<'_>) -> Option<bool> {
 pub fn read_row_ahead<R: SiteRow>(row: &R, store: &dyn InputStore) -> bool {
     let facts = row.site().facts();
     let told = facts.read().holds_input;
-    let _ = look_ahead_at(row, ReadBy::Reader(Some(store)));
+    let _ = look_ahead_at(row, ReadBy::Reader(store));
     !told && facts.read().holds_input
 }
 
@@ -3014,10 +3019,9 @@ pub trait ReadsOn {
 /// the link, which it may not while another holder has the place.
 #[cfg(wz_link_owes)]
 pub fn take_row_back<R: SiteRow>(row: &R, store: &dyn InputStore) -> bool {
-    match on_written_link(row, |link| link.facts.fact_take_back(store)) {
-        Lend::Lent(taken) => taken,
-        Lend::Held | Lend::Empty => false,
-    }
+    let mut taken = false;
+    on_link_aside(row, &mut |link| taken = link.facts.fact_take_back(store));
+    taken
 }
 
 /// How long until the link placed from `row` is to be stepped whatever input comes
@@ -6436,9 +6440,7 @@ impl<
                 continue;
             }
             let ahead = match reads_on {
-                Some(reads) => reads.read(at, &mut |store| {
-                    wire.read_ahead(ReadBy::Reader(Some(store)))
-                }),
+                Some(reads) => reads.read(at, &mut |store| wire.read_ahead(ReadBy::Reader(store))),
                 None => wire.read_ahead(ReadBy::Sender),
             };
             let input = match ahead {
@@ -7912,6 +7914,10 @@ mod tests {
         type Listener = Busy;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -7950,6 +7956,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = Empty;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -8014,6 +8024,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = Late;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -8333,6 +8347,10 @@ mod tests {
                 count += 1;
             }
             count
+        }
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
         }
 
         fn waits(&self) -> Self::Waits {
@@ -9064,6 +9082,10 @@ mod tests {
         type Listener = TimedPort;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -9171,6 +9193,10 @@ mod tests {
         type Listener = WakingPort;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -9216,6 +9242,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = WorkingPort;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -9388,6 +9418,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = DormantPort;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
@@ -13779,6 +13813,10 @@ mod tests {
         type Listener = crate::session_drive::NoListener<HeapBody>;
         type Waits = crate::session_drive::NoWaits;
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits
         }
@@ -16591,6 +16629,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = AcceptSays;
         type Waits = crate::session_drive::NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> Self::Waits {
             crate::session_drive::NoWaits

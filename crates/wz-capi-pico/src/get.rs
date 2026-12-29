@@ -1959,12 +1959,14 @@ pub unsafe extern "C" fn z_reply_clone(
     dst: *mut z_owned_reply_t,
     this_: *const z_loaned_reply_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
-        dst.cast(),
-        this_.cast(),
-        <z_owned_reply_t>::facts(),
-        <z_owned_reply_t>::KEEP_COPY,
-    )
+    guarded(|| {
+        crate::abi::element_copy_into(
+            dst.cast(),
+            this_.cast(),
+            <z_owned_reply_t>::facts(),
+            <z_owned_reply_t>::KEEP_COPY,
+        )
+    })
 }
 
 /// The global id of the entity that sent a reply (pico

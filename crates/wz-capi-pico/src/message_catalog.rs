@@ -688,14 +688,16 @@ pub unsafe extern "C" fn zext_message_catalog_supervise(
         }
         for (n, row) in rows.iter().enumerate() {
             let mut stream = 0u32;
-            let code = crate::stream_supervision::zext_stream_supervisor_add(
-                supervisor,
-                row.period_ms,
-                row.factor,
-                row.sender,
-                row.awaited,
-                &mut stream,
-            );
+            let code = crate::ffi::step(|| {
+                crate::stream_supervision::zext_stream_supervisor_add(
+                    supervisor,
+                    row.period_ms,
+                    row.factor,
+                    row.sender,
+                    row.awaited,
+                    &mut stream,
+                )
+            });
             if code != Z_OK {
                 return code;
             }

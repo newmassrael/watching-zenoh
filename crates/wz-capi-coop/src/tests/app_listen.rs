@@ -297,6 +297,10 @@ mod lent_rows {
 
         type Waits = RefusingWaits;
 
+        fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+            self.links.groups_apart()
+        }
+
         fn waits(&self) -> RefusingWaits {
             RefusingWaits {
                 inner: self.links.waits(),

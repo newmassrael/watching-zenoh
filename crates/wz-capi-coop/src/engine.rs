@@ -359,7 +359,7 @@ pub(crate) use parked::KEPT_REQUEST_BYTES;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the forms
 // a build lays out at the open.
 #[cfg(feature = "queryable")]
-pub(crate) use query::FinalHold;
+pub(crate) use query::{FinalHold, RefusedReplies};
 
 #[cfg(feature = "group")]
 mod group;
@@ -3478,6 +3478,10 @@ pub struct Session<
     /// [`OpenUntil::DialBegun`] is, and how many writes it refused while no link was up since the
     /// last take ([`Session::write_unlinked`]).
     program_drive: ProgramDrive,
+    /// Which link of the session's ended last and why, told where its end is carried out
+    /// (`Self::tell_link_end`), for a write that finds none left.
+    #[cfg(feature = "call-cause")]
+    last_end: wz_session_core::write_failure::LastEnd,
     /// The seat of the session's one reader ([`seat`]): the read task's for its run, a program's
     /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
     /// nothing. Its mark lies in the session's state, under the session's lock (`EngineHalf::seat`).
@@ -10809,9 +10813,8 @@ fn sleep_us(us: u64) {
 
 /// [`sleep_us`] for a wait made with nothing of its session held, a read's (`direct`) or a send's
 /// look for room (`room_wait`), or by the open alone, a port's to listen on it again
-/// (`LinkPlan::listen_retrying`): in a simulated world whose idle waits spend its clock, a wait of
-/// that world, which the system's sleep moves not at all, so a waiter that sleeps between two
-/// looks would look again for good.
+/// (`LinkPlan::listen_retrying`): in a simulated world a wait of that world, whose clock the system's
+/// sleep moves not at all, so a waiter that slept there between two looks would look again for good.
 fn sleep_idle(us: u64) {
     #[cfg(all(test, feature = "std"))]
     if crate::tests::sleeps_in_the_world(us) {
@@ -14314,6 +14317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
             why,
+            ..
         }) = &refused
         else {
             return self.judge_ports(refused, false);
@@ -16344,13 +16348,18 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// it lets go of it, so a face stands for a reader of the session exactly while its link's
     /// session does, and the look lends nothing of the face's send place, which a send may hold.
     /// Its facts stay until the loss is taken, which is told by them, whether its transport was
-    /// closed whole (`closed_whole`) with them.
+    /// closed whole (`closed_whole`) with them. The end is told where `ends` says, as the end of the
+    /// link the face's slot word names.
     fn end_closed_facts(
         &mut self,
         at: usize,
         established: bool,
         cause: wz_session_core::link::LinkCause,
         closed_whole: bool,
+        #[cfg(feature = "call-cause")] ends: (
+            &wz_session_core::write_failure::LastEnd,
+            &link_sets::SlotWord,
+        ),
     ) where
         C: Clone;
 
@@ -16389,6 +16398,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         established: bool,
         cause: wz_session_core::link::LinkCause,
         closed_whole: bool,
+        #[cfg(feature = "call-cause")] ends: (
+            &wz_session_core::write_failure::LastEnd,
+            &link_sets::SlotWord,
+        ),
     ) where
         C: Clone,
     {
@@ -16401,6 +16414,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         if !face_ended(stands, established) {
             return;
         }
+        #[cfg(feature = "call-cause")]
+        ends.0.tell(link_sets::slot_of(ends.1.link()), cause);
         // Counted lost as it stops being counted among the links up. A link the program's close
         // ended is no loss.
         #[cfg(feature = "link-facts")]
@@ -19668,6 +19683,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).program_drive).write(ProgramDrive::new(program_drives));
+            #[cfg(feature = "call-cause")]
+            addr_of_mut!((*at).last_end).write(wz_session_core::write_failure::LastEnd::NONE);
             seat::ReaderSeat::init_at(NonNull::new_unchecked(addr_of_mut!((*at).seat)), reader_own);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).sole_reader).write(sole_reader);
@@ -19908,6 +19925,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     owed: _,
                 program_drive: _,
+                #[cfg(feature = "call-cause")]
+                    last_end: _,
                 seat: _,
                 #[cfg(wz_leaders)]
                     sole_reader: _,
@@ -20527,6 +20546,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// declaration and tells it to the link that comes up. Not counted among the writes not sent.
     pub fn declaration_unlinked(&self) -> bool {
         self.live().is_some_and(|core| links_lost(&core.0))
+    }
+
+    /// The calling thread's call found no link of the session's left: noted as the last of them
+    /// ended (`wz_session_core::write_failure::LastEnd::on_write`).
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    pub fn note_last_end(&self) {
+        self.last_end.on_write();
     }
 
     /// Count a write the session sent nowhere for want of a transport, where the program drives
@@ -23196,6 +23223,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // read off its lane.
             #[cfg(wz_lane_finds_lost)]
             if self.waits_written && self.answers_unsent() {
+                #[cfg(all(feature = "push", feature = "call-cause"))]
+                self.note_unsent_at(at, FanoutError::LinkLost);
                 *outcome = Err(FanoutError::LinkLost);
             }
             return;

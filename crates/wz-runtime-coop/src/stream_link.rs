@@ -3146,10 +3146,6 @@ struct RxHalf<C: CellFlag> {
     /// ([`StreamFlow::take_back`]).
     #[cfg(feature = "keeps-rest")]
     aside: Cell<bool>,
-    /// Whether the last read ahead into a store left the socket with nothing more, and the store with
-    /// room: the input is worth a wait.
-    #[cfg(feature = "keeps-rest")]
-    quiet: Cell<bool>,
 }
 
 /// Where a place of a stream's own starts that its link holds (`RxHalf::place`).
@@ -4065,8 +4061,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 owner_waits: false,
                 #[cfg(feature = "keeps-rest")]
                 aside: Cell::new(false),
-                #[cfg(feature = "keeps-rest")]
-                quiet: Cell::new(false),
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
@@ -13072,7 +13066,7 @@ mod tests {
             queue(&link, &[batch(b"lent"), batch(&numbered(0))].concat());
             let unit = link.next_unit().expect("CONTROL: a unit is handed out");
             let mut sent = 1u8;
-            while link.read_ahead(ReadBy::Reader(None)) == Some(true) {
+            while link.read_ahead(ReadBy::Reader(&KeptInput::of(0))) == Some(true) {
                 assert!(link.pipe().pieces.borrow().is_empty(), "all of it read");
                 assert!(sent < u8::MAX, "the buffer fills");
                 queue(&link, &batch(&numbered(sent)));
@@ -13101,12 +13095,13 @@ mod tests {
                 queue(&link, &batch(b"lent"));
                 let unit = link.next_unit().expect("CONTROL: a unit is handed out");
                 assert_eq!(
-                    link.read_ahead(ReadBy::Reader(None)),
+                    link.read_ahead(ReadBy::Reader(&KeptInput::of(0))),
                     Some(true),
                     "CONTROL: it stands"
                 );
                 leaves(&link, ends);
-                assert_eq!(link.read_ahead(ReadBy::Reader(None)), None, "ends {ends}");
+                let ahead = link.read_ahead(ReadBy::Reader(&KeptInput::of(0)));
+                assert_eq!(ahead, None, "ends {ends}");
                 link.unit_over(unit, AfterUnit::Passed);
                 ends_for_its_peer(&link, ends);
             }
@@ -13126,7 +13121,7 @@ mod tests {
             let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
             for (most, whole) in [(1 << 12, true), (32, false)] {
                 let (link, store) = (trying(), KeptInput::of(most));
-                let by = ReadBy::Reader(Some(&store));
+                let by = ReadBy::Reader(&store);
                 queue(&link, &batch(b"lent"));
                 let unit = link.next_unit().expect("CONTROL: a unit is handed out");
                 let mut looks = Vec::new();
@@ -13138,7 +13133,7 @@ mod tests {
                 assert_eq!(link.pipe().pieces.borrow().is_empty(), whole, "CONTROL");
                 assert_eq!(looks.iter().all(|look| *look == Some(true)), whole);
                 assert_eq!(looks.last(), Some(&Some(whole)));
-                assert_eq!(link.read_ahead(ReadBy::Reader(None)), Some(whole));
+                assert_eq!(link.read_ahead(by), Some(whole));
                 assert_eq!(link.read_ahead(ReadBy::Sender), Some(false), "not a send's");
                 assert!(!link.take_back(&store), "the session holds a unit");
                 link.unit_over(unit, AfterUnit::Passed);
@@ -13169,7 +13164,7 @@ mod tests {
                 queue(&link, &batch(b"data"));
             }
             link.pipe().ends.set(true);
-            assert_eq!(link.read_ahead(ReadBy::Reader(Some(&store))), None);
+            assert_eq!(link.read_ahead(ReadBy::Reader(&store)), None);
             assert!(!store.units.borrow().is_empty(), "CONTROL: past the buffer");
             link.unit_over(unit, AfterUnit::Passed);
             for one in 0..SENT {
@@ -13203,7 +13198,7 @@ mod tests {
                     queue(&link, &batch(&numbered(one)));
                 }
                 link.pipe().ends.set(ends);
-                let store_took = link.read_ahead(ReadBy::Reader(Some(&store)));
+                let store_took = link.read_ahead(ReadBy::Reader(&store));
                 assert_eq!(store_took, Some(false), "CONTROL: the store is full");
                 assert!(!link.pipe().pieces.borrow().is_empty(), "CONTROL");
                 link.unit_over(unit, AfterUnit::Passed);

@@ -842,13 +842,15 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *mut ze_advanced_publisher_put_options_t,
 ) -> ZResult {
-    crate::pubsub::write_family(
-        WriteSource::Advanced(pub_),
-        payload,
-        WriteOf::advanced_put(options),
-        DoorRetry::NONE,
-        None,
-    )
+    guarded(|| {
+        crate::pubsub::write_family(
+            WriteSource::Advanced(pub_),
+            payload,
+            WriteOf::advanced_put(options),
+            DoorRetry::NONE,
+            None,
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2205,11 +2207,13 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
         drop ze_owned_sample_miss_listener_t,
         ze_undeclare_sample_miss_listener
     );
-    crate::abi::obj_retire(
-        listener.cast(),
-        Z_EINVAL,
-        <ze_owned_sample_miss_listener_t>::facts(),
-    )
+    guarded(|| {
+        crate::abi::obj_retire(
+            listener.cast(),
+            Z_EINVAL,
+            <ze_owned_sample_miss_listener_t>::facts(),
+        )
+    })
 }
 
 /// The release of a live sample-miss listener, given its block, which the rule's one drop body
@@ -2500,13 +2504,15 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
     pub_: *const ze_loaned_advanced_publisher_t,
     options: *const ze_advanced_publisher_delete_options_t,
 ) -> ZResult {
-    crate::pubsub::write_family(
-        WriteSource::Advanced(pub_),
-        core::ptr::null_mut(),
-        WriteOf::advanced_delete(options),
-        DoorRetry::NONE,
-        None,
-    )
+    guarded(|| {
+        crate::pubsub::write_family(
+            WriteSource::Advanced(pub_),
+            core::ptr::null_mut(),
+            WriteOf::advanced_delete(options),
+            DoorRetry::NONE,
+            None,
+        )
+    })
 }
 
 /// Whether any subscriber currently matches an advanced publisher (pico
