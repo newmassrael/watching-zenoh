@@ -2130,6 +2130,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
                 if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
                     group.notes.note_unread(heir);
+                } else {
+                    group.notes.note_owed(heir);
                 }
             }
         }
@@ -3486,7 +3488,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let sender = declare.sender();
         let id = wz_session_core::wire_id::sender_entity_id(sender, id);
         if let Some(group) = &self.group {
-            group.notes.note_renumbered(sender);
+            group.notes.note_owed(sender);
         }
         let named = declare.view().interest_id.as_option().copied();
         let mut moved = false;

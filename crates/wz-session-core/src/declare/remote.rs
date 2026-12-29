@@ -739,8 +739,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
-    /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, but one whose id `to`
-    /// declared something by itself, and a token its node took back, whose rows stay. Whether any
+    /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, or, where `to` declared
+    /// another key by that id, under one it declares nothing by; but one whose id `to` declared the
+    /// same key by, and a token its node took back, whose rows stay. Whether any
     /// went over. No key's reach changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
@@ -763,12 +764,25 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 next = id.saturating_add(1);
                 let goes_on = sender_entity_id(to, id);
                 let rows = Self::declared_ref(&self.declared, keys, kind);
-                let stays = rows.find(goes_on).is_some()
-                    || kind == DeclKind::Token
-                        && rows.find(id).is_some_and(|row| row.said.taken_back());
+                let Some(row) = rows.find(id) else {
+                    continue;
+                };
+                let own = rows.find(goes_on);
+                let stays = own.is_some_and(|own| own.keyexpr.as_ref() == row.keyexpr.as_ref())
+                    || kind == DeclKind::Token && row.said.taken_back();
                 if stays {
                     continue;
                 }
+                // Its node declares by one id once at a time, but which of the two it holds is not
+                // known until it answers.
+                let goes_on = if own.is_some() {
+                    match self.free_id(keys, kind, to) {
+                        Some(free) => free,
+                        None => continue,
+                    }
+                } else {
+                    goes_on
+                };
                 // The application is told its end under the id it was told it by.
                 #[cfg(feature = "declaration-repeats-once")]
                 if kind.repeats().is_some() {
@@ -926,18 +940,24 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
+    /// The greatest id of `kind` the rows hold nothing of the member `sender` under: a member counts
+    /// its ids from the least.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn free_id(&self, keys: &P::Keys, kind: DeclKind, sender: u64) -> Option<u64> {
+        use crate::wire_id::sender_entity_id;
+        let rows = Self::declared_ref(&self.declared, keys, kind);
+        (sender_entity_id(sender, 1)..=sender_entity_id(sender, u64::MAX))
+            .rev()
+            .find(|id| rows.find(*id).is_none())
+    }
+
     /// Hold the row `id` of a group's member under an id it declares nothing by, unheard, so what it
     /// declares by `id` from here on is another. Of a token its node took back the row is let go of.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
         use crate::id_map::IdMap;
-        use crate::wire_id::{entity_sender, sender_entity_id};
-        let first = sender_entity_id(entity_sender(id), 0);
-        let rows = Self::declared_ref(&self.declared, keys, kind);
-        let free = (first..=sender_entity_id(entity_sender(id), u64::MAX))
-            .rev()
-            .find(|id| rows.find(*id).is_none());
+        let free = self.free_id(keys, kind, crate::wire_id::entity_sender(id));
         // SAFETY: as `declared_ref`'s.
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };

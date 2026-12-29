@@ -5086,12 +5086,12 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared a token by the id of
-    /// another it held (`MulticastDispatcher::note_renumbered`). Under the session's lock.
-    #[cfg(feature = "liveliness")]
+    /// another it held, or goes on where its node said nothing of what it holds
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
     #[cold]
-    pub(super) fn note_renumbered(&self, sender: u64) {
+    pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_renumbered(row);
+            table.note_owed(row);
         }
     }
 
