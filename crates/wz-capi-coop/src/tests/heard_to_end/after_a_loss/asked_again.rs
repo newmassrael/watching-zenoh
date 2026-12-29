@@ -358,6 +358,52 @@ fn a_link_that_loses_a_number_each_time_is_opened_again_less_and_less_often() {
     });
 }
 
+/// Two peers whose links are closed for new ones together, and come back each where the other's was,
+/// keep a count each: neither link is closed past the last of its own. Turned red by a count written
+/// over another peer's (`Session::turn_reask`).
+#[test]
+fn peers_that_come_back_in_each_others_place_keep_their_counts() {
+    const TIMES: usize = 6;
+    each_seed(|seed| {
+        let what = format!("(seed {seed:#x})");
+        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        drop(peer);
+        let (_, told) = filtered(&engine);
+        sim.advance_ms(ROUTER_LEASE_MS + STEP_MS);
+        sim.reads_until(&engine, "CONTROL: the first link to end", || {
+            engine.faces_up() == 0
+        });
+        let mut order = [(3, 0xc1), (4, 0xc2)];
+        for round in 0..=TIMES {
+            let peers = order.map(|(last, zid)| {
+                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let peer = sim.udp_stand_in_dialling(host, LISTENER, zid, WhatAmI::Peer);
+                sim.reads_until(&engine, "the stand-in's link", || peer.established());
+                peer
+            });
+            for peer in &peers {
+                declares(&sim, &engine, peer, &[]);
+                loses_numbered_keys(&sim, &engine, peer);
+            }
+            if round == TIMES {
+                passes(&sim, &engine, LONG_MS);
+                assert_eq!(engine.faces_up(), 2, "the last links stand, {what}");
+                drop(peers);
+            } else {
+                let mut waited = 0;
+                while engine.faces_up() != 0 {
+                    assert!(waited < LONG_MS, "round {round}: a link stands, {what}");
+                    passes(&sim, &engine, STEP_MS);
+                    waited += STEP_MS;
+                }
+            }
+            order.reverse();
+        }
+        assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// A peer that dialled the link it closes for a new one dials it again, though its session dials no
 /// lost link again, and goes on where no one answers. Turned red by a life that lets go of
 /// the link as of any other (`UnicastLink::reopen`).
