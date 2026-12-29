@@ -34,7 +34,7 @@ rxs-U took part of it, so the sums are counted anew on the sha the code is writt
 | 4 | a Final is left in its query's row | | | whoever left it (`mark_row`) | the sender, before it reads the rows (`take_row`) | `OwesMark`, `ROW` |
 | 5 | Requests are kept undispatched | | | the row's read (`keep_requests`) | the row's read (`kept_none`) | `OwesMark`, `KEPT` |
 | 6 | any row owes answers, asked twice | 3 | 12 | with 1, 2 and 4 | with them | `OwedAnswers::owing` |
-| 7 | a wait for room began, asked twice | 6 | 24 | the row's read (`mark_owed`) | the row's read (`end_owed_wait`) | `owed_since_us` |
+| 7 | a wait for room began, asked twice | 6 | 24 | the row's read (`mark_owed`) | the row's read (`end_owed_wait`) | `OwesMark`, `WAITS` |
 | 8 | the rest of an Interest's answer is owed, asked twice | 7 | 29 | the row's read, as its answer finds no room | the row's read, as the last part is written | `OwedAnswers::head` of `replay.rs` |
 | 9 | the router does not read the row | 2 | 8 | the row's read, after a walk (`gate_face`) | the thread that carries the router's turn (`ungate`) | `gated` |
 | 10 | the link was asked to end, or its pump ended | 5 | 20 | any thread (`DirectEnd::abort`); the row's read (`walk`) | the placing of the next link (`EndFlags::ready`) | `EndFlags` |
@@ -86,7 +86,7 @@ What it deletes: `gated`, both words of `EndFlags`, `Left::Placing`, the two ask
 that owes is owed its own turn, which its bit says, and it sends its own), `end_owed_wait` where no wait began,
 `resume_answer_owed` where no answer is owed.
 As built, the walk reads the word once before the link's read and once after it, and one test of the bits it serves
-(`Debts::serves`) covers them all. A wait keeps its instant in `owed_since_us`; the bit alone says that one began.
+(`Debts::serves`) covers them all. When a wait ends is read of the link's `PeerProgress`; the bit alone says that one began.
 
 **The row's due word.** It has the protocol already: a re-arm written while the deadlines are read has them read again
 (`DueWord::begin_read`, `rearm`, `hold`). Two kinds of work join it:

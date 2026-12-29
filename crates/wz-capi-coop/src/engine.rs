@@ -4263,7 +4263,7 @@ pub(crate) struct Takes {
     pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
     /// The rounds a thread that let go of the links of a closed session waited for their peers in
     /// (`Session::let_go_links`): a driver's turn waits in none (`Session::driven_close`).
-    #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
+    #[cfg(feature = "std")]
     pub(crate) read_out_waits: core::sync::atomic::AtomicUsize,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
@@ -29558,7 +29558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "threads"))]
         let wait = &mut direct::HoldersWait::none();
-        // Its one link's own due bounds what its drop reads.
+        // Its one link's own due bounds how long its peer is read out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.let_go_link(u64::MAX, wait);
         #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
@@ -29623,10 +29623,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let drain = CloseDrain {
             waits: self.rooms.waits(),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
+            clock: wz_runtime_coop::session_drive::CloseClock::begun_at(self.due.now_us()),
         };
-        let began_us = self.due.now_us();
-        wz_runtime_coop::faces::drain_closes(drain, |waited_us, on| {
-            let now = self.due.since_us(began_us, waited_us);
+        wz_runtime_coop::faces::drain_closes(drain, |clock, on| {
+            let now = clock.at(self.due.now_us());
             let turn = {
                 #[cfg(all(wz_send_lock, wz_in_place))]
                 let _send = self.send_held();
