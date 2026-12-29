@@ -8921,11 +8921,19 @@ struct PeerProgress {
     acked: AtomicU32,
     /// When that was, in milliseconds of the engine's clock rounded up, which wraps.
     since_ms: AtomicU32,
-    /// The count by which the peer has taken what it was behind with as a message that may be dropped
-    /// was last waited for there in vain, zero for a link none was: until then none waits there again,
-    /// so a peer that takes less than it is sent holds such senders once for all it is behind with.
+    /// The count by which the peer has taken one more message since one that may be dropped was last
+    /// waited for there in vain, zero for a link none was: until then none waits there again, so a peer
+    /// that takes less than it is sent holds such senders for one wait at most for each message it
+    /// reads, and one that reads again is sent to again.
     #[cfg(wz_drop_marks)]
     caught_up: AtomicU32,
+    /// The bytes of the longest message known to be sent to the peer, which stands for each it has
+    /// still to take until it took what it had as that one was met (`longest_until`): messages of
+    /// several lengths lie in what it takes next, and a short one tells nothing of a long one ahead.
+    #[cfg(wz_drop_marks)]
+    longest: AtomicU32,
+    #[cfg(wz_drop_marks)]
+    longest_until: AtomicU32,
 }
 
 #[cfg(any(wz_peer_progress, wz_owes_answers))]
@@ -8936,6 +8944,10 @@ impl PeerProgress {
             since_ms: AtomicU32::new(0),
             #[cfg(wz_drop_marks)]
             caught_up: AtomicU32::new(0),
+            #[cfg(wz_drop_marks)]
+            longest: AtomicU32::new(0),
+            #[cfg(wz_drop_marks)]
+            longest_until: AtomicU32::new(0),
         }
     }
 
@@ -8943,7 +8955,10 @@ impl PeerProgress {
     fn forget(&self) {
         self.rests_anew();
         #[cfg(wz_drop_marks)]
-        self.caught_up.store(0, Ordering::Relaxed);
+        {
+            self.caught_up.store(0, Ordering::Relaxed);
+            self.longest.store(0, Ordering::Relaxed);
+        }
     }
 
     /// The rest of the peer counts anew from the next reading of what it took.
@@ -8951,14 +8966,49 @@ impl PeerProgress {
         self.acked.store(0, Ordering::Relaxed);
     }
 
-    /// A message was waited for in vain on a peer that took `acked` and is sent `held` it has still to
-    /// take. A peer still behind with what it had at an earlier such wait keeps that one's mark.
+    /// A message of `bytes`, zero where its sender names none, was waited for in vain on a peer that
+    /// took `acked` and has `held` still to take: it is behind until it took one message more, or all
+    /// it has where no length is known. A peer still behind since an earlier such wait keeps that one's
+    /// mark.
     #[cfg(wz_drop_marks)]
-    fn falls_behind(&self, acked: u32, held: u32) {
+    fn falls_behind(&self, acked: u32, held: u32, bytes: u32) {
+        self.meets(acked, held, bytes);
         if !self.is_behind(acked) {
-            let caught_up = acked.wrapping_add(held).max(1);
+            let message = match self.longest_sent(acked) {
+                0 => held,
+                longest => longest.min(held),
+            };
+            let caught_up = acked.wrapping_add(message).max(1);
             self.caught_up.store(caught_up, Ordering::Relaxed);
         }
+    }
+
+    /// A message of `bytes` met a peer that took `acked` and has `held` still to take with no room on
+    /// its link: its like lie in what the peer takes next.
+    #[cfg(wz_drop_marks)]
+    fn meets(&self, acked: u32, held: u32, bytes: u32) {
+        if bytes >= self.longest_sent(acked) {
+            self.longest.store(bytes, Ordering::Relaxed);
+            self.longest_until
+                .store(acked.wrapping_add(held), Ordering::Relaxed);
+        }
+    }
+
+    /// The bytes of the longest message a peer that took `acked` may have still to take, zero where
+    /// none is known.
+    #[cfg(wz_drop_marks)]
+    fn longest_sent(&self, acked: u32) -> u32 {
+        if Self::is_past(self.longest_until.load(Ordering::Relaxed), acked) {
+            self.longest.load(Ordering::Relaxed)
+        } else {
+            0
+        }
+    }
+
+    /// Whether `count` is past `acked`, of counts that wrap: ahead of it by less than half the wrap.
+    #[cfg(wz_drop_marks)]
+    fn is_past(count: u32, acked: u32) -> bool {
+        count.wrapping_sub(acked).wrapping_sub(1) < i32::MAX as u32
     }
 
     /// Whether any message was so waited for since the peer was last found to have caught up.
@@ -8967,16 +9017,15 @@ impl PeerProgress {
         self.caught_up.load(Ordering::Relaxed) != 0
     }
 
-    /// Whether the peer, which took `acked`, is behind still with what it had to take then: one that is
-    /// not is waited for as any other from here on.
+    /// Whether the peer, which took `acked`, has not taken one message more since then: one that has is
+    /// waited for as any other from here on.
     #[cfg(wz_drop_marks)]
     fn is_behind(&self, acked: u32) -> bool {
         let caught_up = self.caught_up.load(Ordering::Relaxed);
         if caught_up == 0 {
             return false;
         }
-        // Counts that wrap: one ahead of the other by less than half the wrap.
-        let behind = caught_up.wrapping_sub(acked).wrapping_sub(1) < i32::MAX as u32;
+        let behind = Self::is_past(caught_up, acked);
         if !behind {
             self.caught_up.store(0, Ordering::Relaxed);
         }
@@ -9060,28 +9109,60 @@ mod peer_progress_tests {
         );
     }
 
-    /// A peer given up on is behind until it took all it had to take then, though it takes some of it
-    /// and is given up on again meanwhile, and across the wrap of its count; and it is not once it
-    /// caught up, nor is the peer of the row's next link. A rest that counts anew leaves the mark.
-    /// Turned red by a mark each drop moves on, by one the first bytes taken lift, by one that
-    /// outlives what it stands for, or by one of the link before.
+    /// A peer given up on is behind until it took one message more of what it had to take then, all of
+    /// it where that is less or no length is known, though it takes some of it and is given up on again
+    /// meanwhile, and across the wrap of its count; and it is not once it caught up, nor is the peer of
+    /// the row's next link. A rest that counts anew leaves the mark. Turned red by a mark each drop
+    /// moves on, by one the first bytes taken lift, by one of all the peer had, by one that outlives
+    /// what it stands for, or by one of the link before.
     #[cfg(wz_drop_marks)]
     #[test]
-    fn a_peer_given_up_on_is_behind_until_it_took_what_it_had_to() {
+    fn a_peer_given_up_on_is_behind_until_it_took_one_message_more() {
         for acked in [0, 7, u32::MAX - 600] {
+            for (bytes, held) in [(1_000, 9_000), (9_000, 1_000), (0, 1_000)] {
+                let progress = PeerProgress::new();
+                assert!(!progress.is_marked(), "{acked}");
+                assert!(!progress.is_behind(acked), "{acked}: given up on by none");
+                progress.falls_behind(acked, held, bytes);
+                assert!(progress.is_behind(acked), "{acked}, {bytes}");
+                progress.falls_behind(acked.wrapping_add(500), held, bytes);
+                progress.rests_anew();
+                assert!(
+                    progress.is_behind(acked.wrapping_add(999)),
+                    "{acked}, {bytes}"
+                );
+                assert!(
+                    !progress.is_behind(acked.wrapping_add(1_000)),
+                    "{acked}, {bytes}"
+                );
+                assert!(!progress.is_marked(), "{acked}: it caught up");
+                progress.falls_behind(acked, held, bytes);
+                progress.forget();
+                assert!(!progress.is_behind(acked), "{acked}: another link");
+            }
+        }
+    }
+
+    /// The message a peer given up on takes is as long as the longest that met it with no room, for as
+    /// long as what it had then is not all taken: a short one is given up on behind a long one ahead of
+    /// it, and none is once the long one is read. Turned red by the length of the last one alone, or by
+    /// a longest one that is never let go of.
+    #[cfg(wz_drop_marks)]
+    #[test]
+    fn a_peer_takes_the_longest_message_that_met_it_until_it_read_what_it_had() {
+        for acked in [0, 7, u32::MAX - 600] {
+            let at = |taken: u32| acked.wrapping_add(taken);
             let progress = PeerProgress::new();
-            assert!(!progress.is_marked(), "{acked}");
-            assert!(!progress.is_behind(acked), "{acked}: given up on by none");
-            progress.falls_behind(acked, 1_000);
-            assert!(progress.is_behind(acked), "{acked}");
-            progress.falls_behind(acked.wrapping_add(500), 1_000);
-            progress.rests_anew();
-            assert!(progress.is_behind(acked.wrapping_add(999)), "{acked}");
-            assert!(!progress.is_behind(acked.wrapping_add(1_000)), "{acked}");
-            assert!(!progress.is_marked(), "{acked}: it caught up");
-            progress.falls_behind(acked, 1_000);
-            progress.forget();
-            assert!(!progress.is_behind(acked), "{acked}: another link");
+            progress.meets(acked, 9_000, 4_000);
+            progress.falls_behind(acked, 9_000, 100);
+            assert!(progress.is_behind(at(3_999)), "{acked}");
+            assert!(!progress.is_behind(at(4_000)), "{acked}");
+            progress.falls_behind(at(9_000), 9_000, 100);
+            assert!(progress.is_behind(at(9_099)), "{acked}");
+            assert!(
+                !progress.is_behind(at(9_100)),
+                "{acked}: the long one is read"
+            );
         }
     }
 
@@ -22943,13 +23024,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some((wire.actions.frames_numbered(), 1))
     }
 
-    /// Whether the peer of the link at place `at` has still to take some of what it was behind with as
-    /// a message that may be dropped was last waited for there in vain (`Self::falls_behind`): such a
-    /// message is dropped there with no wait where the link has no room. Asked with nothing of the
-    /// session held, it waits for no place, and a peer whose link another thread sends on just then is
-    /// taken for one that is behind.
+    /// Whether the peer of the link at place `at` has taken no whole message since one that may be
+    /// dropped was last waited for there in vain (`Self::falls_behind`): such a message, of `bytes`, is
+    /// dropped there with no wait where the link has no room. Asked with nothing of the session held, it
+    /// waits for no place, and a peer whose link another thread sends on just then is taken for one that
+    /// is behind.
     #[cfg(wz_drop_marks)]
-    pub(super) fn is_behind(&self, at: usize) -> bool {
+    pub(super) fn is_behind(&self, at: usize, bytes: u32) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -22957,19 +23038,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         progress.is_marked()
             && match hold_written(face, false) {
                 Lend::Lent(mut held) => {
-                    Self::taken_by_peer(&mut held).is_some_and(|(took, _)| progress.is_behind(took))
+                    Self::taken_by_peer(&mut held).is_some_and(|(took, behind)| {
+                        progress.meets(took, behind, bytes);
+                        progress.is_behind(took)
+                    })
                 }
                 Lend::Held => true,
                 Lend::Empty => false,
             }
     }
 
-    /// A message that may be dropped waited in vain for the room of the link at place `at`: none waits
-    /// there again until the link's peer took all it has still to take now ([`Self::is_behind`]).
+    /// A message of `bytes` that may be dropped waited in vain for the room of the link at place `at`:
+    /// none waits there again until the link's peer took one message more ([`Self::is_behind`]).
     /// Asked with nothing of the session held, and of a link another thread sends on just then not at
     /// all, for which the next such message waits.
     #[cfg(wz_drop_marks)]
-    pub(super) fn falls_behind(&self, at: usize) {
+    pub(super) fn falls_behind(&self, at: usize, bytes: u32) {
         let Some(face) = self.direct.get(at) else {
             return;
         };
@@ -22977,7 +23061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         if let Some((took, behind)) = Self::taken_by_peer(&mut held) {
-            face.words.progress.falls_behind(took, behind);
+            face.words.progress.falls_behind(took, behind, bytes);
         }
     }
 

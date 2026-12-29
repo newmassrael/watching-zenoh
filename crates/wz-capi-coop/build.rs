@@ -802,8 +802,8 @@ fn main() {
     if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
         println!("cargo:rustc-cfg=wz_links_end_apart");
     }
-    // A link that a message that may be dropped waited for in vain keeps what its peer had still to
-    // take then, until which no such message waits for it again (`PeerProgress::falls_behind`): read
+    // A link that a message that may be dropped waited for in vain keeps where its peer took one
+    // message more, until which none waits for it again (`PeerProgress::falls_behind`): read
     // under a send place held apart from what the session's lock and a lock of every send hold.
     if peer_progress && pushes && links_owe && (plans || !threads) {
         println!("cargo:rustc-cfg=wz_drop_marks");

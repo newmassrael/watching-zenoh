@@ -136,7 +136,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * one that may be dropped waits, for all of its peers together, and how much
  * longer its fragments may have it wait. A peer waited for in vain loses that
  * message alone, and the messages after it are dropped there at once while it
- * has no room, until it took all it was behind with then. At a
+ * has no room, until it took one message more: from then on one is waited for
+ * again, so a peer slower than its sender holds it for one wait at most for
+ * each message it takes. At a
  * wait_before_drop of 0 such a message waits for nothing, not for another
  * thread's put that is writing to the same peer either, and is dropped behind
  * it though the peer has room, as zenoh-pico's is in a client and on a group;
