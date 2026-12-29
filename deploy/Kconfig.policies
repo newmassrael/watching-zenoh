@@ -4839,7 +4839,8 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  the node it dials. A connect timeout stated is each endpoint's at its first
 	  dial, whoever waits for it: one of 0 dials each once, and past a longer one a
 	  client, or a peer told to fail on its endpoints, that reached none closes, where
-	  another peer dials on. A session never stepped, as one whose task is withdrawn
+	  another peer dials on, each endpoint given that time again at each dial until it
+	  reached one. A session never stepped, as one whose task is withdrawn
 	  before it runs, has no link, and its close has none to end. What the program
 	  declared meanwhile goes out in each link's first replay. A
 	  write made meanwhile is answered as on a session with no link where the session
