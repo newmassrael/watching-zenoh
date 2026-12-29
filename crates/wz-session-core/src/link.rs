@@ -4319,8 +4319,8 @@ impl LostCause {
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
     /// the link could not read, a close that gave up on its peer or one that ended in order) as
     /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
-    /// side found, what the peer sent that it could not take, and its own close however it ended, by
-    /// their own kinds.
+    /// side found, what the peer sent that it could not take, a certificate that ran out, and its own
+    /// close however it ended, by their own kinds.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -4338,8 +4338,10 @@ impl LostCause {
             | Self::ClosedHere
             | Self::UnknownPriority
             | Self::ReliableGap
-            | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
-            Self::CertificateExpired => LinkCause::new(LinkCauseKind::Other, 0),
+            | Self::Unreadable
+            | Self::CertificateExpired => LinkCause::new(LinkCauseKind::Other, 0),
+            #[cfg(feature = "call-cause")]
+            Self::CertificateExpired => LinkCause::new(LinkCauseKind::Secure, 0),
             Self::Stated(cause) => cause,
             #[cfg(feature = "call-cause")]
             Self::Channel(code) => LinkCause::new(LinkCauseKind::Secure, code),

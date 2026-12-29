@@ -289,13 +289,12 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
             Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
-            Refusal::ScoutNotSent => LinkCauseKind::NoSocket,
-            Refusal::HandshakeEnded(_)
-            | Refusal::ScoutSocketsLost
-            | Refusal::LinkLost
-            | Refusal::GroupLinkDidNotOpen
-            | Refusal::SessionClosed
-            | Refusal::FacesFull => LinkCauseKind::Other,
+            Refusal::ScoutNotSent | Refusal::GroupLinkDidNotOpen => LinkCauseKind::NoSocket,
+            Refusal::FacesFull => LinkCauseKind::EntityLimit,
+            Refusal::SessionClosed => LinkCauseKind::WrongState,
+            Refusal::HandshakeEnded(_) | Refusal::ScoutSocketsLost | Refusal::LinkLost => {
+                LinkCauseKind::Other
+            }
         };
         LinkCause::new(kind, 0)
     }
