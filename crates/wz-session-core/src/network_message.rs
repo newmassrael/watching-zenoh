@@ -2358,6 +2358,23 @@ pub fn declares(head: &[u8]) -> bool {
 
 /// Whether a host may leave the network message of the header `header` unread
 /// ([`EachRecord::leaves_answer`]): one that answers ([`answers`]), or a Declare of any kind.
+// Gated as the walk that asks it is (`pull`); a session's fragments (`drive::leaves_answer`) ask it
+// in builds that have the walk.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        all(
+            test,
+            feature = "alloc",
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
 #[inline(always)]
 pub(crate) fn may_be_left(header: u8) -> bool {
     #[cfg(feature = "codec-declare")]
