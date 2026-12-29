@@ -524,7 +524,7 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
 }
 
 /// The session's policies, with `link-refusal` at `value`.
-fn refusing(
+pub(super) fn refusing(
     config: &CoopConfig,
     value: wz_session_core::policy::LinkRefusal,
 ) -> wz_session_core::policy::SessionPolicy {

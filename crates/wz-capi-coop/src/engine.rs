@@ -9151,6 +9151,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// What the session's links came to so far, read for whether it holds a transport
     /// ([`transport_under`]).
     links_so_far: LinksSoFar,
+    /// How many links taken off the ports were closed for want of a face, as the log tells of them
+    /// (`Session::refuse_unplaced`).
+    #[cfg(feature = "listen")]
+    links_unplaced: Doublings,
     /// The publishers gated on each link by their history (`link-history-gate`), a table beside
     /// the write filters' that names each by its filter.
     #[cfg(feature = "link-history-gate")]
@@ -17860,6 +17864,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at).engine.standing));
             left_empty(addr_of_mut!((*at).engine.links_so_far));
             #[cfg(feature = "listen")]
+            addr_of_mut!((*at).engine.links_unplaced).write(Doublings::new());
+            #[cfg(feature = "listen")]
             if listens_alone {
                 addr_of_mut!((*at).engine.links_so_far).write(LinksSoFar::PortsAlone);
             }
@@ -18024,6 +18030,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             aggregation: _,
                         released: _,
                         links_so_far: _,
+                        #[cfg(feature = "listen")]
+                            links_unplaced: _,
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         #[cfg(wz_reached_faces)]

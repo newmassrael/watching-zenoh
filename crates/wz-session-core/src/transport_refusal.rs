@@ -188,7 +188,9 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => "handshake_sizes_refused",
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
-            Refusal::HandshakeEnded(_) => "handshake_ended",
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
             Refusal::LinkLost => "link_lost",
@@ -629,6 +631,8 @@ mod tests {
     fn a_refusal_is_told_by_its_cause_in_one_word() {
         let mut causes = std::vec![
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer),
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),

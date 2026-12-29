@@ -17,7 +17,7 @@ use crate::locator_grammar::{
     split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule, KEY_SEPARATOR,
     PAIR_SEPARATOR, TLS_MATERIAL,
 };
-use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
+use crate::text_out::{show, socket_addr_text, PieceOut, Pieces, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
 /// [`read_endpoint`], and every reader after it tests the tag. Whether a build carries a link of
@@ -381,6 +381,19 @@ pub struct EndpointText<'a> {
     pub metadata: &'a str,
     /// The config.
     pub config: ConfigText<'a>,
+}
+
+impl Pieces for EndpointText<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        self.write(out);
+    }
+}
+
+/// The text as [`EndpointText::write`] puts it: what a log line names a link's end by.
+impl core::fmt::Display for EndpointText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
+    }
 }
 
 impl EndpointText<'_> {
@@ -1137,14 +1150,16 @@ mod tests {
         ));
         for at in [v4, v6] {
             let mut out: FixedText<64> = FixedText::new();
-            EndpointText {
+            let text = EndpointText {
                 scheme: "udp",
                 address: AddressText::Socket(at),
                 metadata: "rel=1",
                 config: ConfigText::Span(""),
-            }
-            .write(&mut out);
-            assert_eq!(out.finish(), Ok(alloc::format!("udp/{at}?rel=1").as_str()));
+            };
+            text.write(&mut out);
+            let written = alloc::format!("udp/{at}?rel=1");
+            assert_eq!(out.finish(), Ok(written.as_str()));
+            assert_eq!(alloc::format!("{text}"), written, "as a log line writes it");
         }
     }
 }
