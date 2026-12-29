@@ -1444,6 +1444,94 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
     }
 }
 
+/// The error replies a get's closure was called with, and how often it was dropped.
+#[cfg(feature = "config-policy")]
+type Told = [AtomicUsize; 2];
+
+/// A get's callback: each error reply counted.
+#[cfg(feature = "config-policy")]
+unsafe extern "C" fn hear_error(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+    if !crate::get::z_reply_is_ok(reply) {
+        (*context.cast::<Told>())[0].fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A told get's closure's drop: each counted.
+#[cfg(feature = "config-policy")]
+unsafe extern "C" fn count_end(context: *mut c_void) {
+    (*context.cast::<Told>())[1].fetch_add(1, Ordering::SeqCst);
+}
+
+/// A querier's get made before the steps opened the links is told so as a session's get is, by one
+/// error reply before its closure is dropped in the call, whether `send-without-link` refuses a
+/// write with no link or accepts it, as a session that accepts judges its filters with no peer.
+/// The CONTROL is the session's get, told alike under both. Turned red by a querier's get its filter
+/// ends with nothing said while a node is ahead (`Session::write_filter_holds_back`).
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_querier_get_before_the_steps_opened_the_links_is_told_as_a_get_is() {
+    let told = |write: Write, value: &'static core::ffi::CStr| {
+        let world = World::new();
+        let heard = Told::default();
+        // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+        // owned value starts null and is let go of before the world ends, and `heard` outlives
+        // both sessions.
+        unsafe {
+            let listening = world.listening();
+            world.configure_next_open(move |config| {
+                for (policy, value) in [
+                    (c"link-activation", c"at-first-run"),
+                    (c"send-without-link", value),
+                ] {
+                    let stated = crate::config_policy::zext_config_set_policy(
+                        config,
+                        policy.as_ptr(),
+                        value.as_ptr(),
+                    );
+                    assert_eq!(stated, Z_OK, "{policy:?}: a test build holds each value");
+                }
+            });
+            let driven = world.driven();
+            let zs = z_session_loan(driven.place());
+            assert_eq!(faces_up(&driven), 0, "the open returned before the link");
+            let writers = Writers::declare(zs, Write::QuerierGet);
+            let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(
+                    &mut closure,
+                    Some(hear_error),
+                    Some(count_end),
+                    core::ptr::from_ref(&heard).cast_mut().cast(),
+                ),
+                Z_OK
+            );
+            let closure = z_closure_reply_move(&mut closure);
+            let code = if write == Write::QuerierGet {
+                z_querier_get(
+                    z_querier_loan(&writers.querier),
+                    c"".as_ptr(),
+                    closure,
+                    core::ptr::null_mut(),
+                )
+            } else {
+                z_get(zs, &key(), c"".as_ptr(), closure, core::ptr::null_mut())
+            };
+            let at_return = [0, 1].map(|at: usize| heard[at].load(Ordering::SeqCst));
+            writers.let_go();
+            world.end([driven, listening]);
+            (code, at_return)
+        }
+    };
+    for value in [c"refuse", c"accept"] {
+        assert_eq!(
+            told(Write::Get, value),
+            (Z_OK, [1, 1]),
+            "CONTROL: {value:?}"
+        );
+        assert_eq!(told(Write::QuerierGet, value), (Z_OK, [1, 1]), "{value:?}");
+    }
+}
+
 /// The waits of a write to a peer that reads nothing, against the build's and the document's: a
 /// module of its own, which one leg runs in a build that states both limits.
 #[cfg(not(wz_additional_apart))]
