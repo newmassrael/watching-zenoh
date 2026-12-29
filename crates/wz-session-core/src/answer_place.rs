@@ -218,8 +218,11 @@ impl crate::response_sink::ResponseSink for StayingFinals<'_> {
         sent
     }
 
+    /// No window for a query the link hands again: an answer put in one is told as sent before its
+    /// frame asks for room, and a frame that then finds none is lost with every answer in it. Each
+    /// answer is a frame of its own there, so what its queryable is told is what the link took.
     fn begin_burst(&self) -> bool {
-        self.sink.begin_burst()
+        !self.run.comes && self.sink.begin_burst()
     }
 
     fn end_burst(&self, opened: bool) {
@@ -359,5 +362,51 @@ mod tests {
             run.answer(|| Err(ReplyError::NoQuery)),
             Err(ReplyError::NoQuery)
         );
+    }
+}
+
+#[cfg(all(test, wz_requests_stay))]
+mod burst_tests {
+    use super::{AnswerPlace, AnswerRun, StayingFinals};
+    use crate::response_sink::{ReplySent, ResponseSink};
+    use core::cell::Cell;
+
+    /// A sink that counts the windows opened on it and sends nothing.
+    #[derive(Default)]
+    struct Windows(Cell<usize>);
+
+    impl ResponseSink for Windows {
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
+            Ok(())
+        }
+
+        fn send_response_final(
+            &self,
+            _request_id: crate::wire_id::RequestId,
+            _qos: crate::sample::QosLevel,
+        ) -> ReplySent {
+            Ok(())
+        }
+
+        fn begin_burst(&self) -> bool {
+            self.0.set(self.0.get() + 1);
+            true
+        }
+    }
+
+    /// A query its link hands again is answered in no window, and one it hands once in its sink's.
+    /// Turned red by a window opened whatever the link does with the query.
+    #[test]
+    fn a_query_its_link_hands_again_is_answered_in_no_window() {
+        for (comes, windows) in [(true, 0), (false, 1)] {
+            let sink = Windows::default();
+            let run = AnswerRun::from(AnswerPlace::NONE, comes);
+            let finals = StayingFinals {
+                run: &run,
+                sink: &sink,
+            };
+            assert_eq!(finals.begin_burst(), !comes);
+            assert_eq!(sink.0.get(), windows, "comes again: {comes}");
+        }
     }
 }
