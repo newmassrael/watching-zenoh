@@ -20424,7 +20424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let Some(RowSend { part }) = send.as_mut().and_then(|send| send.tx()) else {
-            let walk = owed::OwedWalk::Read;
+            let walk = owed::WalkBy::Read;
             return left(self.write_owed(at, None, (ask, ask), walk, &none, gone));
         };
         #[cfg(feature = "group")]
@@ -20480,7 +20480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(OwedOn::Link(actions)) => Some(*actions),
             _ => None,
         };
-        let all = self.write_owed(at, on, (ask, ask), owed::OwedWalk::Read, &answers, gone);
+        let all = self.write_owed(at, on, (ask, ask), owed::WalkBy::Read, &answers, gone);
         #[cfg(wz_place_waits)]
         if let Some(actions) = link.filter(|_| !all) {
             self.note_chain_ahead(face, actions);
@@ -20529,13 +20529,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         on: Option<OwedOn<'_, L, C>>,
         (ask, final_ask): (RoomAsk, RoomAsk),
-        walk: owed::OwedWalk,
+        walk: owed::WalkBy,
         answers: &dyn Fn(&wz_session_core::query_plane::UnsentFinal) -> Option<bool>,
         gone: &core::cell::Cell<u32>,
     ) -> bool {
         use wz_session_core::tx_deadline::TxExpiry;
         let mark = self.direct.get(at).map(|face| &face.words.owes);
-        let kept_by = mark.filter(|_| walk == owed::OwedWalk::Read);
+        let kept_by = mark.filter(|_| walk == owed::WalkBy::Read);
         // The next Final its row owes the place, once one was read: read again with the last let go
         // of.
         let mut next = None;
@@ -20543,7 +20543,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The end of a turn that waited in the link's line has its turn there: its Final leaves
             // before the replies of other queries held meanwhile, which hold no other end back.
             #[cfg(wz_replies_in_line)]
-            let past_held = if walk == owed::OwedWalk::End && self.rooms.line_goes_first(at) {
+            let past_held = if walk == owed::WalkBy::End && self.rooms.line_goes_first(at) {
                 let row = next
                     .take()
                     .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)));
@@ -20835,7 +20835,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 to.place(),
                 Some(on),
                 (ask, RoomAsk::Tries),
-                owed::OwedWalk::Reply,
+                owed::WalkBy::Reply,
                 &of_link,
                 &gone,
             );

@@ -340,6 +340,7 @@ publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 
 [dependencies]
 libfuzzer-sys = "0.4.10"
