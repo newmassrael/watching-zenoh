@@ -193,6 +193,9 @@ struct State {
     renumber_acks: Option<u64>,
     /// How many `OpenAck`s were carried renumbered.
     renumbered: usize,
+    /// How many batches the world carries before the one it loses (`World::lose_batch`).
+    #[cfg(feature = "config-policy")]
+    loses: Option<usize>,
     /// The ends whose stream went with nothing told to them: what they send is taken and goes
     /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
     /// the connection stands.
@@ -247,7 +250,8 @@ struct State {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     statements: Vec<Configure>,
 }
@@ -260,7 +264,8 @@ struct State {
     feature = "config-limits",
     feature = "config-policy",
     feature = "entropy-source",
-    feature = "link-tasks"
+    feature = "link-tasks",
+    feature = "unstable-api"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
 
@@ -543,10 +548,21 @@ impl World {
     /// call that waits on this thread for room no turn brings ends its wait.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]
@@ -657,6 +673,19 @@ impl World {
         })
     }
 
+    /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
+    /// its has no room for waits for none.
+    #[cfg(all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    ))]
+    pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
+        self.open(Z_CONFIG_LISTEN_KEY, true)
+    }
+
     /// The listening session, driven by the application, whose listener's open the program answers
     /// as under way: the open returns without it listening, and it listens from the step after
     /// [`Self::report_listen`] reports it up.
@@ -714,7 +743,8 @@ impl World {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     pub(crate) fn configure_next_open(
         &self,
@@ -860,10 +890,21 @@ impl World {
     /// [`Self::read_again`].
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]
@@ -881,10 +922,21 @@ impl World {
     /// ends that send to it writable.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]
@@ -907,6 +959,14 @@ impl World {
         self.state()
             .scripted
             .push((node.transport(), answer, taken));
+    }
+
+    /// Lose the batch the world is handed after `before` more of them, whichever end sends it: taken
+    /// whole by the program's stack and carried nowhere, as a network loses a datagram, with
+    /// neither end told.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_batch(&self, before: usize) {
+        self.state().loses = Some(before);
     }
 
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
@@ -1119,7 +1179,8 @@ impl World {
                 feature = "config-limits",
                 feature = "config-policy",
                 feature = "entropy-source",
-                feature = "link-tasks"
+                feature = "link-tasks",
+                feature = "unstable-api"
             ))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
@@ -1269,6 +1330,17 @@ impl World {
             }
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
+            }
+            #[cfg(feature = "config-policy")]
+            if !bytes.is_empty() {
+                match state.loses {
+                    Some(0) => {
+                        state.loses = None;
+                        return Some((ZEXT_LINK_OK, bytes.len()));
+                    }
+                    Some(before) => state.loses = Some(before - 1),
+                    None => {}
+                }
             }
             if let Some(at) = state
                 .scripted
@@ -1573,9 +1645,9 @@ impl World {
         };
         assert_eq!(
             refused, None,
-            "a step of a session of the world was refused"
+            "{what}: a step of a session of the world was refused"
         );
-        assert!(!restless, "an open's turn never came to rest");
+        assert!(!restless, "{what}: an open's turn never came to rest");
         assert!(reached, "STALL: {what} after {TURNS} turns");
     }
 

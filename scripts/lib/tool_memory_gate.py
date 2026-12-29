@@ -13,8 +13,9 @@ from /proc while it runs; a cap stops the group, so a measurement cannot take a 
 `--check` is red where a tool of scripts/lib (a file with a `__main__` block) has no table, or does
 not call `hold`; where a table names no script, a flag its script does not name, or a value out of
 its form; and, for each `--selftest` table of a tool the change touches (with `--all`, of every tool whose
-selftest is no leg of `LANE`), where that run held more than its budget or failed. A selftest is the
-tool's representative input and takes seconds, so the check is a gate a push can run. A leg of the lane
+selftest is no leg of `LANE`), where that run held more than its budget, or failed and no other lane runs
+it to say so. A selftest is the tool's representative input and takes seconds, so the check is a gate a push
+can run. A leg of the lane
 that runs a selftest is its measurement: the tool holds itself to its budget there (`tool_memory.hold`)
 and ends `OVER_BUDGET` past it, so `--all`, the lane's own form, does not run it a second time. `--range A..B` runs no selftest and
 says only what the table and the `__main__` blocks say of the tools that range changes: what a
@@ -64,6 +65,7 @@ TABLE = f"{LIB}/{tool_memory.TABLE}"
 LANE = "C0"
 RUNCI = "scripts/run-ci.sh"
 _OWN_SELFTEST = re.compile(r"^python3(?: -[IB])* " + LIB + r"/([a-z0-9_]+\.py) --selftest(?: (?:2?>).*)?$")
+_RUN_SELFTEST = re.compile(r"\b([a-z0-9_]+\.py)[\"']? --selftest\b")
 #: How often a measured child is read, and every how many reads its whole group.
 POLL_SECONDS = 0.1
 GROUP_POLLS = 5
@@ -193,9 +195,10 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     return Measured(peak, held, forks, group, None if stopped else child.returncode, stopped, seconds, biggest)
 
 
-def verdict(name: str, mem_mb: int, got: Measured) -> str | None:
-    """What is wrong with a measured run's memory, None when nothing is. A run that failed on its
-    own is its own lane's red, not this gate's: what it held is judged all the same."""
+def verdict(name: str, mem_mb: int, got: Measured, alone: bool = False) -> str | None:
+    """What is wrong with a measured run, None when nothing is. A run that failed on its own is the red
+    of the lane that runs it, what it held judged here all the same; `alone`, no lane does, and it is a
+    finding here."""
     if got.stopped:
         return f"{name}: stopped, {got.stopped}"
     if got.rc in (OVER_BUDGET, KILLED):
@@ -203,6 +206,8 @@ def verdict(name: str, mem_mb: int, got: Measured) -> str | None:
     if got.peak_mb > mem_mb:
         return (f"{name}: held {got.peak_mb:.0f} MB, over its budget of {mem_mb} MB ({TABLE}); a tool "
                 f"that grows with its input reads it as a stream (docs/design/tool-memory-budgets.md)")
+    if alone and got.rc:
+        return f"{name}: failed (ended {got.rc}), and no other lane runs it: python3 {LIB}/{name} says why"
     return None
 
 
@@ -353,6 +358,18 @@ def lane_selftests(root: pathlib.Path) -> set[str]:
     return out
 
 
+def run_elsewhere(root: pathlib.Path) -> set[str]:
+    """The tools whose `--selftest` a line of `RUNCI` or of a workflow runs: that run tells its failure. The
+    port of a gate to another program is no run of the script it is named by."""
+    out: set[str] = set()
+    for path in (root / RUNCI, *sorted((root / ".github/workflows").glob("*.yml"))):
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.lstrip().startswith("#"):
+                    out.update(_RUN_SELFTEST.findall(line))
+    return out
+
+
 def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/main",
           say: Callable[[str], None] = lambda line: print(line, flush=True)) -> list[str]:
     """What is wrong with the table and with the runs of its selftests, each run's memory said: of the
@@ -372,6 +389,7 @@ def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/mai
         say(f"  {len(held_there)} selftest(s) are legs of Layer {LANE}, which hold themselves there; {len(runs)} run here")
     if not runs:
         return found
+    told = run_elsewhere(root)
     import concurrent.futures  # noqa: PLC0415 -- a held tool does not measure
     import jobs as wz_jobs  # noqa: PLC0415
 
@@ -383,7 +401,7 @@ def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/mai
         for b, got in zip(runs, pool.map(run, runs)):
             say(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}"
                 + (f"  (ended {got.rc})" if got.rc not in (0, None) else ""))
-            finding = verdict(b.name, b.mem_mb, got)
+            finding = verdict(b.name, b.mem_mb, got, b.script not in told)
             if finding:
                 found.append(finding)
     return found
@@ -1003,6 +1021,7 @@ def selftest() -> int:
             found = check(root, say=said.append)
         expect("check says each selftest it ran", any("grows.py --selftest  (ended 75)" in line for line in said), said)
         want = ("grows.py --selftest: ended 75, stopped by its own budget",
+                "fails.py --selftest: failed (ended 3), and no other lane runs it",
                 "nohold.py: a tool whose __main__ does not call",
                 # Red if a hold written in a string counted, or one after the tool's work.
                 "decoy.py: a tool whose __main__ does not call",
@@ -1035,6 +1054,20 @@ def selftest() -> int:
                and not any("holds.py --selftest" in line for line in alone + left)
                and any("grows.py --selftest" in line for line in alone), (lane_selftests(root), alone, left))
         (root / "scripts" / "run-ci.sh").unlink()
+        # Red if a selftest that fails and no lane runs passes, or one is a finding here beside its lane's red.
+        apart = root / "apart"
+        (apart / LIB).mkdir(parents=True)
+        (apart / LIB / "quiet.py").write_text(tool("if sys.argv[1:] == ['--selftest']:\n    sys.exit(3)"))
+        (apart / TABLE).write_text(table(("quiet.py", 100, "local"), ("quiet.py --selftest", 100, "local")))
+        (apart / RUNCI).write_text("# python3 scripts/lib/quiet.py --selftest\n"
+                                   "bash scripts/wz-verify.sh quiet --selftest\n")
+        with wz_jobs.fixed(1):
+            unsaid = check(apart, say=alone.append)
+            (apart / RUNCI).write_text("python3 scripts/lib/quiet.py --selftest || rc=$?\n")
+            said_there = check(apart, say=alone.append)
+        expect("a selftest that fails is a finding where no lane runs it", len(unsaid) == 1
+               and unsaid[0].startswith("quiet.py --selftest: failed (ended 3), and no other lane"), unsaid)
+        expect("and is its lane's red where one does", said_there == [], said_there)
         # Red if a landing is refused for a tool it does not change, or passes one it adds with no row.
         budgets_now = read_table(lib / "tool_budgets.toml")
         of_two = table_findings(root, budgets_now, {"norow.py", "holds.py"})
