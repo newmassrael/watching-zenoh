@@ -3783,7 +3783,7 @@ mod stalled_link {
             });
             let expected: Vec<bool> = [false, true]
                 .iter()
-                .flat_map(|declared| std::iter::repeat(*declared).take(changed))
+                .flat_map(|declared| std::iter::repeat_n(*declared, changed))
                 .collect();
             assert_eq!(told, expected, "each once, in order (seed {seed:#x})");
         });
