@@ -56,6 +56,11 @@ pub(super) struct Answers {
 }
 
 impl Answers {
+    /// Whether none waits to be put.
+    const fn is_none(&self) -> bool {
+        self.len == 0
+    }
+
     /// Whether one more, whatever its numbers, may find no room.
     pub(super) const fn is_full(&self) -> bool {
         !self.has_room_for(1)
@@ -324,6 +329,10 @@ pub struct PlaceSlot {
     /// The transfer it named when it was given to another, by its name alone, while a word on it
     /// may still come.
     former: Option<Former>,
+    /// Whether the last piece heard under the name of its transfer left that one's message
+    /// unfinished. In arrival order a piece says no place, so this alone tells the rest of a
+    /// message that failed from the next message under the name.
+    unfinished: bool,
     /// Whether the program was told of what it holds.
     told: bool,
     /// Whether the program is still to be told of a transfer that opened with its first piece.
@@ -355,6 +364,7 @@ impl Default for PlaceSlot {
             said: None,
             heard_ms: 0,
             former: None,
+            unfinished: false,
             told: false,
             opened: false,
             refusal: Refusal::Busy,
@@ -386,16 +396,16 @@ impl PlaceSlot {
     }
 
     /// Whether it may be given to another transfer: the one it names is over, and the one it
-    /// remembers from before is no failure whose end may still be asked, which only it answers.
-    fn gives_way(&self, now_ms: u64, options: &Options) -> bool {
+    /// remembers from before is no failure still to be told apart, which only it does. One whose
+    /// own name nothing more is asked of takes that one's name with it.
+    fn gives_way(&self, now_ms: u64, options: &Options, plan: &TransferPlan<'_>) -> bool {
         let over = matches!(
             self.state(),
             ReceivingState::Returned | ReceivingState::Lost
         );
-        let keeps = self.former.is_some_and(|former| {
-            former.word == EndWord::NotThere && former.remembers(now_ms, options)
-        });
-        over && !self.renamed && !keeps
+        let keeps = |former: Former| former.stays(now_ms, options, plan);
+        let gives = !self.renamed && !self.former.is_some_and(keeps);
+        over && (gives || !is_asked_of(plan, self.unfinished))
     }
 
     /// What it remembers of the transfer it names once it is given to another.
@@ -407,7 +417,20 @@ impl PlaceSlot {
             numbers,
             heard_ms: self.heard_ms,
             word,
+            unfinished: self.unfinished && word == EndWord::NotThere,
         })
+    }
+
+    /// Whether its transfer failed by this side's word alone (`Receiving::SEND_ABORT`): neither its
+    /// sender gave it up nor asked its end.
+    fn gave_up(&self) -> bool {
+        end_word_of(self.state()) == Some(EndWord::NotThere)
+            && !matches!(self.why, Failure::Aborted | Failure::Incomplete)
+    }
+
+    /// Whether its transfer failed and more of that one's message may come.
+    fn is_cut_short(&self) -> bool {
+        self.unfinished && end_word_of(self.state()) == Some(EndWord::NotThere)
     }
 
     #[inline]
@@ -509,7 +532,7 @@ impl PlaceSlot {
         };
         // The cut holds the end inside the place.
         let end = start + message.chunk.len();
-        let last = message.role(Role::Last).is_some_and(|last| last != 0);
+        let last = is_last(message);
         let total = total.or(last.then_some(end as u64));
         if (last && total != Some(end as u64))
             || (plan.order == PieceOrder::Strict && start > front)
@@ -542,6 +565,8 @@ struct Former {
     heard_ms: u64,
     /// Whether its message is there.
     word: EndWord,
+    /// Whether more of its message may come ([`PlaceSlot::unfinished`]).
+    unfinished: bool,
 }
 
 impl Former {
@@ -555,6 +580,29 @@ impl Former {
         };
         now_ms < self.heard_ms.saturating_add(ms)
     }
+
+    /// Whether it is a failure of which something may still be asked at `now_ms`.
+    fn stays(&self, now_ms: u64, options: &Options, plan: &TransferPlan<'_>) -> bool {
+        self.word == EndWord::NotThere
+            && self.remembers(now_ms, options)
+            && is_asked_of(plan, self.unfinished)
+    }
+}
+
+/// Whether `message`, a piece, says it is the last of its message.
+#[inline]
+fn is_last(message: &Message<'_>) -> bool {
+    message.role(Role::Last).is_some_and(|last| last != 0)
+}
+
+/// Whether anything of `plan`'s protocol heard late is told by the name of a transfer that is over:
+/// an offer or an end, or, where its message is `unfinished`, a piece in arrival order. A piece that
+/// says its place is late by that.
+fn is_asked_of(plan: &TransferPlan<'_>, unfinished: bool) -> bool {
+    unfinished
+        || plan.order != PieceOrder::Arrival
+        || plan.class(Class::Offer).is_some()
+        || plan.class(Class::End).is_some()
 }
 
 /// How long a place still names the transfer `numbers` are of once that is over, since the last
@@ -1070,7 +1118,7 @@ impl Endpoint<'_, '_> {
         let free = places
             .position(|place| is_free(place) && place.owes.is_none())
             .or_else(|| self.places.iter().position(is_free));
-        let gives_way = |place: &PlaceSlot| place.gives_way(now_ms, options);
+        let gives_way = |place: &PlaceSlot| place.gives_way(now_ms, options, &self.plan);
         let at = free.or_else(|| self.places.iter().position(gives_way));
         // What opens with its first piece is not answered, so there is nothing to judge.
         let offered = message.class == Class::Offer;
@@ -1082,7 +1130,7 @@ impl Endpoint<'_, '_> {
             return Err(Refusal::Busy);
         }
         let place = self.places.get_mut(at).ok_or(Refusal::Busy)?;
-        if free.is_none() {
+        if free.is_none() && is_asked_of(&self.plan, place.unfinished) {
             place.former = place.remembered();
         }
         place.numbers = message.numbers.of_transfer();
@@ -1161,6 +1209,7 @@ impl Endpoint<'_, '_> {
         };
         place.again = false;
         place.renamed = false;
+        place.unfinished = false;
         place.heard_ms = now_ms;
         place.empty();
         self.drive_place(at, event, now_ms);
@@ -1180,11 +1229,61 @@ impl Endpoint<'_, '_> {
             place = self.place_of(message, false);
         }
         if place.is_none() && self.plan.class(Class::Offer).is_none() {
+            if self.goes_on(heard) {
+                return None;
+            }
             // Nothing is answered, so a transfer that cannot be taken is passed over.
-            let _ = self.open(heard);
+            if self.open(heard) == Err(Refusal::Busy) {
+                self.pass_over(heard);
+            }
             place = self.place_of(message, false);
         }
         place
+    }
+
+    /// Whether the piece `heard` is, in arrival order, one more of a message that is over and that a
+    /// place remembers by its name: one that failed, or that none was free for. Opened with it, a
+    /// message would be handed over whole without what came before.
+    fn goes_on(&mut self, heard: &Heard<'_>) -> bool {
+        if self.plan.order != PieceOrder::Arrival {
+            return false;
+        }
+        let (now_ms, options) = (heard.now_ms, &self.options);
+        let of = |former: &&mut Former| {
+            former.unfinished
+                && former.remembers(now_ms, options)
+                && former.numbers.same_transfer(&heard.message.numbers)
+        };
+        let formers = self.places.iter_mut();
+        let former = formers.filter_map(|place| place.former.as_mut()).find(of);
+        former.is_some_and(|former| {
+            former.unfinished = !is_last(&heard.message);
+            true
+        })
+    }
+
+    /// The message whose first piece is `heard` is taken by no place: in arrival order one that has
+    /// no failure to remember keeps its name, as nothing in the pieces after it says that they are
+    /// not the first.
+    #[inline(never)]
+    fn pass_over(&mut self, heard: &Heard<'_>) {
+        if self.plan.order != PieceOrder::Arrival || is_last(&heard.message) {
+            return;
+        }
+        let (now_ms, options, plan) = (heard.now_ms, &self.options, &self.plan);
+        let mut formers = self.places.iter_mut().map(|place| &mut place.former);
+        let stays = |former: &Former| former.stays(now_ms, options, plan);
+        if let Some(former) = formers.find(|former| !former.as_ref().is_some_and(stays)) {
+            let mut numbers = heard.message.numbers.of_transfer();
+            numbers.set(Role::LeaseMs, options.lease_ms);
+            numbers.set(Role::Reason, 0);
+            *former = Some(Former {
+                numbers,
+                heard_ms: now_ms,
+                word: EndWord::NotThere,
+                unfinished: true,
+            });
+        }
     }
 
     /// The transfer of the place at `at` is at its first piece again.
@@ -1227,18 +1326,26 @@ impl Endpoint<'_, '_> {
         let arrival = self.plan.order == PieceOrder::Arrival;
         let mut at = self.place_of(message, false);
         // A piece in arrival order says no place, so any may be a transfer's first.
+        let last = is_last(message);
         if arrival || message.role(Role::Index).or(message.role(Role::Offset)) == Some(0) {
             let under_way = at.and_then(|at| self.places.get(at)).is_some_and(|place| {
                 // In arrival order a piece of a transfer under way is its next, not its first.
-                let next = arrival && place.state() == ReceivingState::Receiving;
-                !place.again && (offered || next)
+                // One of a transfer that failed is the rest of its message, until the last of it.
+                let next = place.state() == ReceivingState::Receiving || place.is_cut_short();
+                !place.again && (offered || arrival && next)
             });
             if !under_way {
                 at = self.begin(at, heard);
             }
         }
         let Some((at, place)) = at.and_then(|at| Some((at, self.places.get_mut(at)?))) else {
-            self.heard_elsewhere(heard);
+            let former = self.heard_elsewhere(heard);
+            // One word for all that comes between two puts: the sender needs no more of them.
+            if let Some(former) = former.filter(|former| former.word == EndWord::NotThere) {
+                if self.answers.is_none() {
+                    self.say_of_former(heard, former, Class::Abort, Says::Nothing);
+                }
+            }
             return;
         };
         place.heard(now_ms, &self.options);
@@ -1247,7 +1354,11 @@ impl Endpoint<'_, '_> {
             .get_mut(at * self.place_bytes..)
             .unwrap_or_default();
         let room = room.get_mut(..self.place_bytes).unwrap_or_default();
-        match place.join(message, &self.plan, self.piece_bytes.get(), room) {
+        let joined = place.join(message, &self.plan, self.piece_bytes.get(), room);
+        place.unfinished = !last && joined != Joined::Whole;
+        match joined {
+            // A piece of a transfer this side gave up: its sender did not hear so.
+            Joined::Nothing if place.gave_up() => self.owe(at, Word::Abort),
             Joined::Nothing => {}
             Joined::Part => {
                 let before = place.state();
@@ -1574,6 +1685,7 @@ enum Again {
 }
 
 /// What joining a piece did.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Joined {
     /// Nothing: the place holds it already, or takes none now.
     Nothing,

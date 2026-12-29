@@ -41,6 +41,14 @@
 //! alike. What it cannot hold: every message of a transfer from its last one heard to an end asked
 //! late lost for longer than the place lingers, the end then answered by a stranger as done.
 //!
+//! A message ends once. A piece of a transfer that failed joins nothing while the place names it,
+//! and is answered with an abort again where the protocol has one, unless its sender ended it. In
+//! `arrival` order a piece says no place, so a message no offer opens is told from the rest of a
+//! failed one by its name alone: the name is passed over until a piece says it is the last, and
+//! where none does, until nothing under it was heard for as long as a place lingers. So is a message
+//! whose first piece found every place taken, as long as a place has no failure to remember; past
+//! that many at once, the rest of one more is taken for a message of its own.
+//!
 //! The same lease keeps apart the transfers of two endpoints a node has one after the other under
 //! the same ids: an endpoint made puts nothing of what it sends, and takes nothing it hears for an
 //! answer to it, for three times the lease since it is first told the time, by when every word on
