@@ -95,6 +95,8 @@ fn a_dial_a_full_listener_refuses_is_told_at_each_try_by_how_it_ended() {
         ] {
             let sim = Sim::new(seed);
             let (_full, _held, endpoint) = full_listener(&sim, value);
+            // The open waits between two tries with nothing of the world due.
+            sim.spend_idle_waits();
             let config = client_config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xc2),
