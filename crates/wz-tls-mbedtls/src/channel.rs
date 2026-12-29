@@ -39,6 +39,9 @@ pub enum TlsError {
     /// A chain session lacked the identity or roots its role needs, or a PEM held no
     /// certificate or key, or a certificate chain and its key were not a pair.
     NoTrust,
+    /// An identity's certificate chain is longer than one message of the handshake this build
+    /// sends, so no session could present it.
+    ChainTooLong,
     /// Mbed TLS's or PSA's own code, negative.
     Code(i32),
 }
@@ -50,6 +53,7 @@ impl TlsError {
             ffi::E_NO_PEER_CERT => TlsError::NoPeerCertificate,
             ffi::E_STATE => TlsError::State,
             ffi::E_NO_TRUST => TlsError::NoTrust,
+            ffi::E_CHAIN_TOO_LONG => TlsError::ChainTooLong,
             ffi::PSA_ERROR_INSUFFICIENT_MEMORY => TlsError::OutOfMemory,
             other => TlsError::Code(other),
         }
@@ -201,7 +205,8 @@ impl Identity {
     /// An identity a certificate authority made: `chain` is the end's own certificate and then
     /// its intermediates, `key` the end's own private key (PKCS#8 or SEC1), both PEM. A key that
     /// is not the first certificate's is [`TlsError::Code`] of Mbed TLS's refusal here, not a
-    /// failed handshake later.
+    /// failed handshake later, and so is a chain longer than this build sends, which is
+    /// [`TlsError::ChainTooLong`].
     pub fn from_pem(chain: &CStr, key: &CStr) -> Result<Self, TlsError> {
         let (chain, key) = (chain.to_bytes_with_nul(), key.to_bytes_with_nul());
         let mut raw = ptr::null_mut();

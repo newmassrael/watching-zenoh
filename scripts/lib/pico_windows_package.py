@@ -1051,7 +1051,8 @@ APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "wcslen", "strchr", "strstr", "malloc", "free",
     "realloc", "fmod", "fmodf",
-    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
+    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "DllMain",
+    "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
