@@ -1225,7 +1225,8 @@ fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
 /// A blocking put to both clients longer than a link's ring, whose clients' connections are reset
 /// while it waits for their links to take the rest of their chains: with one reset the put goes on
 /// to the other client, which hears it whole, and is told it was taken in part; with both reset no
-/// link took it, and it is answered unreached, as a put made once a node of the set is gone is.
+/// link took it, and it is answered the loss, where a put made once a node of the set is gone is
+/// answered unreached.
 /// CONTROL: the connections were reset inside the put. Turned red by a set's answer that is one
 /// link's loss whatever the others took (`Session::nodes_answer` past `SendWait::answer`), or by one
 /// that hides the reset link.
