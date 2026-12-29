@@ -19838,6 +19838,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if moved {
                 face.words.progress.rests_anew();
             }
+            // Taken in the order every send takes them, so a send made under the session's lock, or the
+            // lock its sends share, finds the place free as it reads it.
+            #[cfg(wz_place_waits)]
+            let _turn = self.try_place_turn()?;
+            #[cfg(not(wz_place_waits))]
+            let _turn = self.place_turn();
             match hold_written(face, false) {
                 Lend::Lent(mut held) => {
                     Some(Self::taken_by_peer(&mut held).map_or(0, |(took, _)| took))
