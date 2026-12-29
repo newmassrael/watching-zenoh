@@ -517,7 +517,7 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
 /// order, in one datagram. CONTROL: the stack took none before the step, and the step read what came.
 /// Turned red by a step that sends nothing of the group's (`Session::write_left`), and by a put that
 /// leaves the batch as it is written (`TxRoute::leaves_to_step`), whose second is refused.
-#[cfg(feature = "link-facts")]
+#[cfg(feature = "listen")]
 #[test]
 fn puts_of_another_thread_on_a_stepped_sessions_group_leave_in_the_next_step() {
     use crate::tests::app_step::{elsewhere, this_thread};
@@ -557,6 +557,7 @@ fn puts_of_another_thread_on_a_stepped_sessions_group_leave_in_the_next_step() {
                 let whole: Vec<&[u8]> = marks.iter().map(|mark| &mark[..]).collect();
                 assert_eq!(heard, whole, "{case}");
             }
+            #[cfg(feature = "link-facts")]
             assert_eq!(member.lost(), 0, "{congestion:?}");
             SessionDrive::close(&*member.engine);
             member.transport.end_drive(this_thread());
