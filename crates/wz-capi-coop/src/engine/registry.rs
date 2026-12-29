@@ -3109,7 +3109,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
-        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        key: wz_session_core::wireexpr_resolve::KeyexprOut<'r>,
         came: &mut PushCame,
     ) -> LentPush<'r> {
         let Some((set, tables)) = self.push_face(face, came) else {
@@ -3197,7 +3197,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &'s mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'r, 'f>,
-        room: Option<&'s mut wz_session_core::wireexpr_resolve::KeyexprBuf>,
+        room: Option<wz_session_core::wireexpr_resolve::KeyexprOut<'s>>,
         finals: &mut impl RequestFinals,
     ) -> Result<
         Option<wz_session_core::query::pinned::PinnedQuery<'s>>,
@@ -3240,6 +3240,28 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         )?;
         rows.next_in(&looked.peer)
+    }
+
+    /// The bytes of the key `parts` name in the record `sender` sent on face `face`, read as that
+    /// record's dispatch reads it and composed nowhere: what the hand of a record whose key is past
+    /// the row it is composed in asks. `None` for a key that does not resolve, and a face the face
+    /// table no longer holds.
+    #[cfg(any(feature = "push", feature = "queryable"))]
+    pub(super) fn composed_key_len(
+        &mut self,
+        face: HeldFace,
+        sender: u64,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
+    ) -> Option<usize> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked.peer.subscribers().mapping_spaces_over(own);
+        parts.composed_len(&spaces.from_sender(sender))
     }
 
     /// The key the Request of face `face` that `record` lends names, read over the aliases of the

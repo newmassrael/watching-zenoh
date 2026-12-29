@@ -3511,6 +3511,38 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     }
 }
 
+/// Tell the group `group` names again, through `tell`, which answers whether it had room for one,
+/// what stands of the session's declarations and asks that its links reach, from the place `from`
+/// on in the order of the one walk of what a peer is told (`SessionTables::next_declared`): the
+/// place of the first there was no room for, which is told first as the walk goes on, or `None`
+/// once each was told.
+#[cfg(feature = "group")]
+#[inline(never)]
+pub(super) fn tell_group_again<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    group: super::group::NthGroup,
+    from: usize,
+    tell: &mut dyn FnMut(&Delta<'_>) -> bool,
+) -> Option<usize> {
+    let reach = AnswerReach::Group(group);
+    let mut at = from;
+    loop {
+        let here = at;
+        let mut said: Option<Delta<'_>> = None;
+        tables.next_declared(
+            &mut at,
+            ToldPasses::EVERY,
+            |on| reach.reaches(on.links()),
+            Telling::AsMade,
+            |_, _| true,
+            &mut said,
+        )?;
+        if said.is_some_and(|change| !tell(&change)) {
+            return Some(here);
+        }
+    }
+}
+
 #[cfg(feature = "group")]
 wz_session_core::thin_fn! {
     /// Where a group member's answer is written (`answer_member`): each reply offered to the group

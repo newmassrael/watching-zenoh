@@ -133,6 +133,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/transfer_endpoint/parts.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/receiving.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/sending.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/sending/links.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-schema/src/transfer_message.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_options.rs` | S11 | |
@@ -493,6 +494,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_pace.rs` | excluded: test | Test-only file by its name. |

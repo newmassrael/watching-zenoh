@@ -516,6 +516,115 @@ mod watched {
         );
     }
 
+    /// One stream holds what two rules leave there, each read on by its own end: a query with no room
+    /// among those kept, as its link owes an answer and other reads hold the room, and behind it a
+    /// Declare the watches' room has no place for, read beside the call of the watch of what the peer
+    /// held. The query is handed once its link has room, each declaration told once, in order and none
+    /// lost, once the call ended, and the query behind them all is answered too. CONTROL: the read
+    /// stopped before the query, and a Declare was left. Turned red by a query left that hides the Declare left after
+    /// it, or by one's end that reads on past the other.
+    #[cfg(all(
+        wz_leaves_declares,
+        wz_owes_answers,
+        feature = "queryable",
+        feature = "model"
+    ))]
+    #[test]
+    fn a_query_and_a_declaration_left_in_one_stream_are_each_read_on() {
+        use super::super::config_zid;
+        use super::super::queryable::{declare, reply_own};
+        use super::super::sim::{every_schedule, STAND_IN_AT};
+        use crate::{CoopConfig, EngineHold};
+        use core::sync::atomic::Ordering;
+
+        const HELD: (wz_session_core::wire_id::EntityId, &str) = (1, "demo/w/a");
+        const LIVE: [(wz_session_core::wire_id::EntityId, &str); 4] = [
+            (2, "demo/w/b"),
+            (3, "demo/w/c"),
+            (4, "demo/w/d"),
+            (5, "demo/w/e"),
+        ];
+        every_schedule(|sim| {
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xf6),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
+            let asked = Arc::new(Mutex::new(0_u32));
+            let count = Arc::clone(&asked);
+            declare(&engine, "demo/both/**", move |engine, query, row| {
+                *count.lock() += 1;
+                let _ = reply_own(engine, query, row, b"one");
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|seen| seen.declares) >= 1
+            });
+            router.send(Command::DeclareSubscriber(HELD.0, HELD.1));
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            router.send(Command::Query(1, "demo/both/a"));
+            sim.steps_until(&engine, 0, "the first query to be answered", || {
+                *asked.lock() == 1
+            });
+            let beside = engine.rooms_of_other_reads();
+            router.send(Command::Query(2, "demo/both/a"));
+            router.send(Command::DeclareSubscriberBatch(&LIVE));
+            router.send(Command::Query(3, "demo/both/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the read to stop at the query", || {
+                engine.reads_stopped_for_room()
+            });
+            assert_eq!(*asked.lock(), 1, "CONTROL: the query is left");
+            drop(beside);
+            sim.give_room(STAND_IN_AT);
+            sim.turn();
+            let told = Log::new();
+            let (into, session) = (Arc::clone(&told.sink), EngineHold::downgrade(&engine));
+            let slow: SharedCall = Arc::new(move |event: DeclWatchEvent<'_>| {
+                into(event);
+                let engine = session.upgrade().expect("the session telling its watch");
+                // Beside the call, on a thread that is not in it: a step inside one is refused.
+                wz_host_sync::model::scope(|threads| {
+                    threads.spawn(|| {
+                        for _ in 0..8 {
+                            if engine.takes.declares_left.load(Ordering::SeqCst) == 0 {
+                                SessionDrive::step_once(&*engine, 0).expect("a read beside a call");
+                            }
+                        }
+                    });
+                });
+            });
+            engine
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(slow),
+                )
+                .expect("a watch of a kind this build hears");
+            assert!(
+                engine.takes.declares_left.load(Ordering::SeqCst) > 0,
+                "CONTROL: a Declare was left"
+            );
+            sim.rest(&engine);
+            let sent: Vec<Seen> = core::iter::once(&HELD)
+                .chain(&LIVE)
+                .map(|&(id, key)| Seen::Declared(u64::from(id), key.to_owned()))
+                .collect();
+            assert_eq!(told.events(), sent);
+            assert_eq!(*asked.lock(), 3, "every query is handed");
+            assert_eq!(engine.queries_refused(), 0, "none refused");
+            assert_eq!(
+                router.seen(|seen| seen.answer_ids.clone()),
+                [1, 1, 2, 2, 3, 3],
+                "each with its reply and its Final, in order"
+            );
+        });
+    }
+
     /// A watch of queryables is told the router's queryable live, with the router as its peer; a
     /// second watch declared after is told it first, from what the router holds; both are told the
     /// next one and its retraction; a watch of subscribers is told none of it.

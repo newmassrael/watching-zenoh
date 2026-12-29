@@ -1061,8 +1061,9 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
 
     /// Whether a key of any length the policy keeps has room now, so that [`Self::key`] refuses none
-    /// for want of it until another is made. `false` may be said of a policy that has room still, as
-    /// the room between its keys is not looked through. Takes nothing and counts no refusal.
+    /// for want of it until another is made; a longer one of a peer ([`Self::peer_key`]) may find none.
+    /// `false` may be said of a policy that has room still, as the room between its keys is not looked
+    /// through. Takes nothing and counts no refusal.
     #[cfg(wz_owes_interest)]
     fn holds_any(&self) -> bool {
         true
@@ -1073,6 +1074,12 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+
+    /// [`Self::key`] of a text a peer declared under an id: where the policy keeps a key at its own
+    /// length, one of up to [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES) is kept too.
+    fn peer_key(&self, text: &str) -> Result<K, KeyUnkept> {
+        self.key(text)
+    }
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.

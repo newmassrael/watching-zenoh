@@ -34,8 +34,6 @@ use core::ptr::addr_of_mut;
 #[cfg(wz_owes_answers)]
 use super::table_rows::{RowsHeld, UnmadeRows};
 #[cfg(wz_owes_answers)]
-use wz_session_core::caps;
-#[cfg(wz_owes_answers)]
 use wz_session_core::query_plane::UnsentFinal;
 #[cfg(wz_owes_answers)]
 use wz_session_core::query_sink::ReplyError;
@@ -177,21 +175,15 @@ const ANSWER: MarkWord = 128;
 /// (`DirectFace::mark_owed`).
 #[cfg(wz_owes_answers)]
 const WAITS: MarkWord = 256;
-/// The bit of a face's mark set while the read of its link left a Request where the link holds it:
-/// the last fragment of one too long to keep (`parked::too_long`), or, in a session that keeps
-/// none, one that waits for the end of the declarations (`AMID`). No bit in a build that leaves
-/// neither.
+/// The bit of a face's mark set while the read of its link left a Request where the link holds it,
+/// there being no room for it among those kept (`parked::KeptRequests::room_for`).
 #[cfg(wz_owes_answers)]
-const LEFT: Option<MarkWord> = if caps::REJOINS_PAST_A_STORE || cfg!(wz_holds_chains) {
-    Some(512)
-} else {
-    None
-};
+const LEFT: MarkWord = 512;
 /// The bit of a face's mark set while a Final owed to the face's place, or the Err before it, waits
 /// past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
 /// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
-const LATE: usize = 1 << (9 + LEFT.is_some() as u32);
+const LATE: usize = LEFT << 1;
 /// The bit of a face's mark set while a queryable's program waits for the face's room to go on with
 /// its answer (`Session::ask_room`). No bit in a build no program asks it in.
 #[cfg(wz_owes_answers)]
@@ -211,7 +203,7 @@ const PUTS: usize = ROOM << 1;
 const AT_ONCE: usize = PUTS << 1;
 /// Where the bit past the debts' lies ([`AMID`]).
 #[cfg(wz_owes_answers)]
-const AMID_SHIFT: u32 = 10 + LEFT.is_some() as u32 + 3 * cfg!(feature = "replay-cache") as u32;
+const AMID_SHIFT: u32 = 11 + 3 * cfg!(feature = "replay-cache") as u32;
 #[cfg(all(wz_holds_chains, not(wz_owes_answers)))]
 const AMID_SHIFT: u32 = 9;
 /// The bit of a face's mark set while its link owes its peer the end of the declarations it is
@@ -252,10 +244,7 @@ const LINKS_OWN: MarkWord = {
     #[cfg(feature = "interest-answer")]
     let own = own | ANSWER;
     #[cfg(wz_owes_answers)]
-    let own = match LEFT {
-        Some(left) => own | left,
-        None => own,
-    };
+    let own = own | LEFT;
     #[cfg(wz_holds_chains)]
     let own = own | AMID;
     #[cfg(wz_leaves_answers)]
@@ -277,10 +266,7 @@ const LINKS_OWN: MarkWord = {
 const SERVED: MarkWord = {
     let served = 0;
     #[cfg(wz_owes_answers)]
-    let served = match LEFT {
-        Some(left) => served | LOOKED | KEPT | WAITS | left,
-        None => served | LOOKED | KEPT | WAITS,
-    };
+    let served = served | LOOKED | KEPT | WAITS | LEFT;
     #[cfg(not(wz_told_at_once))]
     let served = served | TOLD;
     #[cfg(feature = "interest-answer")]
@@ -486,7 +472,7 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn leaves_one(self) -> bool {
-        LEFT.is_some_and(|left| self.0 & left != 0)
+        self.0 & LEFT != 0
     }
 
     /// Whether the face was owed changes of the declarations ([`OwesMark::owes_told`]).
@@ -641,16 +627,13 @@ impl OwesMark {
     /// may leave there.
     #[cfg(wz_owes_answers)]
     pub(super) fn tell_left(&self, leaves: bool) {
-        let Some(left) = LEFT else {
-            return;
-        };
         if self.word().leaves_one() == leaves {
             return;
         }
         if leaves {
-            self.note(left);
+            self.note(LEFT);
         } else {
-            self.take(left);
+            self.take(LEFT);
         }
     }
 
@@ -1625,22 +1608,21 @@ mod tests {
 
     /// A Request left where its link holds it is no answer owed, moves none of the Finals kept beside
     /// it, is cleared by the read that takes it, and goes with the link that carried it. The CONTROL
-    /// is a new mark; a build that leaves none holds no bit of it. Turned red by `LEFT` laid over
-    /// the places of the Finals, or left out of `LINKS_OWN`.
+    /// is a new mark. Turned red by `LEFT` laid over the places of the Finals, or left out of
+    /// `LINKS_OWN`.
     #[test]
     fn a_request_left_in_its_link_is_a_bit_of_its_own_and_its_links() {
-        let leaves = LEFT.is_some();
         let owed = store();
         let mark = OwesMark::new();
         assert!(!mark.word().leaves_one(), "CONTROL");
         mark.tell_left(true);
-        assert_eq!(mark.word().leaves_one(), leaves);
+        assert!(mark.word().leaves_one());
         assert!(!mark.word().owes() && !mark.word().keeps_requests());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, to, false);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
-        assert_eq!(mark.word().leaves_one(), leaves);
+        assert!(mark.word().leaves_one());
         mark.tell_left(false);
         assert!(!mark.word().leaves_one(), "taken by its read");
         mark.tell_left(true);
