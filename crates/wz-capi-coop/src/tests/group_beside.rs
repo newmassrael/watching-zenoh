@@ -307,6 +307,67 @@ mod by_the_lease_task {
     use super::super::sim::drawn_schedules;
     use super::*;
 
+    /// A group whose place another thread holds costs the lease task no turn while it is held, and
+    /// what the group owes leaves as the place is let go of: the task is rung then, and sleeps
+    /// until then. The holder stands for a send that waits for its socket. CONTROL: the group owed
+    /// a KeepAlive in the hold, none of which left. Turned red by a task that looks at a held place
+    /// again and again (`Session::keep_groups_beside`), and by a place whose holder rings nobody
+    /// (`Session::lease_ringer`), whose group is kept at the task's next tick.
+    #[cfg(all(wz_group_rings, feature = "app-transport"))]
+    #[test]
+    fn a_group_whose_place_is_held_is_kept_as_it_is_let_go_of() {
+        use super::super::sim::addressed_beside;
+        use super::super::world_group::GROUP_AT;
+
+        /// The ticks of the hold, short of the lease.
+        const TICKS: usize = 2;
+        drawn_schedules(|sim| {
+            let scene = Scene::made(sim, (LEASE_MS, 600_000), |policy| {
+                policy
+                    .select_lease_beside_read(LeaseBesideRead::On)
+                    .expect("the build's domain holds it");
+            });
+            let other_at = SocketAddr::new(host(4), GROUP_AT.port());
+            scene.calls(Caller::Link, 1);
+            sim.turns_to_rest();
+            sim.waits_block();
+            let over = Arc::<Parker>::default();
+            {
+                let (session, clock) = (EngineHold::downgrade(&scene.own), sim.clock());
+                let over = over.clone();
+                subscribe(&scene.own, KEY, move |_| {
+                    let own = session.upgrade().expect("the session that calls back");
+                    let turns = || own.takes.lease_turns.load(Ordering::SeqCst);
+                    // The hold begins with the task asleep.
+                    a_tick_passes(&clock);
+                    let (sent, turned) = own
+                        .holding_the_group_place(|| {
+                            let (sent, turned) = (addressed_beside(other_at), turns());
+                            for _ in 0..TICKS {
+                                a_tick_passes(&clock);
+                            }
+                            assert_eq!(addressed_beside(other_at), sent, "CONTROL: held");
+                            (sent, turns() - turned)
+                        })
+                        .expect("the group's row holds its send part");
+                    // `a_tick_passes` sleeps two ticks of the task's, each of which it turns in.
+                    assert!(
+                        (TICKS..=2 * TICKS + 1).contains(&turned),
+                        "{turned} turns in {TICKS} ticks of a hold"
+                    );
+                    wz_host_sync::sleep_ms(1);
+                    assert!(
+                        addressed_beside(other_at) > sent,
+                        "kept as it was let go of"
+                    );
+                    over.unpark();
+                });
+            }
+            read_until(&scene.own, &over);
+            SessionDrive::close(&*scene.own);
+        });
+    }
+
     /// A callback that blocks past the lease leaves the session a member of its group: the other
     /// member holds it at the end of every tick of the callback, and hears what the callback puts
     /// last. The callback is of the group's own member, or of a peer on a link the same read reads.

@@ -8927,7 +8927,9 @@ fn made_in<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
 /// face is placed (`Session::place_link_session`): the stack's datagram link over it written in the
 /// row's room, the link's actions over `params` written beside it, and the two put in the row's send
 /// place with the send part `part` makes of those actions, which are answered. The session of the
-/// group receives on the join's other half, so the link is given no pump. The row holds no link:
+/// group receives on the join's other half, so the link is given no pump, and a tell left to its
+/// place wakes `ringer`, the thread that keeps the group beside the read
+/// (`Session::lease_ringer`), and no reader. The row holds no link:
 /// the join before let go of its own (`DirectRowOwn::drop_join`).
 #[cfg(feature = "group")]
 // Out of line, for the stack: what is built here lies in this frame alone.
@@ -8938,6 +8940,7 @@ fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     state: &mut EngineState<L, C, Abi>,
     sender: GroupOf<L>,
     params: super::group::JoinParams,
+    #[cfg(feature = "threads")] ringer: Option<core::task::Waker>,
     part: impl FnOnce(LinkHandle<C, SinkOf<L>>) -> GroupTxOf<L, C>,
 ) -> Result<LinkHandle<C, SinkOf<L>>, LinkOpenError>
 where
@@ -9004,9 +9007,8 @@ where
         tx: RowSend::of(RowTx::Group(tx)),
         link: Some(LinkCells {
             placed,
-            // Nothing is left to the place of a group's row for its reader (`FaceSite`'s tells).
             #[cfg(feature = "threads")]
-            reader: None,
+            reader: ringer,
         }),
         of: PhantomData,
     };
@@ -10481,6 +10483,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.face;
         let wake = self.engine.row_wake(face);
+        #[cfg(wz_group_rings)]
+        let ringer = self.engine.lease_ringer(state);
+        #[cfg(all(feature = "threads", not(wz_group_rings)))]
+        let ringer = None;
         #[cfg(wz_place_waits)]
         let placing = &mut *self.placing;
         let joined = state.join_group(
@@ -10495,6 +10501,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     state,
                     sender,
                     params,
+                    #[cfg(feature = "threads")]
+                    ringer,
                     |actions| group.send_part(actions, wake),
                 )
             },
@@ -13507,7 +13515,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
         let now_ms = self.pass_at(now_us, false, false).now_ms;
         #[cfg(wz_group_beside)]
-        let mut left_ms = self.keep_groups(now_ms).saturating_sub(now_ms);
+        let mut left_ms = self.keep_groups(now_ms, |_| now_ms).saturating_sub(now_ms);
         #[cfg(not(wz_group_beside))]
         let mut left_ms = u64::MAX;
         for face in self.direct.walked() {
@@ -13544,25 +13552,81 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send place (`group::GroupTx::keep_beside`): for the read between two callbacks, whose step of
     /// the group waits behind them, and for the thread that sends the session's KeepAlives beside
     /// the read. When the first is due next, `u64::MAX` with none. A place another holds is passed
-    /// over and due again at once, as its holder may be a step that sends nothing.
+    /// over, as its holder may be a step that sends nothing, and is due as `held` says. What the
+    /// form takes before a place is taken first (`Self::place_turn`), as a send takes it: where the
+    /// groups share the session's send lock, a send that has it finds no place held.
     #[cfg(wz_group_beside)]
-    pub(super) fn keep_groups(&self, now_ms: u64) -> u64 {
+    fn keep_groups(&self, now_ms: u64, held: impl Fn(&DirectFace<L, C, Abi>) -> u64) -> u64 {
+        if !self.joins_groups {
+            return u64::MAX;
+        }
+        let turn = self.place_turn();
         let mut due_ms = u64::MAX;
         for (_, face) in self.direct.group_rows() {
-            #[cfg(wz_one_lock)]
-            let _core = self.lock();
-            // SAFETY: in the one-lock form the session's lock is held until the hold taken with this
-            // key is let go of, as it drops first.
-            let key = unsafe { PlaceKey::held() };
-            due_ms = due_ms.min(match face.site.try_hold_send_under(key) {
+            due_ms = due_ms.min(match face.site.try_hold_send_under(turn.key()) {
                 Lend::Lent(send) => GroupRowHold::of(send)
                     .tx()
                     .map_or(u64::MAX, |tx| tx.keep_beside(now_ms)),
-                Lend::Held => now_ms.saturating_add(1),
+                Lend::Held => held(face),
                 Lend::Empty => u64::MAX,
             });
         }
         due_ms
+    }
+
+    /// [`Self::keep_groups`] by the thread that sends the session's KeepAlives beside the read: the
+    /// one that holds a place rings that thread as it lets go (`Self::lease_ringer`), which so
+    /// sleeps through a send that waits for its socket. A place rung for is due no sooner: where it
+    /// is free by then, the ring is made here.
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "lease-beside-read", feature = "paced-window")
+    ))]
+    pub(super) fn keep_groups_beside(&self, now_ms: u64) -> u64 {
+        self.keep_groups(now_ms, |face| {
+            #[cfg(wz_group_rings)]
+            {
+                face.site.tell_reader_or_next();
+                u64::MAX
+            }
+            // The lock taken before the places leaves none held by another.
+            #[cfg(not(wz_group_rings))]
+            {
+                let _ = face;
+                now_ms.saturating_add(1)
+            }
+        })
+    }
+
+    /// What wakes the thread that sends the session's KeepAlives beside its read, kept with the
+    /// parts of each group's row: the one that watches the turns the ABI's thread makes
+    /// (`Session::watch_lease`), or the session's own lease task. `None` with neither.
+    #[cfg(wz_group_rings)]
+    fn lease_ringer(&self, state: &EngineState<L, C, Abi>) -> Option<core::task::Waker> {
+        #[cfg(feature = "paced-window")]
+        if let Some(watching) = state.engine.ledger.lease_waker() {
+            return Some(watching);
+        }
+        #[cfg(not(feature = "paced-window"))]
+        let _ = state;
+        #[cfg(feature = "lease-beside-read")]
+        let own = self.own_lease_ringer();
+        #[cfg(not(feature = "lease-beside-read"))]
+        let own = None;
+        own
+    }
+
+    /// Have the holder of each group's place ring `lease` as it lets go (`Self::lease_ringer`), for
+    /// the groups joined before the thread that watches the turns came.
+    #[cfg(all(wz_group_rings, feature = "paced-window"))]
+    pub(super) fn groups_ring(&self, lease: &core::task::Waker) {
+        for (_, face) in self.direct.group_rows() {
+            let _ = face.site.lend(|parts| {
+                if let Some(link) = parts.link.as_mut() {
+                    link.reader = Some(lease.clone());
+                }
+            });
+        }
     }
 
     /// A build whose read hands its records under a lock of the session's, or whose one face is the
