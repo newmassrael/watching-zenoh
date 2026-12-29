@@ -2418,6 +2418,13 @@ fn lend_token<Abi: EngineCallbacks>(
     let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]
     let historical = historical && !room.owed;
+    // An Interest for what is alive now is answered under the id `0`, and what is alive then is told
+    // of no more (`zenoh/src/net/routing/hat/broker/interests.rs` @ `TokenId::default()`): one
+    // that comes past its snapshot's end is no token that stands.
+    if historical && wz_session_core::declare::remote::declared_id(declare) == Some(0) {
+        core::hint::cold_path();
+        return wz_session_core::declare::remote::DeclareCame::NOTHING;
+    }
     #[cfg(feature = "advanced")]
     let mut composed = composed;
     let came = tokens.take_token_view(
