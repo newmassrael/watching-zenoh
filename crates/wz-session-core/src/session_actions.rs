@@ -7007,6 +7007,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             seq_num_res,
             req_id_res,
             batch_size,
+            #[cfg(feature = "shared-key-ids")]
+            dictionary: self.with_facts(|facts| {
+                let ids = facts.link_keys.ids();
+                ids.and_then(crate::shared_key_ids::KeyIds::digest)
+            }),
         }
     }
 
@@ -17991,6 +17996,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// Take the peer's announcement of its key-id dictionary off an Init the session's step
+    /// admitted: `digest`, `None` for an Init that announced none
+    /// (`crate::shared_key_ids::LinkKeys` says what follows).
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-init-body"))]
+    pub fn admit_peer_dictionary(&self, digest: Option<u64>) {
+        let told_apart = self.with_facts(|facts| facts.link_keys.admit_peer_ids(digest));
+        if told_apart {
+            crate::diag_warn!(
+                target: crate::diag::LINK_TARGET,
+                "{} holds another dictionary of key ids: the link names its keys as declared",
+                crate::diag::PeerId(self.peer_session_zid().as_deref())
+            );
+        }
+    }
+
     /// Whether the peer announced the key table the build was made with
     /// (`Self::admit_peer_key_table`): `false` until an Init that did is admitted.
     #[cfg(feature = "static-key-ids")]
@@ -18010,8 +18030,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "static-key-ids"))]
         let reading = crate::driver_loop::KeyTableReading::UNAGREED;
         #[cfg(feature = "shared-key-ids")]
-        let reading =
-            reading.with_dictionary(self.with_facts(|facts| facts.link_keys.reads_by_ids()));
+        let reading = reading.with_dictionary(self.with_facts(|facts| {
+            let from_router = facts.handshake.peer_whatami == Some(0);
+            facts.link_keys.reads_by_ids(from_router)
+        }));
         reading
     }
 
