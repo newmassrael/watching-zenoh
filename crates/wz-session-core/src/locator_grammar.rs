@@ -76,7 +76,6 @@ pub fn split_byte(text: &str, byte: u8) -> BytePieces<'_> {
 }
 
 /// The iterator [`split_byte`] answers.
-#[derive(Clone)]
 pub struct BytePieces<'a> {
     /// What is left to split; `None` once the last piece is given.
     rest: Option<&'a str>,

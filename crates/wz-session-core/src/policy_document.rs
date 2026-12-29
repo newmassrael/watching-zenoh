@@ -632,10 +632,13 @@ impl LimitSet {
             .filter_map(|index| Some((index, SESSION_LIMITS.get(index)?, self.held(index)?)))
     }
 
-    /// The ids of the limits the set states, in the order of [`SESSION_LIMITS`].
-    pub fn stated_ids(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
-        limit_places(self.marks.stated)
-            .filter_map(|index| SESSION_LIMITS.get(index).map(LimitEntry::id))
+    /// The places in [`SESSION_LIMITS`] of the limits the set states, a bit each.
+    pub fn stated_places(&self) -> u128 {
+        const { assert!(SESSION_LIMIT_COUNT <= u128::BITS as usize) };
+        let words = self.marks.stated.iter().rev();
+        words.fold(0, |places: u128, word| {
+            places.unbounded_shl(usize::BITS) | *word as u128
+        })
     }
 
     /// `value` held for the limit at `index` of [`SESSION_LIMITS`]; `false`, the set left as it was,
@@ -3257,7 +3260,7 @@ mod tests {
             all.state(statement).expect("a limit of the build");
             let walked: std::vec::Vec<_> = one.stated().map(|(at, _, held)| (at, held)).collect();
             assert_eq!(walked, [(index, value)]);
-            assert_eq!(one.stated_ids().collect::<std::vec::Vec<_>>(), [entry.id()]);
+            assert_eq!(one.stated_places(), 1 << index);
         }
         let walked: std::vec::Vec<_> = all.stated().map(|(at, _, _)| at).collect();
         assert_eq!(
