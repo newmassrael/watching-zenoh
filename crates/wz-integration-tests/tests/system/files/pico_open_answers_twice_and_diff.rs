@@ -307,30 +307,24 @@ fn behind_a_silent_peer(program: &Path, timeout: &str) -> (String, bool) {
     (said, opened)
 }
 
-/// A client whose first connect locator is silent and whose second answers, its connect timeout
-/// shorter than a handshake's own time, waits the silent one's handshake out on zenoh-pico, past the
-/// timeout, and opens over the second; wz answers at the timeout, as zenoh does, the second never
-/// dialled: cell `z_open 0 scene-silent-endpoint-first`. The CONTROL is wz with no timeout stated,
-/// which tries each locator once and opens over the second. Turned red by an open that goes on past
-/// its timeout, or one that never leaves a silent peer.
+/// A client whose first connect locator is silent and whose second answers waits the silent one's
+/// handshake out, past a connect timeout shorter than it, and opens over the second on both
+/// libraries, as with no timeout stated: cell `z_open 0 scene-silent-endpoint-first`. Turned red by
+/// an open whose timeout ends it before its second locator was dialled, or one that never leaves a
+/// silent peer.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
-fn a_silent_endpoint_holds_an_open_to_its_timeout() {
+fn a_silent_endpoint_leaves_the_next_its_dial_past_the_timeout() {
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let (on_pico, on_wz) = programs(dir.path());
-    let opened = || ("open=0\n".to_owned(), true);
-    assert_eq!(behind_a_silent_peer(&on_wz, "none"), opened(), "CONTROL");
-    each_its_own(
-        &[JudgedCell::named("z_open 0 scene-silent-endpoint-first")],
-        Answer {
-            said: behind_a_silent_peer(&on_pico, "1000"),
-            own: opened(),
-        },
-        Answer {
-            said: behind_a_silent_peer(&on_wz, "1000"),
-            own: ("open=-120\n".to_owned(), false),
-        },
-    );
+    // The cell `z_open 0 scene-silent-endpoint-first`.
+    let opened = ("open=0\n".to_owned(), true);
+    for timeout in ["1000", "none"] {
+        for (library, program) in [("zenoh-pico", &on_pico), ("wz", &on_wz)] {
+            let said = behind_a_silent_peer(program, timeout);
+            assert_eq!(said, opened, "{library}, a timeout of {timeout}");
+        }
+    }
 }

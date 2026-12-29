@@ -4830,7 +4830,8 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  program's answering what the open would have, and the time the config gives its
 	  connection counts from the first step: in zenoh-pico's API a client or a peer
 	  whose config states neither connect key dials without end, as no open waits for
-	  the node it dials. A session never stepped, as one whose
+	  the node it dials, and one that states a connect timeout above 0 does too, that
+	  timeout being an open's to wait; one of 0 dials each endpoint once. A session never stepped, as one whose
 	  task is withdrawn before it runs, has no link, and its close has none to end.
 	  What the program declared meanwhile goes out in each link's first replay. A
 	  write made meanwhile is answered as on a session with no link where the session
