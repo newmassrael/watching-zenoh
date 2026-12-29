@@ -1129,6 +1129,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     return PassesEnded::Done;
                 }
+                // The program may make the put again, so no pass cuts what a link keeps of its
+                // chain, and each link that had no room counts this one here. Told as dropped only
+                // where no link took it: one made again would reach the others twice.
+                if wait.droppable() && self.program_drives() {
+                    #[cfg(feature = "link-facts")]
+                    self.count_refused(wait, &no_room);
+                    #[cfg(not(wz_dial_alone))]
+                    if wait.took.get() {
+                        self.count_unsent_drop();
+                        return PassesEnded::Done;
+                    }
+                    return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
+                }
                 // Its drop is the pass of a spent wait, as a sender's that waited is: each link
                 // that has no room counts it lost.
                 let again = Again::outside_the_lines(no_room, true);
@@ -1276,9 +1289,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Count lost once, on each link of `refused`, a message that found no room there and that no
-    /// send settles: its sender waits for none and is refused it. Not one its sender comes back
-    /// with, nor one of a session its program drives, which is refused its message until the link
-    /// has room and keeps it, nor one whose links' own sends say what became of it
+    /// send settles: its sender waits for none and is refused it. Not one its sender keeps
+    /// (`Self::keeps_refused`), nor one whose links' own sends say what became of it
     /// (`SendWait::says_no_leg`). A group counts its own.
     #[cfg(all(feature = "link-facts", wz_send_waits, not(wz_one_link)))]
     #[cold]
@@ -1291,7 +1303,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = wait;
             false
         };
-        if !said && !self.keeps_refused() {
+        #[cfg(feature = "push")]
+        let droppable = wait.droppable();
+        #[cfg(not(feature = "push"))]
+        let droppable = false;
+        if !said && !self.keeps_refused(droppable) {
             self.count_given_up(refused);
         }
     }
@@ -1316,10 +1332,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a message the calling thread is refused for want of room is lost on no link: it
-    /// comes back with it (`Self::comes_back`), or its program drives the session and sends again.
+    /// comes back with it (`Self::comes_back`), or its program drives the session and sends it
+    /// again. A `droppable` one is lost where it is refused, in a session its program drives as in
+    /// any other: one put again is another message.
     #[cfg(all(feature = "link-facts", wz_room_asks))]
-    pub(super) fn keeps_refused(&self) -> bool {
-        self.comes_back() || self.program_drives()
+    pub(super) fn keeps_refused(&self, droppable: bool) -> bool {
+        self.comes_back() || (self.program_drives() && !droppable)
     }
 
     /// [`Self::count_refused`] of a message for every face of its set or for none, given up with
@@ -2199,14 +2217,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.program_drives() || self.reads_here() || self.comes_back()
     }
 
-    /// What a droppable put dropped for want of room answers its caller: the drop where the queue
-    /// profile tells it (`HeldDrop::tells`), and success where it does not.
+    /// Whether the caller of a droppable put that no link took is told of its drop: where the queue
+    /// profile tells it (`HeldDrop::tells`), and in a session its program drives, which waits for
+    /// no room and makes again what it was refused.
+    #[cfg(feature = "push")]
+    pub(super) fn tells_drop(&self) -> bool {
+        self.held_drop.tells() || self.program_drives()
+    }
+
+    /// What a droppable put dropped for want of room answers its caller (`Self::tells_drop`).
     #[cfg(all(
         feature = "push",
         any(wz_one_link, all(feature = "publish-targets", wz_promises))
     ))]
     pub(super) fn dropped_for_room(&self) -> Result<usize, wz_capi_port::FanoutError> {
-        if self.held_drop.tells() {
+        if self.tells_drop() {
             Err(wz_capi_port::FanoutError::HeldConduit)
         } else {
             Ok(0)
@@ -2240,29 +2265,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether a send that may be dropped is dropped on a link with no room for it, as zenoh drops
-    /// it: `false` in a session its program drives over its own transport, where a link with no room makes no send wait
-    /// (`Self::waits_for_no_room`), so every send is refused as one that may not be dropped is,
-    /// its caller told, as zenoh-pico's put answers a message it did not send
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`): what
-    /// such a session answers as sent was taken by its link.
-    #[cfg(feature = "push")]
-    pub(super) fn drops_for_room(&self) -> bool {
-        !self.program_drives()
-    }
-
     /// Whether a send `reliable` under `congestion` is dropped on a link with no room for it:
-    /// one the queue's `droppable` policy lets drop (`TxQueueConf::drops`), where the session
-    /// drops for room at all ([`Self::drops_for_room`]).
+    /// one the queue's `droppable` policy lets drop (`TxQueueConf::drops`), whoever drives the
+    /// session.
     #[cfg(feature = "push")]
     pub(super) fn drops(
         &self,
         reliable: bool,
         congestion: wz_session_core::qos::CongestionControl,
     ) -> bool {
-        self.drops_for_room()
-            && self.droppable.get().drops(reliable, congestion)
-            && !self.comes_back()
+        self.droppable.get().drops(reliable, congestion) && !self.comes_back()
     }
 
     /// Whether the program drives the session over its own transport: opened with
