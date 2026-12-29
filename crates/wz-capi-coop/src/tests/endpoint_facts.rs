@@ -272,6 +272,8 @@ fn an_open_partly_connected_tells_an_endpoint_it_did_not_reach() {
         let texts: Vec<_> = dial.iter().map(|text| text.as_str()).collect();
         let config = peer(&["tcp/10.0.0.2:7447"], &texts, connect).with(|config| CoopConfig {
             dial_set: crate::DialSet::Every,
+            // A silent endpoint leaves the ones after it most of the time to dial again.
+            open_timeout_ms: 300,
             persistence: OpenPersistence {
                 connect_required: true,
                 ..config.persistence
