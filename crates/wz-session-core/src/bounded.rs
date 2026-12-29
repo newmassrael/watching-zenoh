@@ -1007,6 +1007,11 @@ pub trait KeyFound<K> {
 
     /// Whether no row holds the text: the policy's keys are shared ones and none is of it.
     fn held_by_none(&self) -> bool;
+
+    /// Whether the text has at most `own` holders, as the policy's keys are shared ones counted by
+    /// their holders: `false` where the policy counts none.
+    #[cfg(feature = "storage-profile")]
+    fn held_by_at_most(&self, own: u32) -> bool;
 }
 
 /// The text itself, as a policy whose keys are each their own copy of their text looks it up:
@@ -1017,6 +1022,11 @@ impl<K: KeyBacking> KeyFound<K> for &str {
     }
 
     fn held_by_none(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "storage-profile")]
+    fn held_by_at_most(&self, _own: u32) -> bool {
         false
     }
 }

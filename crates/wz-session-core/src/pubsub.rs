@@ -4767,6 +4767,24 @@ impl<P: Storage> SubscriberPeer<P> {
             .map(|(id, _)| id)
     }
 
+    /// The least of `ids` that is the key of an alias the peer declared.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_alias(
+        &self,
+        keys: &P::Keys,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        crate::id_map::least_bound(self.naming.aliases_ref(keys), ids)
+    }
+
     /// Every alias the peer declared, by its key in the alias table
     /// ([`crate::wire_id::sender_peer_key`]), with the whole key it names, in no stated order.
     #[cfg(all(feature = "declare-relay", feature = "storage-profile"))]

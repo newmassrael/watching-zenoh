@@ -87,7 +87,7 @@ impl OwnGone {
             self.token = Some(OwnToken {
                 id,
                 #[cfg(feature = "liveliness-by-key")]
-                holders: core.key_holders(self.key.as_str(), Some(TokenAt::Own(id))),
+                holders: core.key_holders(self.key.as_str(), Some(TokenAt::Own(id)), 0),
             });
         }
     }
@@ -102,10 +102,10 @@ pub(super) trait HeldKeys {
     /// What holds the key of `news`, of a token of the face at place `at`, beside that token.
     fn news_holders(&self, news: &TokenNews, at: usize) -> KeyHolders;
 
-    /// What holds a token on `key` beside `but`: none in a session told of each token, and on a key
+    /// What holds a token on `key` beside `but`, which `own` rows of the faces' peers keep: none in a session told of each token, and on a key
     /// no liveliness subscriber hears, which nothing asks. The tokens a lost link still owes the
     /// retraction of are held until each is told.
-    fn key_holders(&self, key: &str, but: Option<TokenAt>) -> KeyHolders;
+    fn key_holders(&self, key: &str, but: Option<TokenAt>, own: u32) -> KeyHolders;
 
     /// The keys alive now that the liveliness subscriber `id` hears, in the order its history reads
     /// them: what its history owes it, read under the hold that declares it, as zenoh's session
@@ -120,10 +120,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn news_holders(&self, news: &TokenNews, at: usize) -> KeyHolders {
         let sample = news.sample();
-        self.key_holders(sample.keyexpr, Some(TokenAt::Face(at, sample.token_id)))
+        let but = TokenAt::Face(at, sample.token_id);
+        self.key_holders(sample.keyexpr, Some(but), own_rows(news))
     }
 
-    fn key_holders(&self, key: &str, but: Option<TokenAt>) -> KeyHolders {
+    fn key_holders(&self, key: &str, but: Option<TokenAt>, own: u32) -> KeyHolders {
         let mut holders = KeyHolders::default();
         let tables = tables(&self.app);
         let heard = || {
@@ -138,13 +139,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if place.told.departed() && !place.row.retracting {
                 continue;
             }
-            let held = place
-                .row
-                .peer
-                .tokens()
-                .iter()
-                .any(|(id, held)| held == key && but != Some(TokenAt::Face(at, id)));
-            if held {
+            let but = but.and_then(|but| match but {
+                TokenAt::Face(of, id) if of == at => Some(id),
+                _ => None,
+            });
+            if place.row.peer.tokens().holds(key, but, own) {
                 holders.hold(link_sets::face_link(&place.row));
             }
         }
@@ -182,6 +181,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// How many rows of the faces' peers keep the key of `news` for the token it tells of: that token's
+/// own, whose key is one of the session's keys as every face's is, or none once it is taken back.
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "liveliness-by-key", wz_counts_others)
+))]
+fn own_rows(news: &TokenNews) -> u32 {
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+    u32::from(news.sample().kind == LivelinessSampleKind::Put)
+}
+
 /// The links a token on `key` is still said over once one was taken out of a face's rows because
 /// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
 /// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
@@ -211,13 +221,11 @@ pub(super) fn still_said<
     at: usize,
     mut holders: KeyHolders,
 ) -> KeyHolders {
-    let (key, but) = (news.sample().keyexpr, (at, news.sample().token_id));
+    let (sample, of) = (news.sample(), at);
+    let own = own_rows(news);
     for (at, place) in core.faces.held_places() {
-        let tokens = place.row.peer.tokens();
-        if tokens
-            .iter()
-            .any(|(id, held)| held == key && but != (at, id))
-        {
+        let but = (at == of).then_some(sample.token_id);
+        if place.row.peer.tokens().holds(sample.keyexpr, but, own) {
             holders.hold(link_sets::face_link(&place.row));
         }
     }
@@ -245,13 +253,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
+        let mut last = None;
         loop {
             let mut held = LiveCore::of(self.lock());
             let core = &mut held.0;
-            let Some(at) =
-                core.departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
-            else {
+            last = core
+                .departed
+                .take_lost_token(&core.matching, &mut core.faces, last, &mut news);
+            let Some(at) = last else {
                 // Every token handed: the places departed faces kept for theirs go.
                 #[cfg(feature = "listen")]
                 core.let_go_retracted();
@@ -423,7 +432,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read = match history.known.as_mut() {
             // A key let go of since it was read was told gone already.
             Some(known) => known
-                .find(|(_, key)| core.key_holders(key, None).reach(RowLinks::ANY))
+                .find(|(_, key)| core.key_holders(key, None, 0).reach(RowLinks::ANY))
                 .is_some_and(|(token_id, key)| history.walk.take(token_id, &key)),
             None => step(&mut history.walk),
         };

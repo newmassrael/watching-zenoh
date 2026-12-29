@@ -676,6 +676,17 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map(|(id, row)| (id, row.keyexpr.as_ref()))
     }
 
+    /// The least id of `ids` a declaration of `kind` is held under.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn least_declared(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        crate::id_map::least_bound(Self::declared_ref(&self.declared, keys, kind), ids)
+    }
+
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn iter_declared_info<'a>(

@@ -22779,7 +22779,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "liveliness-by-key")]
                 if self.hears_own() && !into.counted {
-                    into.holders = core.key_holders(key, Some(registry::TokenAt::Own(id)));
+                    into.holders = core.key_holders(key, Some(registry::TokenAt::Own(id)), 0);
                 }
             }
             #[cfg(all(feature = "liveliness", feature = "router"))]

@@ -125,7 +125,7 @@ impl<P: Storage> Default for PeerTables<P> {
 }
 
 impl<P: Storage> PeerTables<P> {
-    /// The id of every declaration of `kind` the tables hold, in no stated order.
+    /// The least id of `ids` a declaration of `kind` the tables hold is held under.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -135,16 +135,15 @@ impl<P: Storage> PeerTables<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn declared_ids(
+    pub(crate) fn least_declared(
         &self,
         kind: crate::declare::remote::DeclKind,
-    ) -> impl Iterator<Item = u64> + '_ {
-        self.remote
-            .iter_declared(&self.keys, kind)
-            .map(|(id, _)| id)
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        self.remote.least_declared(&self.keys, kind, ids)
     }
 
-    /// The key of every keyexpr the tables hold, in no stated order.
+    /// The least of `ids` that is the key of a keyexpr the tables hold.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -154,8 +153,8 @@ impl<P: Storage> PeerTables<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn alias_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        self.subscribers.alias_ids(&self.keys)
+    pub(crate) fn least_alias(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
+        self.subscribers.least_alias(&self.keys, ids)
     }
 
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,
@@ -3607,6 +3606,67 @@ mod lent_tests {
                 .expect("the arena has the rows")
             })
             .collect()
+    }
+
+    /// Whether another token stands on a key is answered without a row read where no row but those the
+    /// caller names keeps the key's text, on the face it asks and on every other of the session, as
+    /// their keys are the session's one arena's; the key of another holder is looked for among the
+    /// rows, and the token the caller names is none of them. Turned red by an answer that reads the
+    /// rows for a key none keeps: a lost link's tokens then cost the square of their count.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn whether_a_key_is_said_beside_a_token_reads_no_row_where_none_keeps_it() {
+        use crate::declare::liveliness_subscriber::TokenNews;
+        use crate::slot_map::finds;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        let keys = keys(1024);
+        pools(16, keys);
+        let mut faces = faces_sharing(2, keys);
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let take = |tables: &mut PeerTables<Lent>, declare| {
+            let mut news = TokenNews::default();
+            assert!(tables
+                .tokens_mut()
+                .take_token(&declare, &none, false, &mut news));
+        };
+        let token =
+            |id, key| DeclareOwnedVariant::CodecZenohDeclToken(fx::decl_token(id, 0, Some(key)));
+        take(&mut faces[0], token(1, "demo/a"));
+        take(&mut faces[0], token(2, "demo/b"));
+        take(&mut faces[1], token(5, "demo/a"));
+        declare_alias(&mut faces[1], 3, "demo/c");
+        let holds = |face: &PeerTables<Lent>, key, but, own| {
+            finds::of(|| face.tokens().holds(key, but, own))
+        };
+        for face in &faces {
+            assert_eq!(holds(face, "demo/none", None, 0), (0, false));
+            assert_eq!(holds(face, "demo/b", Some(2), 1), (0, false), "its own row");
+            assert_eq!(holds(face, "demo/c", None, 0), (1, false), "an alias's");
+        }
+        assert_eq!(holds(&faces[0], "demo/b", None, 0), (1, true), "CONTROL");
+        assert_eq!(holds(&faces[0], "demo/a", Some(1), 1), (1, false));
+        assert_eq!(holds(&faces[1], "demo/a", None, 1), (1, true));
+        take(
+            &mut faces[0],
+            DeclareOwnedVariant::CodecZenohUndeclToken(fx::undecl_token(2)),
+        );
+        assert_eq!(holds(&faces[0], "demo/b", None, 0), (0, false), "retracted");
+        take(
+            &mut faces[0],
+            DeclareOwnedVariant::CodecZenohUndeclToken(fx::undecl_token(1)),
+        );
+        assert_eq!(
+            holds(&faces[1], "demo/a", None, 0),
+            (1, true),
+            "one holder left"
+        );
     }
 
     /// A session of one face keeps what its peer writes in the session's pools, as a session of

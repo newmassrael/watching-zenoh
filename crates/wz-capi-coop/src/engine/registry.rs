@@ -403,19 +403,22 @@ impl Departed {
     /// and its `Delete` written into `news`, for a read that hands it to them one row at a time
     /// with the session let go of: the place of the face it came over, none once no face owes
     /// one. They go in the order of the sets `faces` walks
-    /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
-    /// no more.
+    /// (`FaceSets::each_retracting`), each face's in ascending id. `last` is the place the last
+    /// call answered, its token still in `news`. A face left owing none retracts no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
+        last: Option<usize>,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> Option<usize> {
         self.retractions_changed();
         let mut taken = None;
         faces.each_retracting(OnRetracting::new(&mut |at, set| {
-            if set.peer.tokens_mut().take_lost(&mut *news) {
+            // A face's next token is past its last one, which `news` still tells of.
+            let after = (last == Some(at)).then(|| news.sample().token_id);
+            if set.peer.tokens_mut().take_lost(after, &mut *news) {
                 taken = Some(at);
                 false
             } else {
@@ -4799,12 +4802,18 @@ mod tests {
                 depart_in(&mut held.state, left);
                 let mut news =
                     wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-                while held
-                    .state
-                    .departed
-                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
-                    .is_some()
-                {}
+                let mut last = None;
+                loop {
+                    last = held.state.departed.take_lost_token(
+                        &held.state.matching,
+                        &mut held.state.faces,
+                        last,
+                        &mut news,
+                    );
+                    if last.is_none() {
+                        break;
+                    }
+                }
                 assert!(let_go_if_spent_in(&mut held.state, left.at()));
                 let came = add_in(&mut held.state, CAME, &limits).expect("the place left");
                 assert_eq!(came.at(), left.at(), "CONTROL: it took the place left");
@@ -4931,12 +4940,17 @@ mod tests {
         // read, and the subscriber's sink is told nothing.
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while held
-                .state
-                .departed
-                .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
-                .is_some()
-            {
+            let mut last = None;
+            loop {
+                last = held.state.departed.take_lost_token(
+                    &held.state.matching,
+                    &mut held.state.faces,
+                    last,
+                    &mut news,
+                );
+                if last.is_none() {
+                    break;
+                }
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,

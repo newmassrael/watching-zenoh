@@ -961,6 +961,40 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
     }
 }
 
+/// How many ids from the first of a range [`least_bound`] looks up before it reads every row: an
+/// application counts its ids up, its entities of every kind in one count, so the next id of a kind
+/// is a few past the last.
+#[cfg(feature = "storage-profile")]
+const NEAR_IDS: usize = 64;
+
+/// The least id of `ids` that `rows` binds. A walk that takes a table's ids in ascending order asks
+/// it once for each, so the ids next to the range's first are looked up, and every row is read only
+/// where none of them is bound: a walk of ids that count up reads each row once, not once for each id.
+#[cfg(feature = "storage-profile")]
+pub(crate) fn least_bound<'a, V: 'a>(
+    rows: impl IdRead<'a, V>,
+    ids: core::ops::RangeInclusive<u64>,
+) -> Option<u64> {
+    if let Some(near) = ids
+        .clone()
+        .take(NEAR_IDS)
+        .find(|&id| rows.find(id).is_some())
+    {
+        return Some(near);
+    }
+    #[cfg(test)]
+    crate::slot_map::finds::one();
+    // Not `Iterator::min`, which lays the walk of the table out twice: once to the first id, once
+    // past it.
+    let mut least = None;
+    for (id, _) in rows.into_entries() {
+        if ids.contains(&id) && least.is_none_or(|least| id < least) {
+            least = Some(id);
+        }
+    }
+    least
+}
+
 /// The bound a bind of a pooled table of at most `N` ids takes a row for a NEW id under: `N` where
 /// `admits` admits one more than the `held` ids, none otherwise. A held id is rebound whatever the
 /// count. The quota is a count's alone, so it is asked before the one walk that finds the id or a
