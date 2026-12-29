@@ -1172,6 +1172,86 @@ mod held {
         }
     }
 
+    /// What a callback that drops a cache is handed: the cache, and the link its asker reads again.
+    struct Drops {
+        cache: *mut zext_owned_replay_publisher_t,
+        streams: Arc<Streams>,
+        link: (usize, usize),
+        calls: std::cell::Cell<usize>,
+    }
+
+    /// Have the asker's link take what comes from here on, and drop the cache.
+    unsafe extern "C" fn on_said(_: *const z_loaned_sample_t, context: *mut c_void) {
+        let drops = &*context.cast_const().cast::<Drops>();
+        drops
+            .streams
+            .stop_reading(drops.link.0, drops.link.1, false);
+        zext_replay_publisher_drop(zext_replay_publisher_move(drops.cache));
+        drops.calls.set(drops.calls.get() + 1);
+    }
+
+    /// A cache dropped inside a callback of its session, on the thread that reads the session, sends a
+    /// link that has room what was put for it, each frame once and in order: nothing else looks at the
+    /// link while the callback runs. The CONTROL is that nothing of it went before. Turned red by a drop
+    /// that leaves the look to the step the callback holds up, and counts the frames as lost.
+    #[test]
+    fn a_cache_dropped_in_a_callback_looks_at_its_links() {
+        const SAID: &CStr = c"demo/said";
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above; what the callback reads outlives its subscriber.
+        unsafe {
+            each(|mut stopped| {
+                let drops = Drops {
+                    cache: &raw mut stopped.pair.peer.cache,
+                    streams: Arc::clone(&stopped.pair.streams),
+                    link: (stopped.pair.answers, stopped.pair.asks),
+                    calls: Default::default(),
+                };
+                let mut said = std::mem::zeroed();
+                let context = std::ptr::from_ref(&drops).cast_mut().cast();
+                let made = z_closure_sample(&mut said, Some(on_said), None, context);
+                assert_eq!(made, Z_OK);
+                let mut hears: z_owned_subscriber_t = std::mem::zeroed();
+                let declared = z_declare_subscriber(
+                    z_session_loan(&*stopped.pair.peer.session),
+                    &mut hears,
+                    z_view_keyexpr_loan(&view(SAID)),
+                    z_closure_sample_move(&mut said),
+                    std::ptr::null(),
+                );
+                assert_eq!(declared, Z_OK);
+                stopped.pair.world.for_ms(100);
+                stopped.put(0..3);
+                assert_eq!(stopped.live_frames(0), [0usize; 0], "CONTROL");
+                let pair = &stopped.pair;
+                let mut payload = std::mem::zeroed();
+                let copied = z_bytes_copy_from_buf(&mut payload, [1].as_ptr(), 1);
+                assert_eq!(copied, Z_OK);
+                // The stack of a peer that reads takes what comes, which is not stepped in the drop.
+                pair.streams.keep_refused(1 << 20);
+                let put = z_put(
+                    z_session_loan(&*pair.other),
+                    z_view_keyexpr_loan(&view(SAID)),
+                    z_bytes_move(&mut payload),
+                    std::ptr::null(),
+                );
+                assert_eq!(put, Z_OK);
+                pair.world
+                    .until("the callback to end", || drops.calls.get() == 1);
+                let asked = &stopped.asked;
+                pair.world
+                    .until("the get to end", || asked.lock().unwrap().done);
+                pair.world.for_ms(100);
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [[0, 1, 2]; 2]
+                );
+                z_undeclare_subscriber(z_subscriber_move(&mut hears));
+                stopped.finish();
+            });
+        }
+    }
+
     /// The links a cache of the smallest shape keeps apart, each by an answer.
     const APART: usize = 4;
     /// Of frames this short, more of which would keep more links apart.
