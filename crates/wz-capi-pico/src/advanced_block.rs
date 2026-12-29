@@ -24,6 +24,9 @@ use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 // How the cache reads a query's `_time`: either way, chosen per query, or in a build without zenoh's
 // grammar as zenoh-pico's cache reads it.
+#[cfg(feature = "advanced-lent-storage")]
+use wz_ext_pubsub::advanced_cache::CacheMemory;
+use wz_ext_pubsub::advanced_cache::CacheMemoryAt;
 #[cfg(feature = "advanced-time-grammar")]
 use wz_ext_pubsub::advanced_cache::ChosenTime as CacheTime;
 #[cfg(not(feature = "advanced-time-grammar"))]
@@ -31,8 +34,6 @@ use wz_ext_pubsub::advanced_cache::PicoTimeReader as CacheTime;
 #[cfg(feature = "replay-cache")]
 use wz_ext_pubsub::advanced_cache::{Answer, Owes};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow};
-#[cfg(feature = "advanced-lent-storage")]
-use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
