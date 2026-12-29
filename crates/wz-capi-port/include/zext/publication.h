@@ -26,8 +26,8 @@ extern "C" {
  * own cut into pieces, each an ordinary sample on the message's key whose
  * payload is a header the profile describes (where the chunk sits, how large
  * the whole is, which transfer it belongs to, a check value) and the chunk.
- * Part of the unstable surface, and present only in a build with the
- * segment-sender capability. The pieces are written by the same field layout
+ * Requires: segment-sender. Stable.
+ * The pieces are written by the same field layout
  * and CRC rule a reader of that profile joins them by.
  *
  * WHO WRITES WHICH FIELD. A field with "equals" holds that value; the transfer
@@ -185,9 +185,8 @@ zext_internal_segment_sender_check(const zext_owned_segment_sender_t *this_);
 
 /* ================================================ a locality, an encoding
  *
- * Functions that read a value of the drop-in API apart from any session. Part
- * of the unstable surface; each is in a build with its capability, off by
- * default. */
+ * Functions that read a value of the drop-in API apart from any session.
+ * Stable; each is in a build with its capability, off by default. */
 
 /* ---- A locality's reach (locality-check) --------------------------------- */
 
@@ -269,7 +268,7 @@ zext_encoding_name(const z_loaned_encoding_t *encoding);
  * twin with one options struct more, the verb's own: a write's own
  * QoS, the links a put is sent on, a bounded retry for links with no room,
  * the one node it goes to or a set of nodes, an attachment (a delete's
- * included) and what became of it. Part of the unstable surface. Each function
+ * included) and what became of it. Stable. Each function
  * is in a build with any capability one of its members needs:
  * publication-options for qos, destination, attachment and report;
  * publication-targets for targets and target_count; publication-fallback for
@@ -778,7 +777,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
  * and the encoding its puts go with, read as its parts, in a build with the
  * publisher-settings capability; the metadata its writes carry, held by the
  * publisher, in a build with the publisher-metadata capability, which brings
- * publisher-settings. Part of the unstable surface; each off by default. */
+ * publisher-settings. Stable; each off by default. */
 
 /* The bits of zext_publisher_settings_t::stated naming allowed_destination,
  * is_timestamped, retry and is_matching; the others are the ZEXT_QOS_* bits

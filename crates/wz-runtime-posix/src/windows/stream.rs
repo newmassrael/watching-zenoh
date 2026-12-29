@@ -41,6 +41,7 @@ use wz_runtime_coop::stream_link::{
     DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 use wz_runtime_coop::ClockSource;
+use wz_session_core::link::LinkCause;
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
@@ -151,6 +152,16 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
         WindowsNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
+}
+
+/// [`open_refused`] of a dial, told with the number Winsock refused it by.
+fn dial_refused(error: WindowsNetError) -> LinkOpenError {
+    open_refused(error).told_by(|| cause_of(error))
+}
+
+/// Why a call that failed so came to no link, as a program is told it.
+fn cause_of(error: WindowsNetError) -> LinkCause {
+    crate::group::CallFailure::code(&error).map_or(LinkCause::UNSTATED, LinkCause::of_os_error)
 }
 
 wz_runtime_coop::with_heap_link_seams! {
@@ -404,12 +415,12 @@ impl StreamDial for WindowsTcpDial {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(open_refused)
+        WindowsTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(dial_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
         WindowsTcpSocket::connect_started_with(to, self.layer(), self.keepalive)
-            .map_err(open_refused)
+            .map_err(dial_refused)
     }
 
     // The socket is sized as the endpoint states, over the kind's layer, and placed as it states.
@@ -421,7 +432,7 @@ impl StreamDial for WindowsTcpDial {
         let buffers = self.buffers_for(peer.endpoint())?;
         let place = SocketPlace::dialled(peer.endpoint(), to, super::resolve)?;
         WindowsTcpSocket::connect_started_placed(to, buffers, self.keepalive, place)
-            .map_err(open_refused)
+            .map_err(dial_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -655,6 +666,10 @@ impl Drop for WindowsTcpListener {
 impl StreamSocket for WindowsTcpSocket {
     type Error = WindowsNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn open_refused(why: WindowsNetError) -> LinkOpenError {
+        LinkOpenError::Refused.told_by(|| cause_of(why))
+    }
 
     fn lost_cause_of(error: &WindowsNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.code().unwrap_or(0))

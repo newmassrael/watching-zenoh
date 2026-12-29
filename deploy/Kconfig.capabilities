@@ -1218,7 +1218,7 @@ config WZ_CAP_ENTITY_LINK_RULES
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own).
+	  How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, a subscriber that hears every link, or an entity on every link whatever set the key set names for it (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_declare_publisher and zext_liveliness_declare_token, wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_PEER_SLOTS

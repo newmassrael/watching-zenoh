@@ -54,6 +54,11 @@ pub struct FaceUp {
     /// Why the last endpoint the life tried came to no link, the endpoint named by its row: what
     /// the session ends with when the life ends it, handed out once by the look that ends it.
     pub refusal: ZeroOption<TransportRefusal>,
+    /// Why the endpoint the life tried came to no link, until the next look of the life counts it
+    /// in the endpoint's own record (`crate::endpoint_tries`): the word of its cause, zero for
+    /// none.
+    #[cfg(feature = "call-cause")]
+    pub uncounted: u64,
     /// The names of the ends of the face's link its rows name, the face's table of texts: taken
     /// from what the link said as it came up, and kept with the place, so a departure untold is
     /// told with the names its row names.
@@ -67,6 +72,8 @@ pub struct FaceUp {
 
 crate::zero_empty!(FaceUp {
     refusal,
+    #[cfg(feature = "call-cause")]
+    uncounted,
     #[cfg(all(
         feature = "face-departures",
         feature = "alloc",
@@ -90,8 +97,23 @@ impl FaceUp {
                 why.cause()
             );
         }
+        // A link that was up and went is no try that came to none.
+        #[cfg(feature = "call-cause")]
+        if !matches!(why, Refusal::LinkLost) {
+            self.uncounted = why.link_cause().to_bits();
+        }
         self.refusal
             .put(TransportRefusal::unreachable(endpoint, why));
+    }
+
+    /// Keep `why`, which names its endpoint, as [`Self::keep`] keeps one: a group's join the stack
+    /// refused, or a link whose session was not made.
+    pub fn keep_refused(&mut self, why: TransportRefusal) {
+        #[cfg(feature = "call-cause")]
+        {
+            self.uncounted = why.link_cause().to_bits();
+        }
+        self.refusal.put(why);
     }
 }
 
