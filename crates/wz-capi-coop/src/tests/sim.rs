@@ -3967,8 +3967,8 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
+    // Counted in every build, as a host's stack does, so a close of any reads its peer's silence.
     // What came is what waits unread: a read that stands still leaves it to grow alone.
-    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         #[cfg(all(
             feature = "push",

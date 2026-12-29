@@ -12526,6 +12526,39 @@ mod tests {
             }
         }
 
+        /// The Close of a link its stream has no room for waits for none where it is handed over: it
+        /// stands first in the ring, whole or behind the byte the stream took, and the turns of the
+        /// link's close write it once the stream takes it. To a peer told gone it is let go, the link
+        /// standing. CONTROL: a frame waits the whole wait. Turned red by a Close that waits in its
+        /// hand-over, or by one let go there.
+        #[test]
+        fn a_close_waits_for_no_room_and_stands_for_the_turns_of_the_close() {
+            let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+            for taken in [0, 1] {
+                let link = shaped(WAIT_US);
+                link.pipe().takes.set(Some(taken));
+                assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
+                let waits = link.pipe().room_waits.borrow().clone();
+                assert!(waits.iter().all(|wait| *wait == 0), "{taken}: {waits:?}");
+                assert!(!ring_is_free(&link), "{taken}: the Close is kept");
+                assert!(matches!(link.close_turn(0), CloseTurn::Owes { .. }));
+                link.pipe().takes.set(None);
+                assert!(!matches!(link.close_turn(1), CloseTurn::Owes { .. }));
+                assert_eq!(link.pipe().writes.borrow().concat(), batch(&close));
+            }
+
+            let link = shaped(WAIT_US);
+            link.peer_gone();
+            link.pipe().takes.set(Some(0));
+            assert_ne!(link.tx_last(&close), LinkSendOutcome::Sent);
+            assert!(ring_is_free(&link));
+            assert_eq!(link.lost(), None);
+
+            let link = shaped(WAIT_US);
+            let _ = send_lent(&link, b"first", Some(0));
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+        }
+
         /// A frame its stream takes no byte of for the link's whole wait is let go, its send answers
         /// no room, and the link stands: a frame behind it asks the stream for no wait,
         /// and the next the stream takes leaves whole and gives the wait back. CONTROL: the first
