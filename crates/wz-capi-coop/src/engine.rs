@@ -18360,14 +18360,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             (ways, entropy)
         };
-        // The key the replies refused to their makers are known under, the last drawn of the session's
-        // one source here.
-        #[cfg(feature = "queryable")]
-        let (reply_key, entropy) = {
-            let mut entropy = entropy;
-            let key = wz_session_core::reply_stage::ReplyKey::draw(&mut entropy);
-            (key, entropy)
-        };
         // The clock's bound alone: the clock is built where the engine keeps it, as the engine is
         // (`Self::engine_of`).
         #[cfg(feature = "node-clock")]
@@ -18421,10 +18413,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let engine_at = claim.value();
         // SAFETY: `engine_at` is the engine's place, aligned for it.
         let at = unsafe { Self::state_place(engine_at) }.as_ptr();
-        // SAFETY: the reserve made the plane whole at its place in the engine's state, which nothing
-        // else reaches until the engine is handed out.
-        #[cfg(feature = "queryable")]
-        unsafe { &*addr_of_mut!((*at).plane) }.with_holds(|holds| holds.print_under(reply_key));
         // The links answer the shape the plan was laid out for.
         debug_assert_eq!(
             // SAFETY: the reserve made the links whole at their place in the engine's transport,
@@ -18666,6 +18654,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
+        // The key the replies refused to their makers are known under, drawn once the open can fail no
+        // more: a source that gives none leaves the session without one of its own (`ReplyKey::draw`).
+        // SAFETY: the prepare wrote the source and the lend the plane, each whole at its place, which
+        // nothing else reaches until the engine is handed out.
+        #[cfg(feature = "queryable")]
+        {
+            let entropy = unsafe { &mut *addr_of_mut!((*at).engine.entropy) };
+            let key = wz_session_core::reply_stage::ReplyKey::draw(entropy);
+            unsafe { &*addr_of_mut!((*at).plane) }.with_holds(|holds| holds.print_under(key));
+        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
