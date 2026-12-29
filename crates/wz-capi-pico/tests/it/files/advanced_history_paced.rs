@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use wz_capi_pico::advanced::*;
 use wz_capi_pico::*;
 
-use crate::streams::Streams;
+use crate::streams::{Answers, Streams};
 use crate::world::World;
 
 type Told = Mutex<Vec<u32>>;
@@ -135,6 +135,9 @@ enum Meet {
     /// The publisher's node dials the subscriber's, which declares its subscriber this many turns
     /// after that node's open, or before it for none.
     Dialled(Option<u32>),
+    /// The subscriber's node dials another publisher's node and this one's, listed `first` or
+    /// second, whose dial is answered this many turns after the subscriber was declared.
+    Dialling { first: bool, turns: u32 },
     /// As `Dialled(None)`, past another publisher's node, which stands linked: each a peer, or each a
     /// client, which ends no declarations.
     Second { peers: bool },
@@ -282,6 +285,53 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
             put_on(&publisher, case.puts);
             nodes = vec![hears, writes];
         }
+        Meet::Dialling { first, turns } => {
+            let at = Streams::at(7448);
+            let other = streams.open_listening(&world, &mut config(case.writes));
+            let idle = self::publisher(&other, &key);
+            let listens = [(Z_CONFIG_LISTEN_KEY, at.as_c_str())];
+            let writes = streams.open_with(&world, &mut config(case.writes), &listens);
+            let writes = writes.expect("the listener opens");
+            (held, publisher) = begun(&writes);
+            let mut cfg = config(case.hears);
+            let stated = zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_MODE_KEY,
+                c"peer".as_ptr(),
+            );
+            assert_eq!(stated, Z_OK);
+            let mut dials = [
+                (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+                (Z_CONFIG_CONNECT_KEY, at.as_c_str()),
+            ];
+            if first {
+                dials.reverse();
+            }
+            let from = streams.next_session();
+            streams.answer_dials(from, &at, Answers::Late);
+            let hears = streams
+                .open_with(&world, &mut cfg, &dials)
+                .expect("the open answers before its links stand");
+            world.for_ms(50);
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            for _ in 0..turns {
+                world.turn();
+            }
+            streams.answer_dials(from, &at, Answers::AtOnce);
+            put_on(&publisher, case.puts);
+            world.for_ms(15_000);
+            let handed = told.lock().unwrap().clone();
+            retract(subscriber, publisher, held);
+            let mut idle = idle;
+            let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut idle));
+            assert_eq!(retracted, Z_OK);
+            for node in [hears, writes, other] {
+                world.close(node);
+            }
+            return handed;
+        }
         Meet::Dialled(turns) => {
             let hears = streams.open_listening(&world, &mut config(case.hears));
             let before = turns.is_none().then(|| joins(&hears));
@@ -413,6 +463,25 @@ fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
         for puts in [0, 10] {
             for detects in [false, true] {
                 forms.push((Meet::Lost(turns), puts, detects));
+            }
+        }
+    }
+    all_whole(&forms);
+}
+
+/// A subscriber declared while its session's first dials are out is handed what the node at the end
+/// of each keeps, whichever of the endpoints answers last and detecting late publishers or not: what
+/// an open that waited for its links would have had the declaration ask. Turned red by a history
+/// asked of the links that stand alone (`Session::opening_node_after` answering that none comes).
+#[test]
+fn a_subscriber_declared_while_its_node_dials_is_handed_each_nodes_cache() {
+    let mut forms = Vec::new();
+    for first in [false, true] {
+        for turns in [0, 1, 40] {
+            for puts in [0, 10] {
+                for detects in [false, true] {
+                    forms.push((Meet::Dialling { first, turns }, puts, detects));
+                }
             }
         }
     }
