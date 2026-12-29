@@ -734,17 +734,11 @@ struct SourceState {
     /// The samples this source holds back, in its order, as a chain of records of the subscriber's share.
     #[cfg(feature = "advanced-recovery")]
     held: Chain,
-    /// Whether this sequenced source's periodic job was asked to start, where the machine runs one
-    /// per source (`State::source_jobs`): asked once, as zenoh-pico spawns it once, a refused start
-    /// not asked again.
+    /// What is so of the source of [`Self::JOB`] and the marks after it.
     #[cfg(feature = "advanced-recovery")]
-    job: bool,
-    /// Whether the last recovery get of this sequenced source asked for a hole whole: one with no
-    /// bound of its own, asked while a later sample was held, so all of the hole was put by then. Not
-    /// once what is held went on ([`Self::unasked`]).
-    #[cfg(feature = "advanced-recovery")]
-    asked_whole: bool,
-    /// The first number of that hole, where `asked_whole`.
+    marks: Marks,
+    /// The first number of the hole the last recovery get asked for, where it asked for it whole
+    /// ([`Self::ASKED_WHOLE`]).
     #[cfg(feature = "advanced-recovery")]
     asked_from: u32,
     /// The number of the first sample handed on of this sequenced source's life, or of the least one
@@ -764,18 +758,6 @@ struct SourceState {
     /// up at.
     #[cfg(feature = "engine-host")]
     owed_by: u32,
-    /// Whether a get the source waits for brought a sample of it: its node began to answer
-    /// ([`State::node_to_ask_again`]).
-    #[cfg(feature = "engine-host")]
-    answers: bool,
-    /// Whether what the source holds back waits for a second get, after which none is asked for it
-    /// ([`State::node_asked`], [`State::source_asked`]).
-    #[cfg(feature = "engine-host")]
-    again: bool,
-    /// Whether what the source holds back goes on once no get of its own is out, though gets of
-    /// every publisher's history are ([`State::ended_beside_others`]).
-    #[cfg(feature = "engine-host")]
-    goes_on: bool,
 }
 
 /// What a get of a source that is owed waits for.
@@ -824,7 +806,75 @@ fn is_come(by: u32, now_ms: u64) -> bool {
     (now_ms as u32).wrapping_sub(by) as i32 >= 0
 }
 
+/// What is so and what is not of one holder, a bit for each, so a holder of many says all of them in
+/// a byte of its place.
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy)]
+struct Marks(u8);
+
+#[cfg(feature = "advanced-recovery")]
+impl Marks {
+    const NONE: Self = Self(0);
+
+    /// Whether any of `marks` is so.
+    const fn has(self, marks: Self) -> bool {
+        self.0 & marks.0 != 0
+    }
+
+    /// Each of `marks` is so from here on, or is not, as `so` says.
+    fn set(&mut self, marks: Self, so: bool) {
+        if so {
+            self.0 |= marks.0;
+        } else {
+            self.0 &= !marks.0;
+        }
+    }
+
+    /// Whether `mark` was so, which it is not from here on.
+    #[cfg(feature = "engine-host")]
+    fn take(&mut self, mark: Self) -> bool {
+        let was = self.has(mark);
+        self.set(mark, false);
+        was
+    }
+}
+
 impl SourceState {
+    /// This sequenced source's periodic job was asked to start, where the machine runs one per
+    /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
+    /// asked again.
+    #[cfg(feature = "advanced-recovery")]
+    const JOB: Marks = Marks(1);
+    /// The last recovery get of this sequenced source asked for a hole whole: one with no bound of its
+    /// own, asked while a later sample was held, so all of the hole was put by then. Not once what is
+    /// held went on ([`Self::unasked`]).
+    #[cfg(feature = "advanced-recovery")]
+    const ASKED_WHOLE: Marks = Marks(1 << 1);
+    /// A get the source waits for brought a sample of it: its node began to answer
+    /// ([`State::node_to_ask_again`]).
+    #[cfg(feature = "engine-host")]
+    const ANSWERS: Marks = Marks(1 << 2);
+    /// What the source holds back waits for a second get, after which none is asked for it
+    /// ([`State::node_asked`], [`State::source_asked`]).
+    #[cfg(feature = "engine-host")]
+    const AGAIN: Marks = Marks(1 << 3);
+    /// What the source holds back goes on once no get of its own is out, though gets of every
+    /// publisher's history are ([`State::ended_beside_others`]).
+    #[cfg(feature = "engine-host")]
+    const GOES_ON: Marks = Marks(1 << 4);
+    /// A get that asks the source's node again is out ([`State::count_node_again`]).
+    #[cfg(feature = "engine-host")]
+    const ASKS_NODE: Marks = Marks(1 << 5);
+    /// The marks of the source's second get, none of which outlives what it held back.
+    #[cfg(feature = "engine-host")]
+    const SECOND_GET: Marks = Marks(Self::ANSWERS.0 | Self::AGAIN.0 | Self::GOES_ON.0);
+
+    /// Whether a history of the source began to come and what it holds back waited no second get.
+    #[cfg(feature = "engine-host")]
+    fn begun(&self) -> bool {
+        self.marks.has(Self::ANSWERS) && !self.marks.has(Self::AGAIN)
+    }
+
     /// A source first seen at `now_ms`. The reading is the retention clock's, so a build
     /// without the sweep, which has none, ignores it.
     fn new(now_ms: u64) -> Self {
@@ -843,9 +893,7 @@ impl SourceState {
             #[cfg(feature = "advanced-recovery")]
             held: Chain::default(),
             #[cfg(feature = "advanced-recovery")]
-            job: false,
-            #[cfg(feature = "advanced-recovery")]
-            asked_whole: false,
+            marks: Marks::NONE,
             #[cfg(feature = "advanced-recovery")]
             asked_from: 0,
             #[cfg(feature = "advanced-history")]
@@ -856,12 +904,6 @@ impl SourceState {
             asked_at_nodes: 0,
             #[cfg(feature = "engine-host")]
             owed_by: 0,
-            #[cfg(feature = "engine-host")]
-            answers: false,
-            #[cfg(feature = "engine-host")]
-            again: false,
-            #[cfg(feature = "engine-host")]
-            goes_on: false,
         }
     }
 
@@ -999,7 +1041,7 @@ impl SourceState {
         }
         #[cfg(feature = "advanced-recovery")]
         {
-            self.asked_whole = false;
+            self.marks.set(Self::ASKED_WHOLE, false);
         }
     }
 
@@ -1008,7 +1050,8 @@ impl SourceState {
     #[cfg(feature = "advanced-recovery")]
     fn asks(&mut self, open: bool) -> Option<u32> {
         let from = self.last_sn().map(|sn| sn.wrapping_add(1));
-        self.asked_whole = open && self.held.len() != 0 && from.is_some();
+        let whole = open && self.held.len() != 0 && from.is_some();
+        self.marks.set(Self::ASKED_WHOLE, whole);
         self.asked_from = from.unwrap_or(0);
         from
     }
@@ -1022,7 +1065,9 @@ impl SourceState {
         let next = self.last_sn().map(|last| last.wrapping_add(1));
         next.is_some_and(|next| {
             sn_follows(next, sn)
-                && (self.pending_queries != 0 || !self.asked_whole || self.asked_from != next)
+                && (self.pending_queries != 0
+                    || !self.marks.has(Self::ASKED_WHOLE)
+                    || self.asked_from != next)
         })
     }
 
@@ -1384,7 +1429,7 @@ struct Outlet<'a> {
     #[cfg(feature = "engine-host")]
     host: Option<HostOut>,
     /// Whether a source's periodic job may start at this moment: the machine runs one per sequenced
-    /// source (`State::source_jobs`), and under zenoh-pico's contract no history get is out, as
+    /// source (`State::SOURCE_JOBS`), and under zenoh-pico's contract no history get is out, as
     /// zenoh-pico starts none while one is; zenoh starts it the history get out or not.
     source_jobs: bool,
     /// The host's taker of a job's start or stop where no engine's host walks the machine
@@ -1439,10 +1484,11 @@ impl Outlet<'_> {
     /// asked again until the history's end, as zenoh-pico ignores a refused spawn and its history
     /// end spawns the job of each source whose spawn left it none.
     fn start_job(&mut self, state: &mut SourceState, tag: SourceTag) {
-        if !self.source_jobs || state.job {
+        if !self.source_jobs || state.marks.has(SourceState::JOB) {
             return;
         }
-        state.job = self.job(JobOut::Start(tag.word()));
+        let started = self.job(JobOut::Start(tag.word()));
+        state.marks.set(SourceState::JOB, started);
     }
 
     /// Ask for the periodic job of the sequenced source `state` whose row `tag` names again,
@@ -1456,8 +1502,9 @@ impl Outlet<'_> {
         if !self.source_jobs {
             return;
         }
-        let started = self.job(JobOut::Start(tag.word()));
-        state.job |= started;
+        if self.job(JobOut::Start(tag.word())) {
+            state.marks.set(SourceState::JOB, true);
+        }
     }
 
     /// Ask that the periodic job of the source `tag` named stops: the source was let go of.
@@ -1593,7 +1640,7 @@ enum Handed {
     /// room for that waits no more ([`Hold::First`]).
     IfGoes(SourceTag, u64),
     /// Nothing is decided of it: it is the first of a source whose history may be asked for before
-    /// it is admitted again ([`State::stops_at_first`]).
+    /// it is admitted again ([`State::STOPS_AT_FIRST`]).
     #[cfg(feature = "engine-host")]
     First,
     /// Nothing is decided of it: it is admitted again once the records before it went on
@@ -1675,7 +1722,7 @@ enum DrainAt {
     Every {
         timestamped: bool,
         slot: usize,
-        /// Whether the sources marked so ([`SourceState::goes_on`]) go alone.
+        /// Whether the sources marked so ([`SourceState::GOES_ON`]) go alone.
         #[cfg(feature = "engine-host")]
         marked: bool,
     },
@@ -1752,7 +1799,7 @@ fn next_of(
                 let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
                 if stops {
                     if state.pending_queries == 0 {
-                        state.asked_whole = false;
+                        state.marks.set(SourceState::ASKED_WHOLE, false);
                     }
                     return None;
                 }
@@ -1970,43 +2017,17 @@ pub struct State {
     /// change is therefore not merely reassuring, it is the proof.
     #[cfg(feature = "advanced-history")]
     global_pending_queries: usize,
-    /// Whether a publisher's history was not asked for, for want of a row for its get or for its
-    /// source: one get of every publisher's history is owed ([`Self::owe_history`]), counted
-    /// above meanwhile, so what is live is held back for it as for one that is out.
-    #[cfg(feature = "engine-host")]
-    history_owed: bool,
-    /// Whether a get of every publisher's history found no node to ask, or one that went before it
-    /// answered: it is owed once another comes ([`Self::node_came`]), and not counted above until
-    /// then, as what is live meanwhile is of the nodes that answered or this node's own.
-    #[cfg(feature = "engine-host")]
-    history_awaits_node: bool,
-    /// Whether a node the links of the session's opening come to may be one to ask still
-    /// ([`Self::await_opening`]).
-    #[cfg(feature = "engine-host")]
-    awaits_opening: bool,
+    /// What is so of the subscriber of [`Self::SOURCE_JOBS`] and the marks after it.
+    #[cfg(feature = "advanced-recovery")]
+    marks: Marks,
     /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
     #[cfg(feature = "engine-host")]
     nodes_at_ask: u32,
-    /// Whether a get of every publisher's history ran out of its time and no node came since: the
-    /// next that comes is asked, of it alone ([`Self::await_later`]).
-    #[cfg(feature = "engine-host")]
-    awaits_later: bool,
-    /// Whether the node such a get waited for was asked, which is done once.
-    #[cfg(feature = "engine-host")]
-    asked_later: bool,
-    /// How many of the gets counted in `global_pending_queries` ask a node again
-    /// ([`Self::node_asked_again`]).
-    #[cfg(feature = "engine-host")]
-    asked_again: u16,
     /// The histories that ran out of their time, told to the log ([`Self::out_of_time`]).
     #[cfg(feature = "engine-host")]
     late_histories: Doublings,
-    /// Whether the first live sample of a numbered source no get was asked of stops for its host
-    /// ([`Handed::First`]), as its publisher's token may still be on its way.
-    #[cfg(feature = "engine-host")]
-    stops_at_first: bool,
     /// What the engine answered of its links as the subscriber was made, which its host reads at
-    /// such a stop.
+    /// a stop of [`Self::STOPS_AT_FIRST`].
     #[cfg(feature = "engine-host")]
     links_at_first: u64,
     /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]), and the low
@@ -2024,13 +2045,6 @@ pub struct State {
     /// second meaning invented here.
     #[cfg(feature = "advanced-history")]
     max_history_depth: usize,
-    /// Whether the periodic gets are one job per sequenced source, each started when the source is
-    /// first met, as both upstreams run them (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), the history get
-    /// out or not as [`Self::contract`] says, rather than one job of the subscriber's host over
-    /// every source.
-    #[cfg(feature = "advanced-recovery")]
-    source_jobs: bool,
     /// Where a job's start or stop goes outside a walk of an engine's column: the host's callback.
     #[cfg(all(
         feature = "advanced-recovery",
@@ -2051,6 +2065,42 @@ pub struct State {
 unsafe impl Send for State {}
 // SAFETY: as `Send`.
 unsafe impl Sync for State {}
+
+#[cfg(feature = "advanced-recovery")]
+impl State {
+    /// The periodic gets are one job per sequenced source, each started when the source is first met,
+    /// as both upstreams run them (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), the history get
+    /// out or not as [`Self::contract`] says, rather than one job of the subscriber's host over
+    /// every source.
+    const SOURCE_JOBS: Marks = Marks(1);
+    /// A publisher's history was not asked for, for want of a row for its get or for its source: one
+    /// get of every publisher's history is owed ([`Self::owe_history`]), counted in
+    /// `global_pending_queries` meanwhile, so what is live is held back for it as for one that is
+    /// out.
+    #[cfg(feature = "engine-host")]
+    const HISTORY_OWED: Marks = Marks(1 << 1);
+    /// A get of every publisher's history found no node to ask, or one that went before it
+    /// answered: it is owed once another comes ([`Self::node_came`]), and not counted until then, as
+    /// what is live meanwhile is of the nodes that answered or this node's own.
+    #[cfg(feature = "engine-host")]
+    const AWAITS_NODE: Marks = Marks(1 << 2);
+    /// A node the links of the session's opening come to may be one to ask still
+    /// ([`Self::await_opening`]).
+    #[cfg(feature = "engine-host")]
+    const AWAITS_OPENING: Marks = Marks(1 << 3);
+    /// A get of every publisher's history ran out of its time and no node came since: the next that
+    /// comes is asked, of it alone ([`Self::await_later`]).
+    #[cfg(feature = "engine-host")]
+    const AWAITS_LATER: Marks = Marks(1 << 4);
+    /// The node such a get waited for was asked, which is done once.
+    #[cfg(feature = "engine-host")]
+    const ASKED_LATER: Marks = Marks(1 << 5);
+    /// The first live sample of a numbered source no get was asked of stops for its host
+    /// ([`Handed::First`]), as its publisher's token may still be on its way.
+    #[cfg(feature = "engine-host")]
+    const STOPS_AT_FIRST: Marks = Marks(1 << 6);
+}
 
 impl State {
     /// A machine that delivers to `on_sample` and reports holes to `miss_handlers`, with
@@ -2102,32 +2152,18 @@ impl State {
             retransmission: false,
             #[cfg(feature = "advanced-history")]
             global_pending_queries: 0,
-            #[cfg(feature = "engine-host")]
-            history_owed: false,
-            #[cfg(feature = "engine-host")]
-            history_awaits_node: false,
-            #[cfg(feature = "engine-host")]
-            awaits_opening: false,
+            #[cfg(feature = "advanced-recovery")]
+            marks: Marks::NONE,
             #[cfg(feature = "engine-host")]
             nodes_at_ask: 0,
             #[cfg(feature = "engine-host")]
-            awaits_later: false,
-            #[cfg(feature = "engine-host")]
-            asked_later: false,
-            #[cfg(feature = "engine-host")]
-            asked_again: 0,
-            #[cfg(feature = "engine-host")]
             late_histories: Doublings::new(),
-            #[cfg(feature = "engine-host")]
-            stops_at_first: false,
             #[cfg(feature = "engine-host")]
             links_at_first: 0,
             #[cfg(feature = "engine-host")]
             recoveries_owed: None,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
-            #[cfg(feature = "advanced-recovery")]
-            source_jobs: false,
             #[cfg(feature = "advanced-recovery")]
             on_job: None,
             #[cfg(feature = "advanced-recovery")]
@@ -2151,7 +2187,7 @@ impl State {
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
     pub fn with_source_jobs(mut self, on_job: Box<dyn FnMut(JobOut) -> bool + Send>) -> Self {
-        self.source_jobs = true;
+        self.marks.set(Self::SOURCE_JOBS, true);
         self.on_job = Some(on_job);
         self
     }
@@ -2215,19 +2251,17 @@ impl State {
             left_empty(core::ptr::addr_of_mut!((*at).lost));
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
-            left_empty(core::ptr::addr_of_mut!((*at).history_owed));
-            left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
-            left_empty(core::ptr::addr_of_mut!((*at).awaits_opening));
+            let jobs = if source_jobs {
+                Self::SOURCE_JOBS
+            } else {
+                Marks::NONE
+            };
+            core::ptr::addr_of_mut!((*at).marks).write(jobs);
             left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
-            left_empty(core::ptr::addr_of_mut!((*at).awaits_later));
-            left_empty(core::ptr::addr_of_mut!((*at).asked_later));
-            left_empty(core::ptr::addr_of_mut!((*at).asked_again));
             core::ptr::addr_of_mut!((*at).late_histories).write(Doublings::new());
-            left_empty(core::ptr::addr_of_mut!((*at).stops_at_first));
             left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
-            core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).on_job).write(None);
             core::ptr::addr_of_mut!((*at).contract).write(contract);
@@ -2249,19 +2283,12 @@ impl State {
                 lost: _,
                 retransmission: _,
                 global_pending_queries: _,
-                history_owed: _,
-                history_awaits_node: _,
-                awaits_opening: _,
+                marks: _,
                 nodes_at_ask: _,
-                awaits_later: _,
-                asked_later: _,
-                asked_again: _,
                 late_histories: _,
-                stops_at_first: _,
                 links_at_first: _,
                 recoveries_owed: _,
                 max_history_depth: _,
-                source_jobs: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                     on_job: _,
                 contract: _,
@@ -2334,7 +2361,7 @@ impl State {
                 if let Some((source, state)) = row {
                     let kind_now = matches!(source, SourceKey::Timestamped(_)) == *timestamped;
                     #[cfg(feature = "engine-host")]
-                    let goes = !*marked || state.goes_on;
+                    let goes = !*marked || state.marks.has(SourceState::GOES_ON);
                     #[cfg(not(feature = "engine-host"))]
                     let goes = true;
                     if kind_now && goes && state.pending_queries == 0 {
@@ -2343,7 +2370,7 @@ impl State {
                         }
                         #[cfg(feature = "engine-host")]
                         {
-                            state.goes_on = false;
+                            state.marks.set(SourceState::GOES_ON, false);
                         }
                     }
                 }
@@ -2500,7 +2527,7 @@ impl State {
                 lost: &mut self.lost,
                 #[cfg(feature = "engine-host")]
                 host: self.host,
-                source_jobs: self.source_jobs && jobs_now,
+                source_jobs: self.marks.has(Self::SOURCE_JOBS) && jobs_now,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                 on_job: &mut self.on_job,
             },
@@ -2657,7 +2684,7 @@ impl State {
         #[cfg(not(feature = "advanced-history"))]
         let held_for_history = false;
         #[cfg(feature = "engine-host")]
-        let stops_at_first = live && self.stops_at_first && !held_for_history;
+        let stops_at_first = live && self.marks.has(Self::STOPS_AT_FIRST) && !held_for_history;
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
         // With no history config there is no bound, which is upstream's answer (below).
@@ -2683,7 +2710,9 @@ impl State {
         state.retention.touch(now_ms);
         #[cfg(feature = "engine-host")]
         {
-            state.answers |= !live && (held_for_history || state.pending_queries != 0);
+            if !live && (held_for_history || state.pending_queries != 0) {
+                state.marks.set(SourceState::ANSWERS, true);
+            }
         }
         if matches!(source, SourceKey::Sequenced(_)) {
             match state.life_of(key, live) {
@@ -2888,13 +2917,13 @@ impl State {
         let may_flush = state.pending_queries == 0;
         // One that waited a whole get before this one waits for no other's.
         #[cfg(feature = "engine-host")]
-        let history_pending = history_pending && !state.goes_on;
+        let history_pending = history_pending && !state.marks.has(SourceState::GOES_ON);
         #[cfg(feature = "advanced-history")]
         let may_flush = may_flush && !history_pending;
         if may_flush {
             #[cfg(feature = "engine-host")]
             {
-                (state.answers, state.again, state.goes_on) = (false, false, false);
+                state.marks.set(SourceState::SECOND_GET, false);
             }
             Run {
                 ask_after: self.retransmission.then_some(tag),
@@ -2951,7 +2980,7 @@ impl State {
         for (tag, key, state) in sources.iter_mut() {
             #[cfg(feature = "engine-host")]
             if state.pending_queries == 0 {
-                (state.answers, state.again, state.goes_on) = (false, false, false);
+                state.marks.set(SourceState::SECOND_GET, false);
             }
             if let SourceKey::Sequenced(_) = key {
                 // Each source met while the history was out asks for its periodic job now, as
@@ -3011,19 +3040,21 @@ impl State {
             let (tag, row) = self.sources.at_slot_mut(*from)?;
             *from += 1;
             if let Some((source, _)) =
-                row.filter(|(source, state)| state.answers && !state.again && source.node() != own)
+                row.filter(|(source, state)| state.begun() && source.node() != own)
             {
                 return Some((tag, source.clone()));
             }
         }
     }
 
-    /// Count a get that asks a node once more for every history it holds: over by
-    /// [`Self::node_answered_again`].
+    /// Count a get that asks the node of the source `tag` names once more for every history it
+    /// holds: over by [`Self::node_answered_again`].
     #[cfg(feature = "engine-host")]
-    pub(super) fn count_node_again(&mut self) {
+    pub(super) fn count_node_again(&mut self, tag: SourceTag) {
         self.open_global_history_slot();
-        self.asked_again = self.asked_again.saturating_add(1);
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            state.marks.set(SourceState::ASKS_NODE, true);
+        }
     }
 
     /// The node `node`, or each node for none, is asked by a second get: what its sources hold back
@@ -3034,7 +3065,8 @@ impl State {
         for (_, source, state) in self.sources.iter_mut() {
             if node.is_none_or(|node| wz_session_core::peer_target::names_node(source.node(), node))
             {
-                (state.answers, state.again) = (false, true);
+                state.marks.set(SourceState::ANSWERS, false);
+                state.marks.set(SourceState::AGAIN, true);
             }
         }
     }
@@ -3044,10 +3076,7 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn source_to_ask_again(&mut self, tag: SourceTag) -> Option<SourceKey> {
         let (source, state) = self.sources.tagged_mut(tag)?;
-        if !state.answers || state.again {
-            return None;
-        }
-        Some(source.clone())
+        state.begun().then(|| source.clone())
     }
 
     /// The source `tag` names is asked by a second get of its own, as [`Self::node_asked`] says of
@@ -3055,15 +3084,20 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn source_asked(&mut self, tag: SourceTag) {
         if let Some((_, state)) = self.sources.tagged_mut(tag) {
-            (state.answers, state.again, state.goes_on) = (false, true, true);
+            state.marks.set(SourceState::ANSWERS, false);
+            state.marks.set(SourceState::AGAIN, true);
+            state.marks.set(SourceState::GOES_ON, true);
         }
     }
 
     /// Whether the get of every publisher's history that ends is the only one of its kind out but
     /// for those that ask a node again.
     #[cfg(feature = "engine-host")]
-    pub(super) fn ends_alone(&self) -> bool {
-        self.global_pending_queries <= 1 + usize::from(self.asked_again)
+    pub(super) fn ends_alone(&mut self) -> bool {
+        let asks = (self.sources.iter_mut())
+            .filter(|(_, _, state)| state.marks.has(SourceState::ASKS_NODE))
+            .count();
+        self.global_pending_queries <= 1 + asks
     }
 
     /// A get of every publisher's history ran out of its time: what a source holds back whose node
@@ -3072,9 +3106,13 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn waited_whole_get(&mut self, alone: bool) {
         for (_, _, state) in self.sources.iter_mut() {
-            if state.held.len() != 0 && !state.again {
-                state.goes_on |= alone;
-                state.again = state.pending_queries != 0;
+            if state.held.len() != 0 && !state.marks.has(SourceState::AGAIN) {
+                if alone {
+                    state.marks.set(SourceState::GOES_ON, true);
+                }
+                state
+                    .marks
+                    .set(SourceState::AGAIN, state.pending_queries != 0);
             }
         }
     }
@@ -3083,23 +3121,24 @@ impl State {
     /// back goes on at its end.
     #[cfg(feature = "engine-host")]
     pub(super) fn node_answered_again(&mut self, tag: SourceTag) {
-        self.asked_again = self.asked_again.saturating_sub(1);
-        let Some(node) = self
-            .sources
-            .tagged_mut(tag)
-            .map(|(source, _)| source.clone())
-        else {
+        let Some(node) = self.sources.tagged_mut(tag).map(|(source, state)| {
+            state.marks.set(SourceState::ASKS_NODE, false);
+            source.clone()
+        }) else {
             return;
         };
         for (_, source, state) in self.sources.iter_mut() {
-            if state.again && wz_session_core::peer_target::names_node(source.node(), node.node()) {
-                (state.again, state.goes_on) = (false, true);
+            if state.marks.has(SourceState::AGAIN)
+                && wz_session_core::peer_target::names_node(source.node(), node.node())
+            {
+                state.marks.set(SourceState::AGAIN, false);
+                state.marks.set(SourceState::GOES_ON, true);
             }
         }
     }
 
     /// [`Self::history_ended`], and where other gets of every publisher's history are out still,
-    /// what the sources marked so hold back ([`SourceState::goes_on`]).
+    /// what the sources marked so hold back ([`SourceState::GOES_ON`]).
     #[cfg(feature = "engine-host")]
     pub(crate) fn ended_beside_others(&mut self) -> Run {
         let run = self.history_ended();
@@ -3177,7 +3216,7 @@ impl State {
                 if let Some(back) = out.held.as_mut() {
                     back.chain_let_go_all(&mut state.held);
                 }
-                if state.job {
+                if state.marks.has(SourceState::JOB) {
                     out.stop_job(tag);
                 }
             }
@@ -3496,9 +3535,10 @@ impl State {
     /// still held.
     #[cfg(feature = "engine-host")]
     pub(super) fn owe_history(&mut self, counted: bool) {
-        if !core::mem::replace(&mut self.history_owed, true) && !counted {
+        if !self.marks.has(Self::HISTORY_OWED) && !counted {
             self.global_pending_queries += 1;
         }
+        self.marks.set(Self::HISTORY_OWED, true);
     }
 
     /// Whether the get of the owed history may go out: it may, once no other get of every
@@ -3507,12 +3547,14 @@ impl State {
     /// one lets nothing go.
     #[cfg(feature = "engine-host")]
     pub(super) fn takes_owed_history(&mut self) -> bool {
-        let takes = self.history_owed && self.global_pending_queries == 1;
+        let takes = self.marks.has(Self::HISTORY_OWED) && self.global_pending_queries == 1;
         if takes {
-            self.history_owed = false;
+            self.marks.set(Self::HISTORY_OWED, false);
             self.global_pending_queries = 2;
             // Every node there is is asked by it.
-            self.asked_later |= core::mem::take(&mut self.awaits_later);
+            if self.marks.take(Self::AWAITS_LATER) {
+                self.marks.set(Self::ASKED_LATER, true);
+            }
         }
         takes
     }
@@ -3521,7 +3563,7 @@ impl State {
     /// the engine's links as `links` says.
     #[cfg(feature = "engine-host")]
     pub(super) fn stop_at_first(&mut self, links: u64) {
-        self.stops_at_first = true;
+        self.marks.set(Self::STOPS_AT_FIRST, true);
         self.links_at_first = links;
     }
 
@@ -3535,9 +3577,9 @@ impl State {
     /// for by now or not to be.
     #[cfg(feature = "engine-host")]
     pub(super) fn admit_first(&mut self, sample: Delivery<'_>, now_ms: u64) -> Run {
-        let stops = core::mem::take(&mut self.stops_at_first);
+        let stops = self.marks.take(Self::STOPS_AT_FIRST);
         let run = self.admit(sample, true, now_ms);
-        self.stops_at_first = stops;
+        self.marks.set(Self::STOPS_AT_FIRST, stops);
         run
     }
 
@@ -3559,7 +3601,7 @@ impl State {
     /// node holds.
     #[cfg(feature = "engine-host")]
     pub(super) fn await_node(&mut self) {
-        self.history_awaits_node = true;
+        self.marks.set(Self::AWAITS_NODE, true);
     }
 
     /// A get of every publisher's history ran out of its time: the next node that comes is asked, of
@@ -3567,45 +3609,47 @@ impl State {
     /// every node is to be asked as one comes ([`Self::await_node`]).
     #[cfg(feature = "engine-host")]
     pub(super) fn await_later(&mut self) {
-        self.awaits_later = !self.asked_later && !self.history_awaits_node;
+        let done = Marks(Self::ASKED_LATER.0 | Self::AWAITS_NODE.0);
+        self.marks.set(Self::AWAITS_LATER, !self.marks.has(done));
     }
 
     /// Whether a node that comes from now on is asked ([`Self::await_later`]).
     #[cfg(feature = "engine-host")]
     pub(super) fn awaits_later(&self) -> bool {
-        self.awaits_later
+        self.marks.has(Self::AWAITS_LATER)
     }
 
     /// The nodes that came were asked: none that comes after is.
     #[cfg(feature = "engine-host")]
     pub(super) fn later_asked(&mut self) {
-        (self.awaits_later, self.asked_later) = (false, true);
+        self.marks.set(Self::AWAITS_LATER, false);
+        self.marks.set(Self::ASKED_LATER, true);
     }
 
     /// Whether a node the links of the session's opening come to is still to be asked its history as
     /// it comes: nothing is held back for it until then, as the nodes reached are asked already.
     #[cfg(feature = "engine-host")]
     pub(super) fn await_opening(&mut self, awaited: bool) {
-        self.awaits_opening = awaited;
+        self.marks.set(Self::AWAITS_OPENING, awaited);
     }
 
     /// What [`Self::await_opening`] last noted.
     #[cfg(feature = "engine-host")]
     pub(super) fn awaits_opening(&self) -> bool {
-        self.awaits_opening
+        self.marks.has(Self::AWAITS_OPENING)
     }
 
     /// Whether a history waits for a node to ask ([`Self::await_node`]).
     #[cfg(feature = "engine-host")]
     pub(super) fn awaits_node(&self) -> bool {
-        self.history_awaits_node
+        self.marks.has(Self::AWAITS_NODE)
     }
 
     /// There is a node to ask for the history that waited for one: it is owed from here, so what is
     /// live is held back for it.
     #[cfg(feature = "engine-host")]
     pub(super) fn node_came(&mut self) {
-        if core::mem::take(&mut self.history_awaits_node) {
+        if self.marks.take(Self::AWAITS_NODE) {
             self.owe_history(false);
         }
     }
@@ -3687,10 +3731,10 @@ impl State {
             return Run::NONE;
         };
         state.pending_queries = state.pending_queries.saturating_sub(1);
-        if state.pending_queries != 0 || (history && !state.goes_on) {
+        if state.pending_queries != 0 || (history && !state.marks.has(SourceState::GOES_ON)) {
             return Run::NONE;
         }
-        (state.answers, state.again, state.goes_on) = (false, false, false);
+        state.marks.set(SourceState::SECOND_GET, false);
         Run::draining(Drain::one(tag, How::All))
     }
 

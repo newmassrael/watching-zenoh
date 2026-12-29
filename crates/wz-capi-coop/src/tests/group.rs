@@ -3609,8 +3609,8 @@ mod asked {
     /// A member's reply whose schema is past the protocol's `u8` length is answered as the member's
     /// `unwritable-reply` says, and the get asked of the group ends inside its timeout with the
     /// member's Final. Under `answer-err` the reply is answered `Ok` and the get hears the Err in
-    /// its place; under `refuse` it is refused to its callback and the get hears nothing in its
-    /// place. The CONTROL is the same reply with a schema of that length, which comes whole.
+    /// its place; under `refuse` it is refused to its callback and the get hears that the answer was
+    /// cut. The CONTROL is the same reply with a schema of that length, which comes whole.
     /// Turned red by a reply the group's writer refused that is answered otherwise than the policy
     /// says (`GroupTx::reply`). Run under each seed of `SEEDS`, every member stepped by the test's
     /// turns.
@@ -3702,7 +3702,11 @@ mod asked {
                 Err(ReplyError::Unwritable),
                 "refused to its callback"
             );
-            assert!(heard.is_empty(), "nothing in its place: {heard:?}");
+            assert_eq!(
+                heard,
+                [(ReplyKind::Err, ReplyParts::CUT_PAYLOAD.to_vec())],
+                "the get is told"
+            );
         }
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);

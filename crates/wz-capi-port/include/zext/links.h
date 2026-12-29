@@ -444,11 +444,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is
- * told an error before the final, though the program made that reply again.
- * Since revision @abi-revision(oversized-reply-told), so is whoever asked a
- * query one of whose replies, its payload or its attachment, was longer than
- * the session's bound on a reply. A message sent on several links waits on each
- * for that link's: one whose wait is spent is settled as the session settles an
+ * told an error before the final. Since revision
+ * @abi-revision(oversized-reply-told), so is whoever asked a query one of whose
+ * replies, its payload or its attachment, was longer than the session's bound
+ * on a reply. Since revision @abi-revision(remade-reply-whole), a program that
+ * was refused replies for want of room and makes each again, the same in all it
+ * states, until it goes has answered the whole, and no error is told; one that
+ * lets the query go without one of them, though it asked for the room, has not.
+ * The library knows four such replies of one query at once, two in a build for
+ * a target with no operating system: with one more refused before any of them
+ * went, the error is told though each goes after all. A message sent on several
+ * links waits on each for that link's: one whose wait is spent is settled as the session settles an
  * expired wait, and the message goes on waiting on the rest. A put to a set of
  * nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try

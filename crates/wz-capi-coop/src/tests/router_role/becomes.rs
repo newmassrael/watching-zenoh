@@ -430,9 +430,9 @@ fn telling_as_asked(sim: &Sim) -> (HandedSession, SocketAddr) {
 }
 
 /// A node answers a reply whose own bytes cannot be written as its session's `unwritable-reply`
-/// says, though its router writes it: under `refuse` its queryable is refused it and the client is
-/// sent nothing in its place, under `answer-err` the queryable is answered as sent and the client
-/// reads an Err. The CONTROL is the reply made before it. Turned red by a router that drops the
+/// says, though its router writes it: under `refuse` its queryable is refused it and the client reads
+/// an Err that says the answer was cut, under `answer-err` the queryable is answered as sent and the
+/// client reads the Err of the reply. The CONTROL is the reply made before it. Turned red by a router that drops the
 /// reply and answers its queryable as sent whatever the policy
 /// (`OnTables::send_queryable_reply`).
 #[cfg(feature = "queryable")]
@@ -451,7 +451,10 @@ fn a_node_answers_an_unwritable_reply_as_its_policy_says() {
                     .expect("the test build holds both values");
             });
             let (answered, sent) = match value {
-                UnwritableReply::Refuse => (Err(ReplyError::Unwritable), vec![None]),
+                UnwritableReply::Refuse => (
+                    Err(ReplyError::Unwritable),
+                    vec![None, Some(ReplyParts::CUT_PAYLOAD.to_vec())],
+                ),
                 UnwritableReply::AnswerErr => (
                     Ok(()),
                     vec![None, Some(ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
