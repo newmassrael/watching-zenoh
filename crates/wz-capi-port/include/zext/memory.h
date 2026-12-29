@@ -581,8 +581,10 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
  * of the build's config: the tls/ link over Mbed TLS), the first tls/ link of
  * the process starts the TLS library on an
- * arena: by default a block of the heap the library sizes (4 MiB on a host),
- * or the memory the program placed before then. Once the library has started
+ * arena: by default addresses the library reserves on a host for a TLS
+ * session on each link its limits admit (4 MiB at the least), whose pages are
+ * the process's memory only as the sessions reach them, or the memory the
+ * program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
  * program's life. A build without the capability declares neither function. */
@@ -596,7 +598,7 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
- * that the first start takes the heap's block, or after a start the program
+ * that the first start takes a block of its own, or after a start the program
  * made itself, which left it unused. Z_OK; Z_EINVAL with no memory placed,
  * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
