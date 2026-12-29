@@ -8,10 +8,9 @@
 //! Under `write-filter-scope = session` and `off` a write of a filtered entity goes to every face
 //! and group its set of links reaches, as the filter's one answer for the session lets it. Under
 //! `link` ([`FilterMatch`]) it goes to a face only where the face's peer declared what the filter
-//! counts on its key, or is still to say it told all it holds, and to every group, as under `session`, without its
-//! sending the write to the faces as well: no member speaks for a group, whose declarations may be
-//! lost unseen as a datagram link's are. Under
-//! `peer-told` it goes where `session` sends it but to a face whose peer, met as the peer hat's
+//! counts on its key, or is still to say it told all it holds, and to every group, as under
+//! `session`, without its sending the write to the faces as well: no member speaks for a group,
+//! whose declarations may be lost unseen as a datagram link's are. Under `peer-told` it goes where `session` sends it but to a face whose peer, met as the peer hat's
 //! other north-bound end, ended its initial declarations and holds no subscriber its key meets, and
 //! so does a put no filter names: a peer hat's face tells all its peer holds, so what is not told
 //! is not there, and before the end it may be on its way.

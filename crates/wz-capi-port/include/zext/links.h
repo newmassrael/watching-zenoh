@@ -193,7 +193,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * is up while the filter's one answer is open or the peer of one of those
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
- * to say so and each group of the set the filters do not ask; under off every
+ * to say so and each group of the set; under off every
  * link of its set that is up. The peer of a link that may lose a declaration
  * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
