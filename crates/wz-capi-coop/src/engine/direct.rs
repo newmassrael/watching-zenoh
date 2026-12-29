@@ -14402,7 +14402,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let turned = self.group_turn(face, &mut held.0, &mut RowWalk::new(None), now_us);
                 if self.owns_now(owned.at, member, run) {
                     // A turn that joined the group again may have been given the number of the
-                    // socket it closed.
+                    // socket it closed, and one that laid its link again was.
+                    let pump = held.0.rx_mut().pump_mut();
+                    if pump.is_some_and(super::group::GroupPump::take_laid_again) {
+                        owned.forget();
+                    }
                     if !owned.is_of(link()) || self.group_entry(face, &held.0) != Some(on) {
                         gone.lend(owned.at);
                     } else {
@@ -17852,7 +17856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us);
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        pump.look_at_interface(now_us);
+        let laid_again = pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -17861,6 +17865,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = owes.then(|| self.group_row_place(face)).flatten();
         #[cfg(feature = "threads")]
         let core = self.lock();
+        #[cfg(feature = "connectivity")]
+        if let Some(from) = laid_again {
+            pump.sent_from(from);
+        }
+        #[cfg(not(feature = "connectivity"))]
+        let _ = laid_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
         // step lets go of the hold taken with this key before either: its own sends are made, and

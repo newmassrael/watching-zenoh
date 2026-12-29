@@ -445,19 +445,20 @@ pub trait GroupReceive {
         false
     }
 
-    /// Ask what became of the interface the half was joined by, which `iface` names where the
-    /// group's endpoint names one, and end the link where a join now would stand on another, as a
-    /// failed receive ends it ([`Self::failed`]): the name on another device, or the address the
-    /// group is sent from no longer that device's. Whether it is away: gone, down or without an
-    /// address, with none to join in its place, so the link is kept for its return.
+    /// Ask what became of the interface the half was joined by. Where a join now would stand on
+    /// another (the name on another device, or the address the group is sent from no longer that
+    /// device's), the link is laid there again beneath the session, both of its sockets opened anew
+    /// under the names the old ones were waited on and sent by; one that cannot be is ended, as a
+    /// failed receive ends it ([`Self::failed`]).
     ///
     /// Asked at each beacon of a group whose endpoint names an interface, where it takes no memory
-    /// and waits for nothing while the interface stands, and of any group once the host `refused`
-    /// it a send, until the interface is back. The provided form asks nothing, for a stack whose
-    /// groups are joined by no interface of a host.
-    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-        let _ = (iface, refused);
-        false
+    /// and waits for nothing while the interface stands, and of any group once the host refused it a
+    /// send, until the interface is back. Its asker keeps the group's link, whose sender's socket is
+    /// replaced here, for the call. The provided form asks nothing, for a stack whose groups are
+    /// joined by no interface of a host.
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        let _ = look;
+        LookedAt::Stands
     }
 
     /// Whether [`Self::await_input`] waits: a half whose socket's receive itself waits, for at
@@ -550,8 +551,8 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
         (**self).failed()
     }
 
-    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-        (**self).look_at_interface(iface, refused)
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        (**self).look_at_interface(look)
     }
 
     fn carrier_up(&self) -> bool {
@@ -586,6 +587,40 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
     fn close(&mut self) {
         (**self).close();
     }
+}
+
+/// What a half is asked of its interface with ([`GroupReceive::look_at_interface`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug, Clone, Copy)]
+pub struct InterfaceLook<'a> {
+    /// The group as its endpoint names it, by which it was joined and is laid again.
+    pub group: Option<&'a wz_session_core::group_locator::UdpGroup>,
+    /// Whether the host refused the group a send since the half was last asked.
+    pub refused: bool,
+    /// Whether the link may be laid again beneath its session, which one judged by the interface it
+    /// was joined on may not: its next join is judged anew.
+    pub lays_again: bool,
+}
+
+/// What a half found of its interface ([`GroupReceive::look_at_interface`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookedAt {
+    /// It stands, or nothing was asked, or the link ended with it.
+    Stands,
+    /// It is gone, down or without an address, with none to lay the link on in its place: the link
+    /// is kept for its return.
+    Away,
+    /// The link was laid again on the interface that is there now, and sends from this address.
+    LaidAgain(SocketAddr),
 }
 
 /// Where a stack's join of a group stands ([`GroupReceive::opening`]).
@@ -1187,8 +1222,8 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
         on_group!(self, half => half.failed())
     }
 
-    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-        on_group!(self, half => half.look_at_interface(iface, refused))
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        on_group!(self, half => half.look_at_interface(look))
     }
 
     fn carrier_up(&self) -> bool {
