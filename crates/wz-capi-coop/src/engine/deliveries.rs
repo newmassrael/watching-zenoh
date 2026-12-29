@@ -463,7 +463,9 @@ impl Deliveries {
     }
 
     /// Run the let-goes deferred where no delivery is in flight, taken out of the list under its
-    /// lock and run with none held; where one is, its own end runs them.
+    /// lock and run with none held; where one is, its own end runs them. They run as a delivery of
+    /// this thread's, as each may drop a callback of the program's: what it asks of the session there
+    /// waits for no let-go, its own among them.
     #[cold]
     #[inline(never)]
     fn pay_owed(&self) {
@@ -474,10 +476,17 @@ impl Deliveries {
                 core::ptr::null_mut()
             }
         });
-        // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
-        // reach it, and each stands until it runs.
-        let ran = unsafe { run_deferred(head) };
-        self.paid(ran);
+        if head.is_null() {
+            return;
+        }
+        self.within(|| {
+            // SAFETY: each was deferred while a delivery was in flight, and none that could reach it
+            // is now, a delivery begun since reaching only what the tables hold still; each stands
+            // until it runs.
+            let ran = unsafe { run_deferred(head) };
+            // Paid before this delivery ends, which reads what is owed as it does.
+            self.paid(ran);
+        });
     }
 
     /// Enter a delivery of the thread of `word`, which found the owner's place held:
@@ -637,9 +646,12 @@ impl Deliveries {
             false
         });
         if now {
-            // SAFETY: the caller's; no delivery is in flight to reach it.
-            unsafe { DeferredLetGo::run(node) };
-            self.paid(1);
+            // As a delivery, as the end of one runs it (`Self::pay_owed`).
+            self.within(|| {
+                // SAFETY: the caller's; no delivery is in flight to reach it.
+                unsafe { DeferredLetGo::run(node) };
+                self.paid(1);
+            });
         }
     }
 
@@ -670,7 +682,6 @@ impl Deliveries {
 
     /// Whether no thread delivers for the session and no let-go of it is owed, read by a thread
     /// that delivers none.
-    #[cfg(feature = "held-close")]
     pub(super) fn at_rest(&self) -> bool {
         self.none_in_flight() && !self.owes()
     }
