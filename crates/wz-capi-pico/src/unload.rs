@@ -34,7 +34,7 @@ trait KeptPastSessions {
     /// # Safety
     /// As [`Self::let_go_of_objects`], which was called before.
     unsafe fn let_go_of_ports(&mut self) -> bool;
-    /// The timers the waits slept on, and their thread-local place.
+    /// The timers the waits slept on, and the thread-local places.
     ///
     /// # Safety
     /// The image is being unloaded, and no kept page went before.
@@ -95,8 +95,13 @@ impl KeptPastSessions for Process {
     }
 
     unsafe fn let_go_of_timed_waits(&mut self) {
-        // SAFETY: the caller's contract.
-        unsafe { wz_host_sync::image::let_go_of_timed_waits() }
+        // SAFETY: the caller's contract. The threads' records of why a call failed lie in places of
+        // the same kind, and are no session's either.
+        unsafe {
+            wz_host_sync::image::let_go_of_timed_waits();
+            #[cfg(feature = "call-cause")]
+            crate::call_cause::let_go_at_unload();
+        }
     }
 
     unsafe fn let_go_of_pages(&mut self) {
