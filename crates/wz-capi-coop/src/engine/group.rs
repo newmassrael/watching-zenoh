@@ -5965,17 +5965,6 @@ pub(super) struct GroupMessage {
     pub(super) droppable: bool,
 }
 
-#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, wz_plans))]
-impl GroupMessage {
-    /// What a plan's leg tells a group: declarations, retractions and Interests, on the Control
-    /// band. None of them is told again once lost, so the leg waits as one that may not be dropped.
-    pub(super) const TOLD: Self = Self {
-        reliable: true,
-        priority: Priority::Control,
-        droppable: false,
-    };
-}
-
 /// One publication the session puts on its groups.
 #[derive(Clone, Copy)]
 pub(super) struct GroupPut<'a> {
