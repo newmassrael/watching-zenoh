@@ -500,7 +500,7 @@ fn a_dial_that_waits_verifies_the_chain_and_states_the_time() {
                 .dial_roots()
                 .expect("a dial has roots")
                 .set_now(Some(WITHIN_2020));
-            let mut stream = client.dial(at(port))?;
+            let stream = client.dial(at(port))?;
             stream.write_all(b"ping").expect("the stream takes bytes");
             Ok::<_, LinkOpenError>(())
         });
