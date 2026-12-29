@@ -6037,9 +6037,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The end of a link that is dropped: the turns of its reader (`Self::read_out_turn`) made here,
     // where a close left its peer to one. The link is borrowed alone, so nothing reads it beside.
-    // A drop is handed no clock, and what ends a wait for input, a byte or its bound, does not say how
-    // long it took: each is counted whole, the most it took, so a peer that never stops sending
-    // holds the drop for its linger at most, and one that ends each wait early for less.
+    // A session reads its links' peers out by its own clock before it lets go of them, so what waits
+    // here is a link whose holder has no session. A drop is handed no clock, and what ends a wait for
+    // input, a byte or its bound, does not say how long it took: each is counted whole, the most it
+    // took, so a peer that never stops sending holds the drop for its linger at most, and one that
+    // ends each wait early for less.
     // Out of line: every link's drop calls it.
     #[inline(never)]
     fn read_out(&mut self) {
