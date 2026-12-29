@@ -56,13 +56,7 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
-#[cfg(any(
-    feature = "router",
-    feature = "threads",
-    wz_face_joins,
-    wz_owes_answers,
-    wz_put_marks
-))]
+#[cfg(any(feature = "router", feature = "threads", wz_face_joins, wz_put_marks))]
 use crate::atomic::AtomicBool;
 #[cfg(any(wz_peer_progress, wz_owes_answers))]
 use crate::atomic::AtomicU32;
