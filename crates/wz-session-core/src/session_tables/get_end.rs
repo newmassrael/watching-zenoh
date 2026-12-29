@@ -182,6 +182,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // leaves the table, to be handed through and dropped once the session is let go.
         let callback = match Self::retire_entry(
             entry,
+            &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end),

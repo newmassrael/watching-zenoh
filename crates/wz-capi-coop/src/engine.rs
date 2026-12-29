@@ -765,7 +765,8 @@ use {
     wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        EndsGets, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
+        request_of, EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk,
+        PendingGetHandle,
     },
 };
 
@@ -7814,6 +7815,8 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     >;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
+    #[cfg(feature = "query")]
+    const LINK_PLACES: usize = registry::LEG_PLACES;
     // Where several threads read the session's links, a Push of a link is handed with nothing of
     // the session held, over the rows the tables tell (`published`).
     #[cfg(wz_pushes_apart)]
@@ -25767,14 +25770,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 let begun = slot.begun();
                 let get = begun.handle;
-                // The one id every leg's request carries, which its peers' answers name.
+                // The one id every link's request carries, which its peers' answers name. What is asked
+                // beside the links is asked under the id the get's row makes: its Final comes late or
+                // never where a queryable of the session's own keeps its query or a member of a
+                // group lost it, and that id names no later get meanwhile.
                 let rid = begun.asked;
                 // What each send of a link's leg makes owed: every leg is owed in this hold, in one write
                 // once its links were asked, so no answer comes before its bit, and on a row this hold
                 // began, so none is refused.
                 #[cfg(not(wz_request_after_take))]
                 let mut owing = registry::LinkLegs::NONE;
-                // The session's own queryables are asked under the get's own request id,
+                // The session's own queryables are asked under the id the get's row makes,
                 // answered under the local generation (`query::LOCAL_QUERY`), so the get's
                 // row is read off a reply's id as a peer's: the plane's row of its Final is taken
                 // under the id of the reserved row, before the callback is handed, and the leg owed
@@ -25783,7 +25789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // handed.
                 #[cfg(feature = "local-queryable")]
                 if asks_own {
-                    own = query::OwnFinalHold::take(&self.plane, rid);
+                    own = query::OwnFinalHold::take(&self.plane, request_of(get));
                     if own.is_none() {
                         cold_path();
                         #[cfg(feature = "advanced")]
@@ -25901,7 +25907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "router")]
                 if routes {
-                    routed.set(Some((rid, get)));
+                    routed.set(Some((request_of(get), get)));
                 }
                 // Each link's leg as its send left it, and the session's own beside them.
                 #[cfg(not(wz_request_after_take))]
@@ -25926,7 +25932,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if !whole {
                         let none = registry::LinkLegs::NONE;
                         let cut = Some(GetFate::Unlinked);
-                        self.settle_issue(core, get, &none, cut, ended, false);
+                        self.settle_issue(core, begun, &none, cut, ended, false);
                     }
                 }
                 Ok(get)
@@ -26000,6 +26006,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     issued = issued.saturating_add(1);
                 }
             }
+            // The get as its links were asked it: under no request id where it asks for tokens.
+            let begun = GetBegun {
+                handle: get,
+                asked: query.map_or(0, |_| send.rid.get()),
+            };
             // What the write made of each face, folded once into what the get owes below. Each face whose
             // link took its leg is a leg issued: every planned one, unless a face was noted.
             let notes = send.legs.get();
@@ -26235,14 +26246,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .zip(place.as_mut().and_then(|place| place.tx()))
                             .filter(|_| owed)
                             .map_or(group::GroupAsked::Unwritten, |(group, tx)| {
-                                let drawn = send.rid.get();
                                 let ask = || match request {
                                     Some(request) => group.ask(
                                         (tx, room),
                                         wz_session_core::wire_id::RequestNames::on_group(
                                             self.zid.as_slice(),
                                         )
-                                        .turned(drawn),
+                                        .turned(request_of(get)),
                                         keyexpr,
                                         sent,
                                         request,
@@ -26250,7 +26260,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         shm,
                                     ),
                                     #[cfg(feature = "liveliness-get")]
-                                    None => group.ask_tokens((tx, room), drawn, keyexpr, sent),
+                                    None => {
+                                        group.ask_tokens((tx, room), send.rid.get(), keyexpr, sent)
+                                    }
                                     #[cfg(not(feature = "liveliness-get"))]
                                     None => group::GroupAsked::Unwritten,
                                 };
@@ -26364,7 +26376,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let cut = send.cut.get().filter(|_| !unsettled);
                 #[cfg(feature = "group")]
                 let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
-                let stands = self.settle_issue(core, get, &back, cut, ended, refused);
+                let stands = self.settle_issue(core, begun, &back, cut, ended, refused);
                 drop(guard);
                 #[cfg(wz_asks_again)]
                 if !waited.is_empty() {
@@ -26404,7 +26416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     );
                     let cut = send.cut.get().or(Some(GetFate::Lost));
                     let refused = refuses(&answer);
-                    if !self.settle_issue(&mut guard.0, get, &back, cut, ended, refused) {
+                    if !self.settle_issue(&mut guard.0, begun, &back, cut, ended, refused) {
                         break 'legs Ok(issued);
                     }
                 }
@@ -26451,7 +26463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The end of the get `get` names, read under the hold `core` is once the hold asked what it
+    /// The end of the get `begun` names, read under the hold `core` is once the hold asked what it
     /// does of the get's legs and took back those of `back`'s places, in one write
     /// (`SessionTables::settle_get_issue`): a get that owes nothing ends answered, or cut
     /// short of a peer it goes on without (`cut`), which the delivery after the hold
@@ -26464,13 +26476,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn settle_issue(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        get: PendingGetHandle,
+        begun: GetBegun,
         back: &registry::LinkLegs,
         cut: Option<GetFate>,
         ended: &core::cell::Cell<Option<EndedGets>>,
         refused: bool,
     ) -> bool {
+        let get = begun.handle;
         let left = tables_mut(&mut core.app).settle_get_issue(get, back.words(), cut);
+        if left.is_none() {
+            // Ended while its links were asked: those that took no request owe no Final of it.
+            tables_mut(&mut core.app).never_asked(begun, back.words());
+        }
         if left == Some(LegEnded::Over) {
             if refused {
                 refuse_get_in(&core.app, get);

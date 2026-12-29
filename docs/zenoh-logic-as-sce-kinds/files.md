@@ -1833,6 +1833,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_slot.rs` | S1 | |
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
+| `crates/wz-session-core/src/session_tables/abandoned.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/change.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/get_end.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/get_row.rs` | S2 | |
