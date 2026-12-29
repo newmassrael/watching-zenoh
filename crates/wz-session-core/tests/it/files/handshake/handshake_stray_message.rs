@@ -267,15 +267,13 @@ fn link_of(stream: bool) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
 }
 
 /// An acceptor that answered an InitSyn and is given one again where its OpenSyn is due answers the one
-/// it answered, byte for byte, by the InitAck it sent, byte for byte, under `fail` too over a link that
-/// may bring a message twice, and goes on; it ends the attempt on another, as on any over a stream. One
-/// that holds nothing of the accept, its cookie carrying it, drops the repeat and goes on.
+/// it answered, byte for byte, by the InitAck it sent, byte for byte, over a link that may bring a
+/// message twice, and goes on, whatever the policy makes of a message out of its step and whether it
+/// holds the accept or its cookie carries it. Another InitSyn, and any over a stream, is what the policy
+/// says: `fail` ends the attempt, and the ignoring values go on without it.
 #[test]
 fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
-    if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
-        return;
-    }
     let (first, other) = (craft_initsyn_wire(), craft_initsyn_wire_with_patch(1));
     assert_ne!(first, other, "CONTROL");
     let cases = [
@@ -289,23 +287,31 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
         HandshakeCookie::Unchecked,
         HandshakeCookie::Drawn,
     ];
-    for (cookie, (again, over_a_stream, answered)) in cookies
+    let strays = [
+        HandshakeStrayMessage::Fail,
+        HandshakeStrayMessage::Ignore,
+        HandshakeStrayMessage::IgnoreAndReplay,
+    ];
+    for (stray, cookie, (again, over_a_stream, answered)) in strays
         .into_iter()
-        .flat_map(|cookie| cases.map(|case| (cookie, case)))
+        .filter(|stray| stray_message_is_selectable(*stray))
+        .flat_map(|stray| cookies.map(|cookie| (stray, cookie)))
+        .flat_map(|(stray, cookie)| cases.map(|case| (stray, cookie, case)))
     {
         let mut params = fixture_session_init_params();
         if params.policy.select_handshake_cookie(cookie).is_err() {
             continue;
         }
-        let case = format!("{cookie:?}, over a stream {over_a_stream}, answered {answered}");
+        let case =
+            format!("{stray:?}, {cookie:?}, over a stream {over_a_stream}, answered {answered}");
         let recorder = Arc::new(LifecycleRecordingDriver::default());
         let link: Arc<dyn BoxedLinkDriver + Send + Sync> = if over_a_stream {
             Arc::new(Stream)
         } else {
             recorder.clone()
         };
-        let (actions, mut engine) = session_of(params, HandshakeStrayMessage::Fail, link)
-            .expect("the build's domain holds the value");
+        let (actions, mut engine) =
+            session_of(params, stray, link).expect("the build's domain holds the value");
         engine.process_event(E::InboundStart);
         let _ = deliver(&actions, &mut engine, first.clone());
         assert_eq!(engine.get_current_state(), S::SentInitAck, "CONTROL");
@@ -315,16 +321,16 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
                 break;
             }
             let sends = recorder.snapshot().sends;
-            assert_eq!(
-                sends.len(),
-                if actions.fixed_cookie() { sent } else { 1 },
-                "{case}"
-            );
+            assert_eq!(sends.len(), sent, "{case}");
             assert_eq!(sends.last(), sends.first(), "{case}");
         }
         assert_eq!(
             engine.get_current_state(),
-            if answered { S::SentInitAck } else { S::Closing },
+            if answered || stray != HandshakeStrayMessage::Fail {
+                S::SentInitAck
+            } else {
+                S::Closing
+            },
             "{case}"
         );
     }
@@ -588,8 +594,8 @@ fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
         );
         let outcome = deliver(&actions, &mut engine, craft_initsyn_wire());
         assert!(
-            matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
-            "ignore: the repeated InitSyn is dropped: {outcome:?}"
+            matches!(outcome, DriverLoopOutcome::HandshakeStrayReplayed),
+            "ignore: the InitSyn that came again is answered again: {outcome:?}"
         );
         assert_eq!(
             engine.get_current_state(),

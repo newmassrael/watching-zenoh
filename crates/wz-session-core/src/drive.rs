@@ -1026,7 +1026,20 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let policy = actions.params.policy.handshake_stray_message();
     let got = Message::of_header(unit.first().copied());
-    let (outcome, decided) = match judge(step, got, policy) {
+    let verdict = judge(step, got, policy);
+    // The Init the step took, which the network brought twice, or whose answer it lost: no message
+    // out of its step, so no value of the policy judges it.
+    let repeated = matches!(step, LinkStep::Awaits(_))
+        && verdict != Verdict::Pass
+        && actions.is_init_repeated(unit);
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    let asked_again = repeated && got == Message::InitSyn;
+    // Read as the first was, for its answer to be written of it (`control_unit`).
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    if asked_again && actions.answers_by_init() {
+        return None;
+    }
+    let (outcome, decided) = match verdict {
         Verdict::Pass => {
             if matches!(got, Message::InitSyn | Message::InitAck) {
                 actions.note_init(unit);
@@ -1037,23 +1050,13 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
             }
             return None;
         }
-        // No message out of its step: the one the step took, which the network brought twice, or
-        // whose answer it lost. The peer of an acceptor may wait for that answer yet; an initiator's
-        // has an OpenSyn to read, and asks it for nothing by its InitAck.
-        Verdict::Reject if actions.is_init_repeated(unit) => {
-            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
-            let answered = got == Message::InitSyn && actions.answer_init_again();
-            #[cfg(not(all(feature = "codec-init-body", feature = "session-unicast-accept")))]
-            let answered = false;
-            (
-                if answered {
-                    DriverLoopOutcome::HandshakeStrayReplayed
-                } else {
-                    DriverLoopOutcome::HandshakeStrayIgnored
-                },
-                None,
-            )
+        // The peer of an acceptor may wait for the answer yet; an initiator's has an OpenSyn to read,
+        // and asks it for nothing by its InitAck.
+        #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+        _ if asked_again && actions.fixed_cookie() && actions.answer_init_again() => {
+            (DriverLoopOutcome::HandshakeStrayReplayed, None)
         }
+        Verdict::Reject if repeated => (DriverLoopOutcome::HandshakeStrayIgnored, None),
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
             // of its step: the first told is kept.
@@ -2334,7 +2337,15 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> Option<usize> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let (outcome, decided, used) = match read {
+    #[cfg_attr(
+        not(all(
+            feature = "accept-cookie",
+            feature = "codec-init-body",
+            feature = "session-unicast-accept"
+        )),
+        allow(unused_mut)
+    )]
+    let (mut outcome, mut decided, used) = match read {
         ControlRead::Step(at) => step_verdict(at, unit, read_for.actions)?,
         ControlRead::Message(at) => read_control_in_place(unit, at, read_for),
         ControlRead::Refused(Some(error)) => (
@@ -2368,6 +2379,24 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             engine,
             &mut crate::face_read::walk::Around(&mut *on_event),
         );
+    }
+    // The InitSyn that is answered already, read again for the same answer (`step_verdict`): the
+    // machine awaits its peer's OpenSyn as before.
+    #[cfg(all(
+        feature = "accept-cookie",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    ))]
+    if matches!(decided, Some(E::InitSynReceived))
+        && engine.get_current_state()
+            == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
+    {
+        decided = None;
+        outcome = if read_for.actions.answer_init_again() {
+            DriverLoopOutcome::HandshakeStrayReplayed
+        } else {
+            DriverLoopOutcome::HandshakeStrayIgnored
+        };
     }
     if let Some(event) = decided {
         let mut sink = crate::face_read::walk::Around(&mut *on_event);
