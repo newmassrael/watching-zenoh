@@ -444,8 +444,8 @@ typedef struct zext_liveliness_get_options_t {
 
 /* The options of each declaring function beside upstream's: the set of links
  * the entity, or the key's declaration, is declared on. A subscriber's, a
- * queryable's and a querier's say how the set is read too (link_rule,
- * zext/links.h); a struct_size that ends before link_rule, a program's built
+ * queryable's, a querier's and a token's say how the set is read too
+ * (link_rule, zext/links.h); a struct_size that ends before link_rule, a program's built
  * before the member, states no rule. */
 typedef struct zext_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -489,6 +489,9 @@ typedef struct zext_liveliness_token_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
+  /* Past the base, since revision @abi-revision(every-link): */
+  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  uint8_t reserved_rule[7]; /* zero */
 } zext_liveliness_token_options_t;
 
 /* A liveliness subscriber's: the set of links it is declared on. */

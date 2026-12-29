@@ -199,7 +199,7 @@ const RULED_DEFAULTS: crate::option_defaults::Defaults =
 
 /// The defaults the `*_options_default` doors of options without a rule write: no set.
 const STATED_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::defaults!(sized zext_liveliness_token_options_t);
+    crate::option_defaults::defaults!(sized zext_liveliness_subscriber_options_t);
 
 /// What a declaring door's options at `ext`, read as `shape` says, state, admitted on the session
 /// `zs` names: no set for null options or a set of no slot; the size rule's code for options it
@@ -253,7 +253,8 @@ unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *cons
 /// samples where `hears`, admitted on the session `zs` names: [`links_on`]'s answer for no rule;
 /// `ZEXT_ERR_UNSUPPORTED` for a bit no rule names, and for any rule in a build without
 /// `entity-link-rules`; `Z_EINVAL` for a rule its bits cannot be (the registered peers alone
-/// without the two conditions it narrows, every link heard by an entity that hears nothing); then
+/// without the two conditions it narrows, every link heard by an entity that hears nothing, an
+/// entity on every link with another rule or a set beside it); then
 /// the session and its policy as for a set, a rule admitted by `entity-link-restriction` as a set
 /// is, whatever set it reads.
 ///
@@ -282,10 +283,15 @@ pub(crate) unsafe fn ruled_on(
         let rule = match LinkRule::of_bits(bits, hears) {
             Ok(rule) => rule,
             Err(LinkRuleError::Unknown(_)) => return DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED)),
-            Err(LinkRuleError::RegisteredOnlyAlone | LinkRuleError::HearAllNotSubscriber) => {
-                return DoorLinks::of(Err(Z_EINVAL))
-            }
+            Err(
+                LinkRuleError::RegisteredOnlyAlone
+                | LinkRuleError::HearAllNotSubscriber
+                | LinkRuleError::EveryLinkNotAlone,
+            ) => return DoorLinks::of(Err(Z_EINVAL)),
         };
+        if rule.every_link() && links.slots != 0 {
+            return DoorLinks::of(Err(Z_EINVAL));
+        }
         // SAFETY: the caller's.
         let Some(handle) = (unsafe { crate::session::session_handle(zs) }) else {
             return DoorLinks::of(Err(Z_ERR_NULL));
@@ -463,6 +469,12 @@ pub struct zext_liveliness_token_options_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
+    /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
+    /// no rule, either name of a link admitting it, which a struct of a program built before the
+    /// member reads.
+    pub link_rule: u8,
+    /// Zero.
+    pub reserved_rule: [u8; 7],
 }
 
 impl Default for zext_liveliness_token_options_t {
@@ -472,18 +484,22 @@ impl Default for zext_liveliness_token_options_t {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
+            link_rule: 0,
+            reserved_rule: [0; 7],
         }
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
+// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
+// the base and is read with no rule.
 unsafe impl SizedIn for zext_liveliness_token_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
-declare_options!(zext_liveliness_token_options_t, plain);
+declare_options!(zext_liveliness_token_options_t, ruled, hears: false);
 
-/// Write the defaults of `zext_liveliness_token_options_t` (no set) no further than its `struct_size`.
+/// Write the defaults of `zext_liveliness_token_options_t` (no set, no rule) no further than its `struct_size`.
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
@@ -492,7 +508,7 @@ pub unsafe extern "C" fn zext_liveliness_token_options_default(
     options: *mut zext_liveliness_token_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_subscriber` beside upstream's, read from a struct the program sized
@@ -996,7 +1012,7 @@ pub(crate) mod tests {
             |at| unsafe { zext_queryable_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            STATED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_liveliness_token_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
@@ -1061,6 +1077,10 @@ pub(crate) mod tests {
             link_rule: 0xFF,
             ..zext_queryable_options_t::default()
         });
+        let token = old(zext_liveliness_token_options_t {
+            link_rule: 0xFF,
+            ..zext_liveliness_token_options_t::default()
+        });
         assert_eq!(
             zext_subscriber_options_t::BASE,
             core::mem::offset_of!(zext_subscriber_options_t, link_rule),
@@ -1072,6 +1092,7 @@ pub(crate) mod tests {
                 stated_on(core::ptr::null(), &subscriber),
                 stated_on(core::ptr::null(), &querier),
                 stated_on(core::ptr::null(), &queryable),
+                stated_on(core::ptr::null(), &token),
             ] {
                 assert_eq!(
                     read.admitted_links(),
@@ -1125,13 +1146,13 @@ pub(crate) mod tests {
             /// Options without a rule, longer by the bytes the head's rule takes.
             #[repr(C)]
             struct Longer {
-                options: zext_liveliness_token_options_t,
+                options: zext_liveliness_subscriber_options_t,
                 past: [u8; 8],
             }
             let longer = Longer {
-                options: zext_liveliness_token_options_t {
+                options: zext_liveliness_subscriber_options_t {
                     struct_size: core::mem::size_of::<Longer>(),
-                    ..zext_liveliness_token_options_t::default()
+                    ..zext_liveliness_subscriber_options_t::default()
                 },
                 past: [LinkRule::PATH_AND_PEERS, 0, 0, 0, 0, 0, 0, 0],
             };
@@ -1139,7 +1160,7 @@ pub(crate) mod tests {
             let read = unsafe {
                 stated_on(
                     core::ptr::null(),
-                    core::ptr::from_ref(&longer).cast::<zext_liveliness_token_options_t>(),
+                    core::ptr::from_ref(&longer).cast::<zext_liveliness_subscriber_options_t>(),
                 )
             };
             assert_eq!(read.admitted(), Err(ZEXT_ERR_UNSUPPORTED));
@@ -1199,6 +1220,44 @@ pub(crate) mod tests {
                 Err(Z_EINVAL),
                 "a queryable hears nothing"
             );
+        }
+    }
+
+    /// Every link is stated alone: with a slot beside it, or with another rule, it is `Z_EINVAL`
+    /// before the session is read, of a token as of a subscriber; stated alone it is read on a
+    /// session, a missing one `Z_ERR_NULL`. Turned red by a door that takes a set beside the rule
+    /// (`ruled_on`), or a token's options read without their rule.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn every_link_is_stated_with_no_set_and_no_other_rule() {
+        use wz_session_core::link_restriction::LinkRule;
+        for (slots, link_rule, expected) in [
+            (0, LinkRule::EVERY_LINK, Err(Z_ERR_NULL)),
+            (1, LinkRule::EVERY_LINK, Err(Z_EINVAL)),
+            (
+                0,
+                LinkRule::EVERY_LINK | LinkRule::PATH_AND_PEERS,
+                Err(Z_EINVAL),
+            ),
+        ] {
+            let links = zext_link_set_t { slots };
+            let token = zext_liveliness_token_options_t {
+                link_rule,
+                ..zext_liveliness_token_options_t::on(links)
+            };
+            let subscriber = zext_subscriber_options_t {
+                link_rule,
+                ..zext_subscriber_options_t::on(links)
+            };
+            // SAFETY: no session is read but for null; the options are live values of this frame.
+            let (token, subscriber) = unsafe {
+                (
+                    stated_on(core::ptr::null(), &token).admitted(),
+                    stated_on(core::ptr::null(), &subscriber).admitted(),
+                )
+            };
+            assert_eq!(token, expected, "a token: {slots} {link_rule}");
+            assert_eq!(subscriber, expected, "a subscriber: {slots} {link_rule}");
         }
     }
 
@@ -1413,6 +1472,25 @@ pub(crate) mod tests {
                     ZEXT_ERR_POLICY_OFF
                 );
                 assert!(is_null(&token));
+                #[cfg(feature = "entity-link-rules")]
+                {
+                    use wz_session_core::link_restriction::LinkRule;
+                    assert_eq!(
+                        zext_liveliness_declare_token(
+                            zs,
+                            &mut token,
+                            &key,
+                            core::ptr::null(),
+                            &zext_liveliness_token_options_t {
+                                link_rule: LinkRule::EVERY_LINK,
+                                ..zext_liveliness_token_options_t::default()
+                            },
+                        ),
+                        ZEXT_ERR_POLICY_OFF,
+                        "a rule is admitted as a set is"
+                    );
+                    assert!(is_null(&token));
+                }
 
                 let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
                 assert_eq!(

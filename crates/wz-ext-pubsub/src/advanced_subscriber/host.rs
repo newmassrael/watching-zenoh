@@ -2676,17 +2676,9 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                 }
             }
             Owed::Over(tag) | Owed::Unanswered(tag) => {
-                let told = matches!(owed, Owed::Unanswered(_));
+                let answered = matches!(owed, Owed::Over(_));
                 // SAFETY: the caller's.
-                let run = unsafe {
-                    decide(shared, |state| {
-                        if told {
-                            state.unanswered(tag)
-                        } else {
-                            state.recovery_ended(tag)
-                        }
-                    })
-                };
+                let run = unsafe { decide(shared, |state| state.get_over(tag, answered)) };
                 // SAFETY: the caller's.
                 unsafe { hand_run(shared, run, None, now) };
             }
