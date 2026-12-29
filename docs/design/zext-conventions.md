@@ -258,6 +258,9 @@ library's entries, name another file than the one it is named as. The symbols
 keep the name the link wrote (`<name>.pdb`). The split form, whose
 additional library imports the core by its link name, keeps `<name>.dll`.
 
+Before unloading a library, drop every value and close every session. The
+memory an undropped value holds stays until the process ends.
+
 On ELF the norm is: SONAME `lib<name>.so.<major>`, the file itself
 `lib<name>.so.<major>.<revision>`, and the development link `lib<name>.so`
 pointing at it. The in-tree build keeps the SONAME `lib<name>.so`
