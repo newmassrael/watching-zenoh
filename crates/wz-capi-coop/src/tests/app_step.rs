@@ -45,6 +45,9 @@ mod datagrams;
 // What a put answers and what each link counts where the program's stack of a link is full.
 #[cfg(feature = "link-facts")]
 mod drops;
+// A long put amid the declarations a link of the program's transport is told.
+#[cfg(wz_keeps_puts)]
+mod kept_puts;
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;

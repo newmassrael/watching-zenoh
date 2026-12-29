@@ -2153,7 +2153,8 @@ typedef struct wz_capi_c_session_step_report_t {
 /* Step session once on the calling thread, waiting for input at most
  * timeout_ms, and write what it did and left to report when it is not
  * NULL. While a dial is under way timeout_ms bounds the wait for its answer;
- * a step with 0 returns at once. A step made while another thread's step
+ * a step with 0 returns at once, whatever its callbacks answer: a reply its
+ * link has no room to take or hold is refused there. A step made while another thread's step
  * reads the session, or inside a callback, reads nothing and returns Z_OK at
  * once, its report written. WZ_CAPI_C_E_READ_TASK_RUNS while its read task
  * runs;
