@@ -232,7 +232,6 @@ fn a_payload_past_reply_payload_bytes_is_refused_not_truncated() {
         (
             seen.answers.clone(),
             seen.refused_allocations.clone(),
-            lengths.len(),
             refusals.payload_too_large
         ),
         (
@@ -242,13 +241,17 @@ fn a_payload_past_reply_payload_bytes_is_refused_not_truncated() {
                 Err(ReplyError::PayloadTooLarge)
             ],
             vec![0, 0],
-            1,
             2
         ),
-        "(answers, heap allocations of the refused calls, replies written, refusals counted)"
+        "(answers, heap allocations of the refused calls, refusals counted)"
     );
-    // What was written is the whole payload that fit, not a cut of the ones that did not.
-    assert_eq!(lengths, vec![max]);
+    // What was written is the whole payload that fit, not a cut of the ones that did not, each of
+    // which an Err stands in the place of.
+    let cut = ReplyParts::cut(1, wz_session_core::sample::QosLevel::DEFAULT)
+        .map(|err| err.bounded_lengths().0);
+    let mut expected = vec![max];
+    expected.extend(cut.into_iter().chain(cut));
+    assert_eq!(lengths, expected);
 }
 
 #[test]

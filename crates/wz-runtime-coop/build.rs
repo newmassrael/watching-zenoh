@@ -90,6 +90,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_link_owes");
     }
     println!("cargo:link_owes={}", u8::from(link_owes));
+    // Whether a send may wait for room inside its link: where each write ends in its call, and in
+    // a session of the dial role's face alone, whose link waits for it
+    // (`SessionRuntime::LINKS_WAIT_FOR_ROOM`). Any other session waits with its links let go of.
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_in_call)");
+    let many_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
+    if !set("CARGO_FEATURE_KEEPS_REST") || !many_faces {
+        println!("cargo:rustc-cfg=wz_waits_in_call");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_wrap_actions)");
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {

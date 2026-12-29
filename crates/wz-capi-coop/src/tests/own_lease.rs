@@ -166,7 +166,7 @@ fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session()
             let nodes = two_nodes(sim);
             let engine = open(sim, dialling_both(sim), value);
             assert_eq!(engine.faces_up(), 2);
-            sim.waits_block();
+            sim.waits_sleep();
             let over = Arc::<Parker>::default();
             let ticks = Arc::<AtomicUsize>::default();
             {
@@ -332,8 +332,9 @@ fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
 /// place of one link through a whole tick, the other peer hears the session in it, and a stop of the
 /// task returns. CONTROL: the held link is silent meanwhile, and both speak once it is let go of.
 /// Turned red by a turn that waits for a link's send place (`Session::keep_alive_at`), as one written
-/// from a plan does: the stop then waits for the send, which the model tells as a deadlock.
-#[cfg(debug_assertions)]
+/// from a plan does: the stop then waits for the send, which the model tells as a deadlock. Where the
+/// faces share the session's send lock its holder has every link's place.
+#[cfg(all(debug_assertions, wz_face_places))]
 #[test]
 fn a_link_that_is_held_delays_no_other_keep_alive_and_no_stop() {
     drawn_schedules(|sim| {

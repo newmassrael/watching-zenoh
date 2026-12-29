@@ -6,13 +6,29 @@
 //! built where one of the two forms is.
 
 use super::{PeerNaming, SubscriberPeer};
-use crate::bounded::Storage;
-use crate::id_map::{key_text_within, PeerAliasRow, PeerIds};
+use crate::bounded::{KeyMaker, KeyUnkept, Storage};
+use crate::id_map::{KeyText, PeerAliasRow, PeerIds};
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::DeclareOwnedVariant;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::resolve_declared_keyexpr_into_over;
 use crate::wireexpr_resolve::KeyexprOut;
+
+/// The key `literal` a peer declared under an id as its alias row keeps it, or why it is not kept:
+/// held to `quota`, the session's `MAX_KEYEXPR_BYTES`, as every key is, but on a policy whose rows
+/// are their own bound to what `quota` admits of a peer's key and the policy keeps of one
+/// ([`KeyMaker::peer_key`]).
+#[inline]
+fn alias_text<P: Storage>(
+    keys: &P::Keys,
+    literal: &str,
+    quota: crate::limits::MaxKeyexprBytesHeld,
+) -> Result<KeyText<P>, KeyUnkept> {
+    if !quota.admits_peer_key_in::<P>(literal.len()) {
+        return Err(KeyUnkept::TooLong);
+    }
+    keys.peer_key(literal)
+}
 
 impl<P: Storage> SubscriberPeer<P> {
     /// R121d — absorb a `Declare` envelope's inner body so the
@@ -80,7 +96,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
-                let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
+                let text = match alias_text::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
@@ -203,7 +219,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
-                let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
+                let text = match alias_text::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return true,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
@@ -308,8 +324,11 @@ impl<P: Storage> PeerNaming<P> {
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
-    use super::SubscriberPeer;
-    use crate::bounded::InlineKeys;
+    use super::{alias_text, SubscriberPeer};
+    use crate::bounded::{InlineKeys, KeyUnkept, Static};
+    use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+    use crate::limit_binding::Quota;
+    use crate::limits::SessionLimits;
     use wz_codecs::lent::{
         DeclKexpr, DeclareVariant, UndeclKexpr, Wireexpr, WireexprLocal, WireexprVariant,
     };
@@ -344,6 +363,49 @@ mod tests {
             },
             ..Default::default()
         })
+    }
+
+    /// A peer's key is kept as long as its policy keeps one: the rows that hold a key's text
+    /// themselves end at `MAX_KEYEXPR_BYTES` whatever is asked of them, and a policy of no capacity is
+    /// held to the session's quota. Turned red by a longer bound asked of rows that have none.
+    #[test]
+    fn a_peers_key_past_an_inline_row_is_too_long() {
+        let held = SessionLimits::defaults().max_keyexpr_bytes_held();
+        let fits = "k".repeat(MAX_KEYEXPR_BYTES);
+        let kept = alias_text::<Static>(&InlineKeys, &fits, held).expect("a key of the row");
+        assert_eq!(kept.as_str(), fits);
+        for len in [
+            MAX_KEYEXPR_BYTES + 1,
+            PEER_KEYEXPR_BYTES,
+            PEER_KEYEXPR_BYTES + 1,
+        ] {
+            if len == MAX_KEYEXPR_BYTES {
+                continue;
+            }
+            assert_eq!(
+                alias_text::<Static>(&InlineKeys, &"k".repeat(len), held).err(),
+                Some(KeyUnkept::TooLong),
+                "{len}"
+            );
+        }
+    }
+
+    /// A session that stated a bound under the build's holds the keys its peers declare to it: the
+    /// longer one of a peer's is a session's that states none. Turned red by a bound of a peer's key
+    /// that reads no quota.
+    #[test]
+    fn a_peers_key_is_held_to_the_quota_the_session_stated() {
+        let mut limits = SessionLimits::defaults();
+        // A build whose domain is one value states no lower quota.
+        if limits.select_max_keyexpr_bytes(Quota::at_most(8)).is_err() {
+            return;
+        }
+        let held = limits.max_keyexpr_bytes_held();
+        assert!(alias_text::<Static>(&InlineKeys, "demo/abc", held).is_ok());
+        assert_eq!(
+            alias_text::<Static>(&InlineKeys, "demo/abcd", held).err(),
+            Some(KeyUnkept::TooLong)
+        );
     }
 
     /// A peer's alias is bound by its declaration, replaced by another of the same id and gone

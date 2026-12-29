@@ -540,6 +540,15 @@ enum Command {
     /// compiled where they are.
     #[cfg(all(feature = "push", feature = "rx-key-plans"))]
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
+    /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
+    /// only by the tests of what the log says of a peer's messages (`tests::dropped`), and compiled
+    /// where they are.
+    #[cfg(all(feature = "push", feature = "query"))]
+    PushById(
+        wz_session_core::wire_id::ExprId,
+        Option<&'static str>,
+        &'static [u8],
+    ),
     /// In one batch window, so that one frame carries all three: push `.1` naming id `.0` of the
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
     /// receiver can no longer resolve.
@@ -1199,7 +1208,11 @@ struct Seen {
     responses: Vec<Option<Vec<u8>>>,
     /// The request id and the payload of each reply with a value, in the order they arrived
     /// (`tests::held_puts::answers` reads it).
-    #[cfg(all(wz_answers_go_on, feature = "listen"))]
+    #[cfg(all(
+        wz_owes_answers,
+        not(wz_one_link),
+        any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+    ))]
     replies: Vec<(u32, Vec<u8>)>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
@@ -2110,7 +2123,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response.request_id);
-                        #[cfg(all(wz_answers_go_on, feature = "listen"))]
+                        #[cfg(all(
+                            wz_owes_answers,
+                            not(wz_one_link),
+                            any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+                        ))]
                         if let wz_codecs::response::ResponseViewVariant::CodecZenohReply(reply) =
                             &response.body
                         {
@@ -2780,6 +2797,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(all(feature = "push", feature = "rx-key-plans"))]
             Command::PushAlias(id, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, None, value)
+                    .expect("a Push naming an id");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Push(Box::new(push)),
+                    true,
+                    false,
+                );
+            }
+            #[cfg(all(feature = "push", feature = "query"))]
+            Command::PushById(id, rest, value) => {
+                let push = wz_session_core::push_build::build_push_aliased(id, rest, value)
                     .expect("a Push naming an id");
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Push(Box::new(push)),
@@ -6820,7 +6847,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self {
             session: own,
@@ -6985,7 +7012,7 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self
     }
@@ -7102,7 +7129,7 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
-        _: wz_session_core::cache_arena::CacheLate,
+        _: wz_capi_port::PlacesLate,
     ) -> Self {
         Self
     }
@@ -8356,7 +8383,10 @@ mod row_timers;
 // A group's JOINs and KeepAlives while the callbacks of a read hold its step.
 #[cfg(all(
     wz_group_beside,
-    wz_keeps_between,
+    any(
+        wz_keeps_between,
+        all(feature = "lease-beside-read", feature = "model")
+    ),
     feature = "push",
     feature = "listen",
     feature = "query",
@@ -8447,6 +8477,15 @@ mod relisten_heap;
 // What the log says of a port the session goes on without.
 #[cfg(all(feature = "push", feature = "listen-in-background"))]
 mod listener_refused;
+// What the log says, at either end, of a link a full listener has no face for.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod link_unplaced;
 // The transport a session's links offer, and the modes a build refuses.
 #[cfg(feature = "push")]
 mod transport_mode;
@@ -9232,6 +9271,9 @@ mod peer_interests;
     wz_place_waits
 ))]
 mod owed_interests;
+// What a callback answers past its link's room, which waits there.
+#[cfg(all(wz_owes_answers, not(wz_one_link), feature = "push"))]
+mod waiting_replies;
 // What a program held back for an answer and puts behind its Final, which comes back for a link's
 // room.
 #[cfg(all(wz_owes_answers, feature = "replay-cache"))]

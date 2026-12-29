@@ -44,7 +44,19 @@ mod models {
         ze_internal_advanced_subscriber_check, ze_owned_advanced_subscriber_t,
         ze_undeclare_advanced_subscriber,
     };
+    #[cfg(feature = "connectivity")]
+    use wz_capi_pico::connectivity::{
+        z_closure_transport, z_closure_transport_event, z_closure_transport_event_move,
+        z_closure_transport_move, z_declare_transport_events_listener, z_info_transports,
+        z_loaned_transport_event_t, z_loaned_transport_t, z_transport_event_kind,
+        z_transport_events_listener_options_default,
+    };
     use wz_capi_pico::get::z_loaned_reply_t;
+    #[cfg(feature = "link-tcp")]
+    use wz_capi_pico::handlers::{
+        _z_fifo_mt_free, _z_fifo_mt_new, _z_fifo_mt_push, _z_fifo_mt_t, _z_rc_decrease_strong,
+        _z_rc_increase_strong, _z_rc_init, _z_rc_strong_count,
+    };
     use wz_capi_pico::liveliness::{
         z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_drop,
         z_liveliness_token_move, z_owned_liveliness_token_t,
@@ -70,6 +82,8 @@ mod models {
     use wz_capi_pico::zid::{
         z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_routers_zid,
     };
+    #[cfg(feature = "connectivity")]
+    use wz_capi_pico::Z_SAMPLE_KIND_PUT;
     use wz_capi_pico::{
         z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_close, z_closure_query,
         z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
@@ -3384,6 +3398,117 @@ mod models {
         peers.load(Ordering::SeqCst)
     }
 
+    /// A node whose open returned is one its peer lists: the listener asked at once, with no wait
+    /// between, names the dialling peer in every schedule. zenoh holds its table of transports from
+    /// before it sends the OpenAck until the transport is in it, so no program reads the time
+    /// between (`io/zenoh-transport/src/unicast/manager.rs` @ `guard.insert(config.zid, t.clone());`).
+    /// Turned red by a listener that lists the peer in a hold of its lock after the one, or the
+    /// none, its OpenAck was written under.
+    #[test]
+    fn a_listener_lists_a_peer_whose_open_returned() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: both sessions are the test's own, alive until they are closed here.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let dialler = open_with(&streams, Z_CONFIG_CONNECT_KEY, |config| {
+                    state_in(config, Z_CONFIG_MODE_KEY, c"peer");
+                });
+                let listed = peers(&listener);
+                close(dialler);
+                close(listener);
+                assert_eq!(listed, 1, "the peers the listener lists");
+            }
+        });
+    }
+
+    /// The transport events of a watcher: the arrivals, then the departures.
+    #[cfg(feature = "connectivity")]
+    #[derive(Default)]
+    struct Told([AtomicUsize; 2]);
+
+    #[cfg(feature = "connectivity")]
+    unsafe extern "C" fn count_event(event: *mut z_loaned_transport_event_t, told: *mut c_void) {
+        // SAFETY: the context is the test's own count, and the event the library's for the call.
+        let (told, kind) = unsafe { (&*told.cast::<Told>(), z_transport_event_kind(event)) };
+        told.0[usize::from(kind != Z_SAMPLE_KIND_PUT)].fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "connectivity")]
+    unsafe extern "C" fn count_transport(_transport: *mut z_loaned_transport_t, seen: *mut c_void) {
+        // SAFETY: the context is the test's own count.
+        unsafe { &*seen.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A watcher of transports that asks for its history, declared on a listener as soon as the
+    /// peer's open returned, hears that peer's arrival once in every schedule: from its history or
+    /// as the link comes up, never both and never neither. The listing asked beside it names the
+    /// peer. Turned red by a step that writes the OpenAck without `EventSink::opens`, or a history
+    /// that names a peer before its arrival is told.
+    #[cfg(feature = "connectivity")]
+    #[test]
+    fn a_watcher_declared_as_an_open_returns_hears_the_peer_once() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            let (told, listed) = (Told::default(), AtomicUsize::new(0));
+            // SAFETY: both sessions are the test's own, alive until they are closed here, and the
+            // counts outlive the listener that reaches them.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let dialler = open_with(&streams, Z_CONFIG_CONNECT_KEY, |config| {
+                    state_in(config, Z_CONFIG_MODE_KEY, c"peer");
+                });
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_transport(
+                        &mut closure,
+                        Some(count_transport),
+                        None,
+                        core::ptr::from_ref(&listed).cast_mut().cast(),
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_info_transports(
+                        z_session_loan(&listener),
+                        z_closure_transport_move(&mut closure)
+                    ),
+                    Z_OK
+                );
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_transport_event(
+                        &mut closure,
+                        Some(count_event),
+                        None,
+                        core::ptr::from_ref(&told).cast_mut().cast(),
+                    ),
+                    Z_OK
+                );
+                let mut options = std::mem::zeroed();
+                z_transport_events_listener_options_default(&mut options);
+                options.history = true;
+                let mut watcher = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_transport_events_listener(
+                        z_session_loan(&listener),
+                        &mut watcher,
+                        z_closure_transport_event_move(&mut closure),
+                        &options,
+                    ),
+                    Z_OK
+                );
+                let arrived = until(|| told.0[0].load(Ordering::SeqCst) != 0);
+                close(dialler);
+                let left = until(|| told.0[1].load(Ordering::SeqCst) != 0);
+                close(listener);
+                assert!(arrived && left, "the peer's arrival and departure are told");
+            }
+            assert_eq!(listed.into_inner(), 1, "the transports the listener lists");
+            assert_eq!(told.0.map(AtomicUsize::into_inner), [1, 1]);
+        });
+    }
+
     /// What one block saw, on the model's clock: when the callback returned, when the dialling
     /// session stopped listing the listener (`None`: it never did), and whether samples put
     /// after the release were delivered.
@@ -3620,6 +3745,119 @@ mod models {
         });
     }
 
+    /// One holder's counted reference to a fifo channel, laid out as pico's channel macro lays out
+    /// the handler's and the callback's context.
+    #[cfg(feature = "link-tcp")]
+    #[repr(C)]
+    struct Holder {
+        fifo: *mut _z_fifo_mt_t,
+        count: *mut c_void,
+    }
+
+    /// Samples the subscriber below was called with, and how many of its elements were freed.
+    #[cfg(feature = "link-tcp")]
+    static CALLED: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(feature = "link-tcp")]
+    static FREED: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(feature = "link-tcp")]
+    unsafe extern "C" fn free_mark(mark: *mut *mut c_void) {
+        // SAFETY: an element the callback below boxed, freed once.
+        drop(unsafe { Box::from_raw((*mark).cast::<u8>()) });
+        FREED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The channel macro's `_send`: a mark pushed while the handler stands.
+    #[cfg(feature = "link-tcp")]
+    unsafe extern "C" fn send_mark(_sample: *const z_loaned_sample_t, context: *mut c_void) {
+        // SAFETY: the callback's holder, which stands until `leave` below.
+        unsafe {
+            let holder = &*context.cast::<Holder>();
+            if _z_rc_strong_count(holder.count) > 1 {
+                CALLED.fetch_add(1, Ordering::SeqCst);
+                let mark = Box::into_raw(Box::new(0u8));
+                let _ = _z_fifo_mt_push(mark.cast(), holder.fifo.cast(), Some(free_mark));
+            }
+        }
+    }
+
+    /// The channel macro's `_rc_drop`, and its `_close` as the closure's drop: the fifo goes with
+    /// its last holder.
+    #[cfg(feature = "link-tcp")]
+    unsafe extern "C" fn leave(context: *mut c_void) {
+        let holder = context.cast::<Holder>();
+        // SAFETY: a holder boxed by the test, let go of once.
+        unsafe {
+            if _z_rc_decrease_strong(core::ptr::addr_of_mut!((*holder).count)) {
+                _z_fifo_mt_free((*holder).fifo, Some(free_mark));
+            }
+            drop(Box::from_raw(holder));
+        }
+    }
+
+    /// A program whose subscriber's callback waits in a full fifo channel lets go of the handler,
+    /// and its undeclare returns: the push the callback waits in ends, and every element is freed
+    /// once. Turned red by a handler's end that leaves the push waiting, which the undeclare then
+    /// waits for.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_undeclare_returns_once_the_handler_of_its_full_channel_is_let_go() {
+        model::check_with(LONG, || {
+            CALLED.store(0, Ordering::SeqCst);
+            FREED.store(0, Ordering::SeqCst);
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; a holder is boxed as
+            // the macro allocates one, and let go of once.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let fifo = _z_fifo_mt_new(1);
+                let mut count = std::ptr::null_mut();
+                assert_eq!(_z_rc_init(&mut count), Z_OK);
+                assert_eq!(_z_rc_increase_strong(count), Z_OK);
+                let holder = || Box::into_raw(Box::new(Holder { fifo, count })).cast::<c_void>();
+                let (handler, callback) = (holder(), holder());
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(send_mark), Some(leave), callback),
+                    Z_OK
+                );
+                let view = key(c"demo/a");
+                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&listener),
+                        &mut subscriber,
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                assert!(
+                    until(|| {
+                        put(&dialler, c"demo/a", c"mark");
+                        CALLED.load(Ordering::SeqCst) == 2
+                    }),
+                    "CONTROL: the second sample never came to the full channel"
+                );
+                assert_eq!(
+                    FREED.load(Ordering::SeqCst),
+                    0,
+                    "CONTROL: nothing is let go"
+                );
+                leave(handler);
+                assert_eq!(
+                    z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),
+                    Z_OK
+                );
+                assert_eq!(FREED.load(Ordering::SeqCst), 2, "each element, once");
+                close(dialler);
+                close(listener);
+            }
+        });
+    }
+
     /// Sessions whose `lease-beside-read` policy is on, each with a lease task of its own: their
     /// peers hear them while a callback, or a full channel, holds their read.
     #[cfg(all(
@@ -3633,9 +3871,7 @@ mod models {
         use wz_capi_pico::config_policy::zext_config_set_policy;
         use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
         use wz_capi_pico::get::z_query_consolidation_none;
-        use wz_capi_pico::handlers::{
-            _z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_pull, _z_fifo_mt_push, _z_fifo_mt_t,
-        };
+        use wz_capi_pico::handlers::{_z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_pull};
         use wz_capi_pico::lent_query::z_query_keyexpr;
         use wz_capi_pico::session_task::{zext_session_get_task_count, zext_session_get_task_name};
         use wz_capi_pico::{

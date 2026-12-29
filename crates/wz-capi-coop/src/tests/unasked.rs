@@ -110,6 +110,20 @@ struct World {
 
 impl World {
     fn new(seed: u64, tells: bool) -> Self {
+        Self::under(seed, |config| {
+            if tells {
+                crate::engine::resolve_policy(config)
+            } else {
+                telling_no_cut(config)
+            }
+        })
+    }
+
+    /// [`Self::new`], the session under the policies `policy` makes of its config.
+    fn under(
+        seed: u64,
+        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
+    ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
@@ -127,11 +141,7 @@ impl World {
                 ..config
             })
             .listen(vec![format!("tcp/{to}")]);
-        let policy = if tells {
-            crate::engine::resolve_policy(&config)
-        } else {
-            telling_no_cut(&config)
-        };
+        let policy = policy(&config);
         let engine = sim
             .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
             .expect("the session opens");
@@ -435,6 +445,130 @@ fn a_get_no_peer_was_asked_is_told_by_its_call_alone() {
             let told = told.lock().unwrap();
             assert!(told.ended, "{case}");
             assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+        }
+    });
+}
+
+/// The report of a get whose request waited names the full link by what ended the wait, and the
+/// other peer's as one that took it: cut off by its link's end where the link was reset or the
+/// session closed, and dropped where it stood without room to the end, whether or not the session
+/// ends the link for that. Turned red by an entry left as the decision noted it where the session
+/// closed (`ReportedLegs::left_waiting`), or by one read off a link its own spent wait ended
+/// (`GetSend::send_to`).
+#[cfg(all(feature = "link-report", not(wz_in_place)))]
+#[test]
+fn a_waiting_gets_report_names_the_full_link_by_what_ended_the_wait() {
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::policy::TxExpiryKeepsSession;
+    /// What ends the request's wait for the full link.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wait {
+        Reset,
+        #[cfg(feature = "threads")]
+        Closed,
+        Spent(TxExpiryKeepsSession),
+    }
+    let ends = [
+        (Wait::Reset, LinkOutcome::Aborted),
+        #[cfg(feature = "threads")]
+        (Wait::Closed, LinkOutcome::Aborted),
+        (Wait::Spent(TxExpiryKeepsSession::On), LinkOutcome::Dropped),
+        (Wait::Spent(TxExpiryKeepsSession::Off), LinkOutcome::Dropped),
+    ];
+    for (ends, full) in ends {
+        each_seed(|seed| {
+            let world = World::under(seed, |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                if let Wait::Spent(keeps) = ends {
+                    policy
+                        .select_tx_expiry_keeps_session(keeps)
+                        .expect("the test build's domain holds every value");
+                }
+                policy
+            });
+            let slow = world.peers[0].1;
+            world.sim.withhold_room(slow);
+            let waited = Rc::new(Cell::new(false));
+            let waits = Rc::clone(&waited);
+            #[cfg(feature = "threads")]
+            let session = EngineHold::downgrade(&world.engine);
+            world.sim.beside_withheld_room(move || {
+                waits.set(true);
+                if ends == Wait::Reset {
+                    leave_stream_beside(slow, Leaves::Reset);
+                }
+                #[cfg(feature = "threads")]
+                {
+                    let engine = session.upgrade().expect("the test holds the session");
+                    match ends {
+                        Wait::Reset => {
+                            while engine.faces_up() > 1 {
+                                let _ = wz_capi_port::SessionDrive::read(&*engine, false);
+                            }
+                        }
+                        Wait::Closed => wz_capi_port::SessionDrive::close(&*engine),
+                        Wait::Spent(_) => {}
+                    }
+                }
+            });
+            let noted = (0..FILLS).find_map(|_| {
+                let report = crate::tests::Reported::with_room(3);
+                let options = remote_get().with_link_report(&report);
+                let _ = super::get::ask(&world.engine, KEY, &options, None);
+                waited.get().then(|| report.entries())
+            });
+            let noted = noted.expect("CONTROL: a request waits for the full link");
+            let of = |byte| {
+                let of_it = noted.iter().find(|entry| entry.1 == config_zid(byte));
+                of_it.map(|entry| entry.2)
+            };
+            assert_eq!(
+                (of(0xc1), of(0xc2), noted.len()),
+                (Some(full), Some(LinkOutcome::Sent), 2),
+                "seed {seed:#x}, {ends:?}"
+            );
+        });
+    }
+}
+
+/// A get whose program closes the session from another thread while the request waits for a peer's
+/// link is refused as closed, whether the other peer was asked before or both links are full: the
+/// close tells the callback nothing, so a call answered `Ok` would leave the get's end untold. The
+/// CONTROL is the same wait with the session left open, whose link has room again. Turned red by an
+/// answer that counts the peers asked before the close.
+#[cfg(all(feature = "threads", not(wz_in_place)))]
+#[test]
+fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
+    each_seed(|seed| {
+        for &asks in EACH {
+            for (stalled, closes) in [(&[0][..], false), (&[0], true), (&[0, 1], true)] {
+                let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}, closes {closes}");
+                let world = World::new(seed, true);
+                world.stall(stalled);
+                let slow = world.peers[0].1;
+                let session = EngineHold::downgrade(&world.engine);
+                let waited = Rc::new(Cell::new(false));
+                let waits = Rc::clone(&waited);
+                world.sim.beside_withheld_room(move || {
+                    waits.set(true);
+                    if closes {
+                        let engine = session.upgrade().expect("the test holds the session");
+                        wz_capi_port::SessionDrive::close(&*engine);
+                    } else {
+                        room_again(slow);
+                    }
+                });
+                let (issued, told) = asks.ask(&world.engine);
+                assert!(waited.get(), "CONTROL: {case}: it waits for the full link");
+                if !closes {
+                    assert_eq!(issued, Ok(2), "CONTROL: {case}");
+                    continue;
+                }
+                assert_eq!(issued, Err(Refusal::Closed), "{case}");
+                let told = told.lock().unwrap();
+                assert!(told.ended, "{case}: its callback let go of");
+                assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+            }
         }
     });
 }

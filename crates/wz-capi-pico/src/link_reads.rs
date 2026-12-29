@@ -23,13 +23,15 @@ use crate::entity_handle::{entity_of, EntityHandle};
 #[cfg(feature = "keyexpr-on-links")]
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::link_slots::zext_link_set_t;
+#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
 #[cfg(feature = "keyexpr-on-links")]
 use crate::result::Z_EINVAL;
 #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 use crate::result::Z_ERR_NULL;
+#[cfg(feature = "link-set-reads")]
+use crate::result::Z_ERR_SESSION_CLOSED;
 use crate::result::{ZResult, Z_OK};
-#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
-use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};

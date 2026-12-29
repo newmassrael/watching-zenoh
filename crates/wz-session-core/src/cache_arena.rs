@@ -18,13 +18,13 @@ use crate::diag::Doublings;
 /// TLS library's arenas are of the same form, so an image carries one body of it.
 pub type Blocks = Tlsf<2, 1>;
 
-/// How far the memory of a session's caches is committed, as the open left it: all of it, or what
-/// the first cache writes, the rest committed as its samples reach it where the session's block is
-/// committed in parts (`build.rs`, `wz_rows_late`).
+/// How far the memory of an arena of kept samples is committed: all of it, or what its first block
+/// writes, the rest committed as its samples reach it where the session's block is committed in parts
+/// (`build.rs`, `wz_rows_late`).
 #[derive(Clone, Copy, Debug)]
 pub struct CacheLate {
     #[cfg(wz_rows_late)]
-    rows: LateRows,
+    pub(crate) rows: LateRows,
 }
 
 impl CacheLate {
@@ -41,8 +41,8 @@ impl CacheLate {
     }
 }
 
-/// An arena of kept samples: a session's, a subscriber's share of it, or one over bytes a program
-/// lent a cache or a subscriber of its own.
+/// An arena of kept samples: a session's caches', a subscriber's own, or one over bytes a program
+/// lent a cache or a subscriber.
 #[derive(Debug)]
 pub struct CacheTable {
     blocks: Blocks,
@@ -75,8 +75,8 @@ impl CacheTable {
     ///
     /// # Safety
     /// As [`table_over`]'s, but that the bytes past what `late` says are committed are valid once
-    /// they are; `late` is the column's, its block standing while the arena does, and no other
-    /// column of its account grows beside a take of the arena.
+    /// they are; `late` is the column's, its block standing while the arena does, and nothing else
+    /// grows the column.
     pub unsafe fn over_late(
         span: NonNull<u8>,
         bytes: usize,
@@ -110,6 +110,14 @@ impl CacheTable {
             table
         };
         Some(table)
+    }
+
+    /// How far the arena's column is committed now.
+    pub const fn late(&self) -> CacheLate {
+        CacheLate {
+            #[cfg(wz_rows_late)]
+            rows: self.late,
+        }
     }
 
     /// The bytes the control of an arena over `bytes` bytes takes.
@@ -245,18 +253,10 @@ pub const fn table_bytes(bytes: usize) -> usize {
     whole
 }
 
-/// The bytes of the block an advanced subscriber holds samples back in, taken whole of its
-/// session's arena at its declaration: `ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole granules, none
-/// where they hold no arena past the block's head.
-pub const HOLD_BACK_BYTES: usize = {
-    let whole = crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES
-        - crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES % GRANULE;
-    if whole < GRANULE || table_bytes(whole - GRANULE) == 0 {
-        0
-    } else {
-        whole
-    }
-};
+/// The bytes an advanced subscriber holds samples back in, an arena of its own in its place
+/// (`crate::held_place`): `ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole granules, none where they
+/// hold no block beside the arena's control.
+pub const HOLD_BACK_BYTES: usize = table_bytes(crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES);
 
 /// The bytes at the start of an arena over `bytes` bytes its first block reaches: what an open that
 /// commits its block in parts commits of it.
@@ -264,39 +264,18 @@ pub const fn first_bytes(bytes: usize) -> usize {
     CacheTable::control_bytes(bytes).saturating_add(LEAST_BLOCK)
 }
 
-/// The bytes of a session's arena whose caches keep samples in `cache` bytes and whose
-/// `subscribers` each hold them back in a block of their own ([`HOLD_BACK_BYTES`]), all at once:
-/// the arena's control is taken of the caches' bytes, and added where they hold less.
-pub const fn session_bytes(cache: usize, subscribers: usize) -> usize {
-    let shares = subscribers.saturating_mul(HOLD_BACK_BYTES);
-    let cache = table_bytes(cache);
-    let control = CacheTable::control_bytes(shares.saturating_add(cache));
-    if shares == 0 || cache >= control {
-        return cache.saturating_add(shares);
-    }
-    control.saturating_add(shares)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A span is laid in whole granules and holds the control and a least block, or nothing; and a
-    /// session's bytes are its caches' and a block for each subscriber, the control taken of the
-    /// caches' where they hold it. Turned red by a partial granule counted, an arena of no block
-    /// given bytes, or shares laid with no bytes for the control.
+    /// A span is laid in whole granules and holds the control and a least block, or nothing. Turned
+    /// red by a partial granule counted, or an arena of no block given bytes.
     #[test]
-    fn a_sessions_bytes_are_its_caches_and_a_block_for_each_subscriber() {
+    fn a_span_is_whole_granules_that_hold_a_block_or_nothing() {
         assert_eq!(table_bytes(1639), 1632);
         let least = CacheTable::control_bytes(GRANULE) + LEAST_BLOCK;
         assert_eq!((table_bytes(least), table_bytes(least - 1)), (least, 0));
-        assert_eq!(session_bytes(1632, 0), 1632);
-        assert_eq!(session_bytes(1632, 8), 1632 + 8 * HOLD_BACK_BYTES);
-        assert_eq!(session_bytes(0, 0), 0);
-        if HOLD_BACK_BYTES != 0 {
-            let alone = session_bytes(0, 2);
-            assert!(alone >= 2 * HOLD_BACK_BYTES + CacheTable::control_bytes(alone));
-        }
+        assert_eq!(table_bytes(0), 0);
     }
 
     /// An arena over a span lays its control on the span's first granule and its blocks right
