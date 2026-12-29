@@ -77,6 +77,15 @@ is another test's child process (`the child run of <test>`) say so in the reason
 and are owed no leg. Where a call's features or its program are
 the shell's to compute, a test is taken as run by it only if its reason names the call's layer.
 
+## The form that ships
+
+A leg turns on the few features its tests are about, so what two of them make of each other was read by no
+leg: the engine's tests ran whole in no form its library ships in, and the first run in those forms
+(2026-12-28) found a socket of UDP read as one of TCP. So the engine's tests are run whole in each: of each
+profile `SHIPPED` holds, the features its library turns on of `ENGINE` are those of a leg of the table that
+runs every test of `WHOLE`, `BESIDE` apart. A profile that turns another on asks the leg for it. The features
+of the packages below the engine are not held: a leg builds those with what the engine asks of them.
+
 The census stays the judge of what this cannot read, and this never says more is run than it can
 show: a `cfg` a build script answers is taken as met, a leg's features are never read narrower than
 cargo's, so a feature one may turn on is not shown to be off, and a test a macro makes under a name
@@ -138,6 +147,13 @@ FEATURES = "scripts/lib/nondefault-members.sh"
 BX_TOML = "bx.toml"
 #: The tables a lane's feature lists are written in, which `_runci_forms_into` and `_runci_form_of` read.
 FORM_TABLES = ("scripts/lib/lane_forms.toml", "scripts/lib/lane_forms_derived.toml")
+#: The package of the C interface of the library that ships, and the set of `row_table.LANE_FORMS_DERIVED` that holds the
+#: features of each profile a package of it is built from.
+LIBRARY, SHIPPED = "wz-capi-pico", "pico-shipped"
+#: The package of the engine under that interface, and the filter that selects its suite.
+ENGINE, WHOLE = "wz-capi-coop", "tests::"
+#: The features a leg of the engine turns on that say nothing of the form its library ships in: its tests stand on `std`.
+BESIDE = frozenset({"std", "default"})
 #: Where the packages a leg tests are: the workspace the legs' cargo runs in. Its Rust sources and
 #: manifests are what this gate reads (`decl` of Layer C0s in `scripts/lib/lanes.toml`).
 CRATES = "crates"
@@ -1212,6 +1228,46 @@ def findings(tree, only: frozenset[str] | None = None, run: Run = in_turn, built
     return Verdict(out, read, unread, unbuilt, left, gated)
 
 
+def ships_unrun(tree) -> list[str]:
+    """What is wrong of each profile `LIBRARY` ships in that no leg of the table runs the whole tests of `ENGINE` in."""
+    dirs = package_dirs(tree)
+    if not {LIBRARY, ENGINE} <= dirs.keys():
+        return []
+    try:
+        ships = row_table.forms(row_table.parse(tree.text(row_table.LANE_FORMS_DERIVED) or ""), SHIPPED)
+    except row_table.Malformed as said:
+        return [f"{row_table.LANE_FORMS_DERIVED}: {said}: which features {LIBRARY} ships with is not read"]
+    space = next(((ws, ws.find(LIBRARY)[0], ws.find(ENGINE)[0]) for ws in lane_graph.workspaces(tree).values()
+                  if len(ws.find(LIBRARY)) == len(ws.find(ENGINE)) == 1), None)
+    if space is None:
+        return [f"{LIBRARY} and {ENGINE} are in no one workspace: which form the engine ships in is not read"]
+    ws, library, engine = space
+    root = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
+    model = lane_graph.feature_model(tree.text(f"{dirs[ENGINE][0]}/Cargo.toml") or "", tree.text(root) or "")
+    own = frozenset(model.features) - BESIDE if model is not None else frozenset()
+
+    def on(key: str, features: Iterable[str], default: bool, dev: bool) -> frozenset[str]:
+        ask = lane_graph.Ask(frozenset(features), default, frozenset({"lib"}), dev)
+        return own & (lane_graph.feature_sets(tree, ws, {key: ask}).get(engine) or frozenset())
+
+    whole = [(leg.where.rpartition(" ")[2], on(engine, *leg.asks, True)) for leg in table_legs(tree, dirs)
+             if leg.package == ENGINE and leg.targets is None and leg.filters in (("",), (WHOLE,)) and leg.asks is not None]
+    out: list[str] = []
+    for profile, features in ships:
+        form = on(library, features.split(","), False, False)
+        if not form:
+            out.append(f"{LIBRARY} turns no feature of {ENGINE} on in {profile}: the form it ships in is not read")
+            continue
+        name, near = min(whole, key=lambda leg: (len(leg[1] ^ form), leg[0]), default=("", frozenset()))
+        if near == form:
+            continue
+        which = (f"the nearest, {name}, " + " and ".join(
+            f"{word} {', '.join(sorted(names))}" for word, names in (("lacks", form - near), ("has", near - form)) if names)
+            if name else f"it ships with {', '.join(sorted(form))}")
+        out.append(f"no leg of {LEGS_TABLE} runs the tests of {ENGINE} (`{WHOLE}`) in the form {profile} ships in: {which}")
+    return out
+
+
 def _say(seen: Verdict, said: list[str], of: str = "") -> int:
     """Prints what a reading found wrong and what it read; 1 where it found anything."""
     for line in said:
@@ -1223,10 +1279,11 @@ def _say(seen: Verdict, said: list[str], of: str = "") -> int:
 
 
 def check(tree, run: Run = in_turn) -> int:
-    """Whether each leg's filter selects a test. How many tests no leg runs is said and refuses nothing."""
+    """Whether each leg's filter selects a test and a leg runs the engine in each form that ships. How many tests no
+    leg runs is said and refuses nothing."""
     seen = findings(tree, run=run)
     why = _unread(tree, seen)
-    return _say(seen, [*([why] if why is not None else []), *seen.findings])
+    return _say(seen, [*([why] if why is not None else []), *seen.findings, *ships_unrun(tree)])
 
 
 #: The line of a call of run-ci.sh in what is found of it, which any change above the call moves.
@@ -1234,7 +1291,8 @@ _CALL_LINE = re.compile("^" + re.escape(RUNCI) + r":\d+ ")
 
 
 def added(base, tip, run: Run = in_turn) -> int:
-    """Whether the change from `base` to `tip` brings no test without a leg and no filter that selects none.
+    """Whether the change from `base` to `tip` brings no test without a leg, no filter that selects none and no form that
+    ships with no leg of the engine's tests.
     What `base` says already is no finding of the change: it is read only of the packages `tip` leaves something
     of, and of them only the sources the change moves, the others being what they are in `tip`."""
     moved = moved_packages(base, tip)
@@ -1251,7 +1309,11 @@ def added(base, tip, run: Run = in_turn) -> int:
         left = [at for at in left if at[:2] not in had]
         found = {_CALL_LINE.sub("", line) for line in stood.findings}
         wrong = [line for line in wrong if _CALL_LINE.sub("", line) not in found]
-    return _say(seen, [*wrong, *(f"{_wants_a_leg(*at)}: widen a leg's features or filter, add a leg, or name it in SKIPS of "
+    ships = ships_unrun(tip)
+    if ships:
+        stood_ships = ships_unrun(base)
+        ships = [line for line in ships if line not in stood_ships]
+    return _say(seen, [*wrong, *ships, *(f"{_wants_a_leg(*at)}: widen a leg's features or filter, add a leg, or name it in SKIPS of "
                                  f"{CENSUS} with what runs it" for at in left)],
                 "" if moved is None else f", of {len(moved)} package(s) the change moves")
 
@@ -1427,6 +1489,45 @@ def selftest() -> int:
     # Red if a call's feature words are read into its filters, or a computed one is taken for none.
     expect("a call is read with the features it names, and one that computes them without", (out.findings, out.unbuilt) == (
         [f"{RUNCI}:2 (a): " + behind.format("lib", "reader_room::", "push")], 2), out)
+
+    # The form that ships: its library turns `push` and `room` on of the engine by its own `peer`, and the engine's `push`
+    # turns `queue` on.
+    engine = ('[package]\nname = "wz-capi-coop"\nversion = "0.1.0"\n\n[features]\ndefault = ["std", "extra"]\nstd = []\nextra = []\n'
+              'queue = []\npush = ["queue"]\nroom = []\n')
+    interface = ('[package]\nname = "wz-capi-pico"\nversion = "0.1.0"\n\n[features]\npeer = ["wz-capi-coop/room"]\n\n[dependencies]\n'
+                 'wz-capi-coop = { path = "../wz-capi-coop", default-features = false, features = ["push"] }\n')
+    shipping = {"crates/Cargo.toml": '[workspace]\nmembers = ["wz-capi-coop", "wz-capi-pico"]\n',
+                "crates/Cargo.lock": ('version = 3\n\n[[package]]\nname = "wz-capi-coop"\nversion = "0.1.0"\n\n[[package]]\n'
+                                      'name = "wz-capi-pico"\nversion = "0.1.0"\ndependencies = [\n "wz-capi-coop",\n]\n'),
+                "crates/wz-capi-coop/Cargo.toml": engine, "crates/wz-capi-coop/src/lib.rs": "",
+                "crates/wz-capi-pico/Cargo.toml": interface, "crates/wz-capi-pico/src/lib.rs": "",
+                row_table.LANE_FORMS_DERIVED: ('# the header\n\n# those that ship\n"forms pico-shipped" = "each"\n'
+                                               '"forms pico-shipped host" = "peer"\n')}
+
+    def ships(*rows: str, **files: str) -> list[str]:
+        moved_files = {"engine": "crates/wz-capi-coop/Cargo.toml", "table": row_table.LANE_FORMS_DERIVED}
+        return ships_unrun(MemoryTree({**shipping, LEGS_TABLE: row_table.legs_text(list(rows)),
+                                       **{moved_files[name]: text for name, text in files.items()}}))
+
+    form = "wz-capi-coop|lane|-default,push,room,std|tests::|"
+    # Red if a leg is held to the names it states and not to what they turn on, or if `std` is held against it.
+    expect("a leg in the form that ships passes, whatever of it it names", (ships(form), ships(
+        "wz-capi-coop|lane|-default,push,queue,room,std|tests::|")) == ([], []), ships(form))
+    # Red if a leg of some of the tests, or of another package, is taken for one of them all.
+    none = ships("wz-capi-coop|lane|-default,push,room,std|tests::put::|", "wz-capi-pico|lane|peer|tests::|")
+    expect("a form no leg runs the whole tests in is named by its profile", none == [
+        f"no leg of {LEGS_TABLE} runs the tests of wz-capi-coop (`tests::`) in the form host ships in: "
+        "it ships with push, queue, room"], none)
+    # Red if a feature the leg lacks, or one it has beside, is let past: each hides what the form that ships makes of it.
+    near = ships("wz-capi-coop|lane|push|tests::|")
+    expect("the nearest leg is named with what it lacks and what it has beside", len(near) == 1 and near[0].endswith(
+        "the nearest, wz-capi-coop:tests:::0, lacks room and has extra"), near)
+    # Red if a tree whose forms are not read passes.
+    unread_ships = ships(form, table='# the header\n\n# another set\n"forms other" = "each"\n"forms other host" = "peer"\n')
+    expect("a table that does not say what ships is a finding", len(unread_ships) == 1 and "'pico-shipped'" in unread_ships[0], unread_ships)
+    expect("an engine the library turns nothing on of is a finding", len(
+        ships(form, engine='[package]\nname = "wz-capi-coop"\nversion = "0.1.0"\n')) == 1)
+    expect("a tree without the library ships nothing", ships_unrun(MemoryTree(built)) == [])
 
     # The tests no leg selects: `room` is off by default, `push` is on.
     apart = {"crates/gate/src/apart.rs": ('#[cfg(all(test, windows, feature = "room"))]\nmod other_host {\n    #[test]\n    fn a() {}\n}\n'
@@ -1632,6 +1733,16 @@ def selftest() -> int:
                                     {LEGS_TABLE: row_table.legs_text(["base|hook||", "gate|hook|room,put|"])})}
     expect("an item is refused for what it adds and for nothing main says already",
            [code for code, _ in asked_of.values()] == [1, 0, 0, 1, 1, 0, 1], asked_of)
+    ships_tree = {**shipping, RUNCI: "", CENSUS: "", "crates/wz-capi-coop/src/lib.rs": '#[cfg(feature = "room")]\n#[test]\nfn a() {}\n'}
+    turned_on = {"crates/wz-capi-pico/Cargo.toml": interface.replace('"push"]', '"push", "extra"]')}
+
+    def ship_item(stood: str) -> int:
+        base = {**ships_tree, LEGS_TABLE: row_table.legs_text([stood, "wz-capi-coop|hook|room||"])}
+        with contextlib.redirect_stdout(io.StringIO()):
+            return added(MemoryTree(base), MemoryTree({**base, **turned_on}))
+
+    # Red if a change of what ships is let past with no leg of its form.
+    expect("an item that turns a feature on in what ships owes the engine a leg", ship_item(form) == 1)
     expect("what main says already is not named beside what the item adds",
            asked_of["a test with no leg"][1].count("FAIL") == 1, asked_of["a test with no leg"][1])
     # The list the night keeps. Red if a test without a leg is left out of it, if one with a leg is in it, or if a

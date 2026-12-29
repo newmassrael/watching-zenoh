@@ -220,6 +220,70 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
     });
 }
 
+/// A reply made in a callback on an owner, past what its link and the session hold, waits for the link's
+/// room where the pool has another owner to read the session's other face meanwhile, and is told sent; in
+/// a pool one owner wide it is refused at once, the clock standing. The CONTROL is that both faces are
+/// owned. Turned red by a wait in the last owner left (`OwnerPool::mark_here`), or by a reply refused
+/// though another could read.
+#[cfg(wz_replies_wait)]
+#[test]
+fn a_reply_waits_in_an_owners_callback_where_another_owner_is_left() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    /// More than a link's batches and the session hold of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    for width in [1, 2] {
+        each_seed(|seed| {
+            let of = format!("{width} wide, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening_team(&sim, width, ConcurrentReads::On);
+            let near = world_client(&sim, &endpoint, 3, 0xd3);
+            let _far = world_client(&sim, &endpoint, 4, 0xd4);
+            sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+            let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = told.clone();
+            declare(&listener.engine_hold(), KEY, move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
+                    into.lock().unwrap().push(went);
+                }
+            });
+            sim.turns_to_rest();
+            let at = endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a tcp endpoint names an address");
+            let near_end = sim
+                .dialled_from(super::listen::host(3), at)
+                .expect("CONTROL: the near client dialled the session");
+            sim.withhold_room(near_end);
+            let waited = Rc::new(Cell::new(false));
+            let waits = waited.clone();
+            sim.beside_withheld_room(move || {
+                waits.set(true);
+                room_again(near_end);
+            });
+            let began = sim.clock().now_us();
+            let opts = remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+            let (asked, leg) = ask(&*near, KEY, &opts, None);
+            asked.expect("the near client's get is sent");
+            sim.turns_until("the callback to return", || {
+                told.lock().unwrap().len() == REPLIES
+            });
+            assert_eq!(sim.clock().now_us(), began, "{of}");
+            let went = told.lock().unwrap().iter().filter(|went| **went).count();
+            let waits = width > 1;
+            assert_eq!((waited.get(), went == REPLIES), (waits, waits), "{of}");
+            sim.give_room(near_end);
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            let heard = leg.lock().unwrap().replies.len();
+            assert_eq!(heard, went + usize::from(!waits), "{of}");
+        });
+    }
+}
+
 /// A turn of the driver's made while a program's blocking put waits for its link's room waits for
 /// nothing, as no turn does whatever a peer does (`wz_capi_port::DrivenSession::turn`): the clock
 /// stands where it stood, on the live session and once its links ended it, whose turn lets go of

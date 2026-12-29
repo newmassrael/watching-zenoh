@@ -34,8 +34,20 @@
  * authority's chain as the stock zenoh-pico examples and zenoh's own tests carry it is RSA-2048,
  * the authority's signature `sha256WithRSAEncryption` (PKCS#1 v1.5, read to verify a chain) and
  * the end's key `RSA PRIVATE KEY`; TLS 1.3 signs a handshake with an RSA key by RSA-PSS. The kit
- * image configures the channel by Kconfig and does not define this. */
+ * image configures the channel by Kconfig and does not define this.
+ *
+ * The hashes and the curve of the certificates a host meets beside those, its own among them:
+ * SHA-384 and SHA-512 under either kind of key, and P-384. An authority signs with them, and a peer
+ * of rustls or of the platform's Mbed TLS takes them, so a library without one refuses a chain its
+ * peers accept. No suite is added (`wz_tls_mbedtls_config.h`). */
 #if defined(WZ_TLS_RSA)
+#define PSA_WANT_ALG_SHA_384                    1
+#define PSA_WANT_ALG_SHA_512                    1
+#define PSA_WANT_ECC_SECP_R1_384                1
+/* Both curves are the library's own code then, as they are in its default configuration
+ * (MBEDTLS_PSA_P256M_DRIVER_ENABLED below), its reduction by each curve's prime with them: without
+ * it every multiplication ends in a general division. */
+#define MBEDTLS_ECP_NIST_OPTIM
 #define PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY        1
 #define PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC    1
 #define PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_IMPORT   1
@@ -140,12 +152,17 @@ void wz_tls_free(void *ptr);
 
 /* P-256 by the p256-m driver (vendor/tf-psa-crypto/drivers/p256-m), a constant-time
  * implementation of the one curve, in place of the library's general elliptic curve and big number
- * code. Every ECC choice above is one the driver accelerates (key generation, import and export,
- * ECDSA and ECDH on secp256r1, crypto_adjust_config_enable_builtins.h), so none of the built-in ECC
- * is compiled; a choice the driver does not take (deterministic ECDSA, another curve, a compressed
- * point read) would build it again beside the driver. Big numbers stay only where RSA asks for
- * them (WZ_TLS_RSA). */
+ * code, where P-256 is the one curve. Every ECC choice above is one the driver accelerates (key
+ * generation, import and export, ECDSA and ECDH on secp256r1,
+ * crypto_adjust_config_enable_builtins.h), so none of the built-in ECC is compiled; a choice the
+ * driver does not take (deterministic ECDSA, a compressed point read) would build it again beside
+ * the driver. A host has P-384 as well (WZ_TLS_RSA), and the library takes no driver of one curve
+ * among several where it reads certificates (`vendor/tf-psa-crypto/core/tf_psa_crypto_check_config.h` @
+ * `#error "Unsupported partial support for ECC curves acceleration, see docs/driver-only-builds.md"`),
+ * so its curves are both the library's own code, over the big numbers its RSA has there already. */
+#if !defined(WZ_TLS_RSA)
 #define MBEDTLS_PSA_P256M_DRIVER_ENABLED
+#endif
 
 /* AES's round tables as constants of the image (read-only data, flash on a device) rather than
  * tables the first AES operation computes into zeroed static memory: the library's own trade
