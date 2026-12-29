@@ -11117,7 +11117,7 @@ enum FanReach {
         #[cfg(feature = "link-sets")]
         own: bool,
         /// The other holders of the token's key ([`PinnedFanOut::beside`]).
-        #[cfg(feature = "liveliness-by-key")]
+        #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
         beside: crate::link_restriction::KeyHolders,
     },
 }
@@ -11145,12 +11145,12 @@ impl FanReach {
                 historical,
                 #[cfg(feature = "link-sets")]
                 own,
-                #[cfg(feature = "liveliness-by-key")]
+                #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 beside,
             } => {
                 #[cfg(not(feature = "link-sets"))]
                 let own = false;
-                #[cfg(feature = "liveliness-by-key")]
+                #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 if beside.reach(row.links) {
                     return false;
                 }
@@ -11320,7 +11320,7 @@ impl<'k> PinnedFanOut<'k> {
                 historical,
                 #[cfg(feature = "link-sets")]
                 own: false,
-                #[cfg(feature = "liveliness-by-key")]
+                #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 beside: crate::link_restriction::KeyHolders::default(),
             },
             class: None,
@@ -11351,7 +11351,7 @@ impl<'k> PinnedFanOut<'k> {
 
     /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears
     /// the key alive before the token comes and after it goes, and is told neither.
-    #[cfg(feature = "liveliness-by-key")]
+    #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
     pub fn beside(mut self, holders: crate::link_restriction::KeyHolders) -> Self {
         if let FanReach::Tokens { beside, .. } = &mut self.reach {
             *beside = holders;
