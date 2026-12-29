@@ -2458,12 +2458,12 @@ impl SessionRows {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PlacesWait {
     /// The places of the ABI's advanced publishers: none for a table of no place.
-    publishers: Option<crate::image::WaitingSlots>,
-    /// Those of its advanced subscribers.
-    subscribers: Option<crate::image::WaitingSlots>,
+    pub(crate) publishers: Option<crate::image::WaitingSlots>,
+    /// Those of its advanced subscribers, past the publishers'.
+    pub(crate) subscribers: Option<crate::image::WaitingSlots>,
     /// The memory of the session's advanced caches past what the first of them writes: none for a
     /// session that keeps none, or where those pages hold it whole.
-    cache: Option<crate::image::CacheSpan>,
+    pub(crate) cache: Option<crate::image::CacheSpan>,
 }
 
 #[cfg(wz_rows_late)]
@@ -2963,18 +2963,15 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             places == PlacesWait::default() || kept_at.is_body(),
             "what waits of the ABI's places lies past the rows the open writes"
         );
-        let PlacesWait {
-            publishers,
-            subscribers,
-            cache,
-        } = places.past((self.head as usize).saturating_add(kept_at.offset()));
+        let places = places.past((self.head as usize).saturating_add(kept_at.offset()));
         debug_assert!(
-            publishers
-                .zip(subscribers)
+            places
+                .publishers
+                .zip(places.subscribers)
                 .is_none_or(|(first, next)| first.at < next.at),
             "the publishers' table before the subscribers' (`AbiPlaces::ROWS`)"
         );
-        let placed = cache.is_some() || publishers.is_some() || subscribers.is_some();
+        let placed = places != PlacesWait::default();
         let waits =
             apart.is_some() || pools.is_some() || receive.is_some() || replies.is_some() || placed;
         (rows || waits).then_some(crate::image::TailWaits {
@@ -2983,9 +2980,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             receive,
             #[cfg(wz_replies_by_link)]
             replies,
-            publishers,
-            subscribers,
-            cache,
+            places,
         })
     }
 
