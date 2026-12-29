@@ -617,9 +617,10 @@ fn an_advanced_publisher_takes_its_entity_id_from_its_own_session() {
 }
 
 /// An advanced publisher is refused before anything is declared, the gravestone left: on no
-/// session (`Z_ENULL`), with a heartbeat of no period (`Z_EINVAL`), and with a cache that
-/// orders by time on a session whose role does not stamp (`Z_EGENERIC`, as upstream's
-/// publisher on a node with no clock); the same cache on a session that stamps is declared.
+/// session (`Z_ENULL`), with a heartbeat of no period or of no named mode (`Z_EINVAL`), with a
+/// cache of no samples (`Z_EGENERIC`, as upstream's), and with a cache that orders by time on a
+/// session whose role does not stamp (`Z_EGENERIC`, as upstream's publisher on a node with no
+/// clock); the same cache on a session that stamps is declared.
 /// Turned red by a refusal that declares, or a clock read off anything but the session's.
 #[cfg(feature = "timestamping")]
 #[test]
@@ -665,9 +666,18 @@ fn an_advanced_publisher_is_refused_where_its_options_or_its_session_refuse_it()
         no_period.sample_miss_detection.heartbeat_mode =
             ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
         no_period.sample_miss_detection.heartbeat_period_ms = 0;
+        let mut no_mode: ze_advanced_publisher_options_t = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut no_mode);
+        no_mode.sample_miss_detection.is_enabled = true;
+        no_mode.sample_miss_detection.heartbeat_mode = 3;
+        no_mode.sample_miss_detection.heartbeat_period_ms = 7;
         let mut by_time: ze_advanced_publisher_options_t = std::mem::zeroed();
         ze_advanced_publisher_options_default(&mut by_time);
         by_time.cache.is_enabled = true;
+        let mut of_none: ze_advanced_publisher_options_t = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut of_none);
+        of_none.cache.is_enabled = true;
+        of_none.cache.max_samples = 0;
 
         for (stamps, cached) in [(false, crate::result::Z_EGENERIC), (true, Z_OK)] {
             let world = World::new();
@@ -684,6 +694,16 @@ fn an_advanced_publisher_is_refused_where_its_options_or_its_session_refuse_it()
                 declare(loaned, &mut no_period),
                 (crate::result::Z_EINVAL, false),
                 "a heartbeat of no period, stamping {stamps}"
+            );
+            assert_eq!(
+                declare(loaned, &mut no_mode),
+                (crate::result::Z_EINVAL, false),
+                "a heartbeat of no named mode, stamping {stamps}"
+            );
+            assert_eq!(
+                declare(loaned, &mut of_none),
+                (crate::result::Z_EGENERIC, false),
+                "a cache of no samples, stamping {stamps}"
             );
             assert_eq!(
                 declare(loaned, &mut by_time),
