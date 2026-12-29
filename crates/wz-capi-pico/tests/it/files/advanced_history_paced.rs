@@ -507,7 +507,6 @@ const PACES: [(Option<usize>, Option<usize>); 5] = [
 /// Run every pace, with and without other declarations, of the cases `forms` names, and fail with
 /// each a subscriber was not handed whole.
 fn all_whole(forms: &[(Meet, u32, bool)]) {
-    let _program = crate::programs::admit();
     let mut short = Vec::new();
     for (writes, hears) in PACES {
         for extra in [0, 40] {
@@ -542,6 +541,7 @@ fn all_whole(forms: &[(Meet, u32, bool)]) {
 /// answered (`Session::awaits_node` answering no, `State::await_node` noting nothing).
 #[test]
 fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for after_ms in [0, 5, 1_000] {
         for puts in [0, 10] {
@@ -558,6 +558,7 @@ fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
 /// one (`outcome_of`), or by a node's coming that is not counted (`GetRoom::node_came`).
 #[test]
 fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for turns in 0..8 {
         for puts in [0, 10] {
@@ -667,6 +668,7 @@ fn what_a_recovery_held_goes_on_when_its_node_never_comes_back() {
 /// late publishers or not. Turned red by a get that ran out of time taken for one that was answered.
 #[test]
 fn a_history_out_of_time_is_asked_of_the_node_that_comes_next() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for meet in [
         Meet::Reached { dials: false },
@@ -688,6 +690,7 @@ fn a_history_out_of_time_is_asked_of_the_node_that_comes_next() {
 /// asked of the links that stand alone (`Session::node_after` answering that none comes).
 #[test]
 fn a_subscriber_declared_while_its_node_dials_is_handed_each_nodes_cache() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for (second, other) in [(false, false), (true, false), (true, true)] {
         for turns in [0, 1, 40] {
@@ -740,6 +743,7 @@ fn a_node_reached_by_a_later_dial_is_asked_where_late_publishers_are_detected() 
 /// node came or at any turn of the first of its link. Turned red as the test above is.
 #[test]
 fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for detects in [false, true] {
         forms.push((Meet::Dialled(None), 0, detects));
@@ -756,6 +760,7 @@ fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
 /// node still declares (`Session::may_declare` answering no).
 #[test]
 fn a_second_late_publishers_cache_is_handed_on_before_what_it_puts() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for peers in [false, true] {
         for puts in [0, 60] {

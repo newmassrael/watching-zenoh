@@ -290,9 +290,10 @@ pub struct Counts {
     /// Frames recorded.
     pub recorded: u64,
     /// Event frames that a link was owed and will not be sent, once for each such link: the storage
-    /// had no place for one more, or the link was gone or refused it.
+    /// had no place for one more, or the link was gone or refused it. One owed to every link
+    /// ([`Owed::All`]) is counted once: whose links those are is decided as it is sent.
     pub deferred_overwritten: u64,
-    /// Periodic frames that a link was owed and will not be sent, once for each such link: replaced
+    /// Periodic frames that a link was owed and will not be sent, counted as the events are: replaced
     /// by a later one of their instance, or as an event's.
     pub periodic_replaced: u64,
     /// Answers begun.

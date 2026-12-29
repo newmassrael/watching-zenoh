@@ -602,6 +602,12 @@ impl Turns {
         all(
             feature = "keep-alive-after-send",
             any(feature = "listen", feature = "threads")
+        ),
+        all(
+            feature = "app-transport",
+            feature = "multicast-send-hold",
+            feature = "push",
+            any(feature = "listen", feature = "threads")
         )
     ))]
     pub(super) fn now_us(&self) -> u64 {

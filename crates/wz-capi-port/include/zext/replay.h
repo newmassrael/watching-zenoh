@@ -173,9 +173,10 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t deferred_overwritten; /* events a link was to have behind its answer
                                     and has not, one for each link: too many
                                     were held, or the link was lost. This one
-                                    and the next may fall again by a frame
-                                    counted while it was being sent that then
-                                    went */
+                                    and the next count a frame held for every
+                                    link once, however many links there are,
+                                    and may fall again by a frame counted while
+                                    it was being sent that then went */
   uint64_t periodic_replaced; /* periodic frames a link was to have so and has
                                  not: replaced by a later one, or so lost */
   uint64_t answers;

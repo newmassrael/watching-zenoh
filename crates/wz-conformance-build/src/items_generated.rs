@@ -483,6 +483,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
     (
+        "LINK_TX_NO_PROGRESS_MS",
+        "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS",
+        0,
+    ),
+    (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
         0,
@@ -1015,7 +1020,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "every-face",
+        "held-faces",
     ),
     (
         "write-filter-scope",
@@ -1111,7 +1116,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "dial-address-reader",
@@ -1575,8 +1580,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh",
         "south-on-interest",
     ),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),

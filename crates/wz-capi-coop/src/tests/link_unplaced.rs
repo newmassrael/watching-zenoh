@@ -81,6 +81,115 @@ fn a_link_past_max_faces_is_told_at_each_doubling_with_its_peer() {
     });
 }
 
+/// A link past the handshakes a listener takes at once is closed under `accept-pending-close` and
+/// told by its peer's locator and by `accept_pending` at each doubling. Turned red by a refusal told
+/// of only where the session holds as many links as it may (`close_unplaced`).
+#[cfg(feature = "accept-pending-close")]
+#[test]
+fn a_link_past_the_handshakes_under_way_is_told_as_it_is_closed() {
+    use wz_session_core::policy::AcceptPendingClose;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        warnings::keep();
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.accept_pending = 1;
+                config.timeouts.accepting_inactivity_ms = 60_000;
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_accept_pending_close(AcceptPendingClose::On)
+                    .expect("a build carrying accept-pending-close admits both values");
+                policy
+            },
+        );
+        let _listener = sim.hand(listener);
+        let _pending = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert_eq!(
+            told_of_unplaced(),
+            [""; 0],
+            "CONTROL: one is inside the bound"
+        );
+        for closed in 1..=3 {
+            let past = raw_dial(&endpoint, 4);
+            sim.turns_until("the link past the bound to be closed", || {
+                closed_by_peer(&past)
+            });
+            let told = told_of_unplaced();
+            if closed == 3 {
+                assert_eq!(told, [""; 0], "link {closed}");
+                continue;
+            }
+            let [line] = told.as_slice() else {
+                panic!("link {closed}: {told:?}");
+            };
+            assert!(
+                line.starts_with(&format!("link from tcp/{}:", host(4)))
+                    && line.ends_with(&format!(
+                        "as many handshakes as its accept_pending admits are under way; \
+                         {closed} so far"
+                    )),
+                "{line}"
+            );
+        }
+    });
+}
+
+/// A `udp/` port that lets go of a source's `InitSyn` tells the log which source and why, at the
+/// first and at each doubling: nothing else says so, as the source is not answered and its peer may
+/// not ask again. CONTROL: a source the listener has room for is told of nowhere. Turned red by a
+/// source let go of with no word of it (`UdpPort::tell_let_go`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_source_the_port_lets_go_of_is_told_with_its_cause() {
+    use core::net::SocketAddr;
+    use wz_session_core::{caps, WhatAmI};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        warnings::keep();
+        let listener = SocketAddr::new(SESSION_HOST, 7447);
+        let engine = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    accept_pending: 1,
+                    ..config
+                })
+                .listen(vec![format!("udp/{listener}")]),
+        );
+        let held = sim.udp_stand_in_dialling(host(3), listener, 0xc1, WhatAmI::Client);
+        sim.reads_until(&engine, "the first peer's link", || held.established());
+        sim.rest(&engine);
+        assert_eq!(warnings::take_of_links(), [""; 0], "CONTROL: it had room");
+        let mut sources = Vec::new();
+        for _ in 0..caps::UDP_PORT_SLOTS + 2 {
+            let source = sim.udp_stand_in_dialling(host(4), listener, 0xd0, WhatAmI::Client);
+            sim.turn();
+            source.freeze();
+            sources.push(source);
+            let _ = wz_capi_port::SessionDrive::read(&*engine, false);
+        }
+        let told = warnings::take_of_links();
+        let lines: Vec<_> = told
+            .iter()
+            .filter(|line| line.starts_with("a port let go of a datagram from udp/"))
+            .collect();
+        let first = lines.first().expect("the first is told");
+        assert!(
+            first.contains(&format!("udp/{}:", host(4))) && first.ends_with("; 1 so far"),
+            "{first}"
+        );
+        for (at, line) in lines.iter().enumerate() {
+            assert!(line.ends_with(&format!("; {} so far", 1 << at)), "{line}");
+        }
+    });
+}
+
 /// A node that dials a full listener, and again while its open's retry lasts, tells each try by its
 /// endpoint and by how the handshake ended: closed by the peer where the listener says why, and its
 /// link lost where it ends the link alone; the last, which the open's end may cut, by that. The CONTROL is the listener's own line of the first.

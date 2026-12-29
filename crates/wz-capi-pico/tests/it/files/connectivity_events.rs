@@ -551,12 +551,12 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
 #[test]
 #[cfg(feature = "link-tcp")]
 fn a_link_cut_as_its_open_ack_goes_is_told_come_and_gone_and_is_listed_no_more() {
+    let _program = crate::programs::admit();
     /// The listener's second send of a handshake: the OpenAck, behind its InitAck.
     const OPEN_ACK: usize = 2;
     /// More steps of both ends than a handshake takes, two each way.
     const HANDSHAKE_STEPS: usize = 16;
 
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     streams.record_next();

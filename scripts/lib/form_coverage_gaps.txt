@@ -49,4 +49,3 @@ spawner scripts/lib/verdict_leg_mutation.py
 spawner scripts/lib/wz_package.py
 spawner scripts/lib/z8_upstream_suite.py
 spawner scripts/lib/zenoh_stats_golden.py
-xtask forge off

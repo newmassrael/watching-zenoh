@@ -15,10 +15,11 @@
 //! value, its capacity.
 //!
 //! The key is read only by a build with the `config-limits` capability, which the zenoh-pico
-//! preset leaves out: zenoh-pico's config holds a key it does not know and its open reads none, and
-//! so does a library without the capability, whose every session opens each table at the build's
-//! bound (`crate::session::opening_limits`), as every session that states nothing does. Its number
-//! is named in every build, so a program written for either compiles against both.
+//! preset leaves out. A library without it opens each table of every session at the build's bound
+//! (`crate::session::opening_limits`), and refuses the open of a config that states the key
+//! (`crate::config::ConfigState::unread_key`): a program that stated its limits would run under
+//! others unknown to it. Its number is named in every build, so a program written for either compiles
+//! against both.
 //!
 //! Its value is `NAME=count` items, separated by commas, each `NAME` a session limit's id as the
 //! declaration spells it (`MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2`). Items apply left to right, so a
