@@ -1430,9 +1430,11 @@ mod tests {
     #[cfg(not(feature = "multi-thread"))]
     #[test]
     fn a_single_threaded_fifo_drops_the_newest_and_never_blocks() {
-        static FREED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        static FREES: AtomicUsize = AtomicUsize::new(0);
+        static LAST_FREED: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn record_free(slot: *mut *mut c_void) {
-            FREED.lock().unwrap().push(*slot as usize);
+            FREES.fetch_add(1, Ordering::Relaxed);
+            LAST_FREED.store(*slot as usize, Ordering::Relaxed);
             free_usize(slot);
         }
         let mut fifo = _z_fifo_mt_t {
@@ -1451,9 +1453,12 @@ mod tests {
                 "a full single-threaded push does not block"
             );
             assert_eq!(
-                FREED.lock().unwrap().as_slice(),
-                &[third as usize],
-                "the element freed is the new one"
+                (
+                    FREES.load(Ordering::Relaxed),
+                    LAST_FREED.load(Ordering::Relaxed)
+                ),
+                (1, third as usize),
+                "the one element freed is the new one"
             );
             let mut out: usize = 0;
             let dst = (&mut out as *mut usize).cast::<c_void>();
