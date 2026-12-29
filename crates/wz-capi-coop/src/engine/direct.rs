@@ -4416,6 +4416,22 @@ pub(super) struct RowWord(LinkWord);
 #[cfg(any(feature = "listen", feature = "group"))]
 unsafe impl Sync for RowWord {}
 
+/// The cell a face's row lends its reassembly Router in to its link's receive (`LinkRx::lent`). It
+/// lies among the row's words, which are borrowed shared alone while the row stands, and not in the
+/// read slot, whose holder borrows it whole and alone: the pump keeps its handle on the cell from
+/// one step to the next, and a borrow of all of what holds the cell would end that handle.
+#[cfg(feature = "reassembly-router")]
+pub(super) struct RouterCell(LendCell<SessionReassembly>);
+
+// SAFETY: the cell is read and written only by the holder of the row's read slot, which lends the
+// Router for a step of the pump and steps it, so by one thread at a time, each ordered after the
+// last by the slot; and it names a Router only within such a step.
+#[cfg(feature = "reassembly-router")]
+unsafe impl Send for RouterCell {}
+// SAFETY: as `Send`.
+#[cfg(feature = "reassembly-router")]
+unsafe impl Sync for RouterCell {}
+
 /// What the last look that found nothing to do left for the steps after it
 /// (`wz_runtime_coop::faces::QuietKept`), its due in the session lock kind's word.
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -4661,10 +4677,10 @@ union Column<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 /// written in its place as the link is placed (`Session::place_link_session`), and, where a
 /// link's fragments rejoin in a Router (`reassembly-router`, its policy on), the face's Router,
 /// which a group's session of the row stages its members' chains in too. The Router is lent
-/// to the pump's receive for each unit it takes through the row's own cell, which the pump was
-/// handed at its placing and no other face's pump looks in, so a read that steps this face's pump
-/// on one thread and a read that steps another face's on another each find their own face's
-/// Router. Without one, the pump's receive rejoins them in buffers of its own, one for each
+/// to the pump's receive for each unit it takes through the row's own cell
+/// (`DirectWords::router_lend`), which the pump was handed at its placing and no other face's pump
+/// looks in, so a read that steps this face's pump on one thread and a read that steps another
+/// face's on another each find their own face's Router. Without one, the pump's receive rejoins them in buffers of its own, one for each
 /// reliability, written with it, and a group's members in theirs in the group's row: no Router,
 /// nothing lent. Walked by the face's read (`FaceRead`) only while the
 /// records beside it are held, exactly while the pump is written (`pump_of`).
@@ -4677,12 +4693,9 @@ pub(super) struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// own buffers rejoin its messages.
     #[cfg(feature = "reassembly-router")]
     router: Option<SessionReassembly>,
-    #[cfg(feature = "reassembly-router")]
-    lend: LendCell<SessionReassembly>,
-    /// The handle on `lend` the pump was handed at its placing, which the lend reaches the cell
-    /// through too: the pump's receive writes the cell through this handle, so a lend through any
-    /// other path to the cell (one made from the row's `&mut`) would not outlive the receive's
-    /// first write. `None` until a pump is placed, and written whenever a pump is.
+    /// The handle on the row's cell (`DirectWords::router_lend`) the pump was handed at its placing,
+    /// which the lend reaches the cell through too. `None` until a pump is placed, and written
+    /// whenever a pump is.
     #[cfg(feature = "reassembly-router")]
     place: Option<RouterPlace>,
     /// The face's gate's handle on the link the pump steps, written as the pump is placed
@@ -4730,8 +4743,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
             LinkRx {
                 #[cfg(feature = "reassembly-router")]
                 router: router,
-                #[cfg(feature = "reassembly-router")]
-                lend: core::cell::Cell::new(None),
                 #[cfg(feature = "reassembly-router")]
                 place: None,
                 placed: None,
@@ -4975,21 +4986,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     }
 
     /// The place a link's pump is written in, and what its receive stages its fragments in: where
-    /// the face holds a Router, the handle on the cell the receive looks for it in, else buffers of
-    /// the link's own, one for each channel, claimed of the session's chain buffers `chains`.
-    /// The row lies where it was made for the session's life, so the cell does too, longer than
-    /// any pump it is handed to; the pump is dropped by the holder of the row's read slot
+    /// the face holds a Router, the handle on the row's cell `lend` the receive looks for it in, else
+    /// buffers of the link's own, one for each channel, claimed of the session's chain buffers
+    /// `chains`. The row lies where it was made for the session's life, so the cell does too, longer
+    /// than any pump it is handed to; the pump is dropped by the holder of the row's read slot
     /// (`DirectFace::drop_pump`), never inside a lend.
     #[cfg(feature = "reassembly-router")]
     fn placing(
         &mut self,
         chains: &ChainSource,
         #[cfg(feature = "transport-qos")] body: &RowBody<L::Body>,
+        lend: &RouterCell,
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = if self.router.is_some() {
-            // SAFETY: the cell lies in the row, unmoved until the row is dropped, after its pump
-            // (`DirectFace::init_at`); it is written by the lend alone, through shared references.
-            let place = unsafe { PlacedRef::of_place(NonNull::from(&self.lend)) };
+            // SAFETY: the cell lies in the row's words, unmoved until the row is dropped, after its
+            // pump (`DirectFace::init_at`), and past this borrow: the words are borrowed shared alone
+            // for as long. It is written by the lend alone, through shared references.
+            let place = unsafe { PlacedRef::of_place(NonNull::from(&lend.0)) };
             self.place = Some(place);
             ChosenStage::Router(RouterLend::over(place))
         } else {
@@ -5040,17 +5053,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         {
             OwnStage::new(chains)
         }
-    }
-
-    /// Whether the Router is lent where the row's pump looks for it now.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "listen",
-        feature = "reassembly-router"
-    ))]
-    fn router_lent(&self) -> bool {
-        self.lend.get().is_some()
     }
 }
 
@@ -8404,6 +8406,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.routed_joined).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
             addr_of_mut!((*at).words.last_reading).write(wz_host_sync::Mutex::new(None));
+            #[cfg(feature = "reassembly-router")]
+            addr_of_mut!((*at).words.router_lend).write(RouterCell(core::cell::Cell::new(None)));
             // The rooms of the row's link (`session`, `body`) are left as they lie, which their type
             // allows: no link is placed yet, and what a placing writes there is written then.
             addr_of_mut!((*at).group).write(());
@@ -9130,6 +9134,10 @@ pub(super) struct DirectWords<
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     last_reading:
         wz_host_sync::Mutex<Option<wz_session_core::resource_snapshot::BuildMessageReading>>,
+    /// Where the face's Router is lent to its link's receive for each step (`LinkRx::lent`). Last,
+    /// next to the parts the holder of the read slot reads with it.
+    #[cfg(feature = "reassembly-router")]
+    router_lend: RouterCell,
 }
 
 /// The face of a session whose read steps the one link itself: the link's session and what its
@@ -21395,6 +21403,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &state.engine.face_chains,
             #[cfg(feature = "transport-qos")]
             &face.body,
+            #[cfg(feature = "reassembly-router")]
+            &face.words.router_lend,
         );
         // The records each step of the link's session is handed are made where the row keeps
         // them, not as a value of this frame; the row holds them once the link is whole.
@@ -26397,24 +26407,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn faces_lent_beside(&self, row: usize) -> Option<usize> {
         let face = self.direct.get(row)?;
         Some(self.with_slot(face, |slot| {
-            // The cell borrowed shared: the handle the row's pump holds on it
-            // (`LinkRx::placing`) writes it while it is lent.
-            let LinkRx {
-                ref mut router,
-                ref lend,
-                ..
-            } = *slot.rx_mut();
-            let router = router
-                .as_mut()
-                .expect("the session's policy rejoins its links' fragments in Routers");
-            RouterLend::over(lend).lend_for(router, || {
+            RouterLend::over(&face.words.router_lend.0).lend_for(router_of(slot), || {
                 self.direct
                     .iter()
                     .filter(|&other| {
                         !core::ptr::eq(other, face)
                             && other
                                 .try_slot()
-                                .is_some_and(|other| other.0.rx().router_lent())
+                                .is_some_and(|_held| other.words.router_lend.0.get().is_some())
                     })
                     .count()
             })
