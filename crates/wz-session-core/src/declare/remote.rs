@@ -128,9 +128,10 @@ pub(crate) const fn wire_entity_id(id: u64) -> u64 {
 
 /// What a peer's Declare came to in the tables that keep what the peer declared, as the dispatch
 /// that took it answers: whether it moved what its caller reads of them, and whether the rows
-/// refused the declaration, past their room, their quota or a key's bound, which they count. Said
+/// refused the declaration, past their room, their quota or a key's bound, which they count, or it
+/// named its key by a number nobody said the key of. Said
 /// where the row is taken, so no caller reads the count ahead of the dispatch and again after it.
-// A byte of two bits: every step between the rows and the caller hands it on in one register, and
+// A byte of a bit each: every step between the rows and the caller hands it on in one register, and
 // a caller tests the bit it reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeclareCame(u8);
@@ -142,6 +143,8 @@ impl DeclareCame {
     pub const MOVED: Self = Self(1);
     /// The rows refused the declaration and counted it.
     pub const REFUSED: Self = Self(2);
+    /// The declaration names its key by a number the peer is not known to have said the key of.
+    pub const UNKNOWN_NUMBER: Self = Self(4);
 
     /// [`Self::MOVED`] where `moved`, [`Self::NOTHING`] elsewhere.
     #[inline(always)]
@@ -159,6 +162,19 @@ impl DeclareCame {
     #[inline(always)]
     pub const fn refused(self) -> bool {
         self.0 & Self::REFUSED.0 != 0
+    }
+
+    /// Whether the declaration names its key by a number the peer is not known to have said the key
+    /// of.
+    #[inline(always)]
+    pub const fn names_unknown_number(self) -> bool {
+        self.0 & Self::UNKNOWN_NUMBER.0 != 0
+    }
+
+    /// This, whatever moved: for a caller that reads nothing of what did.
+    #[inline(always)]
+    pub const fn unmoved(self) -> Self {
+        Self(self.0 & !Self::MOVED.0)
     }
 }
 
@@ -192,9 +208,11 @@ enum Missing {
     #[default]
     Nothing,
     /// The peer declared an entity they do not hold.
+    #[cfg(feature = "codec-declare")]
     Some,
     /// As [`Self::Some`], and the peer was asked for all it declares since: once its answer ends
     /// they hold it, unless they miss another meanwhile.
+    #[cfg(feature = "codec-declare")]
     Asked,
 }
 
@@ -869,7 +887,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         answered
     }
 
-    /// The key a declaration of `kind` resolved to, or else what the declaration came to: nothing
+    /// The key a declaration of `kind` resolved to, or else what the declaration came to: unknown
     /// for one of a key not yet known, or refused for one past the bound of a composed key, which is
     /// counted with the rows' refusals as a keyexpr longer than a row's text is. Either is the
     /// caller's to mark missed.
@@ -881,7 +899,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         resolution: Result<Option<&'k str>, E>,
     ) -> Result<&'k str, DeclareCame> {
         match resolution {
-            Ok(resolved) => resolved.ok_or(DeclareCame::NOTHING),
+            Ok(resolved) => resolved.ok_or(DeclareCame::UNKNOWN_NUMBER),
             Err(_) => {
                 core::hint::cold_path();
                 self.count_refused(keys, kind);
@@ -3243,7 +3261,7 @@ mod tests {
         let refusing = DeclareCame::REFUSED | DeclareCame::MOVED;
         for (id, mapping, came, counted) in [
             (1, 1, DeclareCame::NOTHING, 0),
-            (2, 9, DeclareCame::MOVED, 0),
+            (2, 9, DeclareCame::UNKNOWN_NUMBER | DeclareCame::MOVED, 0),
             (3, 2, refusing, 1),
             (4, 2, refusing, 2),
         ] {
@@ -3258,7 +3276,7 @@ mod tests {
         assert!(!DeclareCame::MOVED.refused() && !DeclareCame::REFUSED.moved());
     }
 
-    /// A wire expression's resolution reads as its key; one of no key yet known as nothing,
+    /// A wire expression's resolution reads as its key; one of no key yet known as unknown,
     /// uncounted; and one past a composed key's bound as refused, counted with the rows' refusals of
     /// the kind alone. Neither is marked missed here: its caller marks it. Turned red
     /// by an arm of `RemoteDeclPeer::resolved` that counts the other's refusal.
@@ -3274,7 +3292,7 @@ mod tests {
         );
         assert_eq!(
             peer.resolved(&keys, sub, Ok::<_, ()>(None)),
-            Err(DeclareCame::NOTHING)
+            Err(DeclareCame::UNKNOWN_NUMBER)
         );
         assert_eq!(
             peer.refusals(&keys, sub),

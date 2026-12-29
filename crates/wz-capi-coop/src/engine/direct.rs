@@ -8617,6 +8617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_wait).write(AtomicU8::new(OWED_WAITS));
             #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
             addr_of_mut!((*at).words.stopped_count).write(AtomicU32::new(0));
+            addr_of_mut!((*at).words.reopened).write([const { AtomicU32::new(0) }; _]);
             #[cfg(any(wz_peer_progress, wz_owes_answers))]
             addr_of_mut!((*at).words.progress).write(PeerProgress::new());
             #[cfg(wz_plans)]
@@ -9332,6 +9333,10 @@ pub(super) struct DirectWords<
     /// peer lives. Left as it is for the next link of the row, whose peer it may count heard once.
     #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
     stopped_count: AtomicU32,
+    /// How often in a row the links to a peer were closed for new ones, the last of them this row's
+    /// (`wz_session_core::reask::Reopened`): left as it is for the peer's next link, which another
+    /// row may hold. Written under the session's lock.
+    reopened: [AtomicU32; wz_session_core::sn::GAPS_ARE_REACTED_TO as usize],
     /// Since when the peer of the row's link takes nothing of what it was sent, as the sends that
     /// find no room on it (`Session::progress_left_us`) and the read of what it is owed
     /// (`Session::owed_until`) read it.
@@ -21235,6 +21240,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The word of the row that counts how often in a row the links to the peer `zid` were closed for
+    /// new ones, and its count. The session's lock is held.
+    #[cold]
+    fn reopened(&self, zid: &[u8]) -> Option<(&AtomicU32, u8)> {
+        self.direct.walked().find_map(|face| {
+            let word = face.words.reopened.first()?;
+            let kept = wz_session_core::reask::Reopened::read(word.load(Ordering::Relaxed));
+            Some((word, kept.times(zid)?))
+        })
+    }
+
     /// The steps of [`Self::reask_face`] taken under one hold of the face's link: whether what its
     /// peer did not say again is to be let go of now. `swept` where the last hold's was.
     fn turn_reask(
@@ -21263,16 +21279,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if swept {
             reask.swept();
         }
-        let Some(pace) = super::with_link(&wire, tx, |actions| actions.declarations_pace()) else {
+        let Some((pace, zid)) = super::with_link(&wire, tx, |actions| {
+            (actions.declarations_pace(), actions.peer_session_zid())
+        }) else {
             // Another holder has the link: the step is taken again.
             reask.put_off(now_us);
             self.arm_reask(core, at);
             return false;
         };
-        let Some(pace) = pace else {
+        let (Some(pace), Some(zid)) = (pace, zid) else {
             reask.stop();
             return false;
         };
+        let kept = self.reopened(&zid);
+        reask.reopened(kept.map_or(0, |(_, times)| times));
         let ask = |id: EntityId, ends: bool| {
             super::with_link(&wire, tx, |actions| ask_declarations(actions, id, ends))
                 .unwrap_or(Wrote::NoRoom)
@@ -21280,7 +21300,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             let stopped = match reask.turn(now_us, &pace) {
                 Turn::Idle => break,
-                Turn::Sweep => return true,
+                Turn::Sweep => {
+                    if let Some((word, _)) = kept {
+                        word.store(0, Ordering::Relaxed);
+                    }
+                    return true;
+                }
                 Turn::Unmark => {
                     row.peer.remote_mut().mark_unheard(false);
                     false
@@ -21304,6 +21329,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     }
                     reask.ended(now_us, &pace)
+                }
+                Turn::Reopen(times) => {
+                    let Some(lease_ms) = super::with_link(&wire, tx, |actions| {
+                        actions.close_to_reopen();
+                        actions.adopted_lease_ms()
+                    }) else {
+                        reask.put_off(now_us);
+                        break;
+                    };
+                    reask.stop();
+                    // A Close the link loses leaves its peer the old link until the lease ends it.
+                    place.life.reopen(now_us, lease_ms.saturating_mul(1000));
+                    if let Some((word, _)) = kept {
+                        word.store(0, Ordering::Relaxed);
+                    }
+                    let own = self.direct.get(at);
+                    if let Some(word) = own.and_then(|face| face.words.reopened.first()) {
+                        let count = wz_session_core::reask::Reopened::of(&zid, times);
+                        word.store(count.word(), Ordering::Relaxed);
+                    }
+                    wz_session_core::diag_warn!(
+                        "face {at}: its link lost a key its peer says once: closed for a new one, \
+                         the {times} in a row"
+                    );
+                    break;
                 }
             };
             if stopped {

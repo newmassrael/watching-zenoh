@@ -11509,6 +11509,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::Generic);
     }
 
+    /// Close this session for another to the same peer in its place, over which the peer says its keys
+    /// again ([`crate::reask::Turn::Reopen`]). The three steps of [`Self::close_for_capacity`], with
+    /// `GENERIC`: a peer that read no Close would hold the link until its lease and refuse the next.
+    pub fn close_to_reopen(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses
