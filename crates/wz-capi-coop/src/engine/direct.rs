@@ -11571,7 +11571,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 return Ok(());
             }
-            _ if until != OpenUntil::LinkUp => return Ok(()),
+            // An open that returned with its dial begun left the links to the program's steps, and a
+            // get made before one is up is told so.
+            _ if until != OpenUntil::LinkUp => {
+                self.opening_over();
+                return Ok(());
+            }
             OpenWaits::Nothing => return Ok(()),
             #[cfg(feature = "group")]
             OpenWaits::Groups => None,
@@ -11795,9 +11800,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// Note the opening the session's steps make over, and whether it left a dial never up that is
-    /// tried again, so a get of any other session asks nothing of its dials
-    /// (`Session::tells_links_ahead`).
+    /// Note the opening the session's steps make over, or that of an open that waited for no link
+    /// ([`OpenUntil::DialBegun`]), and whether it left a dial never up that is tried, so a get of any
+    /// other session asks nothing of its dials (`Session::tells_links_ahead`).
     #[cold]
     fn opening_over(&self) {
         #[cfg(feature = "query")]
