@@ -65,7 +65,9 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     link: a change of them found no room it could wait for */
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     ended it in order: it sent its peer its Close first */
-/* 8 to 17 and 64 to 70, since revision @abi-revision(call-cause). */
+/* 8 to 17 and 64 to 70, since revision @abi-revision(call-cause). Told in
+ * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
+ * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
                     transport said it wrote more bytes than the place it was
                     lent holds, or sent more than it was offered: the session
@@ -96,7 +98,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_ANSWER_REFUSED ((zext_cause_kind_t)15) /* this end
                     refused what the peer answered the handshake with: sizes
                     past those offered, a newer patch, a message out of its
-                    step */
+                    step, a WebSocket answer that is no upgrade */
 #define ZEXT_LINK_CAUSE_ENDPOINT ((zext_cause_kind_t)16) /* the endpoint is
                     none this build dials, listens on or joins: its protocol,
                     its address or a key it states. It is not tried again */
