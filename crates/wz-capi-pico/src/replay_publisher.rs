@@ -1609,8 +1609,8 @@ impl Shared {
         }
     }
 
-    /// Go on with every answer that is ready, each until it is over or its link has no room, and with
-    /// every query that waited for a place there is one for, until the turn ends
+    /// Go on with the answers the turn is for, each until it is over or its link has no room, and begin
+    /// that of every query that waited for a place there is one for, until the turn ends
     /// ([`AnswerLine::next_ready`]).
     ///
     /// # Safety
@@ -1623,10 +1623,6 @@ impl Shared {
             let (answer, query, at) = match next {
                 Some(NextAnswer::GoesOn(answer, query, at)) => (answer, query, at),
                 Some(NextAnswer::Begins(answer, query)) => {
-                    self.begin(answer, query.loan());
-                    (answer, query, Within::default())
-                }
-                Some(NextAnswer::LinesUp(answer, query)) => {
                     self.begin(answer, query.loan());
                     locked(&self.line).is_ready(answer, query);
                     continue;

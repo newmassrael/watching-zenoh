@@ -63,7 +63,6 @@
 
 use sce_rust_runtime::helpers::session_id::SessionId;
 
-use crate::after_answer::MOST_ROUNDS;
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::instance_admission::{admit, Admission};
 use crate::replay_serving::{
@@ -1458,11 +1457,9 @@ pub enum Arrives<T> {
 pub enum NextAnswer<Q> {
     /// This answer goes on from where it stopped.
     GoesOn(Answer, Q, Within),
-    /// The answer to this query, which waited for its place, begins.
+    /// The answer to this query, which waited for its place, begins as one that is ready
+    /// ([`AnswerLine::is_ready`]) and is not sent here: the turn is at its end.
     Begins(Answer, Q),
-    /// The answer to this query begins as one that is ready ([`AnswerLine::is_ready`]) and is not sent:
-    /// the turn is at its end.
-    LinesUp(Answer, Q),
     /// This query, which waited, is given no answer: there is no cache any more.
     Never(Q),
 }
@@ -1470,7 +1467,7 @@ pub enum NextAnswer<Q> {
 /// Where the answer to a query that came stands ([`AnswerLine::line_up`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinedUp<T> {
-    /// Its caller sends it, and every one that is ready behind it.
+    /// Its caller sends it, and has the turn to give back ([`AnswerLine::next_ready`]).
     Turn,
     /// The thread that sends the answers comes to it: its query is kept, which gave this.
     Ready(T),
@@ -1496,14 +1493,12 @@ impl<Q: Waits> AnswerLine<Q> {
         }
     }
 
-    /// The turn to send the answers is the caller's: for as many rounds of those under way, and the one
-    /// it may come with, as a node that waits for room makes ([`MOST_ROUNDS`]).
-    fn take_turn(&mut self) {
+    /// The turn to send the answers is the caller's, to go on with `most` of those that are under way.
+    /// While it does it reads nothing, and the peers whose links others read ask on: past its own, each it
+    /// goes on with is one that whoever it reads for waits behind.
+    fn take_turn(&mut self, most: u32) {
         self.sending = true;
-        let under_way = |row: &&Row<Q>| matches!(row, Row::Stopped { .. });
-        let others = self.rows.iter().filter(under_way).count();
-        let others = u32::try_from(others).unwrap_or(u32::MAX);
-        self.left = others.saturating_add(1).saturating_mul(MOST_ROUNDS);
+        self.left = most;
     }
 
     fn stop(&mut self, answer: Answer, waits: bool, query: Q, at: Within) {
@@ -1546,21 +1541,22 @@ impl<Q: Waits> AnswerLine<Q> {
     pub fn place_came(&mut self) -> bool {
         let turn = self.waiting.is_some() && !self.sending;
         if turn {
-            self.sending = true;
-            self.left = 0;
+            self.take_turn(0);
         }
         turn
     }
 
     /// Where `answer` stands, a new one, whose query `keep` keeps where another thread, or this one
-    /// further up its stack, sends the answers.
+    /// further up its stack, sends the answers. A caller that has the turn sends this one, and leaves
+    /// each that others ready meanwhile to who reads its link ([`Self::next_ready`]): it has the next
+    /// question of its own to read.
     pub fn line_up<T>(
         &mut self,
         answer: Answer,
         keep: impl FnOnce() -> Option<(Q, T)>,
     ) -> LinedUp<T> {
         if !self.sending {
-            self.take_turn();
+            self.take_turn(0);
             return LinedUp::Turn;
         }
         let Some((query, kept)) = keep() else {
@@ -1580,36 +1576,37 @@ impl<Q: Waits> AnswerLine<Q> {
         self.stop(answer, true, query, at);
     }
 
-    /// A link had room: each answer that waits is ready to try. Whether the caller sends them.
+    /// A link had room: each answer that waits is ready to try. Whether the caller sends them, as many
+    /// as are under way: each once, unless its place is another's by then.
     pub fn room_came(&mut self) -> bool {
         let turn = self.wake();
-        if turn {
-            self.take_turn();
+        if let Some(under_way) = turn {
+            self.take_turn(under_way);
         }
-        turn
+        turn.is_some()
     }
 
     /// The session has a place again for what it is asked to tell: each answer that waits is asked for
     /// anew. Whether the caller does that, in a turn at its end ([`Self::next_ready`]), which sends none
     /// that is told of.
     pub fn asks_again(&mut self) -> bool {
-        let turn = self.wake();
+        let turn = self.wake().is_some();
         if turn {
-            self.sending = true;
-            self.left = 0;
+            self.take_turn(0);
         }
         turn
     }
 
-    /// Ready each answer that waits: whether one did, and no thread sends them.
-    fn wake(&mut self) -> bool {
-        let mut ready = false;
+    /// Ready each answer that waits: how many are under way, where one did and no thread sends them.
+    fn wake(&mut self) -> Option<u32> {
+        let (mut ready, mut under_way) = (false, 0_u32);
         for row in &mut self.rows {
             if let Row::Stopped { waits, .. } = row {
                 ready |= core::mem::take(waits);
+                under_way = under_way.saturating_add(1);
             }
         }
-        ready && !self.sending
+        (ready && !self.sending).then_some(under_way)
     }
 
     /// The next answer that is ready, for the thread that sends them, one under way before one that
@@ -1625,19 +1622,18 @@ impl<Q: Waits> AnswerLine<Q> {
         place: impl FnOnce() -> AnswerPlace,
         asks: impl FnMut(&Q) -> bool,
     ) -> Option<NextAnswer<Q>> {
-        let next = if self.left != 0 {
+        let mut next = None;
+        if self.left != 0 {
             self.left = self.left.saturating_sub(1);
-            self.goes_on().or_else(|| self.leaves_the_queue(place))
-        } else {
-            match self.leaves_the_queue(place) {
-                Some(NextAnswer::Begins(answer, query)) => Some(NextAnswer::LinesUp(answer, query)),
-                None => {
-                    self.hand_on(asks);
-                    self.goes_on()
-                }
-                never => never,
-            }
-        };
+            next = self.goes_on();
+        }
+        if next.is_none() {
+            next = self.leaves_the_queue(place);
+        }
+        if next.is_none() {
+            self.hand_on(asks);
+            next = self.goes_on();
+        }
         self.sending = next.is_some();
         next
     }
@@ -2062,10 +2058,11 @@ mod tests {
     /// What a turn that is not at its end asks of a query.
     const UNASKED: fn(&u32) -> bool = |_| unreachable!("the turn goes on");
 
-    /// One thread at a time sends the answers, and one whose link has no room leaves the turn: the
-    /// answer behind it goes on, the room of any link readies every one that waits, each from where it
-    /// stopped, and the turn is free once none is ready. Turned red by a turn held for an answer that
-    /// waits, one given twice or never given back, or a place another answer goes on from.
+    /// One thread at a time sends the answers, and one whose link has no room leaves the turn: an answer
+    /// readied behind it is left to who reads its link, the room of any link readies every one that
+    /// waits, each goes on once in that turn from where it stopped, and the turn is free then. Turned red
+    /// by a turn held for an answer that waits, one given twice or never given back, one that goes on
+    /// with an answer twice, or a place another answer goes on from.
     #[test]
     fn an_answer_that_waits_for_room_leaves_the_turn_to_the_next() {
         let goes_on = |answer, query, at| Some(NextAnswer::GoesOn(answer, query, at));
@@ -2081,18 +2078,22 @@ mod tests {
             pieces: 3,
         };
         line.waits(first, 1, at);
-        assert_eq!(line.next_ready(none, UNASKED), goes_on(second, 2, begun));
-        assert_eq!(
-            line.next_ready(none, UNASKED),
-            None,
-            "CONTROL: the first waits"
-        );
+        let mut told = Vec::new();
+        let mut asks = |query: &u32| {
+            told.push(*query);
+            true
+        };
+        assert_eq!(line.next_ready(none, &mut asks), None, "both wait");
         assert!(line.room_came(), "the turn is the caller's");
         assert!(!line.room_came(), "and is given once");
-        line.waits(second, 2, begun);
-        assert!(!line.room_came(), "a room that comes while they are sent");
         assert_eq!(line.next_ready(none, UNASKED), goes_on(first, 1, at));
+        line.waits(first, 1, at);
+        assert!(!line.room_came(), "a room that comes while they are sent");
         assert_eq!(line.next_ready(none, UNASKED), goes_on(second, 2, begun));
+        assert_eq!(line.next_ready(none, &mut asks), None, "each went once");
+        assert_eq!(told, [2, 1], "each that was ready as a turn ended");
+        assert!(line.room_came(), "the turn was given back");
+        assert_eq!(line.next_ready(none, UNASKED), goes_on(first, 1, at));
         assert_eq!(line.next_ready(none, UNASKED), None);
         assert!(!line.room_came(), "nothing waits");
         assert_eq!(line.line_up(third, || Some((3, ()))), LinedUp::Turn, "free");
@@ -2125,8 +2126,8 @@ mod tests {
         assert!(!line.place_came(), "and is given once");
         assert_eq!(
             line.next_ready(|| AnswerPlace::Free(first), UNASKED),
-            Some(NextAnswer::LinesUp(first, 1)),
-            "begun and not sent"
+            Some(NextAnswer::Begins(first, 1)),
+            "before the turn's end"
         );
         line.is_ready(first, 1);
         let mut told = Vec::new();
@@ -2155,46 +2156,50 @@ mod tests {
     }
 
     /// A turn ends though answers are readied for as long as it lasts, as peers that never stop asking
-    /// ready them: each that is ready then waits for its link's room, a query with a place among them,
-    /// and the next room gives the turn anew. One whose link's room is not told of is gone on with in the
-    /// turn. Turned red by a turn that lasts while an answer is ready, whose thread reads its own link no
+    /// ready them: it goes on with as many as were under way, each that is ready then waits for its link's
+    /// room, a query with a place among them, and the next room gives the turn anew. One whose link's room
+    /// is not told of is gone on with in the turn. Turned red by a turn that lasts while an answer is ready, whose thread reads its own link no
     /// more, or by one given back with an answer that no run comes for.
     #[test]
     fn a_turn_ends_while_answers_are_readied() {
-        const ENOUGH: u32 = 100;
+        const ENOUGH: usize = 100;
         let [first, second, third] = [0, 1, 2].map(|at| Answer::at(at).unwrap());
         let taken = || AnswerPlace::Taken;
         let begun = Within::default();
         let mut line = AnswerLine::<u32>::new();
         assert_eq!(line.line_up(first, || Some((1, ()))), LinedUp::Turn);
         assert_eq!(line.line_up(second, || Some((2, ()))), LinedUp::Ready(()));
-        let mut went = 0;
+        line.waits(first, 1, begun);
+        assert_eq!(line.next_ready(taken, |_| true), None, "of a query's");
+        assert!(line.room_came(), "the turn is given anew");
+        let mut went = Vec::new();
         let mut asked = Vec::new();
         while let Some(next) = line.next_ready(taken, |query| {
             asked.push(*query);
             true
         }) {
-            assert_eq!(next, NextAnswer::GoesOn(second, 2, begun));
-            went += 1;
-            assert!(went < ENOUGH, "the turn never ends");
-            line.waits(second, 2, begun);
+            let NextAnswer::GoesOn(answer, query, _) = next else {
+                unreachable!("no query waits for a place");
+            };
+            went.push(query);
+            assert!(went.len() < ENOUGH, "the turn never ends");
+            line.waits(answer, query, begun);
             assert!(!line.room_came(), "the turn is taken");
         }
-        assert_eq!((went, asked), (MOST_ROUNDS, vec![2]));
+        assert_eq!((went, asked), (vec![1, 2], vec![1, 2]));
         assert!(line.room_came(), "the turn is given anew");
 
-        line.waits(first, 1, begun);
         assert_eq!(line.arrives(taken, || Some((3, ()))), Arrives::Waits(()));
-        for _ in 0..2 * MOST_ROUNDS {
+        for (answer, query) in [(first, 1), (second, 2)] {
             let next = line.next_ready(taken, UNASKED);
-            assert_eq!(next, Some(NextAnswer::GoesOn(second, 2, begun)));
-            line.is_ready(second, 2);
+            assert_eq!(next, Some(NextAnswer::GoesOn(answer, query, begun)));
+            line.is_ready(answer, query);
         }
         let free = || AnswerPlace::Free(third);
-        let lines_up = Some(NextAnswer::LinesUp(third, 3));
-        assert_eq!(line.next_ready(free, UNASKED), lines_up, "not sent");
+        let begins = Some(NextAnswer::Begins(third, 3));
+        assert_eq!(line.next_ready(free, UNASKED), begins, "not sent");
         line.is_ready(third, 3);
-        let told = |query: &u32| *query == 2;
+        let told = |query: &u32| *query != 3;
         let goes_on = Some(NextAnswer::GoesOn(third, 3, begun));
         assert_eq!(line.next_ready(taken, told), goes_on, "not told of");
         assert_eq!(line.next_ready(taken, UNASKED), None, "the others wait");
@@ -2276,10 +2281,8 @@ mod tests {
             let mut answered = 0;
             while answered < ENOUGH {
                 let (answer, query) = match line.next_ready(place, |_| true) {
-                    Some(
-                        NextAnswer::GoesOn(answer, query, _) | NextAnswer::Begins(answer, query),
-                    ) => (answer, query),
-                    Some(NextAnswer::LinesUp(answer, query)) => {
+                    Some(NextAnswer::GoesOn(answer, query, _)) => (answer, query),
+                    Some(NextAnswer::Begins(answer, query)) => {
                         line.is_ready(answer, query);
                         continue;
                     }
