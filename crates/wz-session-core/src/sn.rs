@@ -604,7 +604,19 @@ pub enum RxAdmit {
 
 /// The number admitted last on a channel before `sn`, which its gate found `missing` numbers past
 /// the next ([`RxAdmit`]), on the ring of `mask`.
-#[cfg(feature = "reassembly")]
+// Read where a face puts a message together out of its chains: the session's receive and a group's.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close"
+        )
+    )
+))]
 pub(crate) fn last_before(mask: Sn, sn: Sn, missing: u32) -> Sn {
     decrement(mask, sn.wrapping_sub(from_wire(u64::from(missing))))
 }

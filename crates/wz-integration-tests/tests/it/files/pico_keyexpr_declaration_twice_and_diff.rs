@@ -1743,11 +1743,11 @@ fn entity_interests(lines: &[String]) -> Vec<(String, u8)> {
 /// bar the two things named below, each of which is asserted to be exactly as
 /// large as it is claimed to be.
 ///
-/// Two things are each library's own, and the rest is one wire:
+/// Two things are each library's own beside a router, and the rest is one wire:
 ///
-/// 1. **A Query nothing answers is not sent**, the cell `z_querier_get 0 scene-subscriber-alone`.
-///    A pico filter is opened by the declarations the session already holds, replayed WITHOUT
-///    regard to kind (`vendor/zenoh-pico/src/session/interest.c` @
+/// 1. **A Query nothing answers is not sent** once the peer has told all it holds, the cell
+///    `z_querier_get 0 scene-subscriber-alone`. A pico filter is opened by the declarations
+///    the session already holds, replayed WITHOUT regard to kind (`vendor/zenoh-pico/src/session/interest.c` @
 ///    `msg.type = _Z_INTEREST_MSG_TYPE_DECL_SUBSCRIBER;` beside
 ///    `_z_write_filter_callback`, which handles subscriber and queryable
 ///    declarations in one arm), so a subscriber the peer declared opens a
@@ -1757,7 +1757,10 @@ fn entity_interests(lines: &[String]) -> Vec<(String, u8)> {
 ///    does, so the first querier's Query (whose key meets a peer's subscriber
 ///    and no queryable) stays unsent, and `z_querier_get_matching_status`,
 ///    which pico answers from the filter, reports no match. The get is answered
-///    `Z_OK` with no reply either way.
+///    `Z_OK` with no reply either way. A router ends its answer to the querier's Interest, so
+///    it has told all; the peer this file dials is asked nothing and ends its declarations with
+///    nothing, so a queryable of its may be on its way and wz sends it that Query as the real
+///    library does.
 /// 2. **A peer's entity interests are retracted**, the cell
 ///    `z_publisher_drop 0 scene-peer-of-a-router` and the cell
 ///    `z_querier_drop 0 scene-peer-of-a-router`. A pico peer that asked never
@@ -1837,7 +1840,8 @@ fn assert_a_peer_puts_the_same_wire_as_the_real_pico(topology: Topology) {
     }
 
     // The Query of the querier whose key no queryable holds goes out from the
-    // real library and does not from wz; the other querier's goes out from both.
+    // real library, and from wz to a peer that has not told all it holds; the
+    // other querier's goes out from both.
     let unmatched = request_on(&reference, "demo/kd/qry")
         .unwrap_or_else(|| panic!("no declaration of the first querier's key:\n{}", show()));
     let matched = request_on(&reference, "demo/kd/qry2")
@@ -1847,25 +1851,34 @@ fn assert_a_peer_puts_the_same_wire_as_the_real_pico(topology: Topology) {
         "CONTROL: both arms send the matched querier's Query:\n{}",
         show()
     );
-    each_its_own(
-        &[JudgedCell::named("z_querier_get 0 scene-subscriber-alone")],
-        Answer {
-            said: reference.contains(&unmatched),
-            own: true,
-        },
-        Answer {
-            said: wz.contains(&unmatched),
-            own: false,
-        },
-    );
     let mut expected: Vec<String> = reference.clone();
-    expected.retain(|l| *l != unmatched);
-    assert_eq!(
-        expected.len() + 1,
-        reference.len(),
-        "the unsent Query is exactly one line:\n{}",
-        show()
-    );
+    match topology {
+        Topology::PeerToRouter => {
+            each_its_own(
+                &[JudgedCell::named("z_querier_get 0 scene-subscriber-alone")],
+                Answer {
+                    said: reference.contains(&unmatched),
+                    own: true,
+                },
+                Answer {
+                    said: wz.contains(&unmatched),
+                    own: false,
+                },
+            );
+            expected.retain(|l| *l != unmatched);
+            assert_eq!(
+                expected.len() + 1,
+                reference.len(),
+                "the unsent Query is exactly one line:\n{}",
+                show()
+            );
+        }
+        Topology::PeerToPeer | Topology::Client => assert!(
+            reference.contains(&unmatched) && wz.contains(&unmatched),
+            "a peer that has not told all it holds is sent the Query by both arms:\n{}",
+            show()
+        ),
+    }
 
     // The retractions of what a peer asked a router: take out of wz's list the
     // Finals it sent for entity interests, and what remains must be what the

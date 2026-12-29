@@ -428,6 +428,75 @@ fn a_take_past_a_spent_tail_is_answered_by_the_lists() {
     assert_eq!(tlsf.take(128).map(|(place, _)| place), Some(first));
 }
 
+/// An area whose pages wait hands out blocks to its last byte, each committed before it is handed out:
+/// a take past what is committed asks for a chunk, or for all of a block wider than one, a take the
+/// committed part holds asks nothing, a refused page is a take refused with the area as it was, and
+/// one the column has no room for asks for none. Turned red by a tail that runs past what is
+/// committed, by a commit before the allocator's own refusal, or by an end short of the column's.
+#[test]
+fn an_area_committed_in_parts_is_handed_out_whole() {
+    use crate::late_commit::recorded::{door, refuse_after, taken, Block};
+    use crate::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+    const PAGES: usize = 100;
+    /// Where the column starts in the block, and the area past the column's own head.
+    const COLUMN: usize = PAGE + 48;
+    const HEAD: usize = 96;
+    let block = Block::of(PAGES);
+    let account = LateBlock::new(door);
+    let room = PAGES * PAGE - COLUMN;
+    let (_control, control) = span(Tlsf::<2, 1>::control_bytes(room));
+    // SAFETY: the column lies in the block, which with its account and the control outlives the
+    // allocator; the control is apart from it.
+    let (column, mut late, mut tlsf) = unsafe {
+        let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
+        let late = walk.column(COLUMN, 1, room, 0).expect("the door answers");
+        assert!(walk.finish(PAGES * PAGE));
+        let rows = block.0.add(COLUMN);
+        let tlsf = Tlsf::<2, 1>::new(control, rows.add(HEAD), room - HEAD).expect("an allocator");
+        ((rows, room), late, tlsf)
+    };
+    assert_eq!(taken(), [(0, 2 * PAGE)], "the pages the column shares");
+    // SAFETY: made over the column past its head, no block taken.
+    unsafe { tlsf.end_at_committed(column, &late) };
+    let whole = room - HEAD;
+    let mut take = |tlsf: &mut Tlsf<2, 1>, bytes| {
+        // SAFETY: the column the area was ended by, its rows kept by this call alone.
+        let taken = unsafe { tlsf.take_reaching(bytes, 0, column, &mut late) };
+        if let Some((place, bytes)) = taken {
+            let ends = place.as_ptr() as usize - block.0.as_ptr() as usize + bytes;
+            assert!(ends <= PAGES * PAGE - late.waiting(), "ends at {ends}");
+        }
+        taken
+    };
+    assert!(take(&mut tlsf, 1000).is_some() && take(&mut tlsf, 0).is_none());
+    assert_eq!(
+        taken(),
+        [],
+        "what is committed holds the first, and no bytes ask nothing"
+    );
+    // A page the memory has not.
+    refuse_after(Some(0));
+    let before = (tlsf.free_bytes(), tlsf.reached_bytes());
+    assert!(take(&mut tlsf, PAGE).is_none());
+    assert_eq!((tlsf.free_bytes(), tlsf.reached_bytes()), before);
+    assert!(take(&mut tlsf, PAGE).is_some(), "asked again");
+    assert_eq!(taken(), [(2 * PAGE, CHUNK)]);
+    // A block given back is taken again before a page is asked for.
+    let (place, bytes) = take(&mut tlsf, CHUNK / 2).expect("a block");
+    // SAFETY: a block this allocator handed out, given once.
+    assert!(unsafe { tlsf.give(place) }.is_some());
+    assert_eq!(take(&mut tlsf, CHUNK / 2), Some((place, bytes)));
+    assert_eq!(taken(), []);
+    let (_, wide) = take(&mut tlsf, 2 * CHUNK).expect("a block wider than a chunk");
+    assert!(wide >= 2 * CHUNK && taken().len() == 1, "by one commit");
+    assert!(take(&mut tlsf, whole).is_none());
+    assert_eq!(taken(), [], "no room for it in the column");
+    while take(&mut tlsf, 1000).is_some() {}
+    assert_eq!(account.waiting(), 0);
+    assert!(tlsf.free_bytes() < 1000 + 2 * GRANULE, "the area is spent");
+    assert!(whole - tlsf.reached_bytes() == tlsf.free_bytes());
+}
+
 /// A cut from the tail and a give back to it take as many steps whatever the area's size and the
 /// blocks before the tail: no walk of the tail or of the blocks. Turned red by a take or a give
 /// whose steps grow with the area or with the blocks held.
@@ -487,28 +556,78 @@ fn the_block_that_ends_the_area_is_written_no_tag() {
     assert_eq!(last_word(&tlsf), marked);
 }
 
-/// The control laid over other bytes is a bitmap of no list for each first level and then lists of
-/// no block, and the area after it is not written. Turned red by a word of either left as it was,
-/// or by one past the control written over.
+/// Laying an allocator writes nothing, and neither does a take from the untouched tail past the
+/// block's own head; the first free block of a class writes that class's bitmap and that list's
+/// head alone. Turned red by a control cleared as it is laid, or by a list's first block that
+/// writes another list's word.
 #[test]
-fn a_control_over_other_bytes_holds_no_block() {
+fn a_control_is_written_with_the_first_block_of_a_class() {
+    const LEFT: u32 = 0xA5A5_A5A5;
     let (_memory, at) = span(4096);
     // SAFETY: the span is the test's, 4,096 bytes of it.
     unsafe { at.as_ptr().write_bytes(0xA5, 4096) };
     // SAFETY: as above, alive to the test's end.
-    let tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
     let bitmaps = tlsf.first_levels as usize;
-    let words = bitmaps + (bitmaps << 3);
-    // SAFETY: the words of the control, written when it was laid, and the area's first after it.
-    let word = |n: usize| unsafe { tlsf.control.as_ptr().add(n).read() };
-    assert!(
-        bitmaps > 1,
-        "a control of one first level tells nothing apart"
-    );
-    assert!((0..bitmaps).all(|n| word(n) == 0));
-    assert!((bitmaps..words).all(|n| word(n) == NONE));
+    let control = tlsf.control.as_ptr();
+    let written = || {
+        (0..bitmaps + (bitmaps << 3))
+            // SAFETY: the words of the control.
+            .filter(|&n| unsafe { control.add(n).read() } != LEFT)
+            .collect::<Vec<_>>()
+    };
+    assert!(written().is_empty(), "laid");
     // SAFETY: the area's first byte, inside the span.
     assert_eq!(unsafe { tlsf.area().as_ptr().read() }, 0xA5);
+    let [first, _second] = [64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
+    assert!(written().is_empty(), "two takes from the tail");
+    // SAFETY: a block this allocator handed out, given once.
+    unsafe { tlsf.give(first) }.expect("a held block");
+    // Four granules: the fourth linear class of the first level.
+    assert_eq!(written(), [0, bitmaps + 4]);
+}
+
+/// Over a control of any bytes an allocator answers a sequence of takes and gives as one over
+/// zeroes does, its free blocks the same after each. Turned red by a bitmap or a head read before
+/// a block of its class was laid (`Tlsf::lists_of`, `Tlsf::first_of`), or by a list that kept its
+/// bit past its last block.
+#[test]
+fn an_allocator_over_any_bytes_answers_as_one_over_zeroes() {
+    fn runs<const SLI: u32, const SHIFT: u32>(seed: u64) {
+        const BYTES: usize = 16 * 1024;
+        let mut filled = [0x00u8, 0xFF, 0xA5].map(|fill| {
+            let (memory, at) = span(BYTES);
+            // SAFETY: the span is the test's, `BYTES` of it.
+            unsafe { at.as_ptr().write_bytes(fill, BYTES) };
+            // SAFETY: as above, the memory kept beside it to the run's end.
+            let tlsf = unsafe { laid::<SLI, SHIFT>(at, BYTES) }.expect("an allocator");
+            (memory, tlsf, Vec::new())
+        });
+        let mut draw = Draw(seed);
+        for step in 0..600 {
+            let (gives, at, bytes) = (draw.below(5) < 2, draw.next(), 1 + draw.below(1500));
+            let mut answers = filled.iter_mut().map(|(_, tlsf, held)| {
+                let answer = if gives && !held.is_empty() {
+                    let place = held.swap_remove(at as usize % held.len());
+                    // SAFETY: a block this allocator handed out, given once.
+                    (None, unsafe { tlsf.give(place) })
+                } else {
+                    let taken = tlsf.take(bytes as usize);
+                    held.extend(taken.map(|(place, _)| place));
+                    (taken.map(|(place, _)| offset(tlsf, place)), None)
+                };
+                (answer, tlsf.largest_free(), free_blocks(tlsf))
+            });
+            let zeroes = answers.next().expect("the one over zeroes");
+            for other in answers {
+                assert_eq!(other, zeroes, "seed {seed}, step {step}");
+            }
+        }
+    }
+    for seed in 0..8 {
+        runs::<3, 0>(seed);
+        runs::<2, 1>(seed);
+    }
 }
 
 /// A small generator of the tests' sequences: SplitMix64, the same numbers on every machine.

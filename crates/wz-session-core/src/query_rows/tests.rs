@@ -264,13 +264,13 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
 }
 
 /// A hold of a link's replies that ended with a frame lost leaves each query of that link with a
-/// reply in it short: the query takes no other reply, and the last to let go of it is handed no
-/// Final, its row given back all the same. CONTROL: a query of the link with no reply in the hold,
+/// reply in it short: the query takes no other reply, and the last to let go of it is handed the Final
+/// an Err leaves before, or none where the build writes no Err, its row given back all the same. CONTROL: a query of the link with no reply in the hold,
 /// one of another link, and one whose hold ended with nothing lost, each ended by its Final. Turned
-/// red by a Final due of a query short of a reply, a row kept for it, or a loss read by another query.
+/// red by a query short of a reply read as whole, a row kept for it, or a loss read by another query.
 #[cfg(feature = "query-replies-with-final")]
 #[test]
-fn a_query_whose_held_reply_was_lost_takes_no_other_and_owes_no_final() {
+fn a_query_whose_held_reply_was_lost_takes_no_other() {
     let mut holds = holds(4);
     let queries = [(1, 7), (1, 8), (2, 7), (2, 8)];
     for (link, rid) in queries {
@@ -291,7 +291,11 @@ fn a_query_whose_held_reply_was_lost_takes_no_other_and_owes_no_final() {
         (short, holds.end_owing(link, rid, QosLevel::DEFAULT))
     });
     let whole = (false, Some(QosLevel::DEFAULT));
-    assert_eq!(ended, [(true, None), whole, whole, whole]);
+    let cut = (
+        true,
+        cfg!(feature = "query-reply-err").then_some(QosLevel::DEFAULT),
+    );
+    assert_eq!(ended, [cut, whole, whole, whole]);
     assert!(holds.is_empty(), "each row went with its last hold");
 }
 
@@ -301,7 +305,7 @@ fn a_query_whose_held_reply_was_lost_takes_no_other_and_owes_no_final() {
 /// id on another link, ended by its Final. Turned red by a mark another query reads, or by one the
 /// row's Final leaving clears.
 #[test]
-fn a_query_short_of_a_reply_told_as_sent_is_handed_no_final() {
+fn a_query_short_of_a_reply_told_as_sent_is_read_so() {
     let mut holds = holds(2);
     assert!(holds.arrive(1, 7, 0));
     assert!(holds.arrive(2, 7, 0));
@@ -319,9 +323,8 @@ fn a_query_short_of_a_reply_told_as_sent_is_handed_no_final() {
         "CONTROL: the other link's query is ended by its Final"
     );
     let due = holds.keeping_finals(|holds| holds.end_owing(1, 7, QosLevel::DEFAULT));
-    // Where the replies are held for the Final the rows end such a query themselves.
-    if cfg!(feature = "query-replies-with-final") {
-        assert_eq!(due, None, "no Final of the query short of a reply");
+    if cfg!(not(feature = "query-reply-err")) {
+        assert_eq!(due, None, "no Final where no Err can say it was cut");
     } else {
         assert_eq!(due, Some(QosLevel::DEFAULT), "kept in its row");
         assert!(holds.is_short(&of(1)), "read as its Final leaves");
@@ -557,9 +560,10 @@ fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     assert_eq!(holds.owed_at(3), None, "the link took it");
 }
 
-/// The Final a place is owed is read with whether its query fell short, as the two reads one after
-/// the other give them. Turned red by a shortness read off another query's row, or a Final read of
-/// another place.
+/// The Final a place is owed is read with whether its query fell short and whether the Err that says
+/// so is still to leave, which it is until it is told once. Turned red by a shortness read off another
+/// query's row, a Final read of another place, or an Err told that is read as owed again, which a link
+/// with no room for the Final would be sent twice.
 #[test]
 fn a_final_owed_is_read_with_whether_its_query_fell_short() {
     let mut holds = holds(2);
@@ -572,13 +576,81 @@ fn a_final_owed_is_read_with_whether_its_query_fell_short() {
     let fine = holds.owed_at(3).expect("the Final owed at 3");
     let short = holds.owed_at(4).expect("the Final owed at 4");
     holds.fall_short(&short);
+    let read = |of, short, untold| Some(RowFinal { of, short, untold });
     assert_eq!(
-        holds.owed_at_short(3),
-        Some((fine, false)),
+        holds.row_final_at(3),
+        read(fine, false, false),
         "CONTROL: the query that lost nothing"
     );
-    assert_eq!(holds.owed_at_short(4), Some((short, true)));
-    assert_eq!(holds.owed_at_short(5), None, "no Final of another place");
+    assert_eq!(holds.row_final_at(4), read(short, true, true));
+    assert_eq!(holds.row_final_at(5), None, "no Final of another place");
+    holds.cut_told(&short);
+    assert_eq!(holds.row_final_at(4), read(short, true, false));
+    assert_eq!(holds.row_final_at(3), read(fine, false, false));
+}
+
+/// A query one reply of which was refused to its maker takes others, and its Final leaves behind an
+/// Err; one whose maker waits to make the reply again is whole, unless another was refused beside it.
+/// The CONTROLS are the query nothing was refused of, and a query given up after a refusal, which
+/// takes no other. Turned red by a refusal that ends the query's replies, by one read of another
+/// query, by an Err told that is owed again, or by an ask that lets go of two refusals.
+#[test]
+fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
+    // What the query of request id `rid` is read as while it is held, and as its turn ends.
+    let ends = |refusals: usize, asks: usize| {
+        let mut holds = holds(2);
+        assert!(holds.arrive(1, 7, 3));
+        assert!(holds.arrive(1, 8, 4));
+        for _ in 0..refusals {
+            holds.refuse_reply(1, 7);
+        }
+        #[cfg(feature = "replay-cache")]
+        for _ in 0..asks {
+            holds.makes_again(1, 7);
+        }
+        #[cfg(not(feature = "replay-cache"))]
+        assert_eq!(asks, 0, "no maker waits in this build");
+        assert!(
+            !holds.answer_of(1, 7).expect("the row").short,
+            "it takes others"
+        );
+        for rid in [7, 8] {
+            holds.owe(1, rid, QosLevel::DEFAULT);
+        }
+        let other = holds.end_turn(1, 8, Some(false), true);
+        assert_eq!((other.short, other.due.is_some()), (false, true), "CONTROL");
+        let cut = holds.is_cut(1, 7);
+        let turn = holds.end_turn(1, 7, Some(false), true);
+        let owed = holds.row_final_at(3);
+        assert_eq!(turn.short, cut, "read the same before its row may go");
+        let says = !cut || cfg!(feature = "query-reply-err");
+        assert_eq!(turn.due.is_some(), says, "no Final where no Err can say it");
+        assert_eq!(owed.is_some(), says);
+        if let Some(owed) = owed {
+            assert_eq!((owed.short, owed.untold), (turn.short, turn.short));
+            holds.cut_told(&owed.of);
+            let told = holds.row_final_at(3).expect("the Final alone");
+            assert!(!told.untold, "told once");
+        }
+        turn.short
+    };
+    assert!(!ends(0, 0), "CONTROL: nothing was refused");
+    assert!(ends(1, 0) && ends(2, 0) && ends(3, 0));
+    #[cfg(feature = "replay-cache")]
+    {
+        assert!(!ends(1, 1), "made again");
+        assert!(ends(2, 1) && ends(2, 2), "the other was not");
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        holds.refuse_reply(1, 7);
+        holds.give_up(1, 7);
+        holds.refuse_reply(1, 7);
+        holds.makes_again(1, 7);
+        assert!(holds.answer_of(1, 7).expect("the row").short, "CONTROL");
+    }
+    let mut none = holds(1);
+    none.refuse_reply(1, 7);
+    assert!(none.is_empty(), "a query of no row");
 }
 
 /// A Final no row holds names its query by its link, its place and its request id, and its link by
@@ -589,6 +661,10 @@ fn a_final_no_row_holds_names_its_query_and_its_link() {
     let unsent = UnsentFinal::of(1, 7, 3, block);
     assert_eq!((unsent.rid(), unsent.qos(), unsent.place()), (7, block, 3));
     assert!(unsent.is_of(1) && !unsent.is_of(2));
+    let (cut, refused) = (unsent.cut(), unsent.refusal());
+    assert!(!unsent.is_cut() && !unsent.is_refusal());
+    assert!(cut.is_cut() && !cut.is_refusal() && refused.is_refusal() && !refused.is_cut());
+    assert!(cut.same_query(&unsent), "the same query, whatever it says");
     let reply = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
     assert!(
         unsent.same_query(&reply),
@@ -859,16 +935,21 @@ fn a_final_owed_in_picos_dialect_carries_no_qos_of_its_query() {
 #[test]
 fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     let mut holds = holds(2);
+    let ended = |at, due| FinalTurn {
+        at,
+        due,
+        short: false,
+    };
     assert!(holds.arrive(1, 7, 3));
     assert!(holds.admit(1, 7), "the callback's hold");
     assert_eq!(
         holds.end_turn(1, 7, Some(true), true),
-        (Some(3), None),
+        ended(Some(3), None),
         "CONTROL: a query not kept lets go of nothing"
     );
     assert_eq!(
         holds.end_turn(1, 9, Some(false), true),
-        (None, None),
+        ended(None, None),
         "a query no row holds has no place"
     );
     assert_eq!(holds.keep(1, 7), Some(true));
@@ -880,18 +961,18 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     );
     assert_eq!(
         holds.end_turn(1, 7, Some(true), true),
-        (Some(3), None),
+        ended(Some(3), None),
         "the keep let go of, the call holds the Final still"
     );
     assert_eq!(
         holds.end_turn(1, 7, None, true),
-        (Some(3), None),
+        ended(Some(3), None),
         "a turn that holds nothing lets go of nothing"
     );
     assert!(!holds.is_kept(1, 7), "the keep went");
     assert_eq!(
         holds.end_turn(1, 7, Some(false), true),
-        (Some(3), Some(QosLevel::DEFAULT)),
+        ended(Some(3), Some(QosLevel::DEFAULT)),
         "the call's hold was the last"
     );
     assert_eq!(holds.len(), 1, "the Final is owed in its row");
@@ -910,8 +991,14 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     assert_eq!(holds.release(1, 9), None);
     assert_eq!(
         holds.end_turn(1, 9, Some(false), false),
-        (Some(5), Some(QosLevel::DEFAULT)),
+        ended(Some(5), Some(QosLevel::DEFAULT)),
         "the place is read before the row goes"
     );
     assert_eq!(holds.len(), 1);
+    assert!(holds.arrive(1, 10, 5));
+    holds.fall_short(&UnsentFinal::of(1, 10, 5, QosLevel::DEFAULT));
+    assert!(
+        holds.end_turn(1, 10, Some(false), false).short,
+        "read before the row goes"
+    );
 }

@@ -233,14 +233,6 @@ impl<T, R: NotedRawMutex> Mutex<T, R> {
         (MutexGuard::taken(self), notes)
     }
 
-    /// [`Self::lock_noted`] within `wait_ns` of waiting ([`NotedRawMutex::try_lock_noted_for`]):
-    /// `None` once that time ran out with another thread holding the lock.
-    #[inline]
-    pub fn try_lock_noted_for(&self, wait_ns: u64) -> Option<(MutexGuard<'_, T, R>, u8)> {
-        let notes = self.raw.try_lock_noted_for(wait_ns)?;
-        Some((MutexGuard::taken(self), notes))
-    }
-
     /// Leave `notes` to the lock's holder ([`NotedRawMutex::leave`]): `None` while one holds it,
     /// whose let go is handed them ([`MutexGuard::unlock_noted`]); the lock, taken by this leave,
     /// where none did, the notes kept by nobody and the caller's to make.
@@ -401,16 +393,19 @@ impl<R: RawMutex> Condvar<R> {
 
     /// [`Self::wait`] for at most `ms` milliseconds of the host's monotonic clock: the guard, and
     /// whether the time ran out with no notification. A wake may come early, so the caller waits
-    /// in a loop on its own condition and its own deadline.
+    /// in a loop on its own condition and its own deadline. The clock is not read for it where the
+    /// system counts the time ([`RawCondvar::wait_for`]).
     pub fn wait_timeout_ms<'a, T>(
         &self,
         guard: MutexGuard<'a, T, R>,
         ms: u64,
     ) -> (MutexGuard<'a, T, R>, bool) {
-        let deadline = monotonic_ns().saturating_add(ms.saturating_mul(1_000_000));
         // SAFETY: as in `wait`.
-        let notified = unsafe { self.raw.wait_until(&guard.mutex.raw, deadline) };
-        (guard, !notified)
+        let ran_out = unsafe {
+            self.raw
+                .wait_for(&guard.mutex.raw, ms.saturating_mul(1_000_000))
+        };
+        (guard, ran_out)
     }
 
     /// Wait while `condition` holds of the value, for at most `timeout`: the guard, and whether

@@ -295,9 +295,8 @@ pub struct AdvancedSubscriberOptions {
     /// Whether a recovering subscriber lets go, every retention period
     /// ([`RecoveryConfig::with_retention_period`]), of the sources nobody heard
     /// from whose liveliness token is gone, as upstream zenoh's does: `true`
-    /// (default). `false` keeps each source until the subscriber goes or a new
-    /// source takes the row met longest ago, as zenoh-pico's subscriber does, and
-    /// starts no retention job. A build without the sweep (`advanced-retention`)
+    /// (default). `false` keeps each source until the subscriber goes, as
+    /// zenoh-pico's subscriber does, and starts no retention job. A build without the sweep (`advanced-retention`)
     /// keeps its sources whatever this says.
     #[cfg(feature = "advanced-recovery")]
     pub sweeps_sources: bool,

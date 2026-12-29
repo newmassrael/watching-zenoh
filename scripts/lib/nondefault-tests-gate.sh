@@ -160,35 +160,39 @@ needs the vsock_loopback kernel module, run by the bx command vsock-loopback"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
     # (`tests/system/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the target `system`,
     # so a row names its test by the path `-- --list` reports there). `run-ci.sh` runs the file
-    # whole in the lane `C1co tls os-host`, with 14 passed guarded; a row for each.
+    # whole in the lane `C1co tls os-host`, with 16 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_hold_no_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locator_of_long_material_paths_presents_its_client_certificate|\
-an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
+    "wz-capi-pico|files::tls_coop_roundtrip::mutual_tls_of_the_sessions_keys_opens_whichever_of_them_and_the_endpoint_is_stated_first|\
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_tls_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing|\
+an Mbed TLS build's test, run by lane C1co tls os-host (16 passed guarded)"
     # The `quic/` listen (`tests/system/files/quic_listen_cert.rs`), whose link needs a `host-std`
     # build: a listening link of the lane C1bm, which reads its features off `pico-listen-links`.
     "wz-capi-pico|files::quic_listen_cert::z_open_listen_quic_with_cert_config_binds|\
@@ -342,6 +346,20 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::the_advanced_probes_window_carries_what_a_live_subscriber_receives|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_of_a_get_inside_its_own_callback_returns_and_ends_it|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancels_two_sessions_callbacks_make_of_each_others_gets_both_return|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_of_another_sessions_get_inside_a_callback_returns_beside_its_callback|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_a_gets_drop_makes_inside_another_gets_callback_returns|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_a_callback_makes_after_it_closed_its_session_returns|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_a_callback_makes_while_its_sessions_close_waits_for_it_returns|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_made_outside_every_callback_waits_for_the_gets_running_callback|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop|\
@@ -351,6 +369,12 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     "wz-capi-pico|models::a_callback_is_refused_the_stop_two_other_threads_wait_on|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_stop_beside_another_gives_up_at_its_own_deadline|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_is_refused_the_start_of_the_task_being_stopped|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_arm_beside_a_stop_waits_for_nothing|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::two_closes_both_wait_for_the_read_tasks_running_callback|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"

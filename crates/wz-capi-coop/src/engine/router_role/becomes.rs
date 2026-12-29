@@ -310,7 +310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             for &at in &owing {
-                let _ = tables.settle_leg(get, LegSettle::Lost { at });
+                let _ = tables.settle_leg(get, LegSettle::Moved { at });
             }
             let left = Duration::from_micros(until.saturating_sub(now_us));
             let faces: Vec<_> = owing.iter().map(|&at| RouterFaceId(at as u64)).collect();
@@ -337,6 +337,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(became) = became {
             self.tell_matching(became.matching);
             self.end_gets(became.gets);
+            // What stands for a link is told that the session's puts pass none over any more
+            // (`Session::after_answer_link`).
+            #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+            {
+                crate::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                if self.answered.asks() {
+                    self.run_answered(None);
+                }
+            }
         }
     }
 }

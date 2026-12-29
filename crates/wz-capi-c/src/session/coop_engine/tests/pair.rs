@@ -241,6 +241,15 @@ pub(super) fn on_key<R>(text: &str, call: impl FnOnce(*const z_loaned_keyexpr_t)
 
 /// A publisher of `key` on `session`.
 pub(super) fn publisher_of(session: &z_owned_session_t, key: &str) -> z_owned_publisher_t {
+    publisher_under(session, key, std::ptr::null_mut())
+}
+
+/// [`publisher_of`], declared with `options`.
+pub(super) fn publisher_under(
+    session: &z_owned_session_t,
+    key: &str,
+    options: *mut crate::publisher::z_publisher_options_t,
+) -> z_owned_publisher_t {
     on_key(key, |ke| {
         // SAFETY: the publisher is a local handed on; the session and the key stand for the call.
         unsafe {
@@ -250,7 +259,7 @@ pub(super) fn publisher_of(session: &z_owned_session_t, key: &str) -> z_owned_pu
                     z_session_loan(session),
                     &mut publisher,
                     ke,
-                    std::ptr::null_mut(),
+                    options,
                 ),
                 Z_OK
             );

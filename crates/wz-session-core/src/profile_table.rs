@@ -231,7 +231,7 @@ const fn place_each<'t>(
 }
 
 /// The table a session reads of `rows`: each profile by its place, which its id is read by
-/// ([`id_at`]). More rows than a place counts fail the build.
+/// (`id_at`). More rows than a place counts fail the build.
 pub const fn placed<const N: usize>(rows: &[DeclaredProfile; N]) -> [Profile; N] {
     let mut table = [Profile::at(0, PolicySet::new()); N];
     let mut free: &mut [Profile] = &mut table;

@@ -1,0 +1,13 @@
+title = "the usual ask of a token's state takes no jump"
+design = "docs/size/steps/token-state-one-look.md"
+section = "4"
+status = "branch"
+branch = "token-ask-straight-1228"
+change = "I31b4c54ace695bb83b8e78a69d88b5bd46d8185f"
+families = ["liveliness"]
+cases = ["*"]
+owner = "RL-8"
+# A matter of where the code of the rare ends lies: no instruction is added to the usual ask.
+estimate = [0, 32]
+deletes = []
+after = ["TKS-2"]

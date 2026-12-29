@@ -1081,7 +1081,11 @@ impl World {
             let state = self.state();
             !state.over.is_subset(&state.may_end)
         };
-        assert!(!ended, "a session of the world found its run over");
+        assert!(
+            !ended,
+            "a session of the world found its run over ({})",
+            self.reading()
+        );
         assert!(
             reached,
             "STALL: {what} after {TURNS} turns ({})",

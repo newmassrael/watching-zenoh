@@ -1,0 +1,12 @@
+title = "a declaration asks what a match needs in one place"
+design = "docs/size/steps/decl-receive.md"
+section = "67"
+status = "branch"
+branch = "drx-one-word-1228"
+change = "I5509bb2da3f12647661c73017133af781d031d70"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-80"]
+estimate = [-200, 0]
+deletes = ["the three questions of a match asked beside the one", "the caller's row looked at as a second one"]

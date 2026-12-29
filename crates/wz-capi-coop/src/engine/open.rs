@@ -94,7 +94,7 @@ pub(in crate::engine) struct KeepAsks<'a> {
     pub(in crate::engine) member_keys: group::MemberKeys,
     /// The statements of the links, each group's read beside its endpoint.
     #[cfg(all(feature = "group", feature = "link-settings"))]
-    pub(in crate::engine) statements: &'a wz_session_core::link_settings::LinkStatements,
+    pub(in crate::engine) statements: &'a wz_session_core::link_settings::RowStatements,
 }
 
 /// What the lend hands back to the build ([`lend_session`]), every refusal of the open behind it:
@@ -124,7 +124,7 @@ pub(in crate::engine) struct Lent<
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,
     /// The rows of the engine's own tables, written by nothing yet: each table's maker takes its
     /// own.
-    #[cfg(wz_engine_tables)]
+    #[cfg(wz_rows_handed)]
     pub(in crate::engine) engine_rows: table_rows::EngineTableRows<Abi>,
     /// The room of the waits the session's read makes at once, which its reader holds for the
     /// session's life (`direct::ReaderOwn`): over rows of the arena, which the image gives back

@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-EXT-2", words = ["A byte-sequence extension ... that fits in 32 bits"] },
+    { of = "B-ENC-3", words = ["A receiver refuses ... does not fit."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b whose Put has a byte-sequence extension of an id the base does not define, with M clear, of the length 2^32 + 5 and with five bytes, and in the next Frame a Push on a/b without one."
+then = "The UT indicates no sample of the Push that is to be refused: that of the last Push, or none where the implementation ended the session."

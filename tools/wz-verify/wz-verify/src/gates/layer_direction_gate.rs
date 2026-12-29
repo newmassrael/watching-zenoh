@@ -142,9 +142,10 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// held as a clock, each read through the interface (`door_reads`), the slot a door writes the reason
 /// of its refusal in through the core's own string doors (`refusal_slot`), the directory of the
 /// doors' headers, which their tests read (`zext_headers`), a judge's verdict as C
-/// reads it with its writer (`e2e_verdict`), and memory a program lends with what hands it back
-/// (`lent`).
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 10] = [
+/// reads it with its writer (`e2e_verdict`), memory a program lends with what hands it back
+/// (`lent`), and the puts of a message cut into pieces, each through the C door of the program's own
+/// publisher (`piece_put`).
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 11] = [
     ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
     (
         "sized",
@@ -166,6 +167,7 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 10] = [
     ),
     ("zext_headers", &["include"]),
     ("lent", &["Lent", "Unfit", "GiveBack"]),
+    ("piece_put", &["PiecePuts"]),
     (
         "e2e_verdict",
         &[

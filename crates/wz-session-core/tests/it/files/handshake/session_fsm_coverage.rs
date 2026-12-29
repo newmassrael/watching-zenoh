@@ -112,6 +112,17 @@ fn a_framing_error_in_the_dialled_handshake_closes_as_invalid() {
     assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
 }
 
+/// An answer of this node's own id, while the session dials, closes it as a link to itself.
+#[test]
+fn an_answer_of_this_node_itself_closes_the_dialled_handshake_as_that() {
+    let (actions, mut engine) = fresh_engine();
+    engine.process_event(E::OutboundStart);
+    engine.process_event(E::LinkOpened);
+    engine.process_event(E::AdmissionToSelf);
+    assert_eq!(engine.get_current_state(), S::Closing);
+    assert_eq!(actions.close_reason(), Some(CloseReason::ConnectionToSelf));
+}
+
 /// An OpenAck that does not come in its time closes the session.
 #[test]
 fn an_open_ack_too_late_closes_the_session() {
@@ -214,6 +225,16 @@ fn a_framing_error_in_the_accepted_handshake_closes_as_invalid() {
     engine.process_event(E::FramingError);
     assert_eq!(engine.get_current_state(), S::Closing);
     assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
+}
+
+/// A dial of this node's own id, while the session accepts, closes it as a link to itself.
+#[test]
+fn a_dial_of_this_node_itself_closes_the_accepted_handshake_as_that() {
+    let (actions, mut engine) = fresh_engine();
+    engine.process_event(E::InboundStart);
+    engine.process_event(E::AdmissionToSelf);
+    assert_eq!(engine.get_current_state(), S::Closing);
+    assert_eq!(actions.close_reason(), Some(CloseReason::ConnectionToSelf));
 }
 
 /// The binding states the realization of its build, and the machine is built over it either way.

@@ -81,3 +81,19 @@ A debug build reads the faces at every ask the row answers and fails where the t
 
 Nothing is deleted by this step beside the row's old empty form: the walk stays, as the one body that
 reads an answer to keep.
+
+## 4. The usual ask takes no jump
+
+Read off `873473b2c00`, on many threads, an ask misses 0.46 of a branch on average over twenty link
+orders. None of the branches changes its answer from one ask to the next. Two of the library's are
+always taken, and in seven of the orders one shares its place in the predictor with a branch of the
+caller that never is, so each turns the other's guess:
+
+| branch | always taken because |
+|---|---|
+| whether the session closed while the lock was waited for | it did not |
+| whether a group is joined | none is |
+
+Which order meets which is a matter of addresses, so no order is a cure. What is: the rare end of each
+question is told apart (`core::hint::cold_path`), and so is the refusal of a call's arguments, so the
+code after a branch is the usual ask's (`TKS-3`).

@@ -148,6 +148,33 @@ fn a_port_is_listened_on_again_inside_the_opens_time_alone() {
     }
 }
 
+/// A port whose schedule states no first wait is tried once, and refused then fails the open that
+/// requires it, whatever time that open's listening has left. The CONTROL is the same port free at
+/// that one try. zenoh's open goes on without the port: the time it bounds its listening by drops
+/// what the listening answered (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `self.bind_listeners_impl(listeners).await.ok()`), and with it the `exit_on_failure` its
+/// operator wrote, which is not followed here. Turned red by an open that passes over a required
+/// port because its listening is timed (`LinkPlan::judge_ports`), or by a second try of the port
+/// (`OpenPersistence::listen_next`).
+#[test]
+fn a_port_tried_once_fails_the_timed_open_that_requires_it() {
+    for (refusals, listens) in [(1, false), (0, true)] {
+        let sim = Sim::new(0x5eed_b0d9);
+        let persistence = OpenPersistence {
+            listen: OpenRetry::For { ms: 600 },
+            listen_required: true,
+            listen_pace: doubling(0),
+            ..OpenPersistence::default()
+        };
+        let (engine, open_ms) = listening(&sim, refusals, persistence, false);
+        assert_eq!(engine.is_some(), listens, "{refusals} refusals");
+        assert_eq!(open_ms, 0, "{refusals} refusals: tried once");
+        if let Some(engine) = engine {
+            SessionDrive::close(&*engine);
+        }
+    }
+}
+
 /// A port listened on again behind the open is tried inside its time alone too, and let go of at
 /// that time's end, the session going on without it: due at the end, it is not listened on though
 /// it is free. The CONTROL is zenoh-pico's rule, which listens on it there. A session with nothing to

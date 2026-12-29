@@ -26,6 +26,7 @@
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before_the_open" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::an_init_ack_from_the_node_the_dial_named_is_admitted_whatever_its_spelling" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule" = ""
+"C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::an_init_ack_of_the_initiators_own_zid_closes_as_a_link_to_itself" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::declaration_sync_rx_no_progress_ms_stated_is_the_window_the_watch_runs_for" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::declaration_sync_rx_no_progress_ms_with_nothing_stated_is_the_builds_window" = ""
 "C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::only_a_session_scope_close_deletes_the_transport" = ""

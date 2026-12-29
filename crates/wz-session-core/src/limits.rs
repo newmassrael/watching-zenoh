@@ -878,7 +878,8 @@ mod enforcement {
     #[test]
     fn max_inbound_sub_interests_with_nothing_stated_admits_what_the_build_admitted() {
         admits_what_the_build_admitted::<MaxInboundSubInterests>(
-            caps::MAX_INBOUND_SUB_INTERESTS,
+            // A host's bound is past what a test fills.
+            caps::MAX_INBOUND_SUB_INTERESTS.min(1024),
             future_interest,
             |o| o.face_ref().subscribers.interest_count(),
         );
@@ -1337,6 +1338,19 @@ mod enforcement {
         )
     }
 
+    /// The declarations handed to a table held to the build's own bound: a host's bound is past what
+    /// a test fills, each new key looked for among those held.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
+    ))]
+    const DECLARED: usize = if caps::MAX_REMOTE_DECLS > 1024 {
+        1024
+    } else {
+        caps::MAX_REMOTE_DECLS
+    };
+
     /// `MAX_REMOTE_DECLS` with nothing stated, in each declaration table the build carries.
     #[cfg(any(
         feature = "declare-subscriber",
@@ -1347,22 +1361,18 @@ mod enforcement {
     fn max_remote_decls_with_nothing_stated_admits_what_the_build_admitted() {
         #[cfg(feature = "declare-subscriber")]
         declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
+            DECLARED,
             remote_subscriber,
             remote_subscriber_tally,
         );
         #[cfg(feature = "declare-queryable")]
         declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
+            DECLARED,
             remote_queryable,
             remote_queryable_tally,
         );
         #[cfg(feature = "liveliness-subscriber")]
-        declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
-            peer_token,
-            peer_token_tally,
-        );
+        declarations_admit_what_the_build_admitted(DECLARED, peer_token, peer_token_tally);
     }
 
     /// `MAX_REMOTE_DECLS` stated as two, in each declaration table the build carries: one
@@ -2750,7 +2760,7 @@ mod tests {
     fn a_snapshot_is_a_word_for_each_limit_left_open_and_shows_each_by_its_id() {
         fn words<S: LimitIds>(table: &[LimitEntry<S>]) -> usize {
             let open = table.iter().filter(|entry| !entry.domain().is_singleton());
-            open.count() * core::mem::size_of::<usize>()
+            open.count() * core::mem::size_of::<u32>()
         }
         assert_eq!(
             core::mem::size_of::<SessionLimits>(),

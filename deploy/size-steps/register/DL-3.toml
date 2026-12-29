@@ -10,8 +10,8 @@ owner = "st-rx"
 # Judged on the stack of a second session's open in one thread: about 500 B less, estimated from the
 # frame that no longer lies under the program's open. The images are to stay about as they are.
 estimate = [-300, 100]
-# With DR-1, against the main it was made on: bytes of code owed at the replacement's completion, by
-# DL-5, which takes the begin's own body back, and by OT-2, which parts the engine's config.
+# With DR-1, against the main it was made on: bytes of code DL-5, which took the begin's own body back,
+# repaid, to nothing in nostd and to less than nothing in the other two.
 measured = ["nostd=+288", "pdef=+160", "api=+192"]
 deletes = ["DialTurn", "DialAsk", "dial::step", "dial::take_turn", "Dial::step_on"]
 adds = ["dial::begin", "dial::ask", "LinkSupervisor::place_answer"]

@@ -238,8 +238,11 @@ fn open_holding(
     policy: wz_session_core::policy::SessionPolicy,
     key_ids: crate::OpenKeyIds,
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let transport =
-        AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(program), side), None);
+    let transport = AppTransport::over_port(
+        AppLinkTable::new(),
+        End(Arc::clone(program), side),
+        Some(crate::calling_thread),
+    );
     program
         .transports
         .lock()

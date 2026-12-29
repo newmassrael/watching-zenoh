@@ -443,7 +443,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_new(
  * that failed, after result.sent frames; ZEXT_ERR_NULL for a NULL or dropped
  * sender, a NULL publisher, or a NULL message with a length. A result whose
  * struct_size is short of the struct is refused with Z_EINVAL before anything
- * is sent, nothing written to it. */
+ * is sent, nothing written to it. A frame one peer took and another missed does
+ * not stop the message: the code of the first such frame is answered once every
+ * frame was put. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_put(
     const zext_loaned_transfer_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message, size_t len,

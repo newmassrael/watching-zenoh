@@ -1192,10 +1192,11 @@ mod tests {
         let mut report = Report::default();
         let failures = shape_arm(&owners(), &ANSWERS, &PARTIAL, false, &mut report);
         assert!(failures.is_empty(), "{failures:?}");
+        let answered = ANSWERS.iter().filter(|row| row.1.is_some()).count();
         assert!(report.stdout.starts_with(&format!(
-            "  upstream-feature-census: {} upstream capability feature(s) judged -- {} answered by a wz feature, 0 PARTIAL",
+            "  upstream-feature-census: {} upstream capability feature(s) judged -- {answered} answered by a wz feature, 0 PARTIAL (a wz feature answers a named part), {} UNANSWERED\n",
             ANSWERS.len(),
-            ANSWERS.len()
+            ANSWERS.len() - answered
         )));
         assert!(report
             .stdout

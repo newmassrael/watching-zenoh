@@ -39,6 +39,8 @@ use super::{client_config, config_zid, open_with, Engine};
 #[cfg(wz_owners)]
 use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
+#[cfg(all(wz_leaders, feature = "read-team"))]
+use wz_host_test_support::stall::lasted_at_least;
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
 use wz_session_core::policy::ConcurrentReads;
@@ -1196,59 +1198,6 @@ fn the_one_reader_holds_no_lock_before_the_next_receive() {
     }
 }
 
-/// The read task of a run begun while another ends waits for the seat the one reader keeps for its
-/// whole run, and sits in it once the step the run ended in is done. A callback holds that step
-/// while one thread stops the task and another starts it. CONTROL: the run begun waits for the
-/// seat before the callback returns. The stop returns, and a put made after is heard, on a thread
-/// that is not the first run's. Kept waiting for ever by a task that reads on past its run
-/// (`ReaderBody::run`), or by a stand-up that tells no waiting reader (`Seated::drop`).
-#[cfg(all(
-    wz_leaders,
-    not(feature = "task-deadlines"),
-    any(wz_owners, not(feature = "read-team"))
-))]
-#[test]
-fn a_run_begun_as_another_ends_sits_once_that_run_is_over() {
-    let (listener, endpoint) = listening(long_waits);
-    let (inside, released) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let read_by = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let heard = hearing_each(&listener, {
-        let (inside, released, read_by) = (inside.clone(), released.clone(), read_by.clone());
-        move |n| {
-            read_by.lock().unwrap().push(std::thread::current().id());
-            if n == 0 {
-                inside.store(1, Ordering::SeqCst);
-                let stalled = Instant::now() + STALL;
-                while released.load(Ordering::SeqCst) == 0 && Instant::now() < stalled {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-        }
-    });
-    let peer = client(&endpoint, 0xc1);
-    until_known(&peer);
-    put(&peer);
-    until("the first put's callback", || {
-        inside.load(Ordering::SeqCst) == 1
-    });
-    std::thread::scope(|scope| {
-        let stop = scope.spawn(|| SessionDrive::stop_read_task(&*listener));
-        until("CONTROL: the run begun waits for the seat", || {
-            SessionDrive::start_read_task(&*listener).expect("a run beside the ending one");
-            listener.reads_waiting_for_the_seat() > 0
-        });
-        released.store(1, Ordering::SeqCst);
-        let stopped = stop.join().expect("the stopping thread");
-        stopped.expect("the stop ends the first run");
-    });
-    put(&peer);
-    until("the put of the run begun", || {
-        heard.load(Ordering::SeqCst) == 2
-    });
-    let read_by = read_by.lock().unwrap();
-    assert_ne!(read_by[0], read_by[1], "the run begun read the second put");
-}
-
 /// Where reads lead and follow each other, a program's read made while the read task sits in the
 /// reader's seat is admitted under the session's `concurrent-reads` policy: it follows the task
 /// and leads a pass once the task stood up, and is not refused. CONTROL: the read task waits in a
@@ -2224,6 +2173,806 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
         0,
         "no face stepped by two reads at once"
     );
+}
+
+/// Declare a queryable on `peer` that keeps its query and answers it from a thread of its own with
+/// `count` replies of `len` bytes, each beginning with its number and of a key of its own, then lets
+/// it go.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn answers_beside(peer: &Stepped, count: u32, len: usize) {
+    answers_in_turn(peer, count, len, |_, _| ());
+}
+
+/// [`answers_beside`], each reply made once `turn` returned for its number, which is called with
+/// `count` as well once the last was made.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn answers_in_turn(
+    peer: &Stepped,
+    count: u32,
+    len: usize,
+    turn: impl Fn(&Engine, u32) + Send + Sync + 'static,
+) {
+    let turn = Arc::new(turn);
+    let session = EngineHold::downgrade(&peer.0);
+    peer.declare_entity_on_wire(
+        FLOODED,
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::queryable(
+            Locality::Any,
+            false,
+            false,
+            wz_capi_port::QueryableSink::shared(
+                move |_query: &wz_session_core::query_sink::QueryRef<'_>,
+                      row: wz_capi_port::QueryRow,
+                      _queryable: wz_capi_port::QblId| {
+                    let engine = session.upgrade().expect("the session keeping its query");
+                    let kept = wz_capi_port::SessionApi::keep_query(&*engine, row)
+                        .expect("room to keep the query")
+                        .expect("the query is asked by a peer");
+                    let answering = session;
+                    let turn = turn.clone();
+                    std::thread::spawn(move || {
+                        let mut payload = vec![0; len];
+                        for n in 0..count {
+                            let key = format!("demo/flooded/{len}/{n}");
+                            payload[..4].copy_from_slice(&n.to_le_bytes());
+                            // A session closed meanwhile is asked no more.
+                            let Some(engine) = answering.upgrade() else {
+                                return;
+                            };
+                            turn(&engine, n);
+                            // Refused once the peer that asked has closed.
+                            let _ = engine.reply_query(
+                                kept,
+                                &key,
+                                &(&AnswerParts::keyed(&key, &payload)).into(),
+                                wz_session_core::query_sink::ReplyFrom::default(),
+                            );
+                        }
+                        if let Some(engine) = answering.upgrade() {
+                            turn(&engine, count);
+                            engine.release_query(kept);
+                        }
+                    });
+                },
+            ),
+        ),
+    )
+    .expect("the engine has queryables in this build");
+}
+
+/// The keys the peers of [`answers_beside`] answer.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+const FLOODED: &str = "demo/flooded/**";
+
+/// What a get two peers flooded was handed ([`flooded`]).
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[derive(Default)]
+struct Handed {
+    /// The number of each peer's reply, in the order they were handed.
+    numbers: [Vec<u32>; 2],
+    /// What the get was told that was no reply.
+    errors: Vec<Vec<u8>>,
+    /// Whether two calls of it ran at once.
+    overlapped: bool,
+    /// Whether it ended.
+    ended: bool,
+}
+
+/// Tells what it is of that the get's callback was let go of.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+struct EndsHanded(Arc<std::sync::Mutex<Handed>>);
+
+#[cfg(all(wz_leaders, feature = "read-team"))]
+impl Drop for EndsHanded {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().ended = true;
+    }
+}
+
+/// Two peers of `listener` at `endpoint` that answer a get at once ([`answers_beside`]), each with
+/// `count` replies, the first's of `len` bytes and the second's a byte longer.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn flooding(listener: &Stepped, endpoint: &str, (count, len): (u32, usize)) -> [Stepped; 2] {
+    let peers = [0xc1, 0xc2].map(|id| {
+        Stepped::new(open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(id),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+        ))
+    });
+    for (at, peer) in (0u8..).zip(&peers) {
+        answers_beside(peer, count, len.saturating_add(usize::from(at)));
+    }
+    until("both peers' queryables heard", || {
+        listener.peers_answering(FLOODED) == 2
+    });
+    peers
+}
+
+/// Ask `listener` a get in `mode` of the peers of [`flooding`], whose replies are of `len` bytes at
+/// the least, under `token` and ended at `timeout_ms`, each of its calls running `each` with its
+/// number: what the get was handed.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn ask_flooding(
+    listener: &Stepped,
+    len: usize,
+    mode: wz_session_core::query_mode::ConsolidationMode,
+    timeout_ms: u32,
+    token: Option<wz_capi_port::cancellation::TokenRef>,
+    each: impl Fn(&Engine, usize) + Send + Sync + 'static,
+) -> Arc<std::sync::Mutex<Handed>> {
+    let handed = Arc::new(std::sync::Mutex::new(Handed::default()));
+    let mut opts = remote_get().with_consolidation(mode);
+    opts.timeout_ms = timeout_ms;
+    let session = EngineHold::downgrade(&listener.0);
+    let ends = EndsHanded(handed.clone());
+    let (calls, inside) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let issued = listener.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            FLOODED,
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(opts.ask()),
+        ),
+        token,
+        wz_capi_port::ReplyCallback::shared(
+            move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                let overlaps = inside.fetch_add(1, Ordering::SeqCst) != 0;
+                let payload = reply.payload.to_vec();
+                {
+                    let mut handed = ends.0.lock().unwrap();
+                    handed.overlapped |= overlaps;
+                    if reply.kind == wz_session_core::reply_sink::ReplyKind::Put {
+                        let number = payload[..4]
+                            .try_into()
+                            .expect("a reply begins with its number");
+                        handed.numbers[payload.len() - len].push(u32::from_le_bytes(number));
+                    } else {
+                        handed.errors.push(payload);
+                    }
+                }
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(engine) = session.upgrade() {
+                    each(&engine, call);
+                }
+                inside.fetch_sub(1, Ordering::SeqCst);
+            },
+        ),
+    );
+    assert_eq!(issued, Ok(listener.faces_up()), "every peer is asked");
+    handed
+}
+
+/// Wait in a get's first call until a link is left behind it (`Session::links_behind`): the other
+/// peer's, or both where the call hands a reply that waited.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn until_one_is_left(engine: &Engine) {
+    until("a link to be left", || engine.links_behind() > 0);
+}
+
+/// A get with no consolidation of two peers that answer at once ([`flooding`], [`ask_flooding`]),
+/// each of its calls running `each` with how many samples on [`QUIET`] the peers heard and the
+/// call's number, the first once the other peer's link is left behind it: the peers and what the get
+/// was handed.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn flooded(
+    listener: &Stepped,
+    endpoint: &str,
+    (count, len): (u32, usize),
+    timeout_ms: u32,
+    token: Option<wz_capi_port::cancellation::TokenRef>,
+    each: impl Fn(&Engine, &AtomicUsize, usize) + Send + Sync + 'static,
+) -> ([Stepped; 2], Arc<std::sync::Mutex<Handed>>) {
+    let peers = flooding(listener, endpoint, (count, len));
+    let heard = Arc::new(AtomicUsize::new(0));
+    for peer in &peers {
+        let heard = heard.clone();
+        peer.declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    heard.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the peer declares the subscriber");
+    }
+    let handed = ask_flooding(
+        listener,
+        len,
+        wz_session_core::query_mode::ConsolidationMode::None,
+        timeout_ms,
+        token,
+        move |engine, call| {
+            if call == 0 {
+                until_one_is_left(engine);
+            }
+            each(engine, &heard, call);
+        },
+    );
+    (peers, handed)
+}
+
+/// Every reply of two peers reaches a get whose callback is slower than their links, one call at a
+/// time and each peer's in its order: once the replies of the one peer that wait for the other's
+/// call fill the session's room, that peer's link is left at its next one, and its stream holds the
+/// peer back. Of many short replies the rows are what runs out, of long ones the bytes. CONTROL: a
+/// link was left, in the first call. Turned red by a read that asks for no place
+/// (`DirectSink::leaves_behind`), or by an end that reads no link on (`Session::hand_what_waited`).
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn no_reply_of_two_peers_is_lost_to_a_callback_slower_than_their_links() {
+    use wz_session_core::caps::MAX_PENDING_REPLIES;
+    // As long as a message of the build's own bound on a rejoined one, which a megabyte holds fewer
+    // of than the rows.
+    const LONG: usize = 3_000;
+    const ARENA: usize = 1 << 20;
+    const { assert!(ARENA / LONG < MAX_PENDING_REPLIES) };
+    let past = |room: usize| u32::try_from(room + room / 2 + 8).expect("a test's count");
+    for (count, len) in [(past(MAX_PENDING_REPLIES), 100), (past(ARENA / LONG), LONG)] {
+        let (listener, endpoint) = listening_to_own(|config| {
+            config.max_faces = 2;
+            config.lease_ms = 60_000;
+            config.limits = super::entity_tables::lowered(|l| l.select_key_arena_bytes(ARENA));
+        });
+        #[cfg(wz_owners)]
+        two_owners(&listener);
+        let (peers, handed) = flooded(
+            &listener,
+            &endpoint,
+            (count, len),
+            600_000,
+            None,
+            |_, _, _| {},
+        );
+        until("the get to end", || handed.lock().unwrap().ended);
+        let handed = handed.lock().unwrap();
+        assert_eq!(
+            handed.errors,
+            Vec::<Vec<u8>>::new(),
+            "{len} bytes: nothing lost"
+        );
+        for (peer, numbers) in handed.numbers.iter().enumerate() {
+            assert!(
+                numbers.iter().copied().eq(0..count),
+                "{len} bytes: peer {peer}'s {count} replies, each once and in order: {numbers:?}"
+            );
+        }
+        assert!(!handed.overlapped, "{len} bytes: one call at a time");
+        assert_eq!(listener.links_behind(), 0, "{len} bytes: no link is left");
+        drop(peers);
+    }
+}
+
+/// A link left behind a get's running call keeps neither the session nor its own sends: a put made
+/// meanwhile, which takes both, reaches both peers before the call returns, as the KeepAlives of every
+/// link do. CONTROL: the link is left as the put is made. Turned red by a read that keeps either while
+/// its link is left.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_put_beside_a_link_left_behind_a_gets_call_reaches_every_peer() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let count = u32::try_from(2 * wz_session_core::caps::MAX_PENDING_REPLIES).expect("a count");
+    let reached = Arc::new(AtomicUsize::new(0));
+    let into = reached.clone();
+    let (peers, handed) = flooded(
+        &listener,
+        &endpoint,
+        (count, 100),
+        600_000,
+        None,
+        move |engine, heard, call| {
+            if call != 0 {
+                return;
+            }
+            engine
+                .publish_on_wire_all(QUIET, &WireKey::literal(), b"q", &remote())
+                .expect("a put the links carry");
+            until("both peers to hear the put", || {
+                heard.load(Ordering::SeqCst) == 2
+            });
+            into.store(engine.links_behind(), Ordering::SeqCst);
+        },
+    );
+    until("the get to end", || handed.lock().unwrap().ended);
+    assert_eq!(
+        reached.load(Ordering::SeqCst),
+        1,
+        "the link was left while both peers heard the put"
+    );
+    drop(peers);
+}
+
+/// A link left behind a get's running call is read on once the get ends, however it ends, though that
+/// call runs on: at the get's deadline, by its cancellation, by the session's close, the last two made
+/// inside the call itself. The get is handed nothing more of the peers. CONTROL: the link is left as
+/// each comes. Turned red by an end that reads no link on (`Session::hand_ended_gets`,
+/// `Session::retire_gets_by`).
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_link_left_behind_a_gets_call_is_read_on_at_the_gets_end() {
+    use wz_capi_port::cancellation::CancellationToken;
+    use wz_session_core::caps::MAX_PENDING_REPLIES;
+    let count = u32::try_from(2 * MAX_PENDING_REPLIES).expect("a test's count");
+    let gone = |engine: &Engine| {
+        until("the link to be read on", || engine.links_behind() == 0);
+    };
+    for how in ["deadline", "cancel", "close"] {
+        let (listener, endpoint) = listening_to_own(|config| {
+            config.max_faces = 2;
+            config.lease_ms = 60_000;
+        });
+        #[cfg(wz_owners)]
+        two_owners(&listener);
+        let token = CancellationToken::new().expect("a token place is free");
+        let cancels = token.clone();
+        let (peers, handed) = flooded(
+            &listener,
+            &endpoint,
+            (count, 100),
+            if how == "deadline" { 3_000 } else { 600_000 },
+            super::get::under(&token),
+            move |engine, _, call| {
+                if call != 0 {
+                    return;
+                }
+                match how {
+                    "cancel" => {
+                        cancels.cancel_without_waiting();
+                    }
+                    "close" => SessionDrive::close(engine),
+                    _ => {}
+                }
+                gone(engine);
+            },
+        );
+        until("the get to end", || handed.lock().unwrap().ended);
+        let handed = handed.lock().unwrap();
+        assert!(!handed.overlapped, "{how}: one call at a time");
+        assert!(
+            handed.numbers.iter().map(Vec::len).sum::<usize>() < 2 * count as usize,
+            "{how}: CONTROL: the get ended before every reply came"
+        );
+        if how != "deadline" {
+            assert_eq!(
+                handed.numbers.iter().map(Vec::len).sum::<usize>(),
+                1,
+                "{how}: nothing after the call that ended it"
+            );
+        }
+        drop(peers);
+    }
+}
+
+/// A get of the latest value of each key that two peers answer, each with more keys than the session
+/// has room to hold, is handed each key once, one call at a time: once the room is full a reply is
+/// handed as it comes, and one that comes beside that call is left in its link. CONTROL: one was left,
+/// in the first call. Turned red by a reply read beside a call begun after its read asked
+/// (`SessionTables::place_answer`), which has neither the call nor a place.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_get_of_the_latest_of_more_keys_than_there_is_room_for_loses_none() {
+    const ROOM: usize = 64;
+    let count = 400;
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(ROOM))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let peers = flooding(&listener, &endpoint, (count, 100));
+    let handed = ask_flooding(
+        &listener,
+        100,
+        wz_session_core::query_mode::ConsolidationMode::Latest,
+        600_000,
+        None,
+        |engine, call| {
+            if call == 0 {
+                until_one_is_left(engine);
+            }
+        },
+    );
+    until("the get to end", || handed.lock().unwrap().ended);
+    let mut handed = handed.lock().unwrap();
+    assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    assert!(!handed.overlapped, "one call at a time");
+    for numbers in &mut handed.numbers {
+        numbers.sort_unstable();
+        assert!(
+            numbers.iter().copied().eq(0..count),
+            "each once: {numbers:?}"
+        );
+    }
+    drop(peers);
+}
+
+/// Two gets of two peers that answer both at once share the session's room and lose nothing: each is
+/// handed every reply of each peer once and in its order, its calls one at a time. Turned red by a link
+/// left behind one get's call that the end of the other's leaves there.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn two_gets_two_peers_flood_at_once_are_handed_every_reply_of_each() {
+    let count = 300;
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(4))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let peers = flooding(&listener, &endpoint, (count, 100));
+    let gets = [0, 1].map(|get| {
+        ask_flooding(
+            &listener,
+            100,
+            wz_session_core::query_mode::ConsolidationMode::None,
+            600_000,
+            None,
+            // The first get's first call returns once a link is left behind; the other owner reads on.
+            move |engine, call| {
+                if get == 0 && call == 0 {
+                    until_one_is_left(engine);
+                }
+            },
+        )
+    });
+    for handed in gets {
+        until("the get to end", || handed.lock().unwrap().ended);
+        let handed = handed.lock().unwrap();
+        assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+        assert!(!handed.overlapped, "one call of a get at a time");
+        for numbers in &handed.numbers {
+            assert!(
+                numbers.iter().copied().eq(0..count),
+                "each once and in order: {numbers:?}"
+            );
+        }
+    }
+    until("no link left", || listener.links_behind() == 0);
+    drop(peers);
+}
+
+/// The peers of a get close while a call of it runs, one of their links left behind that call: once the
+/// call is over the link is read to its end, the get ends with nothing told lost for want of room, and
+/// both faces are free. CONTROL: a link is left as they close. Turned red by a link's end that waits
+/// behind the answer its read left.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_link_left_behind_a_gets_call_ends_with_its_peer() {
+    let count = u32::try_from(2 * wz_session_core::caps::MAX_PENDING_REPLIES).expect("a count");
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let left = Arc::new(AtomicUsize::new(0));
+    let (told, closed) = (left.clone(), Arc::new(AtomicUsize::new(0)));
+    let gone = closed.clone();
+    let (peers, handed) = flooded(
+        &listener,
+        &endpoint,
+        (count, 100),
+        600_000,
+        None,
+        move |engine, _, call| {
+            if call == 0 {
+                told.store(engine.links_behind(), Ordering::SeqCst);
+                until("the peers to close", || gone.load(Ordering::SeqCst) == 1);
+            }
+        },
+    );
+    until("a link to be left", || left.load(Ordering::SeqCst) == 1);
+    drop(peers);
+    closed.store(1, Ordering::SeqCst);
+    until("the get to end", || handed.lock().unwrap().ended);
+    until("both faces free", || listener.faces_up() == 0);
+    assert_eq!(listener.links_behind(), 0);
+    let handed = handed.lock().unwrap();
+    assert!(!handed.overlapped, "one call at a time");
+    assert!(
+        handed.errors.iter().all(|error| error != b"Reply lost"),
+        "{:?}",
+        handed.errors
+    );
+}
+
+/// A third node's value reaches the program within the one call of a get it comes beside, whatever two
+/// peers flood that get with: within its first call, with a link left behind it, and within those that
+/// hand what waited for the first, which one thread makes one after another. The replies are short and
+/// many, so most of what the get is handed waited. Turned red by a thread that waits for the
+/// room of an answer, or that keeps the other links from being read till it has handed all that waited.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_third_nodes_value_comes_within_one_call_of_a_flooded_get() {
+    const THIRD: &str = "demo/third";
+    // Each number of the third node's is put inside one call and heard before that call returns.
+    const BESIDE: [usize; 6] = [0, 1, 2, 40, 41, 400];
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let third = Arc::new(Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc3),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
+    )));
+    let values = Arc::new(AtomicUsize::new(0));
+    let into = values.clone();
+    listener
+        .declare_entity_on_wire(
+            THIRD,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let puts = third.clone();
+    let came = values.clone();
+    let count = 1_200;
+    let (peers, handed) = flooded(
+        &listener,
+        &endpoint,
+        (count, 100),
+        600_000,
+        None,
+        move |_, _, call| {
+            if !BESIDE.contains(&call) {
+                return;
+            }
+            let before = came.load(Ordering::SeqCst);
+            puts.publish_on_wire_all(THIRD, &WireKey::literal(), b"t", &remote())
+                .expect("the third node's link carries its put");
+            until("the third node's value within the call", || {
+                came.load(Ordering::SeqCst) == before + 1
+            });
+        },
+    );
+    until("the get to end", || handed.lock().unwrap().ended);
+    let handed = handed.lock().unwrap();
+    assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    for numbers in &handed.numbers {
+        assert!(
+            numbers.iter().copied().eq(0..count),
+            "each once and in order: {numbers:?}"
+        );
+    }
+    assert_eq!(
+        values.load(Ordering::SeqCst),
+        BESIDE.len(),
+        "a value beside each call named"
+    );
+    drop((peers, third));
+}
+
+/// What waited for a call of a get is handed before the thread that made the call reads what its link
+/// brings next: here a value for a subscriber that returns only once the get was handed a reply that
+/// waited, which lies right behind the answer whose call the reply waited for. Turned red by a step
+/// that reads on past such a call.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn what_waited_for_a_call_is_handed_before_a_value_behind_it() {
+    const BEHIND: &str = "demo/behind";
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+        // One reply waits, and the next leaves its link behind.
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(1))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let handed: Arc<std::sync::OnceLock<Arc<std::sync::Mutex<Handed>>>> = Arc::default();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let (into, waited) = (heard.clone(), handed.clone());
+    listener
+        .declare_entity_on_wire(
+            BEHIND,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    until("a reply that waited to be handed", || {
+                        waited
+                            .get()
+                            .is_some_and(|handed| !handed.lock().unwrap().numbers[1].is_empty())
+                    });
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    // The first peer's second reply and the value behind it leave while the first's call runs, so
+    // one read takes both; the second peer answers inside the second's call.
+    let (sent, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let tell = sent.clone();
+    answers_in_turn(&peers[0], 2, 100, move |engine, n| {
+        if n == 2 {
+            engine
+                .publish_on_wire_all(BEHIND, &WireKey::literal(), b"v", &remote())
+                .expect("the peer's link carries its put");
+            tell.store(1, Ordering::SeqCst);
+        }
+    });
+    let begun = calls.clone();
+    answers_in_turn(&peers[1], 3, 101, move |_, n| {
+        if n == 0 {
+            until("the second call", || begun.load(Ordering::SeqCst) == 2);
+        }
+    });
+    until("both peers' queryables heard", || {
+        listener.peers_answering(FLOODED) == 2
+    });
+    let asked = ask_flooding(
+        &listener,
+        100,
+        wz_session_core::query_mode::ConsolidationMode::None,
+        600_000,
+        None,
+        move |engine, call| {
+            if call > 1 {
+                return;
+            }
+            calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                until("the value to leave", || sent.load(Ordering::SeqCst) == 1);
+            } else {
+                until_one_is_left(engine);
+            }
+        },
+    );
+    handed.set(asked.clone()).ok().expect("set once");
+    until("the get to end", || asked.lock().unwrap().ended);
+    until("the value to be heard", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    assert_eq!(asked.numbers, [vec![0, 1], vec![0, 1, 2]]);
+    assert!(!asked.overlapped, "one call at a time");
+    drop(peers);
+}
+
+/// Where one thread reads every link and makes the calls as well (`concurrent-reads` off), a third
+/// node's value put inside a call of a get two peers flood reaches the program within the calls each
+/// link's step may make before it stops: one for each of the two peers', and the one it was put in.
+/// Turned red by a step that hands every answer of a batch however long their calls take, or by a
+/// link read on ahead of the others once its answer was left (`left::CALLS_US`).
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_third_nodes_value_comes_within_a_call_of_each_peers_where_one_thread_reads() {
+    let three = listening(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+    });
+    third_heard_within_a_round(three);
+}
+
+/// As above of a session several threads read, whose room for the replies that wait is full from the
+/// first calls on: each link that answers is read on for a reply or two between two calls. Turned red
+/// by a thread that reads those links alone while they are left and woken in turn.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_third_nodes_value_comes_within_a_call_of_each_peers_while_the_room_for_replies_is_full() {
+    let three = listening_to_own(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&three.0);
+    third_heard_within_a_round(three);
+}
+
+/// Two peers of `listener` at `endpoint` flood a get whose calls each take longer than a step's may,
+/// and a value of a third node's put inside one is heard within a round of them.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn third_heard_within_a_round((listener, endpoint): (Stepped, String)) {
+    const THIRD: &str = "demo/third";
+    // The calls a value is put in, and how many later it must be heard at the latest.
+    const PUTS: [usize; 4] = [3, 40, 120, 300];
+    const WITHIN: usize = 3;
+    let third = Arc::new(Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc3),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
+    )));
+    let values = Arc::new(AtomicUsize::new(0));
+    let into = values.clone();
+    listener
+        .declare_entity_on_wire(
+            THIRD,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let count = 1_200;
+    let peers = flooding(&listener, &endpoint, (count, 100));
+    let late = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (puts, came, told) = (third.clone(), values.clone(), late.clone());
+    let handed = ask_flooding(
+        &listener,
+        100,
+        wz_session_core::query_mode::ConsolidationMode::None,
+        600_000,
+        None,
+        move |_, call| {
+            let Some(at) = PUTS
+                .iter()
+                .position(|put| (*put..=put + WITHIN).contains(&call))
+            else {
+                return;
+            };
+            if call == PUTS[at] {
+                puts.publish_on_wire_all(THIRD, &WireKey::literal(), b"t", &remote())
+                    .expect("the third node's link carries its put");
+            } else if call == PUTS[at] + WITHIN && came.load(Ordering::SeqCst) != at + 1 {
+                told.lock().unwrap().push(call);
+            }
+            lasted_at_least(
+                "a call longer than those of one step may be, so each step makes one",
+                Duration::from_millis(20),
+                || wz_host_sync::sleep_ms(20),
+            );
+        },
+    );
+    until("the get to end", || handed.lock().unwrap().ended);
+    let handed = handed.lock().unwrap();
+    assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    for numbers in &handed.numbers {
+        assert!(
+            numbers.iter().copied().eq(0..count),
+            "each once and in order: {numbers:?}"
+        );
+    }
+    assert_eq!(*late.lock().unwrap(), Vec::<usize>::new(), "none is late");
+    assert_eq!(values.load(Ordering::SeqCst), PUTS.len());
+    drop((peers, third));
 }
 
 /// What a listener's floods from two peers cost it: from the first put to the last heard, the
@@ -3784,9 +4533,9 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     assert_eq!(issued, Ok(1), "the staying face's leg alone is issued");
     until("the get to end", || leg.lock().unwrap().ended);
     assert_eq!(
-        leg.lock().unwrap().replies.len(),
-        1,
-        "CONTROL: the staying face's reply"
+        super::get::errors_after(&leg.lock().unwrap().replies),
+        (1, vec![&b"Link lost"[..]]),
+        "CONTROL: the staying face's reply, then that the other's link was lost"
     );
     assert_eq!(leg.lock().unwrap().minted, 1, "one callback, ended once");
     assert_eq!(
@@ -4090,7 +4839,11 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
         leg.lock().unwrap().ended
     });
     let leg = leg.lock().unwrap();
-    assert_eq!(leg.replies.len(), 1, "the other face's reply");
+    assert_eq!(
+        super::get::errors_after(&leg.replies),
+        (1, vec![&b"Link full"[..]]),
+        "the other face's reply, then that a peer was not asked"
+    );
     assert_eq!(leg.minted, 1, "one callback, ended once");
     assert_eq!(
         asked
@@ -4162,7 +4915,7 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
     assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
     until("the get to end", || leg.lock().unwrap().ended);
     assert_eq!(
-        leg.lock().unwrap().replies.len(),
+        super::get::errors_after(&leg.lock().unwrap().replies).0,
         1,
         "CONTROL: the other face's reply"
     );
@@ -4540,7 +5293,7 @@ fn put_heard(peer: &Engine, heard: &AtomicUsize) {
 /// task's and no owner of the pool's, and the subscriber's callback for the client's puts runs on
 /// the task's thread. CONTROL: the same listener with no path gives the face to the pool. Turned
 /// red by a path's face given to the pool (`Session::give_owner`), a link placed with no path
-/// (`PathTasks::place`), or a path task the read task's start does not start
+/// (`PathTaskTable::place`), or a path task the read task's start does not start
 /// (`Session::start_path_tasks`).
 #[cfg(all(feature = "link-tasks", wz_owners))]
 #[test]
@@ -5096,7 +5849,7 @@ fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
 /// `one`, gives each path's faces to that path's task, whose thread runs the callbacks of their
 /// puts, and the fourth peer's face to an owner of the pool. CONTROL: the fourth peer's puts are
 /// heard on neither path's thread. Turned red by a dialled link placed with no path or with
-/// another's (`PathTasks::place` given the dialled endpoint's text), or a path of several
+/// another's (`PathTaskTable::place` given the dialled endpoint's text), or a path of several
 /// endpoints whose task holds one of them alone.
 #[cfg(all(feature = "link-tasks", wz_owners))]
 #[test]

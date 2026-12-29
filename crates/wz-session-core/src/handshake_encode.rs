@@ -462,11 +462,12 @@ pub fn encode_open_into<P, M>(
 /// Z is `has_ext`, since this half is handed no chain; A, T and the message id follow from
 /// the fields as the Open written whole has them (`OpenMessage::header`).
 // Its callers: the lend-only Open send in `session_actions`, whose gate this
-// carries, the count of the Open a peer is to take (`SessionLinkActions::peer_takes_open`), and the
+// carries, the count of the least batch (`SessionLinkActions::peer_batch_holds_session`), and the
 // test that holds its two halves to the Open written whole.
 #[cfg(any(
     all(
         wz_frame_admission,
+        feature = "session-unicast",
         feature = "codec-init-body",
         feature = "codec-open-body"
     ),

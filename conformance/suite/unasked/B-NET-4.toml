@@ -1,14 +1,14 @@
 [[unasked]]
 text = "(do not batch)"
-because = "unwritten"
-why = "The case reads that the bit is set, and not that the Push went out on its own."
+because = "waits"
+why = '''
+It waits for a primitive that has an implementation hold what it is given for a batch, beside which a
+Push that is express is to go out on its own.
+'''
 
 [[unasked]]
 text = "bit 5 (F) is block for the first message only"
-because = "unwritten"
-why = "No case asks for it, and no primitive does."
-
-[[unasked]]
-text = ", whatever the message's kind"
-because = "unwritten"
-why = "The case that reads it left out, and sends a message without it, does so of a Push alone."
+because = "waits"
+why = '''
+It waits for a primitive that gives a put this congestion control.
+'''

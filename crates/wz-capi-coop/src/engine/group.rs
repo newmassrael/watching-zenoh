@@ -36,7 +36,6 @@ use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 use wz_session_core::bounded::{At, Laid, Lent, UnmadeTable};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
-use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::face_read::{FaceRead, ReadInput};
@@ -83,7 +82,7 @@ use {
     wz_runtime_coop::CoopTime,
     wz_session_core::due_word::DueLend,
     wz_session_core::group_step::{
-        ClockAsk, GroupChains, GroupHost, OwnSends, StepClock, StepParts,
+        ClockAsk, GroupChains, GroupHost, OwnSends, StepClock, StepParts, TickEnd,
     },
     wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
@@ -129,13 +128,14 @@ use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
 use super::room_wait::GroupsSent;
 
-/// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
-/// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
-/// away, as a group whose `max_sessions` is reached turns one away, so that what a group holds is
+/// The rows of each group's member table made with it (`MAX_GROUP_MEMBERS`, or none where each is made
+/// as a member takes it: `crate::arena::GROUP_MEMBERS` is how many the table holds). Where what the
+/// peers add is held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held
+/// is turned away, as a group whose `max_sessions` is reached turns one away, so that what a group holds is
 /// what it was given when it was joined, and zenoh-pico states no cap; where it grows, the table
 /// adds rows past them up to the group's `max_sessions`, as upstream's multicast transport holds
 /// its peers in a map.
-pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
+const MADE_MEMBERS: usize = crate::arena::MADE_MEMBERS;
 
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike,
@@ -143,7 +143,7 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// session's watchers of its faces are told, which each row keeps in its told column
 /// (`wz_session_core::face_plane::MemberChanges`).
 type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
-    GROUP_MEMBERS,
+    MADE_MEMBERS,
     crate::PeerGrowth,
     MemberColumns,
 >;
@@ -173,11 +173,8 @@ type MemberToldColumn = ();
 /// Where a group's member table lies for as long as the session does: in the group's row of the
 /// session's table of groups ([`GroupSlot`]), built there once and renewed for each session after
 /// (`TablePlace`), so no session of the group takes its kilobytes of the heap.
-type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<
-    GROUP_MEMBERS,
-    crate::PeerGrowth,
-    MemberColumns,
->;
+type MemberPlace =
+    wz_session_core::multicast_dispatch::TablePlace<MADE_MEMBERS, crate::PeerGrowth, MemberColumns>;
 
 /// What a group's index of its members hashes the addresses they send from under: the keys the
 /// session draws once from its entropy source at its open (`crate::PeerGrowth`'s, nothing where
@@ -268,7 +265,7 @@ impl<
     /// the session's.
     fn init_in(
         slot: &mut core::mem::MaybeUninit<Self>,
-        join: &GroupJoin<&str>,
+        join: (usize, &GroupJoin<&str>),
         joins: JoinsToRead<'_>,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
@@ -297,7 +294,9 @@ impl<
                 MemberRejoin::new(
                     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
                         crate::arena::LinkCellFlag,
-                    >>::own_chains(chains),
+                    >>::member_chains(
+                        chains, GROUP_CHAINS.unwrap_or(usize::MAX)
+                    ),
                 ),
             ));
         }
@@ -517,7 +516,7 @@ pub(super) type ReadJoin = GroupJoin<Result<GroupPlan, super::Refusal>>;
 pub(super) struct JoinsToRead<'a> {
     joins: &'a [GroupJoin<&'a str>],
     #[cfg(feature = "link-settings")]
-    statements: &'a wz_session_core::link_settings::LinkStatements,
+    statements: &'a wz_session_core::link_settings::RowStatements,
 }
 
 impl<'a> JoinsToRead<'a> {
@@ -525,7 +524,7 @@ impl<'a> JoinsToRead<'a> {
     pub(super) fn of(
         joins: &'a [GroupJoin<&'a str>],
         #[cfg(feature = "link-settings")]
-        statements: &'a wz_session_core::link_settings::LinkStatements,
+        statements: &'a wz_session_core::link_settings::RowStatements,
     ) -> Self {
         Self {
             joins,
@@ -534,8 +533,11 @@ impl<'a> JoinsToRead<'a> {
         }
     }
 
-    /// `join` with its endpoint read, once, beside the statement made for it.
-    fn read(self, join: &GroupJoin<&str>) -> ReadJoin {
+    /// `join`, the config's in its row `row`, with its endpoint read, once, beside the statement
+    /// made for that row.
+    fn read(self, (row, join): (usize, &GroupJoin<&str>)) -> ReadJoin {
+        #[cfg(not(feature = "link-settings"))]
+        let _ = row;
         join.with_endpoint(|endpoint| {
             GroupPlan::read(
                 endpoint,
@@ -543,7 +545,7 @@ impl<'a> JoinsToRead<'a> {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
-                self.statements.of(Some(endpoint)),
+                self.statements.of(Some(super::EndpointAt::Group(row))),
             )
         })
     }
@@ -555,7 +557,7 @@ impl<'a> JoinsToRead<'a> {
     ///
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
-    unsafe fn read_into(self, join: &GroupJoin<&str>, place: *mut ReadJoin) {
+    unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
         // SAFETY: the caller's contract.
         unsafe { place.write(self.read(join)) }
     }
@@ -595,12 +597,12 @@ impl<
 const _: () = {
     use core::mem::size_of;
     assert!(
-        size_of::<Option<MulticastParams>>() == 264,
+        size_of::<Option<MulticastParams>>() == 256,
         "a join's parameters"
     );
     assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    assert!(size_of::<MemberPlace>() == 5_992, "a group's member table");
+    assert!(size_of::<MemberPlace>() == 6_248, "a group's member table");
     assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
     assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
@@ -741,7 +743,12 @@ impl<
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Self {
-        for join in joins.joins.iter().take(crate::arena::GROUP_FACES) {
+        for join in joins
+            .joins
+            .iter()
+            .take(crate::arena::GROUP_FACES)
+            .enumerate()
+        {
             let keys = member_keys.clone();
             let made = |row: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
                 GroupSlot::init_in(row, join, joins, chains, keys);
@@ -2120,7 +2127,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
         if MulticastConfig::of_group(params, true)
-            .cap_fits::<crate::PeerGrowth>(GROUP_MEMBERS)
+            .cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
             .is_err()
         {
             *place = None;
@@ -3191,20 +3198,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
-    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech in the tick.
+    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
-    fn own_sends(&self, join: bool, end_tick: bool) {
+    fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
         if join {
             let _ = self.join_at_once();
         }
-        if end_tick {
-            let _ = self.actions.link.tx.transmitted.end_tick(|| {
-                // One the socket has no room for is not owed: the next tick finds the group as quiet.
-                let _ = self
-                    .actions
-                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
-            });
+        if let Some(end) = end_tick {
+            *end.next_ms = wz_session_core::drive::end_group_tick(
+                &self.actions,
+                end.now_ms,
+                end.interval_ms,
+                *end.next_ms,
+            );
         }
     }
 
@@ -3418,6 +3425,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         );
         sink.send_reply_parts(parts);
         sink.queue().1.get()
+    }
+
+    /// Offer the Err of a refused query (`ReplyParts::refusal`), as [`Self::final_taken`] offers its
+    /// Final: whether it is over, the socket's want of room alone leaving it to be offered again
+    /// where the build keeps what it owes, and dropping it, counted, where it keeps none.
+    #[cfg(feature = "queryable")]
+    #[cold]
+    pub(super) fn refusal_taken(&self, parts: &ReplyParts<'_>) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
+            let parts = parts.with_err_form(form);
+            StageReplies::of(self).offer(MulticastReply::Parts(&parts)) != ReplyOffer::Refused
+        }
+        #[cfg(not(wz_owes_answers))]
+        {
+            let _ = self.reply(parts);
+            true
+        }
     }
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
@@ -3975,7 +4001,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         run: RunRow<'_>,
     ) -> Option<u64>
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
     {
         let Self {
             transport,
@@ -4021,7 +4047,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         hand: &mut E,
     ) -> Option<usize>
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         E: EventSink,
     {
@@ -4066,7 +4092,7 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// Whether the session ended.
     fn walk_ends<X>(&mut self, chains: &mut X, run: RunRow<'_>) -> bool
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
     {
         let Some(outcome) = self.step.as_ref().and_then(SessionStep::ended) else {
             return false;
@@ -4094,7 +4120,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         run: RunRow<'_>,
     ) -> (bool, usize)
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         E: EventSink,
     {
@@ -6324,7 +6350,7 @@ mod place_tests {
             events: &mut dyn EventSink,
         ) -> Option<MulticastOutcome>
         where
-            X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+            X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         {
             let Placed { place, row } = placed;
             // A step of these tests has no time to wait: its run reads no clock and waits for
@@ -6761,16 +6787,17 @@ mod place_tests {
             .expect("the allocator has the chain table's count")
     }
 
-    /// What `f` answers of the buffers the first row of `members` holds.
+    /// What `f` answers of the buffers the first row of `members` holds; `None` where no member took
+    /// the row since the table was made or renewed, and it makes each as it is taken.
     fn first_row<R>(
         members: &MemberPlace,
         f: impl FnOnce(&mut <MemberColumns as wz_session_core::member_row::MemberRow>::Chains) -> R,
-    ) -> R {
+    ) -> Option<R> {
         // SAFETY: the table is reached on this thread alone, while no step of it is under way.
         let mut table = unsafe { members.handle() }.expect("a session built the table");
         // SAFETY: as above, so nothing of the table is handed out.
         let table = table.exclusive(unsafe { Hold::assume() });
-        f(table.member_chains_mut(0).expect("the member's row"))
+        table.member_chains_mut(0).map(f)
     }
 
     /// Where the members' fragments rejoin in the buffers of their rows, a session built over the
@@ -6800,12 +6827,14 @@ mod place_tests {
                 first_after_gap: wz_session_core::reassembly_dispatch::FirstAfterGap::Drop,
                 payload: b"part",
             };
-            let staged = first_row(members, |row| chains.fragment(row, first, |_| {}));
+            let staged = first_row(members, |row| chains.fragment(row, first, |_| {}))
+                .expect("the member's row");
             assert_eq!(staged.rejoin, Rejoin::Staged);
             assert_eq!(chains.staging().available(), 0, "the one buffer is claimed");
         }
-        let holds =
-            |members: &MemberPlace| first_row(members, |row| row.holds(true, Priority::DEFAULT));
+        let holds = |members: &MemberPlace| {
+            first_row(members, |row| row.holds(true, Priority::DEFAULT)).unwrap_or(false)
+        };
 
         let shell = Shell::new();
         let beacon = member_beacon(&shell);
@@ -6924,8 +6953,8 @@ mod place_tests {
     /// `joins` to be read as an open that states no link apart reads them.
     fn to_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> JoinsToRead<'a> {
         #[cfg(feature = "link-settings")]
-        static NONE_STATED: wz_session_core::link_settings::LinkStatements =
-            wz_session_core::link_settings::LinkStatements::new();
+        static NONE_STATED: wz_session_core::link_settings::RowStatements =
+            wz_session_core::link_settings::RowStatements::new();
         JoinsToRead::of(
             joins,
             #[cfg(feature = "link-settings")]
@@ -6936,7 +6965,7 @@ mod place_tests {
     /// `joins` read one by one as an open that states no link apart reads them.
     fn joins_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> impl Iterator<Item = ReadJoin> + 'a {
         let read = to_read(joins);
-        joins.iter().map(move |join| read.read(join))
+        joins.iter().enumerate().map(move |join| read.read(join))
     }
 
     /// The open reads each group's endpoint once, in the order the groups are handed, and keeps

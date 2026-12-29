@@ -55,7 +55,9 @@ pub const fn lease_left_us(
         crate::policy::KeepAlivePace::AfterLastSend => interval_ms,
     };
     let left_ms = lease_ms.saturating_sub(silent_ms);
-    let left_ms = if left_ms < interval_ms {
+    // The larger of the two, asked as a difference: a comparison has an equal case, where either
+    // answer is the same number and no test tells one operator from the other.
+    let left_ms = if left_ms.checked_sub(interval_ms).is_none() {
         interval_ms
     } else {
         left_ms

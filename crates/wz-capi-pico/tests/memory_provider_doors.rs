@@ -25,6 +25,7 @@ use wz_capi_pico::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_capi_pico::{
     z_config_default, z_config_drop, z_config_move, z_owned_config_t, ZResult, Z_OK,
 };
+use wz_session_core::caps;
 
 /// A piece of memory on a block's alignment.
 #[derive(Clone, Copy)]
@@ -129,6 +130,12 @@ fn the_pools_lie_in_the_memory_a_program_provides() {
     assert_eq!(an_object(), Z_OK);
     assert_eq!(blocks.out.load(Ordering::SeqCst), 1, "the first object's");
     let bytes = blocks.bytes.load(Ordering::SeqCst);
+    // The build's bytes at a host's default are more than a program is asked for: what it provides is
+    // taken whole.
+    assert!(
+        caps::HELD_PAYLOAD_BYTES < 64 << 20 || bytes < caps::HELD_PAYLOAD_BYTES,
+        "{bytes} B asked"
+    );
     assert_eq!(an_object(), Z_OK);
     assert_eq!(blocks.out.load(Ordering::SeqCst), 1, "one block");
     assert_eq!(provide(pools, Some(&asked)), Z_EINVAL, "the pools are held");

@@ -202,6 +202,8 @@ pub(crate) fn bind_and_listen<A>(
     address: &A,
     length: libc::socklen_t,
 ) -> Result<(), LinkOpenError> {
+    // Told with the code the system left, as every port refused is.
+    let refused = |errno| refused(errno).with_code(Some(errno));
     set_nonblocking(fd, true).map_err(refused)?;
     // SAFETY: `address` is a live socket address of the socket's family, `length` bytes of it.
     if unsafe { libc::bind(fd, (address as *const A).cast(), length) } != 0 {

@@ -127,6 +127,20 @@ impl ReportOut {
         (self.made.get(), self.took.get())
     }
 
+    /// Whether the program's report names no link that was there for the send: none was noted, or
+    /// each one noted was gone before it took anything.
+    #[cfg(feature = "publication-fallback")]
+    pub(crate) fn reached_none(&self) -> bool {
+        let report = self.read();
+        self.at.is_some()
+            && report.past_capacity == 0
+            && (0..report.count).all(|at| {
+                // SAFETY: as `note`'s: the entries under `count` were written in this call.
+                let entry = unsafe { report.entries.add(at).read_unaligned() };
+                entry.outcome == crate::publication::ZEXT_SEND_NO_ROUTE
+            })
+    }
+
     /// The program's report as it stands, its fields before `group_entries` read, which every
     /// program's struct holds (`SizedIn::BASE`), the way of noting groups kept apart
     /// (`Self::by_member`); where no program handed one, one with no room.

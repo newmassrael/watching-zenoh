@@ -113,7 +113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and the bound of that wait, at most `most_ms`. [`DrivenTurn::Stopped`] for a run that is
     /// not armed or that a stop or a close ended, before the turn or during it. A session closed
     /// from inside a call of its own, whose close ended no run, or by the end of its links is
-    /// turned on until its links are let go of ([`Session::driven_close`]): the turns read each
+    /// turned on until its links are let go of (`Session::driven_close`): the turns read each
     /// peer to its end, and none waits for one on the driver's thread.
     pub fn driven_turn(
         &self,
@@ -222,7 +222,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        super::direct::took_nothing(self.read_direct(0, &mut super::direct::StepRead::default()))?;
+        super::direct::took_nothing(self.read_direct(
+            0,
+            &mut super::direct::StepRead::default(),
+            None,
+        ))?;
         let ms = self.driven_waits(super::step_bound_us(most_ms), |wait| {
             waits.push(handle_of(wait));
         })?;
@@ -248,12 +252,12 @@ where
     }
 
     fn lease_turn(&self) -> Option<u64> {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.lease_turn().ok().map(|turn| turn.next_in_us)
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         {
             None
         }
@@ -262,12 +266,12 @@ where
     // A build whose keep-alives are the read's has no window a driver writes: each message leaves
     // as it is sent, and the gets end in the read's turns.
     fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.pace_batches(wake).ok().flatten()
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         {
             let _ = wake;
             None
@@ -275,19 +279,19 @@ where
     }
 
     fn batch_turn(&self) -> bool {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.batch_turn().is_ok()
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         {
             false
         }
     }
 
     fn end_paced_batches(&self) {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             let _ = engine.end_paced_batches();
@@ -295,12 +299,12 @@ where
     }
 
     fn watch_lease(&self, lease: Waker) {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.watch_lease(lease);
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         let _ = lease;
     }
 

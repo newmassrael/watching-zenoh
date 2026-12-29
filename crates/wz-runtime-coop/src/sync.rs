@@ -1297,15 +1297,6 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         (PlaceHold { hold, _rank: rank }, notes)
     }
 
-    /// [`Self::hold_place_noted`] within `wait_ns` of waiting: `None` once that time ran out with
-    /// another thread holding the place, the notes left to it that thread's still.
-    #[inline]
-    pub fn hold_place_noted_for(&self, wait_ns: u64) -> Option<(PlaceHold<'_, K, T>, u8)> {
-        let rank = place_waited::<K, _>(&self.place);
-        let (hold, notes) = self.place.try_lock_noted_for(wait_ns)?;
-        Some((PlaceHold { hold, _rank: rank }, notes))
-    }
-
     /// Leave `notes` to the place's holder ([`wz_host_sync::NotedRawMutex::leave`]), waiting for
     /// nothing: `None` while one holds it, whose let go is handed them ([`PlaceHold::let_go_noted`]);
     /// the place, held by this leave, where none did, the notes the caller's to make.

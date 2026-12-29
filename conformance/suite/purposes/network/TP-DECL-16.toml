@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-DECL-6", words = ["The final declaration ... then the extensions when Z is set."] },
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0 ... and goes on with the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends one Frame of two messages: a final declaration for an Interest the implementation did not send, with an extension of its own that the base does not define, M clear, a byte sequence of 5 bytes, and a Push on a/b."
+then = "The UT indicates the sample of the Push."

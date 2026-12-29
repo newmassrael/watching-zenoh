@@ -1273,6 +1273,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "get-tells-cut-short": {
+              "description": "Whether a get that ended before every node it was to ask had ended its answer tells its program so.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "on",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "initial-final-every-peer-link": {
               "description": "Which links a peer session tells the end of its initial declarations, the DeclareFinal of the initial interest.",
               "enum": [
@@ -1337,7 +1349,8 @@
               "description": "When a session opens its links: its listeners, its groups and its dials.",
               "enum": [
                 "at-open",
-                "at-first-run"
+                "at-first-run",
+                "dials-at-first-run"
               ],
               "default": "at-open",
               "x-zext-scope": "session",
@@ -1392,6 +1405,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "lease-beside-read": {
+              "description": "Whether a session runs a lease task of its own beside its read, which sends its keep-alives while the read is inside a callback.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             }
           },
           "additionalProperties": false
@@ -1423,7 +1448,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967291,
-              "default": 4194304,
+              "default": 16777216,
               "x-zext-kind": "parameter",
               "x-zext-storage": "both",
               "x-zext-scope": "session",
@@ -1813,7 +1838,7 @@
               "x-zext-wire": "none"
             },
             "MAX_INBOUND_SUB_INTERESTS": {
-              "description": "The peers' interests in this session's subscribers that the session remembers, so that a subscriber declared later is announced to them: one per publisher a peer holds with a write filter.",
+              "description": "The interests in this session's subscribers, and a client's aggregated ones in its queryables, that one peer may have it remember, so that what is declared later is announced to it: one per publisher or querier the peer holds with a write filter.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1927,7 +1952,7 @@
               "x-zext-wire": "none"
             },
             "MAX_PENDING_FINALS": {
-              "description": "The queries a session may owe the end of an answer between two sends.",
+              "description": "The queries a session answers at once: each a callback runs on, one the program keeps to answer later, and one whose end waits for its link's room.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2251,7 +2276,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
-              "default": 4,
+              "default": 1000,
               "x-zext-kind": "parameter",
               "x-zext-storage": "both",
               "x-zext-scope": "session",

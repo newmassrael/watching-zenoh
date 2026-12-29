@@ -2517,3 +2517,75 @@ came, with the code it answered before and the block null.
 
 The estimate is -20 to -31 instructions of a publisher's declaration, and at most -6 of a subscriber's or a queryable's, which
 no longer test for the arm. None of it is measured.
+
+## 64. What no steady declaration runs lies behind what each one does: DRX-78
+
+The bodies that receive a Declare lay their seldom arms between the ones each declaration runs, so the lines it touches hold
+bytes it never executes. Counted in the run lists of 9e288b18afa, a token of session 2 with threads and the named profile
+runs 313 lines of code. That count is of one placement and is not the one a cell is judged by, which is the lines missed over
+twenty link orders. By that one, at 873473b2c006, a received declaration loses in these cells (M):
+
+| cell, session 2 | lines behind |
+|---|--:|
+| `decl/tkl`, one thread, named profile | 11.7 |
+| `decl/wtl`, default, threads and one thread | 27.0, 33.7 |
+| `decl/wat`, default, threads and one thread | 35.6, 41.1 |
+| `undecl/tkl`, default, threads and one thread | 14.7, 33.6 |
+
+The arms are marked cold where they stand, and no body is made for them: a declaration that ends an answer
+(`end_declare`), a watch that owes its verdict, a named Interest's token, the finals of a Declare that ends a get, a walk
+that lends nothing, the takes of a stopped, a lone and a group's sender, and the forgetting of the names a Push alone keeps.
+A Declare is asked whether it is a DeclFinal before its interest is read, as most are none.
+
+The estimate is -3 to -6 lines of a received declaration and no instruction. Not measured: asked for.
+
+## 65. A step lays its refusals off its line: DRX-79
+
+A program's step passes one door (`zext_session_step`, the engine's step and the read it makes), and every cell of a build
+with threads passes it twice an operation: once with nothing to read, which ends at the door, and once that reads. The second
+passes nearly every line of the first, so a line saved at the door is saved once and an instruction twice.
+
+| body, a token of session 2 with threads and the named profile, at 9e288b18afa | lines | instructions | bytes run |
+|---|--:|--:|--:|
+| `zext_session_step` | 14 | 276 | 582 |
+| `delivers_here` | 2 | 14 | 37 |
+| `read_direct` | 4 | 50 | 168 |
+| `ReaderSeat::sit` | 1 | 17 | 47 |
+
+- The refusals of a step, and the calls another thread left due on the program's transport, are marked cold.
+- A read asks whether its thread delivers by the word it read for the transmit hold, and calls no body for it. The walk of
+  those who deliver beside the owner, their places and their list, is one body out of line.
+
+The estimate is -2 to -4 lines and -8 instructions of an operation that reads, in a build with threads. Not measured: asked
+for.
+
+The two steps together, against the main they stand on (8f1bb059b0, measured): ship -96, nostd 0, pdef -112 and api -112
+bytes of code, and no RAM.
+
+## 66. A step reads its thread's word once: DRX-80
+
+With threads, a step that reads asked the platform for its thread's word at the door that refuses another thread, at the hold
+of the links, and at the seat it sits in. It is one word for all of the call.
+
+- The door hands the word it refused no one by to the engine's step (`step_reported_by`), and the read sits by it
+  (`ReaderSeat::sit_as`). Any other caller hands none, and the read asks for it as before.
+- The end of a pass flushes the log's sink only where this library installed one (`diag::install`): most processes have none,
+  and each pass called the facade's empty logger. A logger the program gives the facade itself is flushed by the program.
+
+The estimate is -16 to -24 instructions and -1 to -1.5 lines of an operation that reads, in a build with threads. Not
+measured: asked for.
+
+## 67. A declaration asks what a match needs in one place: DRX-82
+
+`SessionTables::declare` grew by 36 to 66 bytes run and 2.25 to 3.00 lines from 13f79710afe to da9076a520e (M, `decl/wtl`
+session 1). It asked whether the session holds keys back for a peer's match at four places, and looked at the caller's row as
+a second row where it is the entity's own.
+
+- What a match needs of the rows is asked behind one question, past the row's write.
+- The caller's row is read only where it is a row beside the entity's, so no step below compares the two again.
+
+The estimate is -1.3 to -2.4 lines by the bytes no longer run, and to -3 more by the arms that lay between those that are. Not
+measured: asked for.
+
+Steps 80 and 82 together, over the two steps before them (measured): ship -172, nostd -128, pdef -160 and api -128 bytes of
+code, and no RAM.

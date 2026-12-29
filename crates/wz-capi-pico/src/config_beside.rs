@@ -4,7 +4,8 @@
 //! What the program states of a config's session in tables of the config's own, through doors no
 //! numbered key carries: the shared key ids (`crate::key_ids`), what a link states apart from the
 //! session (`crate::link_settings`) and the groups joined beside the keys'
-//! (`crate::session_groups`). Most configs state none of them, so the config holds one answer for
+//! (`crate::session_groups`), and beside them the part of a document's listen list the listen key's
+//! rows do not hold. Most configs state none of them, so the config holds one answer for
 //! all: the open that reads it and the config that is made, copied and dropped ask it once, and look
 //! at a table only where a door stated one.
 
@@ -26,6 +27,11 @@ pub(crate) struct Beside {
     /// them (`zext_config_group`), which the open composes with the document's.
     #[cfg(feature = "session-groups")]
     pub(crate) groups: crate::session_groups::StatedGroups,
+    /// The groups the listen list names beside the locators the listen key's rows hold, each an
+    /// unnamed row, in the list's order. They are the rest of that key's value, so whatever writes
+    /// the key writes them with it ([`ConfigState::list_groups`]), and nothing else does.
+    #[cfg(all(feature = "config-document", feature = "session-groups"))]
+    pub(crate) listed_groups: crate::session_groups::StatedGroups,
 }
 
 /// The tables of a config, or none for one no door stated a table of. Its inside is this module's, so
@@ -53,6 +59,15 @@ impl ConfigState {
     /// asks [`Self::beside`] first, so it makes none.
     pub(crate) fn beside_mut(&mut self) -> &mut Beside {
         self.beside.0.get_or_insert_default()
+    }
+
+    /// The groups the listen list names beside its key's rows are `groups`, in place of those the
+    /// list before named.
+    #[cfg(all(feature = "config-document", feature = "session-groups"))]
+    pub(crate) fn list_groups(&mut self, groups: crate::session_groups::StatedGroups) {
+        if !groups.is_empty() || self.beside.0.is_some() {
+            self.beside_mut().listed_groups = groups;
+        }
     }
 }
 

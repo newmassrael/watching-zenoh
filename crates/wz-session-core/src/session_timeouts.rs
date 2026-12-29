@@ -50,10 +50,14 @@ pub struct SessionTimeouts {
     /// the machine's, where the life of the link's face holds it
     /// ([`crate::link_life::LinkPhase::Handshaking`]).
     pub opening_ms: u64,
-    /// `Accepting` whole-handshake -> `accepting.inactivity_timeout`
-    /// window (§2.5: 1s, zenoh-pico's `Z_TRANSPORT_ACCEPT_TIMEOUT`). A single bound armed once on
-    /// accept entry, NOT reset as the Accepting children advance. A host that stands for zenoh
-    /// states its own: `transport/unicast/accept_timeout`, ten seconds.
+    /// How long the peer of an accepted link may leave each word of its handshake unsaid ->
+    /// `accepting.inactivity_timeout` (§2.5: 1s, zenoh-pico's `Z_TRANSPORT_ACCEPT_TIMEOUT`): its
+    /// InitSyn from the acceptor's first turn on the link, its OpenSyn from the InitAck. Counted
+    /// anew at the InitAck, so an acceptor whose thread came late, and answered late, does not
+    /// judge its peer by the time it spent itself; an accept that goes nowhere holds its place for
+    /// twice this at most, as nothing else arms it again. zenoh and zenoh-pico count one time over
+    /// both, zenoh-pico reading the link once more after its time passed. A host that stands for
+    /// zenoh states its own: `transport/unicast/accept_timeout`, ten seconds.
     pub accepting_inactivity_ms: u64,
     /// `Closing` -> `closing.timeout` window (§2.5: 100ms).
     pub closing_ms: u64,
@@ -155,13 +159,11 @@ impl SessionTimeouts {
 /// when it elapses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandshakeDeadline {
-    /// The state keyed for re-arm. Each role's handshake is one bound keyed to
-    /// its parent: the two `Accepting` children (`AwaitingInitSyn` /
-    /// `SentInitAck`) map to `Accepting`, and the two
-    /// `Opening` children (`SentInitSyn` / `GotInitAck`) map to `Opening`, so
-    /// the bound is armed once on entry and is NOT reset as the children
-    /// advance. The per-phase keys (`LinkOpening` / `Closing`) re-arm on
-    /// entry to that exact state, so a stale deadline that elapses after the
+    /// The state keyed for re-arm. The initiator's handshake is one bound keyed to
+    /// its parent: the two `Opening` children (`SentInitSyn` / `GotInitAck`) map
+    /// to `Opening`, so the bound is armed once on entry and is NOT reset as the
+    /// children advance. The other keys (`LinkOpening`, the two `Accepting`
+    /// children, `Closing`) re-arm on entry to that exact state, so a stale deadline that elapses after the
     /// phase advanced is keyed to a state that is no longer current and is
     /// discarded by the drive loop's key comparison (R311fa staleness rule).
     pub arming_key: SessionFsmUnicastState,
@@ -199,7 +201,7 @@ pub fn handshake_deadline_for(
         // `session-unicast-accept` only (the session machine states that gate).
         #[cfg(feature = "session-unicast-accept")]
         S::AwaitingInitSyn | S::SentInitAck => (
-            S::Accepting,
+            state,
             timeouts.accepting_inactivity_ms,
             E::AcceptingInactivityTimeout,
         ),
@@ -224,11 +226,11 @@ pub fn handshake_deadline_for(
 /// inline — both session drive loops (the handshake-open loop in
 /// `session_open` and the steady-state loop in `session_glue`) share this,
 /// so the §2.5 deadline ownership has a single implementation:
-///   - per-phase deadlines (LinkOpening / Closing) re-arm on entry to their
-///     arming state;
-///   - the `Opening` children share the parent `Opening` key and the two
-///     `Accepting` children the parent `Accepting` key, so each role's
-///     whole-handshake bound is armed once and not reset as they advance;
+///   - per-phase deadlines (LinkOpening / the two `Accepting` children /
+///     Closing) re-arm on entry to their arming state;
+///   - the `Opening` children share the parent `Opening` key, so the
+///     initiator's whole-handshake bound is armed once and not reset as they
+///     advance;
 ///   - a state with no host handshake deadline disarms the tracker.
 pub struct HandshakeDeadlineTracker {
     timeouts: SessionTimeouts,
@@ -277,8 +279,8 @@ impl HandshakeDeadlineTracker {
     /// `now_ms` is the runtime monotonic clock reading; it is consumed
     /// only when (re-)arming — i.e. when the arming-state key changes — so
     /// the per-phase deadlines measure from entry to their state and the
-    /// `Opening` and `Accepting` bounds keep their original armed-at instant
-    /// across the child transitions. A state with no deadline disarms the tracker so
+    /// `Opening` bound keeps its original armed-at instant across the child
+    /// transitions. A state with no deadline disarms the tracker so
     /// a later re-entry re-arms from its own entry instant.
     ///
     /// A bound is counted from the end of the millisecond `now_ms` names, so the deadline never
@@ -440,15 +442,11 @@ mod tests {
 
     #[cfg(feature = "session-unicast-accept")]
     #[test]
-    fn accepting_children_share_the_parent_arming_key() {
-        // The whole-handshake bound is armed once on accept entry: both
-        // children carry the Accepting key + the same window, so the
-        // drive loop's key comparison keeps the original armed-at stamp as
-        // the children advance.
+    fn accepting_children_arm_the_same_window_each_at_its_entry() {
         let t = SessionTimeouts::spec_defaults();
         for child in [S::AwaitingInitSyn, S::SentInitAck] {
             let hd = handshake_deadline_for(child, &t).expect("accept deadline");
-            assert_eq!(hd.arming_key, S::Accepting);
+            assert_eq!(hd.arming_key, child);
             assert_eq!(hd.deadline_ms, 1_000);
             assert_eq!(hd.event, E::AcceptingInactivityTimeout);
         }
@@ -485,26 +483,29 @@ mod tests {
         );
     }
 
+    /// The peer of an accepted link has the window for its OpenSyn from the InitAck, however late
+    /// the turn that sent it came, past the InitSyn's deadline included; and no later turn in
+    /// either wait moves its deadline, so the two windows are all an accept can hold its place for.
+    /// Turned red by a window counted once over both, or one armed again at a later turn.
     #[cfg(feature = "session-unicast-accept")]
     #[test]
-    fn tracker_accepting_children_keep_one_stamp() {
-        let mut tr = HandshakeDeadlineTracker::new(SessionTimeouts::spec_defaults());
-        // Armed on first Accepting child in the millisecond 1000 -> 1001 + 1000.
-        assert_eq!(
-            tr.poll(S::AwaitingInitSyn, 1_000),
-            Some((2_001, E::AcceptingInactivityTimeout))
-        );
-        // The child advances and is polled again, now=1500/1800 — the
-        // whole-handshake bound keeps its original armed_at (1001), so the
-        // deadline stays 2001 (NOT re-armed to 2501/2801).
-        assert_eq!(
-            tr.poll(S::SentInitAck, 1_500),
-            Some((2_001, E::AcceptingInactivityTimeout))
-        );
-        assert_eq!(
-            tr.poll(S::SentInitAck, 1_800),
-            Some((2_001, E::AcceptingInactivityTimeout))
-        );
+    fn tracker_gives_the_peer_of_an_accepted_link_the_window_for_each_word() {
+        for answered in [1_500, 2_001, 9_000] {
+            let mut tr = HandshakeDeadlineTracker::new(SessionTimeouts::spec_defaults());
+            for now in [1_000, 1_400] {
+                assert_eq!(
+                    tr.poll(S::AwaitingInitSyn, now),
+                    Some((2_001, E::AcceptingInactivityTimeout))
+                );
+            }
+            for now in [answered, answered + 700] {
+                assert_eq!(
+                    tr.poll(S::SentInitAck, now),
+                    Some((answered + 1_001, E::AcceptingInactivityTimeout)),
+                    "answered at {answered}"
+                );
+            }
+        }
     }
 
     #[test]

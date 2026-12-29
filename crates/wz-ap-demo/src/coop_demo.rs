@@ -20,7 +20,7 @@
 use std::any::Any;
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz::ext::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatch};
 use wz::runtime_tokio::declaration_aggregation::DeclarationAggregation;
@@ -46,8 +46,6 @@ use crate::args::{
 const BURST_COUNT: usize = 5;
 /// The wait between two of them.
 const BURST_INTERVAL: Duration = Duration::from_millis(200);
-/// How long a publisher or a query waits for the session to reach a node.
-const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the run looks at the nodes its session reaches.
 const WATCH_PERIOD: Duration = Duration::from_millis(100);
 
@@ -794,16 +792,11 @@ pub(crate) fn listening_lines(locators: &[String], listen: &str) -> Vec<String> 
         .collect()
 }
 
-/// Wait until `session` reaches a node, or [`REACH_TIMEOUT`] passes.
-async fn reached(session: &Session) -> bool {
-    let deadline = Instant::now() + REACH_TIMEOUT;
+/// Wait until `session` reaches a node. The run's end lets go of a task that still waits.
+async fn reached(session: &Session) {
     while !reaches_a_node(session) {
-        if Instant::now() >= deadline {
-            return false;
-        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    true
 }
 
 /// The locators `session`'s ports got.
@@ -1395,14 +1388,7 @@ fn declare_matching_publisher(
 /// session reaches a node, logging each reading that differs from the one before.
 async fn poll_matching(session: Arc<Session>, publisher: Arc<zenoh::pubsub::Publisher<'static>>) {
     let keyexpr = publisher.key_expr().to_string();
-    if !reached(&session).await {
-        log::warn!(
-            "wz-ap-demo: matching_poll_task gave up waiting for the session to reach a node \
-             after {}ms; it has nothing to poll against",
-            REACH_TIMEOUT.as_millis()
-        );
-        return;
-    }
+    reached(&session).await;
     log::info!("wz-ap-demo: POLLING MATCHING STATUS keyexpr='{keyexpr}' session-matching=on");
     let mut last = None;
     loop {
@@ -1497,14 +1483,7 @@ fn declare_matching_querier(
 /// id: the zenoh API gives a get none.
 async fn liveliness_get(session: Arc<Session>, spec: LivelinessGetSpec) {
     let LivelinessGetSpec { keyexpr, after_ms } = spec;
-    if !reached(&session).await {
-        log::warn!(
-            "wz-ap-demo: liveliness_get_task gave up waiting for the session to reach a node \
-             after {}ms",
-            REACH_TIMEOUT.as_millis()
-        );
-        return;
-    }
+    reached(&session).await;
     if let Some(ms) = after_ms {
         log::info!(
             "wz-ap-demo: liveliness_get_task holding the get {ms}ms after Established \
@@ -1544,13 +1523,7 @@ async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
         publish_after_ms,
         ..
     } = spec;
-    if !reached(&session).await {
-        log::warn!(
-            "wz-ap-demo: publisher_task gave up waiting for the session to reach a node after {}ms",
-            REACH_TIMEOUT.as_millis()
-        );
-        return;
-    }
+    reached(&session).await;
     if let Some(ms) = publish_after_ms {
         log::info!("wz-ap-demo: publisher_task holding the burst {ms}ms (--publish-after-ms)");
         tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -1581,13 +1554,7 @@ async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
 /// ends ([`crate::group_join`]).
 #[cfg(feature = "group")]
 async fn join_group(session: Arc<Session>, spec: GroupJoinSpec) {
-    if !reached(&session).await {
-        log::warn!(
-            "wz-ap-demo: group_join gave up waiting for the session to reach a node after {}ms",
-            REACH_TIMEOUT.as_millis()
-        );
-        return;
-    }
+    reached(&session).await;
     crate::group_join::group_join(session.as_ref(), &spec, crate::group_join::logged).await;
 }
 
@@ -1711,14 +1678,7 @@ pub(crate) fn log_line(line: &str) {
 /// burst asks.
 #[cfg(feature = "advanced")]
 async fn advanced_publish(session: Arc<Session>, spec: AdvancedPublishSpec) {
-    if !reached(&session).await {
-        log::warn!(
-            "wz-ap-demo: advanced_publisher_task gave up waiting for the session to reach a node \
-             after {}ms",
-            REACH_TIMEOUT.as_millis()
-        );
-        return;
-    }
+    reached(&session).await;
     let publisher = match publish_burst(&session, &spec, log_line).await {
         Ok(publisher) => publisher,
         Err(e) => {
@@ -1794,13 +1754,7 @@ fn query_attachment(pairs: Option<&[(String, String)]>) -> Option<Vec<u8>> {
 /// Ask what `spec` asks once the session reaches a node, logging the replies and their end as
 /// `answers` says.
 async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerSpec) {
-    if !reached(&session).await {
-        log::warn!(
-            "wz-ap-demo: query_task gave up waiting for the session to reach a node after {}ms",
-            REACH_TIMEOUT.as_millis()
-        );
-        return;
-    }
+    reached(&session).await;
     if let Some(ms) = spec.after_ms {
         tokio::time::sleep(Duration::from_millis(ms)).await;
         log::info!("wz-ap-demo: query_task hold elapsed after {ms}ms");

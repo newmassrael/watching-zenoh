@@ -43,10 +43,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use wz_host_test_support::loopback_cert_key_pem_expiring_at;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, demo_log_filter, line_with, read_captured,
-    spawn_zenohd_tcp_tls, wait_for_substring, wz_ap_demo_binary, zenohd_binary, ChildGuard,
-    PortReservation,
+    assert_demo_binary_newer_than_sources, demo_log_filter, read_captured, spawn_zenohd_tcp_tls,
+    wz_ap_demo_binary, zenohd_binary, ChildGuard, PortReservation,
 };
+use zenoh::{Session, Wait};
+
+use super::router_events::client_of;
 
 /// How long the listener's certificate is valid from the moment it is made: room for zenohd to
 /// start, pass its readiness probe and be dialed, with the expiry still ahead.
@@ -112,43 +114,32 @@ fn dialer_command(dialer: Dialer, document: &Path) -> Command {
     }
 }
 
-/// GET `@/*/router` off the listening zenohd over its `tcp/` port with a wz `--query` client and
-/// return the reply body, unescaped. A third process, so the listing is zenohd's own account.
-fn zenohd_admin_report(tcp_port: u16) -> String {
-    const REPLY_NEEDLE: &str = "REPLY RECEIVED";
-    let stderr = tempfile::tempfile().expect("tempfile for the admin querier's stderr");
-    let writer = stderr.try_clone().expect("dup the admin querier's stderr");
-    let mut reader = stderr;
-    let mut querier = ChildGuard::wrap(
-        "wz-ap-demo (zenohd adminspace querier)",
-        Command::new(wz_ap_demo_binary())
-            .arg("--connect")
-            .arg(format!("127.0.0.1:{tcp_port}"))
-            .arg("--query")
-            .arg("@/*/router")
-            .arg("--on-query-reply-log")
-            .env("RUST_LOG", demo_log_filter())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(writer))
-            .spawn()
-            .expect("spawn the adminspace querier"),
-    );
-    let captured = wait_for_substring(&mut reader, REPLY_NEEDLE, Duration::from_secs(20));
-    let _ = querier.child_mut().kill();
-    let _ = querier.child_mut().wait();
-    let captured =
-        captured.unwrap_or_else(|e| panic!("zenohd never answered the @/*/router GET: {e}"));
-    let line = line_with(&captured, REPLY_NEEDLE)
-        .unwrap_or_else(|| panic!("no {REPLY_NEEDLE} line in the querier capture:\n{captured}"));
-    line.replace("\\\"", "\"")
+/// What the listening zenohd answers a GET of `@/*/router` with, asked on `asker`, a client of its
+/// `tcp/` port: the listing is zenohd's own account.
+fn zenohd_admin_report(asker: &Session) -> String {
+    let replies = asker
+        .get("@/*/router")
+        .wait()
+        .expect("the client sends its query");
+    let reply = replies
+        .recv()
+        .expect("zenohd answers the @/*/router GET before it ends it");
+    match reply.result() {
+        Ok(sample) => sample
+            .payload()
+            .try_to_string()
+            .expect("zenohd reports itself in text")
+            .into_owned(),
+        Err(error) => panic!("zenohd answered the @/*/router GET with an error: {error:?}"),
+    }
 }
 
 /// The dialer's ends of the `tls/` links the listening zenohd lists, each a locator such as
 /// `tls/127.0.0.1:58058`. The querier's own session is over `tcp/`, a link's ends are the only
 /// `src`/`dst` fields of the report, and the end on `tls_port` is the listener's, so what is
 /// left names one link: a redial comes from another port.
-fn tls_dialer_ends(tcp_port: u16, tls_port: u16) -> Vec<String> {
-    let report = zenohd_admin_report(tcp_port);
+fn tls_dialer_ends(asker: &Session, tls_port: u16) -> Vec<String> {
+    let report = zenohd_admin_report(asker);
     let listener_end = format!(":{tls_port}");
     let mut ends = Vec::new();
     for field in ["\"dst\":\"", "\"src\":\""] {
@@ -202,9 +193,10 @@ fn observe(dialer: Dialer, close: Option<bool>) -> (Seen, String) {
             .unwrap_or_else(|e| panic!("spawn {dialer:?}: {e}")),
     );
 
+    let asker = client_of(&format!("tcp/127.0.0.1:{tcp_port}"));
     let mut before = Vec::new();
     while Instant::now() + LISTED_BEFORE_EXPIRY < deadline {
-        before = tls_dialer_ends(tcp_port, tls_port);
+        before = tls_dialer_ends(&asker, tls_port);
         if !before.is_empty() {
             break;
         }
@@ -213,7 +205,7 @@ fn observe(dialer: Dialer, close: Option<bool>) -> (Seen, String) {
     let listed_before = !before.is_empty();
     let kept_after = if listed_before {
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + READ_AFTER_EXPIRY);
-        tls_dialer_ends(tcp_port, tls_port)
+        tls_dialer_ends(&asker, tls_port)
             .iter()
             .any(|end| before.contains(end))
     } else {

@@ -824,8 +824,21 @@ body holds the link made and the refusal a second time.
 | either step | `dial::step`: the walk's first address, or the one after the address refused, both by one call of `walk_on` |
 | deleted | `Dial::begin_on`, `Dial::ask_on`, `dial::ask`, `dial::ask_over`; `dial::begin` is the tests' alone |
 
-Estimated: 200 to 400 bytes less code, and a first address begun 80 to 100 bytes less deep. In a build whose links are
-the program's the frame of `step_dial` is larger than these; it is read once that build is measured.
+**M** (`24b00e97c91` to `295059a4f88`): flash nostd -288, pdef -272, api -288, RAM 0 in each; in the plain image the
+engine's `dial` takes 72 bytes and `step_dial` 104 as before, so an address first begun lies 80 less deep. In a build
+whose links are the program's the frame of `step_dial` is larger than these and was not read.
+
+With it the replacement of the dial, DL to DL-5, is complete:
+
+| what was promised | what it came to |
+|---|---|
+| the stack of a second session's open in one thread below 3,096 bytes, from 3,160 | 3,000; under a profile 2,904 and 2,936 **M** (`077fdbea9ac` to `87dcca0178f`, before DL-5) |
+| the bytes of code DL-3 and DR-1 left owed: nostd +288, pdef +160, api +192 | repaid by DL-5: 0, -112, -96 over the three |
+| no byte of RAM | none in any step measured; DL-4's images were not measured by themselves |
+| one body for every step of a dial, none of the old beside it | `dial::step`; every body the steps list as deleted is gone |
+
+The deepest call of that scene is no longer an open's: it is a message handed to its callback, at 3,160, which is not
+this replacement's.
 
 ## 9. Completion
 
