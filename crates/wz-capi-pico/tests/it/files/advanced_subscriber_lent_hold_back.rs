@@ -412,13 +412,13 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole() {
+    let _program = crate::programs::admit();
     const KEYS: [&std::ffi::CStr; 4] = [
         c"demo/lent/four/a",
         c"demo/lent/four/b",
         c"demo/lent/four/c",
         c"demo/lent/four/c",
     ];
-    let _program = crate::programs::admit();
     for (within, numbered) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
         // A session's own cache answers it where the build answers a session itself.
         let answers_itself = cfg!(all(

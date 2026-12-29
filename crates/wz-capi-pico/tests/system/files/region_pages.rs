@@ -1532,9 +1532,9 @@ fn an_advanced_subscribers_declaration_writes_few_pages() {
         ze_advanced_subscriber_options_default, ze_declare_advanced_subscriber,
     };
     use wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS;
+    let _program = crate::programs::admit();
     /// More pages than one declaration writes, and far fewer than its span has.
     const MOST: usize = 12;
-    let _program = crate::programs::admit();
     // A process of the test's own: what another test maps is not read as a session's block.
     if enter_network(
         "multicast-loopback",
@@ -1603,11 +1603,11 @@ fn an_advanced_subscribers_declaration_writes_few_pages() {
 #[test]
 fn undeclaring_publishers_that_never_put_writes_no_page() {
     use wz_capi_pico::{z_declare_publisher, z_publisher_drop, z_publisher_move};
+    let _program = crate::programs::admit();
     const MANY: usize = 96;
     if wz_session_core::caps::MAX_PUBLISHERS < MANY {
         return;
     }
-    let _program = crate::programs::admit();
     // A process of the test's own: what another test maps is not read as a session's block.
     if enter_network(
         "multicast-loopback",
