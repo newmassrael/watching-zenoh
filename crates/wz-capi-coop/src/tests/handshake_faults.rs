@@ -821,6 +821,102 @@ fn a_refusal_over_udp_ends_the_open_at_once() {
     }
 }
 
+/// The last message of a node that goes in the middle of its handshake that its peer heard, and what
+/// the peer holds of it then: a link half open, and one that is up.
+const CUT_AFTER: [Message; 2] = [Message::InitSyn, Message::OpenSyn];
+
+/// A node that goes in the middle of its handshake over `udp/` holds up no other that dials from its
+/// address: the peer lets go of the half-open link and opens the new node's at once. A link that is up
+/// goes on beside the new one until that is, as the node may have restarted there or not.
+#[test]
+fn another_nodes_init_over_udp_ends_a_half_open_link_at_its_address() {
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for pending in [1, client_config().accept_pending] {
+            for last in CUT_AFTER {
+                each_seed(|seed| {
+                    let cell = format!(
+                        "seed {seed:#x}, {}, {pending} at once, cut after {last:?}",
+                        named(&policy)
+                    );
+                    let sim = Sim::new(seed);
+                    let listener = udp_listening(&sim, pending, 4, policy);
+                    sim.relay(DIALLER, RELAY);
+                    let opened = opens_behind_a_cut_one(
+                        &sim,
+                        &listener,
+                        last,
+                        100,
+                        udp_message,
+                        |of, ms| {
+                            let zid = if of == Dialled::Cut { 0xc5 } else { 0xc6 };
+                            udp_dialling_as(&sim, zid, policy, ms)
+                        },
+                    );
+                    if let Err(why) = opened {
+                        red.lock().unwrap().push(format!("{cell}: {why}"));
+                    }
+                });
+            }
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The same over `dtls/`, where the new node's hello comes first.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn another_nodes_init_over_dtls_ends_a_half_open_link_at_its_address() {
+    use super::psk_sessions::{dialling_under, listening_under};
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for last in CUT_AFTER {
+            each_seed(|seed| {
+                let cell = format!("seed {seed:#x}, {}, cut after {last:?}", named(&policy));
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+                sim.relay(SESSION_HOST, RELAY);
+                let opened =
+                    opens_behind_a_cut_one(&sim, &listener, last, 100, dtls_message(), |of, ms| {
+                        let zid = if of == Dialled::Cut { 0xc1 } else { 0xc2 };
+                        dialling_under(&sim, SESSION_HOST, zid, &endpoint, policy, ms)
+                    });
+                if let Err(why) = opened {
+                    red.lock().unwrap().push(format!("{cell}: {why}"));
+                }
+            });
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The listener ends a half-open link for another node's InitSyn with no word to its address, which is
+/// that node's now: it is answered by the InitAck alone, and opens with every place the listener has for
+/// handshakes and for links taken by the first.
+#[test]
+fn a_half_open_link_ends_for_another_nodes_init_with_no_word() {
+    for policy in policies() {
+        for faces in [1, 4] {
+            each_seed(|seed| {
+                let cell = format!("seed {seed:#x}, {}, {faces} links", named(&policy));
+                let sim = Sim::new(seed);
+                let listener = udp_listening(&sim, 1, faces, policy);
+                let _steps = sim.beside(&listener);
+                let mut node = Node::on(DIALLER);
+                for zid in 0..3 {
+                    let heard = node.says(&sim, &Node::init_syn(Node::ZID + zid));
+                    Node::cookie(&heard).unwrap_or_else(|why| panic!("{cell}, node {zid}: {why}"));
+                }
+                node.opens(&sim, Node::ZID + 3)
+                    .unwrap_or_else(|why| panic!("{cell}: {why}"));
+                assert_eq!(listener.faces_up(), 1, "{cell}");
+            });
+        }
+    }
+}
+
 /// A `dtls/` port whose flight to a new peer the network lost, the peer silent since, sends it again
 /// a second after it by its own clock, whether or not it holds a link that stands, to a program that
 /// reads it without waiting; and tells that program, at each read before, to read it again no later
