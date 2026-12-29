@@ -140,7 +140,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * message alone, and the messages after it are dropped there at once while it
  * has no room, until it took one message more: from then on one is waited for
  * again, so a peer slower than its sender holds it for one wait at most for
- * each message it takes. While another thread's put waits for a peer's room,
+ * each message it takes. One wait in vain is that of every such message until
+ * the peer takes more, so the first that is refused may come back with no wait:
+ * the one before it waited the whole of it, found room at its end and answered
+ * as sent. While another thread's put waits for a peer's room,
  * one that may be dropped is dropped there at once and counted, whatever wait is
  * stated: only a build with tx-held-wait, under that policy, has it wait out of
  * its own wait_before_drop. At a wait_before_drop of 0 such a message waits for
