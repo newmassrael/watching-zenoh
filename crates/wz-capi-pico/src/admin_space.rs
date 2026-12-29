@@ -60,6 +60,8 @@
 //!   `tls/` locator) reports `{}` in pico too.
 //! - A link kind pico does not have (QUIC, unixpipe, ...) reports its protocol
 //!   name as its `type`, where pico could not encode the document at all.
+//! - A query whose documents did not all leave is answered with one error behind those that did;
+//!   pico logs the refusal alone, so its asker cannot tell a lost document from none.
 
 use alloc::sync::Arc;
 
@@ -366,12 +368,12 @@ impl Answerer {
     }
 }
 
+/// What writes a query's answers into its responder.
+type WritesAnswers<'a> = dyn FnMut(&mut dyn ReplyOut) + 'a;
+
 /// Answer a query, through `answer`, with the records `write` writes ([`send_records`]), or with an
 /// error where they could be written into no area ([`with_written`]).
-fn answer_written(
-    write: &dyn Fn(&mut dyn PieceOut),
-    answer: &dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)),
-) {
+fn answer_written(write: &dyn Fn(&mut dyn PieceOut), answer: &dyn Fn(&mut WritesAnswers<'_>)) {
     let written = with_written(write, |records| {
         answer(&mut |out| send_records(out, records));
     });
