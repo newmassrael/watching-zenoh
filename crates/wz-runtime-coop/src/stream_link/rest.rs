@@ -311,8 +311,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // ends at once on a stream that failed.
     //
     // A datagram socket takes each datagram whole at its send, so a datagram link's ring owes
-    // nothing.
+    // nothing. One that keeps a datagram for its socket's room owes that.
     pub(crate) fn owes_write(&self) -> bool {
+        #[cfg(feature = "app-link")]
+        if self.tx.keeps_for_room() {
+            return true;
+        }
         self.owes_its_end() || (!self.framing().opening() && self.owes())
     }
 

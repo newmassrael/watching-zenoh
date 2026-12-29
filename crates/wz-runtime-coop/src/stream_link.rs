@@ -2888,6 +2888,10 @@ pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     /// [`Self::of_group`]).
     #[cfg(feature = "multicast-send-hold")]
     holds: bool,
+    /// Whether that frame is offered again once the socket has room, which the read of the link
+    /// waits for ([`Self::holding`]), and not at a tick.
+    #[cfg(feature = "app-link")]
+    by_room: bool,
     /// Whether the link sends to a group and reads nothing ([`Self::of_group`]).
     #[cfg(feature = "group")]
     reads_nothing: bool,
@@ -2917,6 +2921,8 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
+            #[cfg(feature = "app-link")]
+            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -2957,6 +2963,8 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
+            #[cfg(feature = "app-link")]
+            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -2978,12 +2986,14 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     }
 
     /// The same opening, of a datagram link that keeps a frame its socket had no room for and
-    /// offers it again: one over the program's transport, whose send answers at once and whose
-    /// session may be driven by the program's own steps, so no sender can wait there.
+    /// offers it again once it has: one over the program's transport, whose send answers at once
+    /// and whose session may be driven by the program's own steps, so no sender can wait there. The
+    /// link says it owes its stack a write meanwhile, so whoever reads it waits for the room too.
     #[cfg(feature = "app-link")]
     pub(crate) fn holding(self) -> Self {
         Self {
             holds: true,
+            by_room: true,
             ..self
         }
     }
@@ -3158,7 +3168,8 @@ mod tx_half {
         /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
         /// under it moved the ring ([`MOVED`]), and whether the stream took bytes of what it was
         /// owed since that was last asked ([`TOOK`]), and, where a send waits in the link, whether the
-        /// link ended in such a wait ([`ENDED_A_WAIT`]): the ring is reached only under a hold, so
+        /// link ended in such a wait ([`ENDED_A_WAIT`]), and, over the program's transport, whether a
+        /// datagram link keeps a frame for its socket's room ([`FOR_ROOM`]): the ring is reached only under a hold, so
         /// what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
@@ -3240,11 +3251,28 @@ mod tx_half {
     #[cfg(all(feature = "keeps-rest", wz_waits_in_call))]
     const ENDED_A_WAIT: u8 = 1 << 4;
 
-    /// What a let-go of the half keeps of its word until it is asked (`TxHalf::let_go`).
+    /// A datagram link keeps a frame its socket had no room for, which it offers again once the
+    /// socket has (`TxHold::note_for_room`).
+    #[cfg(feature = "app-link")]
+    const FOR_ROOM: u8 = 1 << 5;
+
+    /// What says of a half let go of that the link owes its stack (`TxHalf::owed_if_free`).
+    #[cfg(feature = "app-link")]
+    const OWES: u8 = OWED | FOR_ROOM;
+    #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
+    const OWES: u8 = OWED;
+
+    /// What stands in the half's word until it is asked.
     #[cfg(all(feature = "keeps-rest", wz_waits_in_call))]
-    const KEPT: u8 = TOOK | ENDED_A_WAIT;
+    const ASKED: u8 = TOOK | ENDED_A_WAIT;
     #[cfg(all(feature = "keeps-rest", not(wz_waits_in_call)))]
-    const KEPT: u8 = TOOK;
+    const ASKED: u8 = TOOK;
+
+    /// What a let-go of the half keeps of its word (`TxHalf::let_go`).
+    #[cfg(feature = "app-link")]
+    const KEPT: u8 = ASKED | FOR_ROOM;
+    #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
+    const KEPT: u8 = ASKED;
 
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
@@ -3338,13 +3366,19 @@ mod tx_half {
                 && self.word.fetch_and(!TOOK, Ordering::Relaxed) & TOOK != 0
         }
 
-        /// Whether the ring owed its stream a record as the last hold of the half let go, read
-        /// with no hold of it; `None` while a hold stands, whose holder tells what it leaves as it
-        /// lets go.
+        /// Whether the ring owed its stream a record, or its socket a frame kept for its room, as
+        /// the last hold of the half let go, read with no hold of it; `None` while a hold stands,
+        /// whose holder tells what it leaves as it lets go.
         #[cfg(feature = "keeps-rest")]
         pub(super) fn owed_if_free(&self) -> Option<bool> {
             let word = self.word.load(Ordering::Acquire);
-            (word & HELD == 0).then_some(word & OWED != 0)
+            (word & HELD == 0).then_some(word & OWES != 0)
+        }
+
+        /// Whether the link keeps a frame for its socket's room ([`TxHold::note_for_room`]).
+        #[cfg(feature = "app-link")]
+        pub(super) fn keeps_for_room(&self) -> bool {
+            self.word.load(Ordering::Acquire) & FOR_ROOM != 0
         }
 
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
@@ -3501,6 +3535,15 @@ mod tx_half {
         #[cold]
         pub(super) fn note_ended_a_wait(&self) {
             self.mark(ENDED_A_WAIT);
+        }
+
+        /// Note whether the link keeps a frame its socket had no room for, to be offered again once
+        /// the socket has: what it owes its stack then, beside its ring.
+        #[cfg(feature = "app-link")]
+        pub(super) fn note_for_room(&self, kept: bool) {
+            let word = self.half.word.load(Ordering::Relaxed) & !FOR_ROOM;
+            let kept = if kept { FOR_ROOM } else { 0 };
+            self.half.word.store(word | kept, Ordering::Relaxed);
         }
 
         #[cfg(feature = "keeps-rest")]
@@ -3728,6 +3771,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             flow,
             #[cfg(feature = "multicast-send-hold")]
             holds,
+            #[cfg(feature = "app-link")]
+            by_room,
             #[cfg(feature = "group")]
             reads_nothing,
         } = over;
@@ -3737,6 +3782,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let peer = DatagramPeer::new(*P::Datagrams::held(peer));
                 #[cfg(feature = "multicast-send-hold")]
                 peer.paced.hold_refused(holds);
+                #[cfg(feature = "app-link")]
+                peer.paced.offer_by_room(by_room);
                 at.write(FlowKind::datagram(peer))
             }
         });
