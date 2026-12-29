@@ -397,7 +397,6 @@ struct StreamEnd {
     /// stream's end, and a write goes on to the peer, which reads still.
     peer_shut: bool,
     /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
-    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     acked: u32,
 }
 
@@ -412,7 +411,6 @@ impl StreamEnd {
             end_read: false,
             shut: false,
             peer_shut: false,
-            #[cfg(any(wz_owes_answers, wz_peer_progress))]
             acked: 0,
         }
     }
@@ -1441,7 +1439,6 @@ impl NetState {
             self.torn_writes.push((take, went));
         }
         let bytes = &bytes[..went];
-        #[cfg(any(wz_owes_answers, wz_peer_progress))]
         if let Some(end) = self.streams.get_mut(&id) {
             end.acked = end.acked.wrapping_add(went as u32);
         }
