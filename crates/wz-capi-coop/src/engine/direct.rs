@@ -2524,27 +2524,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         } else {
             #[cfg(feature = "liveliness")]
             if token {
-                #[cfg(all(feature = "group", wz_counts_others))]
-                if let Some(id) = self.undeclared_beside(&held.0, declare) {
-                    // What the member that sent it holds by that id waits for its answer.
-                    let mut moved = false;
-                    if let Some(id) = id {
-                        use wz_session_core::multicast_member_scope::Retraction;
-                        Retraction::of_token(id).lend(|record| {
-                            if let Some(gone) = record.lent_declare() {
-                                moved = self.declare_token(&mut taken, gone);
-                            }
-                        });
-                    } else if let Some(group) = &self.group {
-                        group.notes.note_unread(declare.sender());
-                    }
-                    if let Some(held) = taken {
-                        self.end_declare(held, quiet && !moved);
-                    }
-                    #[cfg(wz_leaves_answers)]
-                    self.answer_handed();
-                    return true;
-                }
                 let moved = self.declare_token(&mut taken, declare);
                 #[cfg(feature = "group")]
                 let moved = if self.id_held() {
@@ -3508,24 +3487,37 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
-    /// The token `declare` takes back, where a member of the group names by its id one its node says
-    /// at another address (`registry::undeclared_beside`).
+    /// Have the token `declare` names held under the name its member gives it
+    /// (`registry::name_token`), before it is read. Whether that member took back one by an id that
+    /// names none it was heard to say: it is asked for what it holds instead.
     #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
     #[inline(always)]
-    fn undeclared_beside(
+    fn names_none(
         &self,
-        core: &EngineState<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
-    ) -> Option<Option<u64>> {
+    ) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as Body;
         // One no member said names the very row it takes away.
-        self.group.as_ref().filter(|group| !group.left)?;
-        let id = wz_session_core::declare::remote::undeclared_token(declare.view())?;
-        super::registry::undeclared_beside(
-            &core.faces,
-            self.records.face.at(),
-            declare.sender(),
-            id,
-        )
+        let Some(group) = self.group.as_ref().filter(|group| !group.left) else {
+            return false;
+        };
+        let (at, sender) = (self.records.face.at(), declare.sender());
+        let (id, asks) = match &declare.view().body {
+            Body::CodecZenohDeclToken(decl) => (decl.id, group.notes.stands_beside(sender)),
+            Body::CodecZenohUndeclToken(undecl) => (undecl.id, undecl.id != 0),
+            _ => return false,
+        };
+        let id = wz_session_core::wire_id::sender_entity_id(sender, id);
+        let place = core.faces.get(at).filter(|_| asks);
+        if place.is_none_or(|place| place.row.peer.tokens().names(id)) {
+            return false;
+        }
+        let none = super::registry::name_token(&mut core.app, &mut core.faces, at, declare);
+        if none {
+            group.notes.note_unread(sender);
+        }
+        none
     }
 
     /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.
@@ -3608,6 +3600,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .takes
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(feature = "group", wz_counts_others))]
+        if self.names_none(&mut core.0, declare) {
+            return false;
+        }
         let mut room = TokenRoom::default();
         let tables = tables(&core.0.app);
         room.news.read_after(tables.last_entity_id());
