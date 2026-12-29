@@ -4084,9 +4084,8 @@ pub(crate) struct Takes {
     /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     #[cfg(any(feature = "push", all(feature = "listen", wz_face_places)))]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
-    /// The rows a publish's passes read to send a face its leg (`Session::walk_face_legs`) or to
-    /// judge a face past the first under `every-face` (`Session::held_past_first`): one a face
-    /// the set names, so a set of one face is read once.
+    /// The rows a publish's passes read to send a face its leg (`Session::walk_face_legs`): one a
+    /// face the set names, so a set of one face is read once.
     #[cfg(wz_face_writes)]
     pub(crate) rows_walked: core::sync::atomic::AtomicUsize,
     /// The reads of what a link kept of a send's chain before a pass sent to it again
@@ -4178,9 +4177,9 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
     /// The droppable publishes that tried a face's or a group's row's send place and found it
-    /// held, each counted before it is answered by the place's holder
-    /// (`direct::Session::behind_held_place`).
-    #[cfg(all(feature = "push", wz_put_marks))]
+    /// held, each counted before it waits for its turn there or is answered by the place's holder
+    /// (`direct::Session::place_in_turn`, `direct::Session::behind_held_place`).
+    #[cfg(wz_place_turns)]
     pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
@@ -6793,13 +6792,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// pico's try of that transport's transmit lock finds it taken; zenoh's asks that face alone
     /// for room within `wait_us`; and a build without the held-conduit wait (`tx-held-wait`)
     /// answers either profile as pico's, with no face asked. Asked where a face's send place is
-    /// held apart from the session's lock: a build whose faces share that lock as their one place
-    /// (`wz_one_send_place`) finds none held, the one-lock form (`wz_one_lock`) sends under the
-    /// session's lock, and one thread on one link (`wz_one_link`) finds no other send's hold.
-    #[cfg(all(
-        feature = "push",
-        not(any(wz_one_send_place, wz_one_lock, wz_one_link))
-    ))]
+    /// held apart from the session's lock by a send that may wait there for its link's room
+    /// (`wz_put_marks`): elsewhere a leg waits for its turn on the place
+    /// (`direct::Session::place_in_turn`).
+    #[cfg(wz_put_marks)]
     pub(crate) fn for_held_place(&self, held_drop: HeldDrop, at: usize, wait_us: u64) -> Room {
         self.for_held(
             held_drop,

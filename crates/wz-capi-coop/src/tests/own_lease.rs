@@ -25,18 +25,18 @@ use super::sim::{
     SimEngine, StandIn, STAND_IN_AT,
 };
 use super::{CatchAll, Stated};
-use crate::{CoopConfig, DialSet, EngineHold};
+use crate::{CoopConfig, CoopLinks, DialSet, EngineHold, Session};
 
 /// The lease the session and its peers advertise, short so the ticks pass in a few moves of the
 /// clock.
-const LEASE_MS: u64 = 600;
+pub(super) const LEASE_MS: u64 = 600;
 
 /// The tick of that lease in which the session keeps a silent link alive (`KeepAliveConf::PICO`).
 const TICK_MS: u64 = LEASE_MS / 3;
 
 /// How many ticks a blocking callback of these tests holds the read for: past a lease of the
 /// session's and one of a peer's whose last word came a tick before it.
-const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
+pub(super) const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
 /// The reads a test makes in each tick, past what two links have to read and to end in one.
 const READS_A_TICK: usize = 4;
@@ -91,7 +91,10 @@ fn start_unread(engine: &SimEngine) -> Result<(), ReadTaskStartRefused> {
 
 /// Run the read task of `engine` on the calling thread, the world's, until `over` is told: a
 /// thread beside it then stops the task as a program does.
-fn read_until(engine: &SimEngine, over: &Parker) {
+pub(super) fn read_until<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, over: &Parker)
+where
+    Session<L, SetClock>: Sync,
+{
     let made = Mutex::new(None);
     let ended = Arc::<Parker>::default();
     engine
@@ -117,7 +120,7 @@ fn read_until(engine: &SimEngine, over: &Parker) {
 /// waits on. The task's wait is a tick at most, so a turn of its begins inside two of them whichever
 /// thread runs first at an instant both wake at, and the model's clock moves only once every other
 /// thread of the run sleeps: the turn the tick owes is made when this returns.
-fn a_tick_passes(clock: &SetClock) {
+pub(super) fn a_tick_passes(clock: &SetClock) {
     clock.advance_ms(TICK_MS);
     wz_host_sync::sleep_ms(2 * TICK_MS);
 }

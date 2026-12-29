@@ -5202,6 +5202,59 @@
         "When this session's own group link is lost and joined again, a liveliness subscriber without history still asks only for what is declared from then on, so tokens told gone are not told alive again. It is the next item.",
         "What the change adds to an image with groups is not measured; one without groups is expected to be unchanged."
       ]
+    },
+    "Round 8527": {
+      "decision_summary": "A droppable put or delete that finds the send place of a link held by another send of the program waits for its turn there and goes out. The place's own line wakes it as the holder lets go, within the put's wait before a drop, and nothing is looked at again and again. It was dropped at once and answered -100, with links that had room, whenever two threads sent in the same moment, and none of those drops was counted as a loss of the session. What a droppable put does not wait for is the link's room: a holder that finds the link full stands in the link's line with no place held, and the put whose turn comes then is dropped as behind any wait for room. The put in a subscriber's callback waits its turn as well. A put made inside a call the session's link makes into the program's own transport, and one made while the program keeps every link with a transmit hold, are answered at once as before. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-host-sync, crates/wz-runtime-coop: a take of a send place within a time, in the line of its waiters, that is handed the notes left to it",
+        "crates/wz-capi-coop/src/engine/direct.rs: a droppable leg waits for its turn on the place and looks at the link's line once it has it; the try of every further face's place before a put to all of them, and the mark a put left on a place, are gone where no send waits for room with the place held",
+        "crates/wz-capi-coop/src/engine/push/put.rs: a put to every face is dropped before any is sent where a send waits for room on one, not where one is held",
+        "crates/wz-capi-coop/src/tests/place_turn.rs: the orders of two threads searched by the model checker, on one link and on three, from a callback, beside a holder that comes to wait for room, and past the put's own time; tests that held a place on the put's own thread state no wait",
+        "deploy/wz-config.toml, crates/wz-capi-port/src/lib.rs: what tx-held-wait and HeldConduit say of a send that waits for room and of one that writes; scripts/lib/nondefault_test_legs.toml: the leg of the searches"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop in the multi-threaded form with the model checker: exit 0, 32 passed, the five searches of place_turn among them; in the single-threaded form exit 0, 7 passed; in the form of one dialled link exit 0, 4 passed; in the default form with a listener and a group exit 0, 25 passed; in the leg of the searches exit 0, 5 passed",
+        "cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form of the shipped library: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-coop, wz-host-sync, wz-runtime-coop and wz-capi-port: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Not judged: the size of the images, mutants, the shipped Windows and 32-bit forms, clippy in other forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In the forms that are not shipped a droppable put beside another send is still dropped at once: a send that waits for its link's room with the place held, the session of one dialled link, the one-lock form and the send-lock form. It is the next branch",
+        "The wait for the turn and a wait for room after it are each bounded by the put's wait before a drop, not by one sum"
+      ]
+    },
+    "Round 8528": {
+      "decision_summary": "A group is kept alive while a callback of the program holds its step\n\nA session in a multicast group was let go of by the other members while a\ncallback of its program ran: under a lease of 1,000 ms its KeepAlives and JOINs\nleft only from the step that reads the group's members, and that step waits\nbehind the callbacks. One callback of 1.5 s, or five of 400 ms in a row, left the\ngroup silent for as long as they ran. The links of the same session were heard\nall the while: the lease task beside the read, and the read itself between two\ncallbacks, send a link's KeepAlives, and both passed the groups over.\n\nBoth now send a group's own sends too. The JOIN and the end of the keep-alive\ntick are due at one place, kept with the group's send part and read under the\nrow's send place, so the step and a sender beside it make each send once, and a\nJOIN carries the numbers the next frame leaves with. Where no lease task runs\nbeside the read, a single callback longer than the lease still loses the group,\nas it does a link. The first JOIN is still the step's, and nothing leaves behind\nthe group's Close.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/group_step.rs: a step asks its holder when its own sends are due (dues_beside) and tells it what they left (dues_stand).",
+        "crates/wz-capi-coop/src/engine/group.rs: GroupTx::keep_beside sends a group's due JOIN and tick end under the row's send place; RowSteps holds the dues beside the wake.",
+        "crates/wz-capi-coop/src/engine/direct.rs: Session::keep_groups, called where the read sends the links' KeepAlives between two callbacks; a group that came up rings the lease task.",
+        "crates/wz-capi-coop/src/engine/path_tasks.rs and lease_turn.rs: the session's lease task serves its groups and waits no longer than their next due.",
+        "crates/wz-capi-coop/build.rs: the cfg wz_group_beside names the builds that send beside a group's step; no other build holds any of it.",
+        "Tests: tests/group_beside.rs, one in group_step.rs, two legs in nondefault_test_legs.toml, one census row."
+      ],
+      "verification_bullets": [
+        "Replay on hosts, at 8e7a36d65425 (the fix alone), the release MT form with its profile, three runs a cell: callbacks of 1.5 s, five of 400 ms and a query callback of 1.5 s kept the group, its longest silence 500 to 501 ms, no value lost, the get answered at 1,500 ms; the other cells were reported green. Before the fix five of 400 ms left it silent for 2,004 ms.",
+        "Red with both senders passing the groups over: all three tests of tests::group_beside; five callbacks of 400 ms leave the member held through 2 of 5, a blocked one through 3 of 5 ticks. Made before the wake and the dues became one struct.",
+        "Red with a step that does not ask its holder what left beside it: the same stretch sends 19 datagrams where a quiet group sends 10.",
+        "Green at b00dbcc18c4: wz-capi-coop tests::group_beside:: 3 passed in the leg with the lease task and model, 2 passed in the leg of one thread.",
+        "Green at feeb697fbf0, before that struct: wz-capi-coop own_lease, keeps_between, group_pace, quiet_read 35 passed with the engine features of the MT release form; group_beside, group_pace, keeps_between 8 passed with those of the one-thread form; wz-session-core group_step 26 passed.",
+        "cargo check --release -p wz-capi-pico at b00dbcc18c4 in the capabilities of host-peer-ext-admin and of host-peer-ext-admin-st: rc 0 each.",
+        "cargo clippy --all-targets -D warnings: wz-capi-coop in its default form at b00dbcc18c4, wz-session-core with the group features: rc 0 each. land_preflight --tip on ddda210c8a37: rc 0.",
+        "Sizes are measured apart from this round."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A group's send place that another holds is looked at again after 1 ms, so a send that waits long for room makes the lease task wake each millisecond; the next item has the holder ring the task as it lets go.",
+        "With lease-beside-read off and in a build of one thread, one callback longer than the lease still loses the group, as it does a link.",
+        "After a callback that returns before the KeepAlive is due the next one may run past it, for a group as for a link: under a lease of 1,000 ms and callbacks of 400 ms a silence of 1,200 to 1,298 ms was measured on a link. The next item."
+      ]
     }
   },
   "inventory_entries": {
