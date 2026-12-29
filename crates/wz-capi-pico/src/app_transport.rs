@@ -33,13 +33,12 @@
 //! own thread before `open` returns finds it. A stream the program accepts on a listener is named
 //! by `zext_transport_accepted`, which returns its handle. A handle is never reused.
 
-use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
 use core::hint::cold_path;
 
 use wz_capi_coop::program_port::{self, PortCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
-use wz_session_core::app_transport::{AppTransport, TransportHold};
+use wz_session_core::app_transport::{AppTransport, TransportHold, TransportStorage};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::stating;
@@ -174,29 +173,7 @@ pub const ZEXT_TRANSPORT_STORAGE_SIZE: usize = 256;
 
 /// Where a transport lies: the program's, which it keeps where it is and uses for nothing else
 /// until the transport's `drop(context)` ran; from that call on it is the program's again.
-#[repr(C)]
-pub struct zext_transport_storage_t {
-    _opaque: UnsafeCell<[u64; ZEXT_TRANSPORT_STORAGE_SIZE / 8]>,
-}
-
-impl zext_transport_storage_t {
-    /// Storage all zero.
-    pub const fn new() -> Self {
-        Self {
-            _opaque: UnsafeCell::new([0; ZEXT_TRANSPORT_STORAGE_SIZE / 8]),
-        }
-    }
-}
-
-impl Default for zext_transport_storage_t {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-// SAFETY: the storage is written only through the transport placed in it, which is `Sync`, and at
-// its place, before any hold of it exists.
-unsafe impl Sync for zext_transport_storage_t {}
+pub type zext_transport_storage_t = TransportStorage<{ ZEXT_TRANSPORT_STORAGE_SIZE / 8 }>;
 
 /// An owned transport: the handle in its one word, null for the gravestone.
 #[repr(C)]
