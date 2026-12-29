@@ -428,6 +428,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let (answer, lent) = self.room_now(lend, lane);
             let left_us = wait_us.saturating_sub(waited_us);
             if answer.room != LinkRoom::Congested || left_us == 0 || (lend && !self.owes()) {
+                // The send that waited is one its link failed, however the link ended.
+                #[cfg(wz_waits_in_call)]
+                if waited_us > 0 && self.unwritable() {
+                    self.tx.hold().note_ended_a_wait();
+                }
                 let answer = RoomAnswer {
                     room: answer.room,
                     waited_us,

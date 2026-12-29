@@ -7200,9 +7200,9 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     if actions.sends_open() {
         return Some(FanoutError::HeldConduit);
     }
-    #[cfg(wz_in_place)]
+    #[cfg(wz_links_wait)]
     let waited = actions.ended_a_wait();
-    #[cfg(not(wz_in_place))]
+    #[cfg(not(wz_links_wait))]
     let waited = false;
     (waited || actions.fails_unlinked()).then_some(failed)
 }

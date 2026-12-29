@@ -409,7 +409,7 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     fn ended_a_wait(&self) -> bool {
         on_flow!(self, flow => flow.ended_a_wait())
     }
