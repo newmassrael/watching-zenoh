@@ -6987,24 +6987,24 @@ driven = "remote"
 default = 1048576
 storage = "capacity"
 scope = "entity"
-# Bound in the build: each advanced subscriber's share is a block of its session's arena.
+# Bound in the build: the bytes are the end of each advanced subscriber's own place.
 binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
 The bytes one advanced subscriber holds samples back in while what comes
-before them is on its way (a recovery or history get): one block of the memory
-its session keeps its caches in, taken at its declaration, an arena in which
-each held sample is a block as long as its header, key, encoding schema,
-payload and attachment. The rows of the publishers past the sixteenth
+before them is on its way (a recovery or history get): the end of the place
+its session keeps the subscriber in, an arena in which each held sample is a
+block as long as its header, key, encoding schema, payload and attachment. The rows of the publishers past the sixteenth
 (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
 what its publisher holds goes on first, in order, with a miss reported for each
-hole given up, and then it. The declaration reserves the block's addresses and
-writes none of it but its ends: a page is taken as samples first reach it. On
-Windows, which charges memory as it is committed, the declaration commits it
-whole. A subscriber the program lends bytes of its own
-(zext_declare_advanced_subscriber) holds its samples there instead, sized for
-it.
+hole given up, and then it. An open reserves the addresses of as many as the
+session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
+and a declaration writes the first page alone: the others are taken as samples
+reach them, and stay the place's for its next subscriber. On Windows, which
+charges memory as it is committed, they are committed so too. A subscriber the
+program lends bytes of its own (zext_declare_advanced_subscriber) holds its
+samples there instead, sized for it.
 '''
 
 [limit.no_os]

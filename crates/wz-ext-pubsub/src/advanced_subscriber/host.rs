@@ -72,6 +72,7 @@ use wz_session_core::cache_arena::CacheTable;
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::held_place::LateAt;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_parts::{QueryAsk, QueryParts};
@@ -97,8 +98,9 @@ use super::state::{
     RecoveryRequest, RoomWord, Run, SampleMissListener, SourceKey, SourceTag, State, BLOCKS,
     OWN_ROWS,
 };
+use crate::advanced_cache::records::late_table;
+#[cfg(any(test, feature = "cache-heap"))]
 use crate::advanced_cache::records::lent_table;
-use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
@@ -127,10 +129,6 @@ pub enum HostError {
     /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
     /// declared.
     NoRoom,
-    /// The session's memory had no block free that holds the subscriber's whole hold-back
-    /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so nothing was declared: each advanced subscriber
-    /// the session was planned for holds one until it goes.
-    HoldBackSpent,
     /// A gate of each link on its history was asked of a subscriber that asks no history, which
     /// is what the gate waits on, so nothing was declared.
     #[cfg(feature = "link-history-gate")]
@@ -159,9 +157,6 @@ impl core::fmt::Display for HostError {
             }
             Self::HistoryBoundZero { knob } => write!(f, "history {knob} must not be zero"),
             Self::NoRoom => f.write_str("the heap has no room for an advanced subscriber"),
-            Self::HoldBackSpent => f.write_str(
-                "the session has no memory free to hold an advanced subscriber's samples",
-            ),
             Self::Declined(refused) => {
                 write!(f, "the engine refused an advanced subscriber: {refused}")
             }
@@ -254,13 +249,11 @@ unsafe impl Sync for LossesAt {}
 // SAFETY: the address of no count is null.
 unsafe impl ZeroEmpty for LossesAt {}
 
-/// Where the bytes of a subscriber's share came from ([`HoldFrom`]): what lent them is what
-/// they go back to as the part goes.
+/// Where the bytes of a subscriber's share came from ([`HoldFrom`]).
 enum HoldOwner {
-    /// Bytes its host lent, which go back with the core, or nowhere, for a share of none.
-    Lent,
-    /// A memory its host keeps, which takes them back ([`give_back_hold`]).
-    Memory(CacheMemoryAt),
+    /// Bytes its host lent, which go back with the core, and where the host keeps how far they are
+    /// committed ([`keep_hold`]).
+    Lent(LateAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap { _span: Leaked<PendingSpan> },
@@ -363,9 +356,8 @@ impl<E: SubscriberHost> Shared<E> {
         unsafe {
             addr_of_mut!((*at).engine).write(engine);
             let (share, owner) = match from {
-                HoldFrom::Lent(span) => (lent_table(span), HoldOwner::Lent),
-                HoldFrom::Memory(memory, share) => {
-                    (share, memory.map_or(HoldOwner::Lent, HoldOwner::Memory))
+                HoldFrom::Lent(span, late) => {
+                    (late_table(span, late.read()), HoldOwner::Lent(late))
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
@@ -632,7 +624,7 @@ unsafe fn held<'a, E: SubscriberHost>(context: *mut c_void) -> &'a Shared<E> {
 unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
     let part = at.cast::<Shared<E>>();
     // SAFETY: the caller's: nothing walks the column now, nor will.
-    unsafe { give_back_hold(&*part) };
+    unsafe { keep_hold(&*part) };
     // SAFETY: the caller's: read before the part is dropped, then the part dropped once, here.
     let place_back = unsafe { (*part).place_back };
     // SAFETY: as above.
@@ -658,35 +650,20 @@ fn own_hold_back() -> Result<HoldBack, HostError> {
     ))
 }
 
-/// Give the share of a memory `shared` held samples back in back to it, once it let go of every
-/// record: the part goes, and nothing reads them after. A share of bytes its host lent or its
-/// part keeps goes with them.
+/// Keep how far the bytes `shared` held samples back in are committed where their host said: the part
+/// goes with the records in them, and nothing takes a block there after.
 ///
 /// # Safety
 /// In the part's let-go, before its place goes back: no walk of the column runs, nor will.
-unsafe fn give_back_hold<E: SubscriberHost>(shared: &Shared<E>) {
-    if let HoldOwner::Memory(memory) = shared.hold_owner {
-        // SAFETY: the caller's; the share is the memory's, taken as the declaration was admitted, and
-        // every record of it is let go of.
-        unsafe {
-            if let Some(share) = take_share_back(shared) {
-                memory.get().release(share);
-            }
-        }
+#[inline(always)]
+unsafe fn keep_hold<E: SubscriberHost>(shared: &Shared<E>) {
+    // One owner alone where the build keeps no span of the heap.
+    #[allow(irrefutable_let_patterns)]
+    if let HoldOwner::Lent(late) = &shared.hold_owner {
+        // SAFETY: the caller's: the share is read here alone, and the host's word is the part's until
+        // its place goes back.
+        unsafe { late.keep(|| (*shared.share.get()).as_ref().map(CacheTable::late)) };
     }
-}
-
-/// The share `shared` held samples back in, every record its sources hold let go of first: the
-/// part is left holding no share. A record a walk hands on is let go of by that walk,
-/// which the let-go comes after.
-///
-/// # Safety
-/// As [`give_back_hold`]'s.
-unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> Option<CacheTable> {
-    // SAFETY: the caller's: no walk holds the state, nor will.
-    unsafe { &mut *shared.state.get() }.let_go_every_held();
-    // SAFETY: as above: nothing reads the share again but its taking here.
-    unsafe { &mut *shared.share.get() }.take()
 }
 
 /// The live subscription's callback where the engine does not walk the row's column itself as it
@@ -1057,7 +1034,7 @@ impl<E: SubscriberHost> LentCore<E> {
 
     /// The core, its subscriber holding samples back in `hold_back`'s memory, with what it does
     /// with a sample it has none free for, rather than in the span the core keeps. They are read
-    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::share_of`]).
+    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::in_place`]).
     pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
         Self {
             hold_back: Some(hold_back),
@@ -1302,7 +1279,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     ) -> Result<&'p mut Self, HostError> {
         let hold_back =
             admitted(engine, keyexpr.as_ref(), options).and_then(|()| match core.hold_back {
-                Some(lent) => lent.reserved().ok_or(HostError::HoldBackSpent),
+                Some(lent) => Ok(lent),
                 None => own_hold_back(),
             });
         let hold_back = match hold_back {

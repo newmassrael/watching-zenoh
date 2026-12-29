@@ -1550,6 +1550,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/held_key.rs` | S7 | |
 | `crates/wz-session-core/src/held_list.rs` | S2 | |
 | `crates/wz-session-core/src/held_peers.rs` | S1 | |
+| `crates/wz-session-core/src/held_place.rs` | S3 | |
 | `crates/wz-session-core/src/held_slab.rs` | S7 | |
 | `crates/wz-session-core/src/held_tick.rs` | S7 | |
 | `crates/wz-session-core/src/hlc.rs` | S1 | |

@@ -537,9 +537,9 @@ pub(in crate::engine) unsafe fn lend_session<
             },
             counts.kinds,
             #[cfg(wz_rows_late)]
-            wz_session_core::cache_arena::CacheLate::of((*core).holds._state.cache_late()),
+            (*core).holds._state.places_late(),
             #[cfg(not(wz_rows_late))]
-            wz_session_core::cache_arena::CacheLate::WHOLE,
+            wz_capi_port::PlacesLate::WHOLE,
         ));
     }
     // The span of the session's runtime, made in it with its tables, which the plan laid out of the

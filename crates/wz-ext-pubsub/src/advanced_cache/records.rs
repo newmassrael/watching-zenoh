@@ -33,7 +33,7 @@ use core::sync::atomic::AtomicUsize;
 use wz_heap::tlsf::{GRANULE, LEAST_BLOCK, SIZE_WORD_AT};
 use wz_session_core::bounded::ZeroEmpty;
 pub(crate) use wz_session_core::cache_arena::CacheTable;
-use wz_session_core::cache_arena::ALIGN;
+use wz_session_core::cache_arena::{CacheLate, ALIGN};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
@@ -525,8 +525,8 @@ pub(crate) fn take(table: &mut CacheTable, bytes: usize) -> Option<(NonZeroU32, 
 }
 
 /// Move the samples the queues of `table` keep together, so the bytes free between the blocks that
-/// stay (a queue, a share, a block an admitted put took) lie in one block; whether any moved.
-// Out of line: an admission and a share's reservation gather through this one body.
+/// stay (a queue, a block an admitted put took) lie in one block; whether any moved.
+// Out of line: an admission seldom gathers, and its own body is read at every put.
 #[inline(never)]
 pub(crate) fn gather(table: &mut CacheTable) -> bool {
     let area = table.area();
@@ -614,12 +614,23 @@ pub(crate) fn span_bytes(queues: usize, records: usize, sample_bytes: usize) -> 
 /// The bytes are valid for reads and writes, and used by nothing but the arena and the blocks it
 /// hands out while any of them lives.
 pub(crate) unsafe fn lent_table(span: NonNull<[u8]>) -> Option<CacheTable> {
+    // SAFETY: the caller's.
+    unsafe { late_table(span, CacheLate::WHOLE) }
+}
+
+/// [`lent_table`] of bytes committed as far as `late` says, a column from their first: a block past
+/// that is committed as it is taken.
+///
+/// # Safety
+/// As [`lent_table`]'s, but that the bytes past what `late` says are valid once they are committed;
+/// they are the column's, its block standing as long, and nothing else grows it.
+pub(crate) unsafe fn late_table(span: NonNull<[u8]>, late: CacheLate) -> Option<CacheTable> {
     let base = span.cast::<u8>();
     if !(base.as_ptr() as usize).is_multiple_of(SPAN_ALIGN) {
         return None;
     }
     // SAFETY: the caller's.
-    unsafe { CacheTable::over(base, span.len()) }
+    unsafe { CacheTable::over_late(base, span.len(), 0, late) }
 }
 
 /// A queue, past the head of the block its arena lent it: its samples, oldest first, and how many
