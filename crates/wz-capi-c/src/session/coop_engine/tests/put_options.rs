@@ -6,11 +6,9 @@
 //! its own subscriber, which hears it inside the call, so what is read is the option's value and
 //! nothing of a link's.
 
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-use super::pair::alone;
 #[cfg(feature = "timestamping")]
 use super::pair::each_alone;
-use super::pair::{on_key, undeclare_subscriber};
+use super::pair::{alone, on_key, undeclare_subscriber};
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
@@ -208,6 +206,69 @@ fn a_source_identity_set_on_a_put_comes_back_on_the_sample() {
     put_stating(&session, |_| {});
     assert_eq!(*said.last.lock().unwrap(), Some(None), "a put of no source");
     assert_eq!(said.samples.load(SeqCst), 2);
+    undeclare_subscriber(subscriber);
+    world.end([session]);
+}
+
+/// A put that states the default encoding is sent with it over its publisher's own, and one that
+/// states none is sent with the publisher's: the options' second put is one that states none, the
+/// first having taken what they pointed at. Turned red by a moved default read as nothing stated,
+/// or by options that still point at the encoding a put took of them.
+#[test]
+fn a_default_encoding_a_put_states_goes_over_its_publishers() {
+    use crate::abi::{
+        z_moved_encoding_t, z_moved_publisher_t, z_owned_encoding_t, z_owned_publisher_t,
+    };
+    use crate::encoding::{encoding_label, z_encoding_from_str};
+    use crate::publisher::{
+        z_declare_publisher, z_publisher_loan, z_publisher_options_default, z_publisher_options_t,
+        z_publisher_put, z_publisher_put_options_default, z_publisher_put_options_t,
+        z_undeclare_publisher,
+    };
+
+    unsafe fn label_of(sample: *const z_loaned_sample_t) -> Option<String> {
+        // SAFETY: the sample is live for the call, and its encoding with it.
+        unsafe { encoding_label(crate::sample::z_sample_encoding(sample)) }
+    }
+
+    let (world, session) = alone();
+    let (subscriber, said) = noting(&session, label_of);
+    // SAFETY: every handle and every option is a local of the test's, live for its calls.
+    unsafe {
+        let mut own: z_owned_encoding_t = std::mem::zeroed();
+        assert_eq!(z_encoding_from_str(&mut own, c"text/plain".as_ptr()), Z_OK);
+        let mut declared: z_publisher_options_t = std::mem::zeroed();
+        z_publisher_options_default(&mut declared);
+        declared.encoding = (&mut own as *mut z_owned_encoding_t).cast::<z_moved_encoding_t>();
+        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+        let made = on_key(KEY, |ke| {
+            z_declare_publisher(z_session_loan(&*session), &mut publisher, ke, &mut declared)
+        });
+        assert_eq!(made, Z_OK);
+
+        let mut stated: z_owned_encoding_t = std::mem::zeroed();
+        let mut options: z_publisher_put_options_t = std::mem::zeroed();
+        z_publisher_put_options_default(&mut options);
+        options.encoding = (&mut stated as *mut z_owned_encoding_t).cast::<z_moved_encoding_t>();
+        for sent_with in ["zenoh/bytes", "text/plain"] {
+            let mut payload = payload_of(3);
+            let put = z_publisher_put(
+                z_publisher_loan(&publisher),
+                (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                &mut options,
+            );
+            assert_eq!(put, Z_OK);
+            assert!(options.encoding.is_null(), "the put took it of its options");
+            let heard = said.last.lock().unwrap().take().expect("a sample");
+            assert_eq!(heard.as_deref(), Some(sent_with));
+        }
+        assert_eq!(
+            z_undeclare_publisher(
+                (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+            ),
+            Z_OK
+        );
+    }
     undeclare_subscriber(subscriber);
     world.end([session]);
 }

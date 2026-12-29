@@ -743,6 +743,99 @@ mod tests {
         }
     }
 
+    /// The default encoding is one value however it was made, as zenoh-c's is: the check door says
+    /// each holds nothing, each equals the constant and a gravestone, and each renders its label. A
+    /// null label names it and is no refusal. Turned red by a maker that boxes it, by a gravestone
+    /// read as no encoding, or by a null label refused.
+    #[test]
+    fn the_default_encoding_is_a_gravestone_however_it_was_made() {
+        type Make = unsafe fn(*mut z_owned_encoding_t) -> crate::result::ZResult;
+        let makers: [(&str, Make); 7] = [
+            ("its label", |at| unsafe {
+                z_encoding_from_str(at, c"zenoh/bytes".as_ptr())
+            }),
+            ("an empty label", |at| unsafe {
+                z_encoding_from_str(at, c"".as_ptr())
+            }),
+            ("a null label", |at| unsafe {
+                z_encoding_from_str(at, std::ptr::null())
+            }),
+            ("a null counted label", |at| unsafe {
+                z_encoding_from_substr(at, std::ptr::null(), 3)
+            }),
+            ("a copy of the constant", |at| unsafe {
+                z_encoding_clone(at, z_encoding_loan_default());
+                Z_OK
+            }),
+            ("a copy of a gravestone", |at| unsafe {
+                let grave = z_owned_encoding_t::null_value();
+                z_encoding_clone(at, z_encoding_loan(&grave));
+                Z_OK
+            }),
+            ("its data", |at| unsafe {
+                zc_internal_encoding_from_data(
+                    at,
+                    zc_internal_encoding_get_data(z_encoding_loan_default()),
+                );
+                Z_OK
+            }),
+        ];
+        let grave = z_owned_encoding_t::null_value();
+        for (how, make) in makers {
+            let mut owned = z_owned_encoding_t::null_value();
+            // SAFETY: local values, valid for the calls.
+            unsafe {
+                assert_eq!(make(&mut owned), Z_OK, "{how}");
+                assert!(!z_internal_encoding_check(&owned), "{how}");
+                let lent = z_encoding_loan(&owned);
+                assert!(z_encoding_equals(lent, z_encoding_loan_default()), "{how}");
+                assert!(z_encoding_equals(z_encoding_loan(&grave), lent), "{how}");
+                assert!(!z_encoding_equals(lent, z_encoding_text_plain()), "{how}");
+                assert_eq!(
+                    encoding_label(lent).as_deref(),
+                    Some("zenoh/bytes"),
+                    "{how}"
+                );
+                z_encoding_drop(&mut *(&mut owned as *mut _ as *mut z_moved_encoding_t));
+            }
+        }
+    }
+
+    /// A schema of no bytes takes the schema away, a null one among them; a null one said to have
+    /// bytes is refused and leaves the encoding as it was. The default encoding with a schema is
+    /// another than the default, and is the default again without it. Turned red by a null schema
+    /// refused, or by one read for the bytes it is said to have.
+    #[test]
+    fn a_schema_of_no_bytes_takes_the_schema_away() {
+        fn label(owned: &z_owned_encoding_t) -> Option<String> {
+            // SAFETY: a live local of the test's.
+            unsafe { encoding_label(z_encoding_loan(owned)) }
+        }
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: local values, valid for the calls.
+        unsafe {
+            let stated =
+                z_encoding_set_schema_from_str(z_encoding_loan_mut(&mut owned), c"s".as_ptr());
+            assert_eq!(stated, Z_OK);
+            assert_eq!(label(&owned).as_deref(), Some("zenoh/bytes;s"));
+            assert!(z_internal_encoding_check(&owned));
+
+            let refused = z_encoding_set_schema_from_substr(
+                z_encoding_loan_mut(&mut owned),
+                std::ptr::null(),
+                1,
+            );
+            assert_eq!(refused, Z_EINVAL);
+            assert_eq!(label(&owned).as_deref(), Some("zenoh/bytes;s"));
+
+            let taken =
+                z_encoding_set_schema_from_str(z_encoding_loan_mut(&mut owned), std::ptr::null());
+            assert_eq!(taken, Z_OK);
+            assert_eq!(label(&owned).as_deref(), Some("zenoh/bytes"));
+            assert!(!z_internal_encoding_check(&owned));
+        }
+    }
+
     /// A parsed encoding round-trips through the wire projection, and dropping
     /// it gravestones the caller's value.
     #[test]
