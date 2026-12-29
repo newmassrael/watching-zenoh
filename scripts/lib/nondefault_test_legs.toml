@@ -6979,6 +6979,16 @@
 "wz-capi-pico:ffi::tests:::9ec8c2db supervision" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db unstable-api" = ""
 
+# Why a link of the program's transport ended, told to each session's link events listener, the ends
+# only `call-cause` tells apart among them.
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a" = "wz-capi-pico|hook|files::app_transport_doors::link_cause::|"
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a app-transport" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a app-transport-lend" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a call-cause" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a link-event-cause" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a model" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a object-pool" = ""
+
 # Why a link went, told each end through the program's transport (`link-event-cause`), by the kinds
 # that fit (`call-cause`) and with a receive past the place its stack was lent (`app-transport-lend`),
 # under the model checker's schedules of the sessions' threads (`model`).
@@ -6989,16 +6999,6 @@
 "wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 link-event-cause" = ""
 "wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 model" = ""
 "wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 object-pool" = ""
-
-# Why a link of the program's transport ended, told to each session's link events listener, the ends
-# only `call-cause` tells apart among them.
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a" = "wz-capi-pico|hook|files::app_transport_doors::link_cause::|"
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a app-transport" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a app-transport-lend" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a call-cause" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a link-event-cause" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a model" = ""
-"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a object-pool" = ""
 
 # A sample with no attachment after one with an attachment, between two sessions of the
 # simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's
