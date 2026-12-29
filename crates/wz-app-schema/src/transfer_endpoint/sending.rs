@@ -433,7 +433,7 @@ impl<'w> Endpoint<'_, 'w> {
                 to == of || (!self.names_receiver(class) && self.is_of(to, at))
             }
             Some(Owed::Piece(on, to)) => on == at && to.is_none_or(|to| to == of),
-            Some(Owed::Reply) | None => false,
+            Some(Owed::Reply(_) | Owed::Word(..)) | None => false,
         };
         let never_put = match receiver.peer.state() {
             PeerState::Offering => receiver.asked == 0 && receiver.owed.has(Peer::SEND_OFFER),

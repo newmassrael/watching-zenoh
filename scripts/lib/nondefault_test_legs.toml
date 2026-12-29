@@ -2336,6 +2336,12 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
 
+# A close beside the drop of a declaration watch another thread undeclares, which only a build that
+# hears its peers' declarations (`remote-declaration-watch`) compiles.
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580" = "wz-capi-coop|hook|tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch|"
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 model" = ""
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 remote-declaration-watch" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
@@ -2438,6 +2444,17 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
+
+# The watches beside a read on another thread, in every schedule the model checker searches
+# (`model`): what a peer declares during a call, and what two peers change while a watch is told
+# what they held (`listen`, whose session dials a second link). The lane's: 21 s through bx, 99 s
+# with the build (2026-12-29).
+"wz-capi-coop:tests::decl_watch::watched:::a601627f" = "wz-capi-coop|lane|tests::decl_watch::watched::|"
+"wz-capi-coop:tests::decl_watch::watched:::a601627f listen" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f model" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f query" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f queryable" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f remote-declaration-watch" = ""
 
 # What a build without a plane does with what names it, three tests of one build: a watch of tokens
 # refused without `liveliness`; below, a publication's Request handed to its subscribers without
