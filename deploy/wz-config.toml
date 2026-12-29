@@ -1627,6 +1627,21 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# Why a call failed, where zenoh-pico's result code is one for several reasons: the kind of the
+# failure, from the table a link's cause is told by, and the stack's own number, kept for the thread
+# that made the call. The codes stay zenoh-pico's. Off by default: zenoh-pico answers its code alone.
+# The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "call-cause"
+kconfig = "WZ_CAP_CALL_CAUSE"
+basis = "use: A program that is told a call failed learns which of its causes it was (a link that ended, no room to send, a table that is full, no thread) without reading a log, and answers each its own way."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Why a call failed, told apart where zenoh-pico's result code is one for several reasons (ZEXT_CAUSE_*, wz-own doors)."
+
 # The library's own log handed to the program: the records the library writes about itself (a link
 # that ended and why, an endpoint that came to no link), each formatted where it is written into a
 # ring of the process and handed to the sink the program set where no thread holds a lock of the
@@ -2301,12 +2316,12 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["tls-mbedtls"]
-help = "A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open."
+help = "A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open. A min_tls_version key of 1.3 states that version, which one of 1.2 widens (link-tls-psk-legacy-suite)."
 
-# A tls/ endpoint's pre-shared key on TLS 1.2 and its one suite in place of TLS 1.3's, for a peer
-# that speaks no other; a wz extension, off by default. It asks the operating system for nothing
-# of its own: the key is read as `link-tls-psk` reads it, and only the protocol it is spoken on
-# differs.
+# A tls/ endpoint's pre-shared key on TLS 1.2 and its one suite beside TLS 1.3's, for a peer that
+# speaks no other, where the endpoint takes it; a wz extension, off by default. It asks the
+# operating system for nothing of its own: the key is read as `link-tls-psk` reads it, and only the
+# protocol it is spoken on differs.
 [[capability]]
 id = "link-tls-psk-legacy-suite"
 kconfig = "WZ_CAP_LINK_TLS_PSK_LEGACY_SUITE"
@@ -2315,7 +2330,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tls-psk"]
-help = "A tls/ endpoint of a pre-shared key (link-tls-psk) spoken on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), in place of TLS 1.3 with the ephemeral exchange beside the key, for a peer that speaks no other: no forward secrecy, and neither end meets an end of a build without it. The keys are read as link-tls-psk reads them."
+help = "A tls/ endpoint of a pre-shared key (link-tls-psk) whose min_tls_version is 1.2 meets a peer that speaks no TLS 1.3 on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487); such a link has no forward secrecy. Two ends that speak TLS 1.3 run it whatever either states, and an endpoint that states 1.3, or nothing, takes no other. Without it an endpoint that states 1.2 refuses the open."
 
 # A `dtls/` endpoint: the session's batches as the datagrams of a DTLS session over UDP, sealed
 # with the endpoint's pre-shared key; a wz extension, off by default. Of its own it asks for the
@@ -3088,6 +3103,37 @@ implies = ["link-tasks"]
 help = "A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks."
 
 [[capability]]
+id = "link-write-filter"
+kconfig = "WZ_CAP_LINK_WRITE_FILTER"
+# Off by default: zenoh-pico decides a write filter once for the whole session
+# (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), and zenoh routes
+# each put by one rule on every face. A build without it holds a write back on every link by the
+# session's write-filter-scope, and the door refuses a statement that names one. The cooperative
+# engine's; the zenoh-c ABI adds no door and no type.
+basis = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings"]
+help = "Whether a write is held back from one link by what that link's peer declared, apart from the session's write-filter-scope: the write_filter member of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path. A link that states none follows the session's. A build without it refuses a statement that names one."
+
+[[capability]]
+id = "link-capacity"
+kconfig = "WZ_CAP_LINK_CAPACITY"
+# Off by default: zenoh-pico bounds the links a peer takes by its whole session
+# (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
+# takes links on every address until the session holds all it may, and the door refuses a statement
+# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings"]
+help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
+
+[[capability]]
 id = "task-attributes"
 kconfig = "WZ_CAP_TASK_ATTRIBUTES"
 # Off by default: zenoh-pico's task options carry its platform's thread attributes
@@ -3250,17 +3296,17 @@ help = "A set of links of a config document's zext/link-sets that names group ro
 id = "entity-link-rules"
 kconfig = "WZ_CAP_ENTITY_LINK_RULES"
 # Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule
-# member of the options of its subscriber's, queryable's, querier's and publisher's declaring doors
-# (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two conditions, the
-# registered peers alone, or a subscriber that hears every link while it is declared to its set
-# alone; a door over the sets switch-doors states, which it implies. On the cooperative engine it
+# member of the options of its subscriber's, queryable's, querier's, publisher's and token's
+# declaring doors (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two
+# conditions, the registered peers alone, a subscriber that hears every link while it is declared to
+# its set alone, or an entity on every link whatever set the key set names for it; a door over the sets switch-doors states, which it implies. On the cooperative engine it
 # selects its entity-link-rules. Without it a rule stated is refused by name.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own)."
+help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, a subscriber that hears every link, or an entity on every link whatever set the key set names for it (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_declare_publisher and zext_liveliness_declare_token, wz-own)."
 
 [[capability]]
 id = "peer-slots"
@@ -3823,6 +3869,24 @@ abis = ["core", "pico"]
 implies = ["multicast-transport"]
 help = "A connect locator that names a group joined as the session's one transport, under the connect-joins-group policy (wz-own). Off, as zenoh-pico's connect has no multicast link, such a locator is dialled as a unicast UDP endpoint and a group is joined only from the listen locator."
 
+
+# A put or a delete a session sends both on a link and to a group told once by a node that hears it
+# both ways, for sessions whose policy of the same name is on. zenoh and zenoh-pico number a
+# transport's frames and no message of a session's, so their node hands on what each transport
+# brought, and a node on both hears each put twice. The number is a non-mandatory extension of the
+# Push, which their decoders pass over (`commons/zenoh-codec/src/network/push.rs` @
+# `has_ext = extension::skip(reader, "Push", ext)?;`). It acts where a session has groups beside its
+# links, which it implies.
+[[capability]]
+id = "group-link-once"
+kconfig = "WZ_CAP_GROUP_LINK_ONCE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multicast-beside-unicast"]
+basis = "use: A program reached both by a link and by a group, for one of the two to carry on where the other fails, is handed each value once."
+help = "A put or a delete that leaves on a link and to a group carries one number on both copies, and a session that hears a node both ways hands its program the copy that comes first, for sessions whose group-link-once policy is on (wz-own). Off, or with the policy off, each copy is handed on, as zenoh and zenoh-pico hand on what each transport brings, and no message carries a number."
 
 # Two groups of a session on one port, told apart by where each datagram was sent. A host that
 # binds each group's socket on the port's wildcard hands it the datagrams of every group joined on
@@ -6818,9 +6882,13 @@ none is declared in it, so with no subscriber they keep up to
 ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
 together, as their max_samples ask for. A subscriber's declaration takes its
 place's bytes back, and the samples in them move to the bytes left; the pages
-samples have reached stay the session's until it closes. No sample longer than
-ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
-bytes borrows no more of each place than itself. A cache keeps at most its own
+samples have reached stay the session's until it closes. A put under way there
+that the rest has no room for goes out and is not kept. Places nobody holds that
+touch are borrowed as one, so a sample may be as long as they are together; a
+subscriber declared among them parts them. A value so small that the lists of
+longer blocks take over an eighth of it borrows no more of each place than
+itself, and where it and the places are more than 2 GiB together the caches borrow
+none, which the open tells the log. A cache keeps at most its own
 max_samples samples, and the caches share the bytes there are evenly: a cache may
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,
@@ -7934,28 +8002,27 @@ kconfig = "WZ_LIMIT_WAIT_BEFORE_DROP_US"
 kind = "parameter"
 range = [0, 4294967295]
 default = 1000
-# A session's document states its own over it (`transport/link/tx/queue/congestion_control`), and a
-# link a shorter one over both, so the build's value is a constant where neither states one.
-storage = "build-constant"
+# A session's value: a profile and a document's `zext/limits` state it by this id, the document's
+# `transport/link/tx/queue/congestion_control` over them, and a link its own over all.
+storage = "quota"
 scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
 wire = "timing"
 help = '''
 How long, in microseconds, a message that may be dropped waits in all for room
 on the links of its peers before it is dropped on those that have none, where
 the session's document states no
-transport/link/tx/queue/congestion_control/drop/wait_before_drop; a link that
-states its own wait is waited for as long as that. 0 waits for nothing, another
-thread's send that is writing to the same peer among them, so a message is
-dropped behind it though the peer has room: a program whose threads send beside
-one another and that does not want this states a short wait. As built it is
+transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
+over this whichever layer states it; a link that states its own wait is waited
+for as long as that. 0 waits for nothing, another thread's send that is writing
+to the same peer among them, so a message is dropped behind it though the peer
+has room: a program whose threads send beside one another and that does not
+want this states a short wait. As built it is
 zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
 interface alone.
 '''
-
-[limit.layers_owed]
-reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
 
 [limit.pico_preset]
 value = 100000
@@ -7972,25 +8039,27 @@ kind = "parameter"
 range = [0, 4294967295]
 default = 5000000
 # As WAIT_BEFORE_DROP_US.
-storage = "build-constant"
+storage = "quota"
 scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
 wire = "timing"
 help = '''
 How long, in microseconds, a message that may not be dropped (a blocking put, a
-get, a declaration, an answer) waits for a peer that takes nothing before it is
-given up on that link, where the session's document states no
-transport/link/tx/queue/congestion_control/block/wait_before_close; a link that
-states its own wait is waited for as long as that, and none longer than the
-session's lease leaves. 0 waits for nothing: such a message is given up at once
-on a link with no room. The window of tx-no-progress-deadline is within it: a
+get, a declaration, an answer made in its query's callback) waits for a peer that
+takes nothing before it is given up on that link, where the session's document states no
+transport/link/tx/queue/congestion_control/block/wait_before_close, which
+stands over this whichever layer states it; a link that states its own wait is
+waited for as long as that, and none longer than the session's lease leaves. 0
+waits for nothing: such a message is given up at once on a link with no room. An
+answer made outside its query's callback waits 5 seconds, or as long as its link
+states. A peer whose receive buffer filled tells of room again only once about all
+of it was read: for one that reads slowly state more than that buffer divided by
+the rate it reads at. The window of tx-no-progress-deadline is within it: a
 window no shorter than this wait ends with it. As built it is zenoh's 5
 seconds.
 '''
-
-[limit.layers_owed]
-reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
 
 [limit.pico]
 bound = "none"
@@ -9885,13 +9954,17 @@ wire = "none"
 on_node = "session"
 since = 2
 help = '''
-What a write tells its program where its link failed it: a put, a
-delete, a publisher's put or a get whose link was gone or failed the write,
-and the flush or the stop of a batch window whose link failed what it held,
-where no other link or group took it. `refuse`, as zenoh-pico's client does,
-answers that the transport did not send it, and hands the session's own
+What a write tells its program where its link failed it: a put, a delete or
+a publisher's put whose link was gone or failed the write, a get whose link
+failed it, and the flush or the stop of a batch window whose link failed what
+it held, where no other link or group took it. `refuse`, as zenoh-pico's client
+does, answers that the transport did not send it, and hands the session's own
 subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
-a get so answered reached nobody. A peer answers a put, a delete and a step
+a get so answered reached nobody. A get made with no link to ask is answered as
+sent under either value, its end told by the drop of its callback. A
+declaration a client makes once its link was lost is refused under `refuse`, as
+zenoh-pico's client refuses it, and kept for the next link under `accept`; one
+made before the first link is kept under either. A peer answers a put, a delete and a step
 of a window as a client does where a link it waited on failed and no other
 took the message; one made as its last link had ended, or with none, answers
 it sent under either value. A peer's get is answered as sent whatever
@@ -9937,7 +10010,13 @@ while it sends them. A declaration made while the replay runs is sent in its tur
 everything it depends on; the retraction of one the peer was never told of
 sends nothing. Until the replay ended, a query of that peer waits for its
 answer, and a message longer than a batch waits to be sent on that link: a
-peer may end a link on a fragment that comes before that end. Where the
+peer may end a link on a fragment that comes before that end. A put of one that
+may not be dropped returns once the turns left were taken: after the
+declarations left, divided by DECLARATION_SYNC_BURST_MESSAGES, times
+DECLARATION_SYNC_INTERVAL_MS. The declarations that go out are its progress, so
+wait_before_close ends neither the put nor the link meanwhile. One that may be
+dropped waits its wait_before_drop at most: it is then dropped on that link
+alone, which counts it lost, and goes to every other. Where the
 replay ends with the DeclareFinal of the initial interest, the
 declaration-sync-final-in-burst policy says which turn sends it.
 '''
@@ -10112,9 +10191,20 @@ none. A router and a client send none ever, so the declarations of either are
 over from the start of its link, whichever side dialled. On a link that may
 lose what it carries, a datagram or a serial one, every jump is accepted: a
 new link would lose as this one does. What was lost may be a declaration, so
-from then on, while that link stands, the peer is read as one that may have
+from then on the peer is read as one that may have
 declared any key: it is sent every put, delete and query, and a matching
-listener is told that something may match. `always` treats every forward jump
+listener is told that something may match. A node that meets it as a peer asks
+it to say again what it declares, one KeepAlive interval after the loss, and
+once it answered whole, what it did not say again is taken as undeclared and it
+is read by what it declares, as before. An ask it does not answer is made again
+after twice the wait, up to the lease, and not after four at that pace; a router
+or a client is not asked. There the peer is read as above while the link
+stands. An answer that names a key by a number the peer never said the key of
+over the link does not count as whole, as zenoh says a key it numbered once: the link is
+closed for a new one, over which the peer says its keys again, and the node that
+dialled it dials it again for a lease, whatever `reconnect` says. Closed so again
+and again it waits first, from one KeepAlive interval up to the lease, and after
+the sixth in a row the link stands, the peer read as above. `always` treats every forward jump
 on the reliable channel as a lost link. The frame that showed the jump is
 dropped, and the supervisor of a reconnecting session opens the session again
 and redoes the declaration sync. One number left out
@@ -11478,13 +11568,14 @@ since = 2
 help = '''
 Whether a session declares on a multicast group as zenoh-pico's multicast
 declarations switch does. Off, as zenoh-pico's default build, a group's members
-are asked nothing and told no keyexpr declaration, and a publisher's or
-querier's write filter holds no write back for want of a member's declaration.
-On, the session asks a group's members for their declarations with an
-Interest, declares its keyexprs on the group, and a matching status counts
-what the members declared. A write filter holds no write back from a group
-either way, where zenoh-pico's switch does: a member's declaration may be lost
-with nobody told, so none is no proof that no member wants the write. A build without the
+are told no keyexpr declaration, and a publisher's or querier's write filter
+asks them nothing. On, the session declares its keyexprs on the group, asks its
+members for theirs, and a matching status counts what the members declared. A
+write filter holds no write back from a group either way, where zenoh-pico's
+switch does: a member's declaration may be lost with nobody told, so none is no
+proof that no member wants the write. Under either, a session that joins a group
+asks its members once for the subscribers, queryables and tokens they declared
+before it, and asks again where it lost something a member said. A build without the
 multicast-declarations capability has only off.
 '''
 
@@ -12433,6 +12524,45 @@ connect-joins-group capability has only off.
 [policy.original_default]
 # zenoh-pico's connect opens no multicast link
 # (`vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_open_link(zl, locator, session_cfg);`).
+zenoh-pico = "off"
+
+[[policy]]
+id = "group-link-once"
+kind = "bool"
+kconfig = "WZ_POLICY_GROUP_LINK_ONCE"
+default = "off"
+capability = "group-link-once"
+upstream = "Hands its program each message each transport brings, a node reached by a link and by a group both copies: a sequence number is a transport's and none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @ `fn trigger_callback(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a put sent both ways carries the number's extension.
+wire = "visible"
+on_node = "session"
+since = 2
+help = '''
+Whether a put or a delete that reaches a node both on a link and through a group
+is handed to its program once. Off, as zenoh and zenoh-pico, both copies are.
+On, what the session sends both ways carries one number on both copies, and of a
+node the session hears both ways it hands on the copy that comes first and
+passes over the other, known by its number. Nothing is passed over on a guess: a
+copy whose other never came, whatever kept it, is handed on, and so is one more
+than 64 numbers behind the other way, which is then handed on twice. A value that
+came while a callback of the other way's still ran, on another thread, may be
+heard once more: the value heard last is the one put last. The number
+is left out where it would cost a message another fragment. Both sessions have it
+on, and a session of links alone or of groups alone sends and hears as with it
+off. A get that reaches a node both ways is still answered by it twice, and its
+program hears both answers unless the get keeps the latest reply of each key. A
+build without the group-link-once capability has only off.
+'''
+
+[policy.basis]
+on = "use: A program reached both by a link and by a group, for one of the two to carry on where the other fails, is handed each value once."
+
+[policy.original_default]
+# Both copies of a put are delivered
+# (`vendor/zenoh-pico/src/session/rx.c` @ `z_result_t _z_handle_network_message(`).
 zenoh-pico = "off"
 
 [[policy]]
@@ -13395,8 +13525,10 @@ longer than the longest message the session rejoins, and "Not linked yet" where
 the get was made while the session's links were still to be opened, as an open
 that returned before them leaves them (`link-activation`): until its first dials
 were answered or refused, and after that where no link or group was there to ask
-and an endpoint that never answered is still dialled. One is told: the
-deadline's where it ended the get, else the first of the other four that came.
+and an endpoint that never answered is still dialled, and in each case only of a
+get nobody answered, the session's own queryables and tokens among them. One is
+told: the deadline's where it ended the get, else the first of "Link lost", "Link
+full" and "Reply lost" that came, else "Not linked yet".
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its
@@ -13628,9 +13760,13 @@ task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
 dials, and as on one whose listener waits for a peer where it only listens. A
-get made before the session's dials and groups have come up or been given up is
-told so by an error reply at its end (`get-tells-cut-short`), under
-`dials-at-first-run` too.
+get made before each of the session's first dials was answered or refused and its
+groups were joined is told so by an error reply at its end
+(`get-tells-cut-short`), whatever link it was asked on, and after that one that
+had no link or group to ask while an endpoint that never answered is still
+dialled, under `dials-at-first-run` too. Under `at-open` that last is told of a
+session its program drives, whose open begins its dial and returns, and nothing
+of one whose open waited for its links.
 `dials-at-first-run` has the open bind the listeners and join the groups, and
 fail where one it requires does not come up, and leaves the dials to the first
 step, as `at-first-run` leaves all three: a peer reaches the session and a write
@@ -13869,7 +14005,8 @@ zenoh-pico = "tick"
 id = "lease-beside-read"
 kind = "bool"
 kconfig = "WZ_POLICY_LEASE_BESIDE_READ"
-default = "off"
+default = "on"
+owner_default = "2026-12-29: The owner approved this default on 2026-12-29. A callback that stands longer than its peers' lease of the session otherwise has them end links that are alive."
 capability = "lease-beside-read"
 upstream = "zenoh-pico's read, lease and keep-alive are futures of one executor, whose one thread runs the callbacks too (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`, a no-op)."
 scope = "session"
@@ -13892,11 +14029,17 @@ arrived while a callback ran before it judges them. A session with no read task
 of the library's or the program's making, one the application drives
 (zext_config_set_drive) and one of a single-threaded build among them, has no
 such thread whatever this says. A build without the lease-beside-read capability
-has only off.
+has only off. On is the default, so a session that states nothing keeps its
+links through a callback of any length; off gives back the thread.
 '''
 
 [policy.original_default]
+# zenoh-pico's lease and keep-alive are futures of the executor whose one thread runs the callbacks
+# (`vendor/zenoh-pico/src/api/api.c` @
+# `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`, a no-op).
 zenoh-pico = "off"
+zenoh-c = "off"
+zenoh = "off"
 
 [policy.basis]
 on = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
@@ -13921,9 +14064,9 @@ id = "standard"
 help = '''
 Every policy at its default, stated explicitly, so a document that names it
 behaves as the core's default build whatever the build states as its defaults.
-A default is zenoh-pico's own value, or what the policy says of itself where it
-has another; where zenoh-pico has no such behaviour, it is the one wz had before
-the policy existed.
+A default is zenoh-pico's own value, what the policy says of itself if it states
+another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+existed.
 '''
 
 [profile.policies]
@@ -14003,12 +14146,13 @@ client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
 keep-alive-pace = "after-last-send"
-lease-beside-read = "off"
+lease-beside-read = "on"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
 connect-joins-group = "off"
+group-link-once = "off"
 govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
@@ -14129,12 +14273,13 @@ client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
 keep-alive-pace = "after-last-send"
-lease-beside-read = "off"
+lease-beside-read = "on"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
 connect-joins-group = "on"
+group-link-once = "off"
 govern-multicast = "on"
 reassembly-router = "on"
 link-admission = "on"

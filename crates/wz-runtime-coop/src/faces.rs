@@ -141,6 +141,16 @@ pub trait FaceSession {
     /// ([`Self::tell_end`]) is told nothing again.
     fn end(&self);
 
+    /// Whether the link was told its end ([`Self::tell_end`]) by the owner that keeps it: nothing
+    /// more is sent on it, and it is read only for what its peer sent before the peer read so. The
+    /// one answer to whether a link that has not ended is one to send on, now or once its
+    /// handshake completes: such a link is none the session's sends go through
+    /// ([`takes_sends`]), and none that holds its node (`LinkSupervisor::link_to_node`). The
+    /// provided form says it was not.
+    fn told_end(&self) -> bool {
+        false
+    }
+
     /// Tell an established peer the link ends, and leave its drain to whoever ends it: its Close
     /// goes behind everything the link holds, and no data frame opens on the link after it
     /// (`SessionLinkActions::tell_link_end`). The link writes them in its close's turns
@@ -435,7 +445,7 @@ pub trait PeerLink<N: CountKind = OneTask>:
     /// carries another row's face, answers `None`; the provided answer is every established
     /// link's.
     fn up(row: &PeerLocked<Self>) -> Option<&Self::Placed> {
-        established(row)
+        takes_sends(row)
     }
 
     /// The wire of the face's link while it is up ([`Self::up`]).
@@ -455,6 +465,25 @@ pub fn established<K: PeerParts<Life = wz_session_core::link_life::FaceLife>>(
     } else {
         None
     }
+}
+
+/// Whether the row's link was told its end ([`FaceSession::told_end`]).
+pub fn told_end<K: PeerParts>(row: &PeerLocked<K>) -> bool
+where
+    K::Placed: PlacedWire,
+{
+    row.link.wire().is_some_and(|wire| wire.told_end())
+}
+
+/// What the row keeps of its link while the session's sends go through it: the link established
+/// ([`established`]) and not told its end ([`told_end`]).
+pub fn takes_sends<K: PeerParts<Life = wz_session_core::link_life::FaceLife>>(
+    row: &PeerLocked<K>,
+) -> Option<&K::Placed>
+where
+    K::Placed: PlacedWire,
+{
+    established(row).filter(|_| !told_end(row))
 }
 
 /// The wire of the row's link while it is established ([`established`]).
@@ -2015,6 +2044,10 @@ pub struct SiteFacts {
     /// value's index among [`CrossingLinks`]'s.
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     crossing: crate::atomic::AtomicU8,
+    /// Whether the link was told its end by the session ([`FaceSession::told_end`]): written and
+    /// read under the session's lock, where the link's place may be another thread's.
+    #[cfg(feature = "listen")]
+    told_end: crate::atomic::AtomicBool,
     /// Whether what the link's read owes waits for the end of a chain the link keeps
     /// ([`FaceSite::stands_behind_chain`]): written under the face's place, read by the read.
     #[cfg(any(feature = "listen", feature = "std"))]
@@ -2056,6 +2089,8 @@ impl SiteFacts {
             joins: crate::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "listen", feature = "link-settings"))]
             crossing: crate::atomic::AtomicU8::new(0),
+            #[cfg(feature = "listen")]
+            told_end: crate::atomic::AtomicBool::new(false),
             #[cfg(any(feature = "listen", feature = "std"))]
             behind_chain: crate::atomic::AtomicBool::new(false),
             #[cfg(feature = "link-times")]
@@ -2297,7 +2332,13 @@ impl SiteFacts {
         let entry = entry();
         let plain = match &entry {
             None => true,
-            Some(FaceEntry::Wait { on, .. }) => on.input && !on.room,
+            // Its input alone is named too where it waits for the holder of the face's place, and its
+            // next turn is owed whatever a wait finds.
+            Some(FaceEntry::Wait { on, .. }) => {
+                on.input
+                    && !on.room
+                    && self.read.load(Ordering::Acquire) & READ_WAITS_FOR_PLACE == 0
+            }
             Some(_) => false,
         };
         // A stack's own timer moves with no tell.
@@ -2376,6 +2417,9 @@ impl SiteFacts {
     pub fn tell_node(&self, node: &SessionZid, dialled: bool) {
         let _one = self.one_teller();
         debug_assert!(!self.has_node(), "a link's node is told once");
+        // Named anew, as a tell made while the place's last link went may stand yet.
+        #[cfg(feature = "listen")]
+        self.told_end.store(false, Ordering::Relaxed);
         #[cfg(feature = "listen")]
         self.dialled.store(dialled, Ordering::Relaxed);
         #[cfg(not(feature = "listen"))]
@@ -2572,6 +2616,8 @@ impl SiteFacts {
         if self.placed_wait() != PlacedWait::None {
             self.write_wait(0);
         }
+        #[cfg(feature = "listen")]
+        self.told_end.store(false, Ordering::Relaxed);
         #[cfg(feature = "listen")]
         self.dialled.store(false, Ordering::Relaxed);
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
@@ -3159,10 +3205,21 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
         self.close_or_leave(NEXT_CLOSE);
     }
 
+    #[cfg(feature = "listen")]
+    fn told_end(&self) -> bool {
+        self.row().site().facts().told_end.load(Ordering::Relaxed)
+    }
+
     /// Told as [`Self::end`] is, the place's holder telling it as it lets go where another thread
-    /// has the place: no later turn tells it.
+    /// has the place: no later turn tells it. Marked first, so no send is given the link from here
+    /// on whoever writes its Close.
     #[cfg(feature = "listen")]
     fn tell_end(&self) {
+        self.row()
+            .site()
+            .facts()
+            .told_end
+            .store(true, Ordering::Relaxed);
         self.close_or_leave(NEXT_END);
     }
 
@@ -6107,7 +6164,9 @@ impl<
                 return None;
             }
             let wire = place.link.wire()?;
-            if !wire.reaches(zid) {
+            // A link told its end carries nothing more to the node: it holds the node for no
+            // question, and is no link's rival.
+            if !wire.reaches(zid) || wire.told_end() {
                 return None;
             }
             let dialled = wire.dialled();
@@ -6604,6 +6663,10 @@ mod tests {
 
         fn end(&self) {
             self.ended.set(self.ended.get() + 1);
+        }
+
+        fn told_end(&self) -> bool {
+            self.told.get() != 0
         }
 
         fn tell_end(&self) {
@@ -7294,6 +7357,10 @@ mod tests {
             self.session.end();
         }
 
+        fn told_end(&self) -> bool {
+            self.session.told_end()
+        }
+
         fn tell_end(&self) {
             self.session.tell_end();
         }
@@ -7427,6 +7494,10 @@ mod tests {
 
         fn end(&self) {
             (**self).end();
+        }
+
+        fn told_end(&self) -> bool {
+            (**self).told_end()
         }
 
         fn tell_end(&self) {
@@ -10944,6 +11015,37 @@ mod tests {
         assert_eq!(site.lend(|parts| counts(parts)), Some((Some(2), 0)));
     }
 
+    /// A link reads as told its end from the tell on, whoever holds its place, until the place's
+    /// next link names its node, though the tell came as the place's last link had gone. Turned
+    /// red by a tell marked by whoever writes the Close alone (`SiteWire::tell_end`), or a mark
+    /// that outlives its link (`SiteFacts::forget_link`, `SiteFacts::tell_node`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_link_reads_as_told_its_end_until_the_next_one_names_its_node() {
+        type Site = FaceSite<crate::sync::Confined<TestOwner>, ApartParts>;
+        let site = Site::empty();
+        let held = held_parts(&Rc::new(Cell::new(0)), &Ended::default());
+        assert!(site.hold(held).is_none());
+        let own = OnSite::new(&site, Rc::new(HeldEnd::default()));
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&own, None, None) };
+        assert!(!placed.wire().told_end(), "CONTROL: not told yet");
+        let inside = site.lend(|_| {
+            placed.wire().tell_end();
+            placed.wire().told_end()
+        });
+        assert_eq!(inside, Some(true), "while another holds the place");
+        assert!(placed.wire().told_end());
+        site.facts().forget_link();
+        assert!(!placed.wire().told_end(), "it went with the link");
+
+        placed.wire().tell_end();
+        assert!(placed.wire().told_end(), "CONTROL: told late");
+        let next = SessionZid::from_array([3; 16]);
+        site.facts().tell_node(&next, false);
+        assert!(!placed.wire().told_end(), "the next link is told nothing");
+    }
+
     /// A hold for a placing holds the place, empty or not: its try finds a free place and holds it,
     /// and finds the place held inside the calling thread's own lend; the parts a placing puts in
     /// are the ones read once it lets go; a change left before a placing takes the place is made as
@@ -12614,12 +12716,20 @@ mod tests {
     /// A row's one look tells its entry by its count while the link is waited on for its input alone
     /// or gives no entry: each tell of what it waits on moves the count on. A link that holds input,
     /// waits for a buffer or for room or owes a write has its entry read, and one that holds input
-    /// is held input only while the row names a wait. Turned red by a look that tells a count for a
-    /// link its facts say more of, or a tell that leaves the count as it was.
+    /// is held input only while the row names a wait. The walk that reads the entry tells its count
+    /// where the look does. Turned red by a look or a walk that tells a count for a link its facts
+    /// say more of, or a tell that leaves the count as it was.
     #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
     #[test]
     fn a_rows_look_tells_its_entry_while_its_input_alone_is_waited_on() {
         let facts = SiteFacts::new();
+        let walked = |facts: &SiteFacts| {
+            let entry = || {
+                let on = Some(WaitOn::Socket(3));
+                Some(FaceEntry::of(0, look_of(facts, true), on))
+            };
+            facts.read_counted(0, entry).told
+        };
         let none = facts.look_row();
         assert!(!none.holds && !none.established);
         let none = none.told.expect("a row with no link names nothing");
@@ -12657,8 +12767,10 @@ mod tests {
             facts.tell(more);
             let look = facts.look_row();
             assert_eq!((look.told, look.holds), (None, more.holds_input));
+            assert_eq!(walked(&facts), None, "{more:?}");
         }
         facts.tell(ReadFacts::default());
+        assert_eq!(walked(&facts), Some(placed));
         #[cfg(wz_link_owes)]
         {
             facts.wrote(facts.write_mark(), true);
@@ -14164,6 +14276,54 @@ mod tests {
                 "dial kept {dial_kept}, then the dial role: judged by the zids"
             );
         }
+    }
+
+    /// A link told its end in place of another holds its node no more: once the link kept in its
+    /// place is lost, the dial role stands by for nothing while the told one is read on, and the
+    /// link its next dial brings up is judged against none, so the told link is told nothing again.
+    /// The CONTROL is the link before it was told, which holds the node. Turned red by a told link
+    /// found among those that reach the node (`LinkSupervisor::link_to_node`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_link_told_its_end_holds_its_node_no_more() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        let dial = || dialled(session(false, Some(&node)));
+        let taken = session(true, Some(&node));
+        let told = taken.told.clone();
+        let mut faces = supervisor(Link::Placed(wire(&local, dial(), false, true)), 2);
+        let order = SessionPolicy::defaults().link_tie_order();
+        faces.links.tie_links_by(below_the_node(), order);
+        faces.links.admit_links(false);
+        faces.links.cross_links_by(CrossingLinks::TieByZid);
+        let taken = TestFace {
+            life: up_life(),
+            id: 1,
+            link: Link::Placed(wire(&local, taken, false, true)),
+        };
+        assert!(faces.place_face(1, taken).is_ok());
+        assert!(faces.node_is_held(&(), &node, 100), "CONTROL: not told yet");
+
+        let comes_up = |faces: &mut Supervised<Net>| {
+            faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Established, false)
+        };
+        assert_eq!(comes_up(&mut faces), LinkInput::Established);
+        assert_eq!(
+            told.get(),
+            1,
+            "CONTROL: the dial role's link is the one kept"
+        );
+        assert!(!faces.node_is_held(&(), &node, 100));
+        assert_eq!(faces.held_node(&(), 0, 100), None);
+
+        faces.put_link(0, Link::Placed(wire(&local, dial(), false, true)));
+        assert_eq!(comes_up(&mut faces), LinkInput::Established);
+        assert_eq!(told.get(), 1, "a told link is no rival");
     }
 
     /// A crossing stated for a link is read in place of the session's, and two links to one node

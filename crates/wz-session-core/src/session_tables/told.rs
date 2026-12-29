@@ -663,6 +663,8 @@ pub struct Gone<'t> {
     pub by_key: bool,
     /// An entity's key, whole.
     pub key: Option<&'t str>,
+    /// Whether a queryable answered for the whole of its key.
+    pub complete: bool,
 }
 
 impl<'t> Gone<'t> {
@@ -1521,6 +1523,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     wire: None,
                     by_key: false,
                     key: None,
+                    complete: false,
                 };
                 (row.faces.went() != 0).then_some((handle.to_bits(), gone))
             }
@@ -1532,6 +1535,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     wire: Some(row.key.went_named()),
                     by_key: row.key.retraction() != super::Retraction::ById,
                     key: Some(super::text(&row.key.key)),
+                    complete: row.stated.complete.get(),
                 };
                 (row.told.went() != 0).then_some((handle.to_bits(), gone))
             }
@@ -1543,6 +1547,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     wire: None,
                     by_key: false,
                     key: None,
+                    complete: false,
                 };
                 (row.told.went() != 0).then_some((handle.to_bits(), gone))
             }
@@ -2124,6 +2129,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             names.map(|names| names.names(key)),
             Some(key),
             Some(names.unwrap_or(wire).names(key)),
+            row.stated.complete.get(),
         ))
     }
 
@@ -2160,6 +2166,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         gone.names(),
                         gone.key,
                         gone.wire,
+                        gone.complete,
                     ));
                 }
             }
@@ -2451,13 +2458,15 @@ pub trait OwedAs<'t>: Sized {
 
     /// An entity is retracted, with the declaration and the rest of the key its retraction names,
     /// its key whole, where its row handed it, and the declaration and the rest of the key it is
-    /// named by to a peer whose retractions always name one, as a group's do.
+    /// named by to a peer whose retractions always name one, as a group's do; `complete` whether a
+    /// queryable answered for the whole of its key.
     fn entity_gone(
         kind: DeclaredKind,
         id: EntityId,
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
         wire: Option<(ExprId, &'t str)>,
+        complete: bool,
     ) -> Self;
 
     /// The Interest of `id` ends: a write filter's or a liveliness subscriber's.

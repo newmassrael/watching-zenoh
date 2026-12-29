@@ -196,6 +196,12 @@ have that end or the spent wait above, whichever comes first.
 | TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
+A link has no such expiry while the maker of an answer waits for its room to go on with it
+(`Session::owed_until`, the node `ZEXT_AFTER_ANSWER_ROOM` names), nor while a node stands for it: the
+answer of a history cache is whole once the peer reads again, however long it stopped, and the link's
+lease alone ends it before. A reply such a maker goes on from is refused at once and never waited with
+in the query's callback, so it holds up no step of the session.
+
 That expiry is of a message the read owes. What a link owes for frames answered as sent has no expiry:
 the link keeps them while its peer lives, which its lease alone judges, so a peer that speaks while its
 program holds its reader keeps its link and hears every frame. A deployment that would rather lose such
@@ -315,9 +321,12 @@ is let on to past the batch fits; a longer one, rejoined beside others kept, may
 
 A Request read behind others kept is never handed before them: it is kept, or left where its link
 holds it, or, its key past the longest the session composes, refused with an Err and never asked
-of a queryable. One kept short of its key was handed at once until 2026-12-29, before the one kept
-(`tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`). Several threads may read several links at once
-(`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
+of a queryable. The order is of the Requests that name a key: one that names an alias its peer never
+declared is that peer's fault, asks no queryable, and has its Final at once, before what the kept
+ones are answered. The test is
+`tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`.
+
+Several threads may read several links at once (`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
 before it is read, in the one hold of the store's lock that says there is some
 (`EventSink::leaves_request`, asked with the most bytes the Request takes): it is kept in that
 room, or the room is given back. One with no room beside what another read took stays where its
@@ -549,8 +558,13 @@ one link and one thread, or one whose sends end in their call, has none of this 
 - It holds neither the session's lock nor the face's send place between its tries, and its chain of
   fragments goes on from the last one the link took.
 - Its bound is the link's want of progress and not the clock: it goes on for as long as the peer
-  acknowledges what it is sent, and ends once none was for `wait_before_close`, by the one judge of
-  every send that waits (`Session::progress_left_us`). On a link whose stack says nothing of its peer (the last row of the
+  acknowledges more of what it is sent within each wait, and ends once none was for `wait_before_close`,
+  by the one judge of every send that waits (`Session::progress_left_us`). A reply made outside every
+  callback waits 5 s where its link states no wait (`LATE_ANSWER_US`), and not what the session states
+  for a put: the host of a peer whose receive buffer filled tells of room again only when about all of it
+  was read, so the acknowledgements of one that reads slowly lie as far apart as that buffer divided by
+  the rate it reads at. No bound tells such a peer from one that stopped, so a program that sends to a
+  slower one states a longer wait (`send_ms` in `crates/wz-capi-port/include/zext/links.h`). On a link whose stack says nothing of its peer (the last row of the
   table in section 4, lwIP among them) the bytes the link takes are its progress alone, so a peer that
   leaves it no room for a whole wait is taken as one that stands still, however it reads. The link is
   then known to stand still, and the replies after it are refused at once until its peer takes
@@ -573,6 +587,29 @@ read nothing of each other while they wait: neither makes progress, and both wai
 their replies refused and counted. A wait of a link's reader cannot tell that from a peer that is
 slow. zenoh-pico's client stands there with no bound, as its socket blocks and has no send timeout
 (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`).
+
+### One line of answers
+
+A link that owes answers held in the store and whose program answers from threads of its own has two
+sources for the room it makes: the session's reader, which sends what is held, and the line of the sends
+that wait for that room (`FaceLine` in `crates/wz-capi-coop/src/engine.rs`), where a thread's answer
+stands, and a callback's that is longer than the store. Either one always first would keep the other's
+answers out for as long as it goes on: callbacks that go on answering fill the store as fast as it
+drains. So the two take turns, on the count of one line (`wz_replies_in_line`):
+
+- as an answer comes to stand in the line, those held then go first, and then the line;
+- once an answer of the line left, by its send or by the end of its wait, those held by then go first
+  again, and so on while one stands there;
+- a callback's reply made while an answer stands in the line is held and not sent before it, and the
+  callback's reply that waits stands in the line behind the others;
+- an answer the link keeps a chain of goes on whoever's turn it is, as nothing else leaves before it.
+
+The replies of one query leave in the order they were made and its Final after them, whichever source
+each came from: a reply in the line leaves behind any held for its own query, and a Final behind both.
+The turns say nothing of the order between answers to different queries, nor between an answer and a put.
+A read whose link has the line's turn waits for the line's send and not for the link's room, and that
+send's end wakes it (`Session::wake_owed_after`). Nothing new waits: a callback waits only where the
+section above has it wait, so not in a session its program drives, nor with a cache's answer.
 
 ## 7. The build whose sends end where they are made
 

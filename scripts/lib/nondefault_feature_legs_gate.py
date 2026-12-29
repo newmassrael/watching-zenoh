@@ -120,12 +120,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "adds no door, the engine's leg with it runs the engine's tests over the agreement each "
         "link stamps, and the session core's legs with it run the table and its negotiation",
     ),
-    ("wz-capi-pico", "link-tls-psk-legacy-suite"): Exemption(
-        "forward",
-        "a `tls/` endpoint's pre-shared key on TLS 1.2 and its one suite, the cooperative engine's "
-        "feature of the same name: the keys are read as `link-tls-psk` reads them, and the "
-        "engine's leg with it carries puts over such a link",
-    ),
     ("wz-capi-pico", "keyexpr-declare-on-interest"): Exemption(
         "forward",
         "the `south-on-interest` value of `key-declaration-demand`, the cooperative engine's and "
@@ -280,6 +274,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             (
                 "scripts/lib/nondefault_test_legs.toml",
                 '"wz-capi-coop:*:b95a81a2 fragment-pacing" = ""',
+            ),
+        ),
+    ),
+    ("wz-runtime-coop", "link-write-filter"): Exemption(
+        "lane",
+        "what a link states of the write filters, told to its actions as the link is made, which "
+        "the cooperative engine forwards its `link-write-filter` to; the engine's leg with it "
+        "sends puts and gets on links that state one",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/link-write-filter"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::filter_scope:::58cddb3c link-write-filter" = ""',
             ),
         ),
     ),

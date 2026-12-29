@@ -83,7 +83,7 @@ typedef uint8_t zext_instance_key_last_t;
  *
  * OWNERSHIP AND THREADS. As for the end-to-end functions. The judging and
  * protecting functions hold the keyer's lock, then the receiver's or the
- * sender's. Part of the unstable surface. */
+ * sender's. Stable. */
 
 /* One .proto file: the name other files import it by, and its text, both
  * NUL-terminated UTF-8, borrowed for the call. Its size is fixed with this
@@ -265,8 +265,8 @@ zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
  * message type of the schema it is (its full name, package included), sets
  * values at field paths, encodes the protobuf bytes to put on the key
  * zext_message_payload_get_key_expr gives, decodes the bytes a sample carries
- * and reads values back. Part of the unstable surface, and present only in a
- * build with the message-payload capability, which implies message-catalog.
+ * and reads values back. Requires: message-payload, which implies
+ * message-catalog. Stable.
  *
  * A PATH names a field as the .proto file spells it, a field inside a message
  * field as holder.field, and an element of a repeated field by its index:

@@ -147,7 +147,7 @@ impl Held {
         let table = unsafe { self.table.as_ref() };
         let start = self.area.as_ptr() as usize;
         let end = start + table.area_bytes();
-        let rooms = rooms.map(|room| {
+        let spans = rooms.map(|room| {
             // SAFETY: a room lies past the head of its block (`Self::take_room`), which is held for
             // as long as the arena stands.
             let (block, long) = unsafe {
@@ -157,11 +157,23 @@ impl Held {
             let at = block.as_ptr() as usize;
             (at, at + long)
         });
-        let mut starts = core::iter::once(start).chain(rooms.clone().map(|(_, past)| past));
-        !starts.any(|from| {
-            let ends = rooms.clone().map(|(at, _)| at).filter(|&at| at >= from);
-            ends.min().unwrap_or(end) - from >= bytes
-        })
+        // From the arena's start on, each time to the nearest room past what was read.
+        let mut from = start;
+        loop {
+            let mut nearest = (end, end);
+            for span in spans.clone() {
+                if span.0 >= from && span.0 < nearest.0 {
+                    nearest = span;
+                }
+            }
+            if nearest.0 - from >= bytes {
+                return false;
+            }
+            if nearest.0 == end {
+                return true;
+            }
+            from = nearest.1;
+        }
     }
 
     /// The arena, for one take or give.

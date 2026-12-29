@@ -760,8 +760,30 @@ mod last_timestamp;
     )
 ))]
 pub(crate) use wz_capi_port::lent;
-#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "link-event-cause",
+    feature = "call-cause"
+))]
 pub mod link_cause;
+// Why the last call that failed on a thread failed: a record each thread has of its own, which a
+// kernel gives an image no place for.
+// A wz door (`zext.h`) of the unstable surface reads it.
+#[cfg(feature = "call-cause")]
+pub mod call_cause;
+// What came of one endpoint of a session, tried and not up among them: a wz door (`zext.h`) of the
+// unstable surface, of the same table of causes.
+#[cfg(feature = "call-cause")]
+pub mod session_endpoint;
+#[cfg(all(
+    feature = "call-cause",
+    feature = "multi-thread",
+    not(any(unix, windows))
+))]
+compile_error!(
+    "`call-cause` keeps a record for each thread, which this target gives a library no place for: \
+     build it without `multi-thread`, or leave `call-cause` out"
+);
 // Which end opened each link of a session and whether its declarations are synced: wz doors
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
@@ -1031,7 +1053,6 @@ mod sim_world;
     feature = "connectivity",
     feature = "time-base",
     feature = "config-policy",
-    feature = "config-limits",
     any(
         all(
             feature = "multi-thread",
@@ -1044,7 +1065,8 @@ mod sim_world;
             feature = "segment-sender",
             feature = "transfer-sender",
             feature = "replay-cache",
-            feature = "link-facts"
+            feature = "link-facts",
+            feature = "config-limits"
         )
     )
 ))]
@@ -1058,6 +1080,22 @@ mod scout_world;
 #[cfg(all(test, feature = "time-base"))]
 #[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
 mod world_time;
+// The answers of the library's caches to a peer that stops reading, over the simulated world.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "config-policy",
+    feature = "advanced",
+    feature = "query",
+    feature = "replay-cache"
+))]
+mod cache_answer_world;
 // Sessions of the simulated world whose stream the program's stack loses, and the dial again.
 #[cfg(all(
     test,

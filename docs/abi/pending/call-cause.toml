@@ -1,0 +1,15 @@
+summary = '''
+One table of causes for a link that ended, an endpoint that came to no link and a call that failed
+(zext_cause_kind_t; zext_link_cause_kind_t is a second name of it). ZEXT_LINK_CAUSE_* takes 8 to 17:
+a transport that said more bytes than it was given, a stream that ended inside a frame, the library's
+own record broken, and why an endpoint came to no link. ZEXT_CAUSE_* takes 64 to 70, the causes of a
+call. zext_transport_failed takes _NAME_NOT_FOUND, _SECURE and _NO_SOCKET of a program's own stack
+and refuses the rest with Z_EINVAL, as it did while no kind had their numbers. The new kinds are told
+in builds with the call-cause capability (ZEXT_FEATURE_CALL_CAUSE), off unless named: without it a
+link's end is told as _CLOSED_BY_PEER or _OTHER, as before.
+`zext_call_get_cause` tells why the last call that failed on the calling thread failed
+(`zext_call_cause_t`), and `zext_session_get_endpoint` what came of one endpoint of a session
+(`zext_endpoint_facts_t`); the owner approved these names on 2026-12-29.
+'''
+change = "addition"
+adds = ["call-cause"]

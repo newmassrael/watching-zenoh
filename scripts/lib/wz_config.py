@@ -1961,6 +1961,8 @@ LIMIT_STORAGES = ("capacity", "quota", "both", "build-constant")
 LIMIT_BUILD_CONSTANT = "build-constant"
 # The storages only the build decides, which no snapshot holds and no `read` names.
 LIMIT_BUILD_ONLY = ("capacity", LIMIT_BUILD_CONSTANT)
+# The storages by which a limit sizes nothing.
+LIMIT_SIZES_NOTHING = ("quota", LIMIT_BUILD_CONSTANT)
 # A storage profile that does not read the limit binds it at no stage.
 LIMIT_BINDINGS = BINDINGS + ("none",)
 # What a limit's value is to the code (deploy/wz-config.toml, "Limits"): a bound, which a build
@@ -2488,8 +2490,8 @@ def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> li
 def validate_limit_presets(data: dict) -> list[str]:
     """A limit's pico preset lowers it to a bound zenoh-pico itself has, a constant or a structure of
     its build: a positive integer the limit admits, under its default, with a reason that cites that
-    bound in zenoh-pico's source in the anchored form. A build constant (`LIMIT_BUILD_CONSTANT`) sizes
-    nothing, so its preset may be over its default too, and its reason cites what zenoh-pico does there. A limit zenoh-pico bounds by no count has
+    bound in zenoh-pico's source in the anchored form. A parameter that sizes nothing
+    (`LIMIT_SIZES_NOTHING`) may have a preset over its default too, and its reason cites what zenoh-pico does there. A limit zenoh-pico bounds by no count has
     none, and neither has a limit a zenoh-pico value switch anchors to: its default is pico's own
     constant."""
     import upstream_citation_anchor_gate as anchors
@@ -2522,7 +2524,8 @@ def validate_limit_presets(data: dict) -> list[str]:
             out.append(f"{where}: `pico_preset.value` is not a positive integer")
         elif isinstance(default, int) and value == default:
             out.append(f"{where}: its pico preset {value} is its default, so it states nothing")
-        elif isinstance(default, int) and value > default and lim.get("storage") != LIMIT_BUILD_CONSTANT:
+        elif isinstance(default, int) and value > default and not (
+                lim.get("kind") == "parameter" and lim.get("storage") in LIMIT_SIZES_NOTHING):
             out.append(f"{where}: its pico preset {value} is not under its default {default}; a "
                        f"preset only lowers what the default sizes")
         elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
@@ -3479,7 +3482,7 @@ _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 # ruling covers the policies it names, and no other states its date.
 OWNER_DEFAULT_KEY = "owner_default"
 _OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
-OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "tx-held-wait")}
+OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "lease-beside-read", "tx-held-wait")}
 # The Kconfig symbol under which each policy so ruled defaults to zenoh-pico's own value: that
 # original's defconfig turns it on, so a preset based on it that turns on the capability a policy
 # is carried by keeps zenoh-pico's behaviour until it states another.
@@ -4230,6 +4233,19 @@ TEST_SUPPORT_FEATURE = "test-support"
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
+#: The packaged libraries and the layout arm they are over (`pico_windows_package.py` `LAYOUT_ARMS`), whose
+#: sessions open at a default the owner ruled apart from zenoh-pico's (`OWNER_DEFAULT_KEY`) as
+#: `RELEASE_RULED_POLICIES` has it, where the twins and every other library keep zenoh-pico's own value.
+RULED_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-ext")
+#: What a packaged library runs each policy at whose default the owner ruled (`OWNER_DEFAULT_RULINGS`), where
+#: it carries the policy's code: that default, but for `tx-held-wait`, which it keeps at zenoh-pico's own.
+#: A policy with a ruled default and no row here is a finding, so no default reaches or misses a package unseen.
+RELEASE_RULED_POLICIES = {
+    "held-publish-drop": "held-faces",
+    "keep-alive-pace": "after-last-send",
+    "lease-beside-read": "on",
+    "tx-held-wait": "off",
+}
 #: The profiles that carry every extension, each to the profiles of its threading arm it covers:
 #: the claim a lane built from it rests on is that what those turn on is a part of what it builds
 #: (configs/profiles/host-peer-all.conf).
@@ -4250,23 +4266,54 @@ SECURE_LINK_CAPABILITY = "tls-empty-roots-refused"
 def holds_pico_own_policies(name: str, features: list[str]) -> bool:
     """Whether the pico library of the profile `name`, built with `features`, runs every policy
     it carries at zenoh-pico's own value (`pico_own_policy_findings`): a packaged library
-    or its twin (`RELEASE_PICO_PROFILES`), and every library that carries TLS
+    or its twin (`RELEASE_PICO_PROFILES`), but for the policies `ruled_policies_of` holds a packaged one
+    to, and every library that carries TLS
     (`SECURE_LINK_CAPABILITY`), whose secure link keeps the safe side zenoh-pico's preset takes."""
     return name in RELEASE_PICO_PROFILES or SECURE_LINK_CAPABILITY in features
 
 
-def pico_own_policy_findings(decl: dict, kconf, features: list[str]) -> list[str]:
+def ruled_policies_of(name: str) -> dict[str, str] | None:
+    """The values `pico_own_policy_findings` holds the pico library of the profile `name` to of the
+    policies whose default the owner ruled: `RELEASE_RULED_POLICIES` for a packaged one, and
+    zenoh-pico's own (`None`) for any other."""
+    return RELEASE_RULED_POLICIES if name in RULED_PICO_PROFILES else None
+
+
+def pico_own_policy_findings(decl: dict, kconf, features: list[str],
+                             ruled: dict[str, str] | None = None) -> list[str]:
     """Each policy a library of the pico ABI that holds zenoh-pico's own values
     (`holds_pico_own_policies`), configured as `kconf` and built with `features`, carries at
     another value than zenoh-pico's own (`own_build_policy_value`): a session of such a library
     behaves as zenoh-pico's does until the program states otherwise (owner, 2026-12-03), so its
     build runs, and its statement names, zenoh-pico's own value of each, a policy whose code the
-    build lacks at its default."""
+    build lacks at its default. With `ruled` (`ruled_policies_of`), a policy whose default the owner
+    ruled (`OWNER_DEFAULT_KEY`) is held to its row there instead, one with no row is a finding, and so are
+    a row of a policy with no such default and a library without the code of one its threading arm has."""
     have = set(features)
     out: list[str] = []
+    named = {pol["id"] for pol in decl["policies"] if OWNER_DEFAULT_KEY in pol}
+    out += [f"RELEASE_RULED_POLICIES has a row of {pid}, whose default no ruling gives"
+            for pid in sorted(set(ruled or {}) - named)]
     for pol in decl["policies"]:
         own = own_build_policy_value(pol, "zenoh-pico", have)
         value = resolved_policy(kconf, pol)
+        if ruled is not None and pol["id"] in named:
+            if pol["id"] not in ruled:
+                out.append(f"policy {pol['id']} has a default the owner ruled and no row in "
+                           "RELEASE_RULED_POLICIES, which says what a packaged library runs it at")
+                continue
+            cap = pol.get("capability")
+            if cap is not None and cap not in have:
+                # A library of one thread has no code of a policy whose capability implies more.
+                if "multi-thread" in have or "multi-thread" not in closure(decl["caps"], {cap}):
+                    out.append(f"policy {pol['id']} has a row in RELEASE_RULED_POLICIES, and this library "
+                               f"does not carry its capability {cap}")
+                continue
+            held = ruled[pol["id"]]
+            if value != held:
+                out.append(f"policy {pol['id']} is {value} in this library and {held} in "
+                           "RELEASE_RULED_POLICIES")
+            continue
         if value != own:
             out.append(f"policy {pol['id']} is {value} in this library and {own} in "
                        "zenoh-pico's own build")
@@ -11350,7 +11397,7 @@ def cmd_check_presets() -> int:
         if abi == "pico" and profile.stem in RELEASE_PICO_PROFILES:
             released[profile.stem] = feats
         if abi == "pico" and holds_pico_own_policies(profile.stem, feats):
-            for finding in pico_own_policy_findings(decl, kconf, feats):
+            for finding in pico_own_policy_findings(decl, kconf, feats, ruled_policies_of(profile.stem)):
                 print(f"  wz-config presets FAIL: {profile.name}: {finding}", file=sys.stderr)
                 bad += 1
         routes = statement_route_findings(decl, abi, feats, kconf,
@@ -13301,10 +13348,16 @@ def cmd_selftest() -> int:
            any("not under its default" in p for p in preset_problems({"value": 5, "reason": "r"})))
     expect("a pico preset that is the default is refused",
            any("states nothing" in p for p in preset_problems({"value": 4, "reason": "r"})))
-    expect("a pico preset of a constant of the build, which sizes nothing, may be over the default",
-           validate_limit_presets({"limit": [{**sample["limit"][0], "storage": LIMIT_BUILD_CONSTANT,
-                                              "pico_preset": {"value": 5, "reason": pico_bound}}],
-                                   "upstream_switch": []}) == [])
+    def preset_over(kind: str, storage: str) -> list[str]:
+        return validate_limit_presets({"limit": [{**sample["limit"][0], "kind": kind, "storage": storage,
+                                                  "pico_preset": {"value": 5, "reason": pico_bound}}],
+                                       "upstream_switch": []})
+
+    expect("a pico preset of a parameter that sizes nothing may be over the default",
+           [preset_over("parameter", storage) for storage in ("quota", LIMIT_BUILD_CONSTANT)] == [[], []])
+    expect("a pico preset over the default of a bound, or of a parameter that sizes storage, is refused",
+           all(any("not under its default" in p for p in preset_over(kind, storage))
+               for kind, storage in (("bound", "quota"), ("parameter", "both"), ("parameter", "capacity"))))
     expect("a pico preset without a reason is refused",
            any("no reason" in p for p in preset_problems({"value": 2})))
     def count_problems(**lim: object) -> list[str]:
@@ -17041,9 +17094,9 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 kconf = resolve([path])
                 feats = resolved_features(decl, "pico", kconf)
                 if holds_pico_own_policies(path.stem, feats):
-                    holding[path.stem] = pico_own_policy_findings(decl, kconf, feats)
+                    holding[path.stem] = pico_own_policy_findings(decl, kconf, feats, ruled_policies_of(path.stem))
             expect("every all-doors library and every pico library that carries TLS runs each policy it "
-                   "carries at zenoh-pico's own value, and the package build runs the TLS one at "
+                   "carries at zenoh-pico's own value, a packaged one those of RELEASE_RULED_POLICIES at theirs, and the package build runs the TLS one at "
                    "its default, which its environment need not state as the build carries its code",
                    set(RELEASE_PICO_PROFILES) < set(holding)
                    and {"host-peer-ext", "host-peer-all", "host-peer-all-st"} <= set(holding)
@@ -17069,13 +17122,47 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a preset based on zenoh-pico that turns a ruled policy's capability on keeps zenoh-pico's own "
                    "value, and one based on another original runs the default",
                    paced == {"zenoh-pico": "tick", "zenoh": "after-last-send"})
+            release_text = release.read_text(encoding="utf-8")
+
+            def packaged_without(name: str, line: str) -> list[str]:
+                """What a packaged library whose profile lost `line` is found at."""
+                kconf = resolve([preset(d, name, release_text.replace(line, ""), "")])
+                return pico_own_policy_findings(decl, kconf, resolved_features(decl, "pico", kconf),
+                                                RELEASE_RULED_POLICIES)
+
+            # Red where the zenoh-pico defconfig's switch reaches a package: each default the owner ruled
+            # is then zenoh-pico's own value in every session it opens.
+            expect("a packaged library that keeps zenoh-pico's preset of the policies is found at each default "
+                   "the owner ruled",
+                   packaged_without("preset-kept.conf", f"CONFIG_{POLICY_PRESET_SWITCH}=n\n")
+                   == ["policy held-publish-drop is every-face in this library and held-faces in "
+                       "RELEASE_RULED_POLICIES",
+                       "policy keep-alive-pace is tick in this library and after-last-send in "
+                       "RELEASE_RULED_POLICIES",
+                       "policy lease-beside-read is off in this library and on in RELEASE_RULED_POLICIES"])
+            expect("a packaged library whose profile states no tx-held-wait is found at it",
+                   packaged_without("held-wait.conf", "CONFIG_WZ_POLICY_TX_HELD_WAIT=n\n")
+                   == ["policy tx-held-wait is on in this library and off in RELEASE_RULED_POLICIES"])
+            expect("a packaged library that does not carry the code of a policy the table has is found, and one "
+                   "of one thread owes none of a policy that implies more",
+                   packaged_without("uncarried.conf", "CONFIG_WZ_CAP_KEEP_ALIVE_AFTER_SEND=y\n")
+                   == ["policy keep-alive-pace has a row in RELEASE_RULED_POLICIES, and this library does not "
+                       "carry its capability keep-alive-after-send"]
+                   and holding["host-peer-ext-admin-st"] == [])
+            expect("a ruled default with no row in the packaged libraries' table is found, and a row of a policy no "
+                   "ruling names",
+                   [f.split(" has ")[0] for f in pico_own_policy_findings(
+                       decl, release_kconf, release_feats,
+                       {**{pid: v for pid, v in RELEASE_RULED_POLICIES.items() if pid != "keep-alive-pace"},
+                        "tcp-keepalive": "x"})]
+                   == ["RELEASE_RULED_POLICIES", "policy keep-alive-pace"])
             unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n",
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=n\n"), "")
             unrefusing_kconf = resolve([unrefusing])
             expect("a library that carries TLS and takes a dial's empty roots for the public "
                    "authorities is found, a package's or not",
-                   pico_own_policy_findings(decl, unrefusing_kconf, release_feats)
+                   pico_own_policy_findings(decl, unrefusing_kconf, release_feats, RELEASE_RULED_POLICIES)
                    == ["policy tls-empty-roots-refused is off in this library and on in "
                        "zenoh-pico's own build"]
                    and holds_pico_own_policies("unrefusing", release_feats)

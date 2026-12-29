@@ -130,12 +130,6 @@ use wz_session_core::session_tables::told::{MadeSays, Telling};
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
-#[cfg(any(
-    feature = "interest-answer",
-    feature = "group",
-    feature = "liveliness",
-    all(feature = "gossip", not(wz_told_at_once))
-))]
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "group", feature = "push", feature = "query"))]
 use wz_session_core::wire_id::ExprId;
@@ -1954,14 +1948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         loop {
             let mut said: Option<Delta<'_>> = None;
-            let Some(row) = tables.next_declared(
-                &mut from,
-                ToldPasses::EVERY,
-                |on| reach.reaches(on.links()),
-                Telling::AsMade,
-                |_, _| true,
-                &mut said,
-            ) else {
+            let Some(row) = reach.next_told(tables, &mut from, ToldPasses::EVERY, &mut said) else {
                 return;
             };
             if said.is_some_and(|change| groups_hold(&change)) {
@@ -2838,10 +2825,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let place = self.faces.face(at)?;
         let replay = &place.replay;
-        // A face whose session is over, its link draining its Close, is owed nothing: it is told
-        // nothing more, and a change made now is the next link's to tell.
+        // A face whose session is over, its link draining its Close, is owed nothing, nor is one
+        // whose link was told its end: it is told nothing more, and a change made now is the next
+        // link's to tell.
         (place.life.phase() == LinkPhase::Up
-            && super::FaceRec::facts(place).is_some()
+            && super::FaceRec::sent_to(place).is_some()
             && place.link.wire().is_some()
             && replay.admits_changes())
         .then(|| !replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
@@ -2915,9 +2903,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn told_every_link(&self) -> bool {
         // A face that no longer stands, its session over while its link drains, is owed nothing:
         // no change is told to it, and a replay its Close cut short begins again on the next link.
-        self.faces
-            .faces()
-            .all(|face| face.facts.standing().is_none() || face.replay.finished())
+        // Nor is one whose link was told its end.
+        self.faces.faces().all(|face| {
+            face.facts.standing().is_none()
+                || face.replay.finished()
+                || wz_runtime_coop::faces::told_end(face)
+        })
     }
 
     // The id is not asked: a key named by no declaration goes whole either way.
@@ -3101,6 +3092,19 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
         true => Wrote::Took,
         false => Wrote::Refused,
     }
+}
+
+/// Ask the peer of `actions` for all it declares under `id`, or, with `ends`, end that ask
+/// (`SessionLinkActions::ask_declarations`), with room asked for once: what the link did with it.
+#[cold]
+#[inline(never)]
+pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    id: EntityId,
+    ends: bool,
+) -> Wrote {
+    let ask = || actions.ask_declarations(id.into(), ends).is_ok();
+    tried(actions, Some(RoomAsk::Tries), &mut false, ask)
 }
 
 /// Send `change` over `actions`, or the end of the link's transfer where there is none, the
@@ -3450,6 +3454,27 @@ impl AnswerReach {
             Self::Group(nth) => super::link_sets::reaches_group(links, nth),
         }
     }
+
+    /// The next row of the tables `read`, from the place `from` on, that stands and is told where
+    /// the answer goes, as it was made (`SessionTables::next_declared`).
+    // Out of line: an Interest's answer and a group told again walk the tables by this one body.
+    #[inline(never)]
+    fn next_told<'t, Abi: EngineCallbacks>(
+        self,
+        tables: &'t super::CoopTables<Abi>,
+        from: &mut usize,
+        read: ToldPasses,
+        said: &mut Option<Delta<'t>>,
+    ) -> Option<DeclaredRow> {
+        tables.next_declared(
+            from,
+            read,
+            |on| self.reaches(on.links()),
+            Telling::AsMade,
+            |_, _| true,
+            said,
+        )
+    }
 }
 
 /// One step of an Interest's answer ([`InterestAnswer`]).
@@ -3501,14 +3526,7 @@ fn answer_interest<Abi: EngineCallbacks>(
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
-        let found = tables.next_declared(
-            &mut at,
-            asked,
-            |on| reach.reaches(on.links()),
-            Telling::AsMade,
-            |_, _| true,
-            &mut said,
-        );
+        let found = reach.next_told(tables, &mut at, asked, &mut said);
         if found.is_none() {
             break;
         }
@@ -3622,14 +3640,7 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
-        tables.next_declared(
-            &mut at,
-            read,
-            |on| reach.reaches(on.links()),
-            Telling::AsMade,
-            |_, _| true,
-            &mut said,
-        )?;
+        reach.next_told(tables, &mut at, read, &mut said)?;
         if said.is_some_and(|change| !tell(&change)) {
             return Some(here);
         }
@@ -3887,7 +3898,8 @@ pub(super) fn answer_link<
     };
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
-    // A linked peer's answer carries each entity's key whole, so it is told no key expression.
+    // A linked peer's answer names each entity's key whole or by the dictionary both ends hold, so
+    // it is told no key expression.
     let read = ToldPasses::NONE
         .with(DeclaredTable::Subscribers, asked.subscribers)
         // Aggregated, they are read whole as the answer ends.
@@ -5767,6 +5779,7 @@ mod tests {
                 mapping: 3,
                 suffix: "/x",
             },
+            complete: true,
         };
         let retracted = told_of(
             plan,
@@ -5818,16 +5831,7 @@ mod tests {
                     Some((3, "/x")),
                     "the key the links' retraction names"
                 );
-                assert_eq!(
-                    (
-                        group.origin,
-                        group.key,
-                        group.wire.mapping,
-                        group.wire.suffix
-                    ),
-                    (gone.origin, gone.key, gone.wire.mapping, gone.wire.suffix),
-                    "what the group is told the entity by"
-                );
+                assert_eq!(group, gone, "what the group is told the entity by");
             }
             _ => panic!("a retraction reads back with what the groups are told"),
         }

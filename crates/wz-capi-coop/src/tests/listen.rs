@@ -10,7 +10,7 @@
 //! speaks is a stream the test holds, and the bounds are read on the session's clock. What the read
 //! task does on a thread of its own, against the wall clock, is `tests::listen_host`'s.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -48,6 +48,7 @@ use super::get::{ask, Leg};
 use super::sim::{
     each_seed, HandedSession, IpEngine, SetClock, Sim, SimStream, SimTcpDial, SESSION_HOST,
 };
+pub(super) use super::sim::{host, world_listener_under};
 #[cfg(all(
     feature = "push",
     any(
@@ -74,31 +75,6 @@ pub(super) fn world_listener_on(
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (EngineHold<IpEngine>, String) {
     world_listener_under(sim, at, tune, crate::engine::resolve_policy)
-}
-
-/// [`world_listener_on`] under the policies `policy` makes of its config.
-pub(super) fn world_listener_under(
-    sim: &Sim,
-    at: IpAddr,
-    tune: impl FnOnce(&mut crate::tests::Stated),
-    policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
-) -> (EngineHold<IpEngine>, String) {
-    let mut config = client_config()
-        .with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            ..config
-        })
-        .listen(vec![format!("tcp/{at}:0")]);
-    tune(&mut config);
-    let policy = policy(&config);
-    let engine = sim
-        .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
-        .expect("the session opens");
-    let endpoint = crate::tests::listened(&engine)
-        .pop()
-        .expect("one port is bound");
-    (engine, endpoint)
 }
 
 /// [`world_listening`] under the policies that deliver the session's own get to its own
@@ -187,11 +163,6 @@ pub(super) fn counting<L: CoopLinks + 'static>(
         )
         .expect("the session declares the subscriber");
     heard
-}
-
-/// The host `10.0.0.{last}` of the world, beside the session's.
-pub(super) fn host(last: u8) -> IpAddr {
-    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
 /// A client session on the host `10.0.0.{last}` that dials `endpoint`, handed to the world: its
@@ -2422,6 +2393,41 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
     });
 }
 
+/// What a write is told of the one link, numbered by `slot`, whose host refused its datagram for
+/// `errno`, as Linux numbers it: no room to send for the two that say so, and what the number
+/// itself says for any other.
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "call-cause"))]
+pub(super) fn refused_by(
+    errno: i32,
+    slot: Option<u8>,
+) -> wz_session_core::write_failure::WriteFailure {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    let cause = if [11, 105].contains(&errno) {
+        LinkCause::new(LinkCauseKind::SendRoom, errno)
+    } else {
+        LinkCause::of_os_error(errno)
+    };
+    wz_session_core::write_failure::WriteFailure {
+        links: 1,
+        slot,
+        cause,
+    }
+}
+
+/// What a write is told of `links` links of a session's one port, none of which had room for it.
+#[cfg(all(feature = "push", feature = "call-cause"))]
+pub(super) fn full(links: u16) -> wz_session_core::write_failure::WriteFailure {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    use wz_session_core::link_restriction::LinkSlot;
+    wz_session_core::write_failure::WriteFailure {
+        links,
+        slot: LinkSlot::listener(0)
+            .filter(|_| cfg!(feature = "link-sets"))
+            .map(LinkSlot::get),
+        cause: LinkCause::new(LinkCauseKind::SendRoom, 0),
+    }
+}
+
 /// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
 /// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
 /// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
@@ -2430,7 +2436,10 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
 /// Turned red by a table of refused sends that reads a code it does not name as the socket's end
 /// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
 /// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
-/// failure of a write as its link's end (`leg_failure_on`). Run under each seed of `SEEDS`.
+/// failure of a write as its link's end (`leg_failure_on`). With `call-cause` the writer is told
+/// the link's slot and the stack's number, turned red by a refusal its driver does not note
+/// (`datagram_send_fault`) or a link that is not named as it comes up. Run under each seed of
+/// `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
@@ -2450,13 +2459,31 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         let up = hearing(&listener, "demo/up/**");
         let down = hearing(&client, "demo/down/**");
         sim.turns_to_rest();
-        for (from, sender, key, heard) in [
+        // The client's one endpoint is its first connect row, and the listener's its first port.
+        #[cfg(feature = "call-cause")]
+        let slots = {
+            use wz_session_core::link_restriction::LinkSlot;
+            [LinkSlot::dial(0), LinkSlot::listener(0)].map(|slot| {
+                slot.filter(|_| cfg!(feature = "link-sets"))
+                    .map(LinkSlot::get)
+            })
+        };
+        #[cfg(not(feature = "call-cause"))]
+        let slots = [(), ()];
+        for ((from, sender, key, heard), slot) in [
             (host(3), &client, "demo/up/x", &up),
             (SESSION_HOST, &listener, "demo/down/x", &down),
-        ] {
+        ]
+        .into_iter()
+        .zip(slots)
+        {
+            #[cfg(not(feature = "call-cause"))]
+            let () = slot;
             put(sender, key, b"before");
             for errno in REFUSALS {
                 sim.refuse_next_datagram_of(from, 0, errno);
+                #[cfg(feature = "call-cause")]
+                wz_session_core::write_failure::forget();
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -2468,7 +2495,19 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     "CONTROL: the put met the refusal"
                 );
                 assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: errno {errno}");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take(),
+                    Some(refused_by(errno, slot)),
+                    "{key}: errno {errno}: told of the link that lost it"
+                );
                 put(sender, key, b"after");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take(),
+                    None,
+                    "{key}: a put its link took notes nothing"
+                );
             }
             let mut sent = vec![b"after".to_vec(); 1 + REFUSALS.len()];
             sent[0] = b"before".to_vec();
@@ -5670,6 +5709,114 @@ fn a_quiet_link_of_two_leases_stays_up_and_is_spoken_on_within_the_smaller() {
                 }
             }
         }
+    });
+}
+
+/// The sequence numbers of the reliable frames that open a batch of `stream`, in order.
+#[cfg(all(feature = "link-settings", feature = "push"))]
+fn reliable_numbers(stream: &[u8]) -> Vec<u64> {
+    /// The reliable frame's flag in its header.
+    const RELIABLE: u8 = 0x20;
+    let mut numbers = Vec::new();
+    let mut at = 0;
+    while let Some(&[low, high]) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([low, high]));
+        let batch = stream.get(at + 2..at + 2 + len).expect("a whole batch");
+        if let [head, rest @ ..] = batch {
+            if head & 0x1f == wz_codecs::wire_const::T_MID_FRAME && head & RELIABLE != 0 {
+                let (number, _) = wz_codecs::vle::decode_zint(rest).expect("a frame's number");
+                numbers.push(number);
+            }
+        }
+        at += 2 + len;
+    }
+    numbers
+}
+
+/// Two links of one session whose ports state 8 and 32 bits of sequence numbers are numbered apart:
+/// through three hundred puts that reach both, the frames of the first go round its ring of 128
+/// more than twice, those of the second go on from an origin no ring of 8 bits holds without a
+/// step back, and each client hears every put once, in order. The CONTROL is the origin each port
+/// states, the number of its link's first frame. Turned red by a session that numbers its links
+/// with one width, or by a frame made for both links that carries the number of one. Run under each
+/// seed of `SEEDS`, every session handed to the world.
+#[test]
+#[cfg(all(feature = "link-settings", feature = "push"))]
+fn two_links_of_one_session_are_numbered_on_the_ring_each_ports_width_states() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+    use wz_session_core::policy::SnResolution;
+
+    /// The puts: more than twice round the ring of 8 bits, whose numbers are 7 bits wide.
+    const PUTS: u16 = 300;
+    const NARROW_RING: u64 = 1 << 7;
+    const NARROW_FROM: u64 = 0x70;
+    const WIDE_FROM: u64 = 0x12_3456;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let [narrow, wide] = [7447, 7448].map(|port| format!("tcp/{SESSION_HOST}:{port}"));
+        let mut statements = LinkStatements::new();
+        for (port, width, from) in [
+            (&narrow, SnResolution::Bits8, NARROW_FROM),
+            (&wide, SnResolution::Bits32, WIDE_FROM),
+        ] {
+            let stated = LinkSettings::default()
+                .with_sn_resolution(Some(width))
+                .with_initial_sn(Some(from));
+            statements
+                .state(port, stated)
+                .expect("an origin its ring holds");
+        }
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![narrow.clone(), wide.clone()]);
+        let listener = sim.hand(sim.open_ip_stating(config, statements));
+        let clients = [(&narrow, 3, 0xc1), (&wide, 4, 0xc2)]
+            .map(|(endpoint, last, id)| world_client(&sim, endpoint, last, id));
+        let heard = clients
+            .each_ref()
+            .map(|client| hearing(client, "demo/ring"));
+        sim.turns_until("a face on each port", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+
+        let puts: Vec<Vec<u8>> = (0..PUTS).map(|n| n.to_le_bytes().to_vec()).collect();
+        for payload in &puts {
+            put(&*listener, "demo/ring", payload);
+            sim.turns_to_rest();
+        }
+        for heard in &heard {
+            assert_eq!(
+                *heard.lock().unwrap(),
+                puts,
+                "seed {seed:#x}: every put, in order"
+            );
+        }
+        let streams = sim.recorded_writes();
+        assert_eq!(streams.len(), 2, "CONTROL: a stream of each port");
+        let [on_narrow, on_wide] =
+            [&streams[0], &streams[1]].map(|stream| reliable_numbers(stream));
+        assert!(
+            on_narrow.len() >= usize::from(PUTS),
+            "CONTROL: a frame each put"
+        );
+        let counted = |from: u64, ring: u64, frames: usize| -> Vec<u64> {
+            (from..).take(frames).map(|number| number % ring).collect()
+        };
+        assert_eq!(
+            on_narrow,
+            counted(NARROW_FROM, NARROW_RING, on_narrow.len()),
+            "seed {seed:#x}: round the ring of 8 bits"
+        );
+        assert_eq!(
+            on_wide,
+            counted(WIDE_FROM, u64::MAX, on_wide.len()),
+            "seed {seed:#x}: on past every number of the narrow ring"
+        );
     });
 }
 

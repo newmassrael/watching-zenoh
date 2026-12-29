@@ -951,6 +951,15 @@ pub trait PeerDeclarations {
     /// so a write is not held back for want of one.
     fn untold(&self, told_all: ToldAll, links: RowLinks, node: Option<&[u8]>) -> bool;
 
+    /// Whether a face that is up, that `links` admits and, with `node`, whose peer is that node, is
+    /// on a link that states no write is held back from it
+    /// (`crate::link_settings::LinkWriteFilter::Off`): a write is let through for it whatever the
+    /// peers declared.
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(&self, _links: RowLinks, _node: Option<&[u8]>) -> bool {
+        false
+    }
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -4822,6 +4831,7 @@ pub struct EntityDeclaration<'a, Key> {
 #[derive(Debug)]
 pub struct Retracting<Key> {
     origin: Locality,
+    complete: bool,
     wire: RetractionKey,
     names: Option<RetractionKey>,
     key: Key,
@@ -4831,6 +4841,11 @@ impl<Key: KeyBacking> Retracting<Key> {
     /// The origin of the traffic it took, or answered.
     pub fn origin(&self) -> Locality {
         self.origin
+    }
+
+    /// Whether it was a queryable that answered for the whole of its key.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 
     /// Its key, whole, whatever its retraction names.
@@ -5833,6 +5848,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         <P::PlanPresence as Presence>::get(&self.plan_epoch).map_or(0, |count| *count)
     }
 
+    /// What the subscribers' rows were last written under: another value once a row was written that a
+    /// message handed before did not reach. The count the plans are read under where the build keeps
+    /// one, else the last entity id handed out.
+    #[cfg(feature = "group-link-once")]
+    pub fn rows_written(&self) -> u32 {
+        match self.plan_count() {
+            0 => self.last_entity_id(),
+            count => count,
+        }
+    }
+
     /// Whether the count of moves the delivery plans are read under stands at its last value, where
     /// no plan is current: the holder of the faces turns it ([`Self::turn_plans`]) before it reads
     /// a plan again. Once in `u32::MAX` moves.
@@ -6411,6 +6437,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
         self.declare_rules = own_key::DeclareRules::of(policy);
         self.consolidation_tie = Bound::inside(policy.consolidation_tie());
+    }
+
+    /// Read what the session's links state of its write filters, `stated` the rule of each that
+    /// states one, once its policies are ruled ([`Self::rule`]) and before anything is declared.
+    #[cfg(feature = "link-write-filter")]
+    pub fn read_link_filters(
+        &mut self,
+        stated: impl Iterator<Item = crate::link_settings::LinkWriteFilter>,
+    ) {
+        self.declare_rules.read_link_filters(stated);
+    }
+
+    /// Whether a link of the session states a rule of its own for the write filters
+    /// ([`Self::read_link_filters`]): a write of a session with one is judged for each face.
+    #[cfg(feature = "link-write-filter")]
+    #[inline(always)]
+    pub fn links_state_filters(&self) -> bool {
+        self.declare_rules.links_state_filters()
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -7635,6 +7679,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let found = entry.get().filter(|found| found.callback.kind() == kind)?;
         let (id, links, origin) = (found.id, found.links, found.stated.origin.get());
+        let complete = found.stated.complete.get();
         let listens = listener_of::<F, P>(found).map(|on| (on.filter, on.owns_filter()));
         // Read while the row's hold stands: a declaration it holds last still names the key now. One
         // announced on another's declaration than the one it holds is read off that one besides.
@@ -7718,6 +7763,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         gone.tells = tell && origin.allows_remote();
         gone.facts = key.map(|key| Retracting {
             origin,
+            complete,
             wire,
             // A liveliness subscriber's retraction is its Interest's Final, which names no key.
             names: names.filter(|_| kind != ListenerKind::Tokens),
@@ -8253,23 +8299,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match row.kept_answer(written) {
             PeersAnswer::Shut => false,
             PeersAnswer::Open | PeersAnswer::OpenByOne => true,
-            PeersAnswer::Unread => {
-                let verdict = match node {
-                    Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-                    // A listener on a key holds no write back, so it counts the peers by the
-                    // rule of a matching status, which is not always where a write goes.
-                    None if on_key => peers.matching_declares(row.plane, key),
-                    None => peers.declares_asked(row.plane, key, row.aggregated()),
-                };
-                let answer = if verdict {
-                    PeersAnswer::Open
-                } else {
-                    PeersAnswer::Shut
-                };
-                row.keep_answer(answer, written);
-                verdict
-            }
+            PeersAnswer::Unread => Self::read_peers(row, key, node, on_key, peers),
         }
+    }
+
+    /// [`Self::peers_answer`] of a row that keeps none: every peer's declarations read, and the row
+    /// keeping what they say.
+    // Out of line: the read of a filter's listeners, its judge and its own question read them by this
+    // one body, each filter once until a peer declares.
+    #[inline(never)]
+    fn read_peers<R: PeerDeclarations>(
+        row: &WriteFilterRow<P::Key>,
+        key: &str,
+        node: Option<&SessionZid>,
+        on_key: bool,
+        peers: &R,
+    ) -> bool {
+        let verdict = match node {
+            Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+            // A listener on a key holds no write back, so it counts the peers by the
+            // rule of a matching status, which is not always where a write goes.
+            None if on_key => peers.matching_declares(row.plane, key),
+            None => peers.declares_asked(row.plane, key, row.aggregated()),
+        };
+        let answer = if verdict {
+            PeersAnswer::Open
+        } else {
+            PeersAnswer::Shut
+        };
+        row.keep_answer(answer, peers.written());
+        verdict
     }
 
     /// Whether a peer of `peers` declared what meets the key of the write filter in `row`, for which
@@ -8385,12 +8444,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let own = node.is_none() && CountsOwn::new(row.plane, true).get() && own;
         // What a peer did not declare holds a write back once the peer told all it holds: until then
         // a match may be on its way, and a write held back for want of it is lost with nobody told.
+        #[cfg(feature = "link-write-filter")]
+        let unfiltered = || peers.unfiltered(row.links(), node.as_ref().map(SessionZid::as_slice));
+        #[cfg(not(feature = "link-write-filter"))]
+        let unfiltered = || false;
         let peers = Self::peers_answer(row, key, node.as_ref(), false, peers)
             || peers.untold(
                 self.told_all(row),
                 row.links(),
                 node.as_ref().map(SessionZid::as_slice),
-            );
+            )
+            || unfiltered();
         FilterAnswer {
             // The row's own count asks no more than the session delivers, so its half is the
             // reach's half where it asks it.
@@ -8398,6 +8462,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             own,
             peers,
         }
+    }
+
+    /// Whether the session's one answer lets through a write of write filter `row`'s entity that may
+    /// go to the session's own entities where `reach` says so first and to its peers where it says
+    /// so second: what [`Self::judge_filter`] answers of it but for the links that state no write is
+    /// held back from them, which open the filter for themselves alone. What a face whose link
+    /// states nothing is sent the write by, in a session where another link states a rule.
+    #[cfg(feature = "link-write-filter")]
+    pub fn session_lets_through(
+        &self,
+        row: &WriteFilterRow<P::Key>,
+        judging: FilterJudging,
+        reach: (bool, bool),
+        peers: &impl PeerDeclarations,
+    ) -> bool {
+        if !(judging.judged && row.holds_writes() && (row.node().is_some() || !judging.grouped)) {
+            return true;
+        }
+        let (to_own, to_peers) = reach;
+        let (key, node) = (text(&row.key), row.node());
+        if to_peers || !WRITE_FILTERS_KEEP_PEERS {
+            let open = Self::peers_answer(row, key, node.as_ref(), false, peers)
+                || peers.untold(
+                    self.told_all(row),
+                    row.links(),
+                    node.as_ref().map(SessionZid::as_slice),
+                );
+            if open {
+                return true;
+            }
+        }
+        to_own
+            && node.is_none()
+            && CountsOwn::new(row.plane, true).get()
+            && match row.plane() {
+                Plane::Subscribers => {
+                    judging.own_subscribers
+                        && crate::pubsub::LocalSubscribers::has_local_matching(self, key)
+                }
+                plane => judging.own_queryables && self.local_declares(plane, key),
+            }
     }
 
     /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by
@@ -9062,6 +9167,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         {
             return ReplyAdmitted::Dropped;
         }
+        row.answered();
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
@@ -11276,7 +11382,12 @@ fn meets<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>, key: &mut AskedKey<'
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
     /// of the rows admit it.
-    Samples { remote: bool },
+    Samples {
+        remote: bool,
+        /// The face its other copy was told through ([`PinnedFanOut::told_through`]).
+        #[cfg(feature = "group-link-once")]
+        told: Option<FaceLink>,
+    },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens {
@@ -11316,13 +11427,22 @@ impl FanReach {
         row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
     ) -> bool {
         match self {
-            Self::Samples { remote } => {
-                handed(row, KindRecord::Sample)
-                    && row_hears(
+            Self::Samples {
+                remote,
+                #[cfg(feature = "group-link-once")]
+                told,
+            } => {
+                let hears = |face| {
+                    row_hears(
                         row.stated.origin.get(),
                         row.links,
                         HeardFrom::remote_through(remote, face),
                     )
+                };
+                let through = handed(row, KindRecord::Sample) && hears(face);
+                #[cfg(feature = "group-link-once")]
+                let through = through && !told.is_some_and(hears);
+                through
             }
             Self::Tokens {
                 historical,
@@ -11535,6 +11655,17 @@ impl<'k> PinnedFanOut<'k> {
         }
     }
 
+    /// This walk, of the second copy of a peer's message its node sent two ways, the first told
+    /// through `first`: a row that hears that face was handed it. `None` for a message told by no
+    /// other way.
+    #[cfg(feature = "group-link-once")]
+    pub fn told_through(mut self, first: Option<FaceLink>) -> Self {
+        if let FanReach::Samples { told, .. } = &mut self.reach {
+            *told = first;
+        }
+        self
+    }
+
     /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears
     /// the key alive before the token comes and after it goes, and is told neither.
     #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
@@ -11682,7 +11813,11 @@ impl<'k> PinnedFanOut<'k> {
         Self {
             key: AskedKey::new(key),
             planned: None,
-            reach: FanReach::Samples { remote },
+            reach: FanReach::Samples {
+                remote,
+                #[cfg(feature = "group-link-once")]
+                told: None,
+            },
             class,
             ungated: remote,
             reaches_none: false,

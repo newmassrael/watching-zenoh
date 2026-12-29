@@ -25,7 +25,7 @@ use wz_runtime_coop::dtls_link::{DtlsLinks, DtlsOpen};
 use wz_runtime_coop::erased_socket::{OneDatagram, OneOf};
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::stream_link::DialPeer;
-use wz_runtime_coop::udp_link::{bind_refused, dial_bind, DatagramSocket, LinkSocket};
+use wz_runtime_coop::udp_link::{bind_refused, dialled_socket, DatagramSocket, LinkSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
@@ -34,7 +34,8 @@ pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
 use super::{EndpointOwn, HostChannel, HostTlsError, MbedTls};
 
 /// How many peers' sessions a host's port holds at once, their handshakes done or under way: past
-/// it the session heard from longest ago gives way to a new peer's ([`DtlsPort`]).
+/// it the session heard from longest ago gives way to a new peer's once that one's handshake is
+/// done ([`DtlsPort`]).
 pub const PORT_SESSIONS: usize = 32;
 
 /// The socket of a host's `dtls/` port over the datagram sockets `U`, whose memory is a box of
@@ -159,7 +160,7 @@ where
 
     fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
         let psk = channel_key(&self.dials, peer.endpoint(), peer.row())?;
-        let socket = U::bind(&self.net, dial_bind(self.local, at)).map_err(bind_refused::<U>)?;
+        let socket = dialled_socket::<U>(&self.net, self.local, at)?;
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 

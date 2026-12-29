@@ -99,7 +99,8 @@ use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 #[cfg(any(
     wz_group_senders,
     all(feature = "group", feature = "liveliness-get"),
-    all(feature = "liveliness", wz_counts_others)
+    all(feature = "liveliness", wz_counts_others),
+    wz_two_ways
 ))]
 use wz_session_core::session_zid::SessionZid;
 
@@ -672,9 +673,13 @@ pub(super) struct TokenRoom {
     /// pending liveliness get (`TokenNews::key_room`).
     pub(super) news: wz_session_core::declare::liveliness_subscriber::TokenNews,
     /// Whether the token answers an Interest with what a group's member that returned holds
-    /// (`DirectSink::answers_a_return`): news to every row, as its loss told it gone.
+    /// (`DirectSink::answers_a_return`): its loss told it gone.
     #[cfg(feature = "group")]
     pub(super) returned: bool,
+    /// Whether it answers one with what a group's member said that this node lost, or that its loss
+    /// told gone (`DirectSink::answers_a_return`): news to every row.
+    #[cfg(feature = "group")]
+    pub(super) owed: bool,
 }
 
 #[cfg(feature = "liveliness")]
@@ -685,6 +690,8 @@ impl Default for TokenRoom {
             news: wz_session_core::declare::liveliness_subscriber::TokenNews::default(),
             #[cfg(feature = "group")]
             returned: false,
+            #[cfg(feature = "group")]
+            owed: false,
         }
     }
 }
@@ -1040,7 +1047,7 @@ pub(super) trait FaceGroups {
     /// The node whose declarations the rows of the face at place `at` of `faces` hold under the tag
     /// `sender` (`wire_id::entity_sender`): a link's one peer under 0, the group's member of that tag
     /// under another. `None` where none stands.
-    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid>
     where
         Self: RowParts + Sized,
@@ -1254,8 +1261,8 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     #[inline(never)]
     #[cfg(wz_walks_face_sets)]
     fn each(&self, mut each: OnFace<'_>) {
-        for (_, place) in standing(self) {
-            each.call(place.id, &place.row);
+        for (at, place) in standing(self) {
+            each.call(at, &place.row);
         }
     }
 
@@ -1272,7 +1279,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         &self,
         links: wz_session_core::link_restriction::RowLinks,
         told_all: ToldAll,
-        asked: impl Fn(FaceId) -> bool,
+        asked: impl Fn(usize) -> bool,
     ) -> bool {
         standing(self).any(|(at, place)| {
             place.held
@@ -1282,7 +1289,28 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
                 )
                 && links.admits(super::link_sets::face_link(&place.row))
                 && !face_told_all(&place.row, at, told_all)
-                && asked(place.id)
+                && asked(at)
+        })
+    }
+
+    // Out of line, as `any_untold` is.
+    #[cfg(feature = "link-write-filter")]
+    #[inline(never)]
+    fn any_unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        asked: impl Fn(usize) -> bool,
+    ) -> bool {
+        standing(self).any(|(at, place)| {
+            place.held
+                && matches!(
+                    place.life.phase(),
+                    wz_session_core::link_life::LinkPhase::Up
+                )
+                && links.admits(super::link_sets::face_link(&place.row))
+                && place.row.write_filter
+                    == Some(wz_session_core::link_settings::LinkWriteFilter::Off)
+                && asked(at)
         })
     }
 
@@ -1340,8 +1368,8 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
 
 #[cfg(wz_walks_face_sets)]
 wz_session_core::thin_fn_mut! {
-    /// What [`FaceSets::each`] hands each face's id and set.
-    pub(super) struct OnFace: FnMut(id: FaceId, set: &FaceRow);
+    /// What [`FaceSets::each`] hands each face's place and set.
+    pub(super) struct OnFace: FnMut(at: usize, set: &FaceRow);
 }
 
 #[cfg(feature = "liveliness")]
@@ -1375,7 +1403,7 @@ pub(super) trait FaceSets {
     /// does not hold.
     fn held(&self, id: FaceId) -> HeldFace;
 
-    /// Hand `each` the set of every face the table holds, with the face's id, in the order of
+    /// Hand `each` the set of every face the table holds, with the face's place, in the order of
     /// their places, the dial role's first.
     #[cfg(wz_walks_face_sets)]
     fn each(&self, each: OnFace<'_>);
@@ -1386,13 +1414,22 @@ pub(super) trait FaceSets {
     /// called for each face.
     fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule, equals: FaceMarks) -> bool;
 
-    /// Whether the peer of a face that is up, whose link `links` admits and whose id `asked` takes, is
+    /// Whether the peer of a face that is up, whose link `links` admits and whose place `asked` takes, is
     /// still to say it told all it holds ([`face_told_all`]). No group's: no one member speaks for it.
     fn any_untold(
         &self,
         links: wz_session_core::link_restriction::RowLinks,
         told_all: ToldAll,
-        asked: impl Fn(FaceId) -> bool,
+        asked: impl Fn(usize) -> bool,
+    ) -> bool;
+
+    /// Whether a face that is up, whose link `links` admits and whose place `asked` takes, is on a
+    /// link that states no write is held back from it (`FaceRow::write_filter`).
+    #[cfg(feature = "link-write-filter")]
+    fn any_unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        asked: impl Fn(usize) -> bool,
     ) -> bool;
 
     /// The id the rows of the face at place `other` hold the token `token`, a place and the id its rows
@@ -1917,11 +1954,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             ..READ_TAKES
         };
         self.with_face(face, false, |app, delivery, set, asks, others| {
+            if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+                hear_answer(set, declare);
+            }
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
             if let Some(token) = token {
-                let refused = lend_token(
+                let read = lend_token(
                     app,
                     set,
                     #[cfg(feature = "liveliness-get")]
@@ -1931,19 +1971,19 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     #[cfg(all(feature = "group", feature = "liveliness-get"))]
                     zid,
                 );
+                miss_number(set, declare, read);
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
                 if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
                 came = app.dispatch_taken_token(&mut set.peer, asks, declare);
-                if refused {
-                    came = came | DeclareCame::REFUSED;
-                }
+                came = came | read;
                 return;
             }
             came =
                 app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            miss_number(set, declare, came);
             // The end of a face's answer to a write filter's Interest: from here on the filter holds
             // back what the face's peer did not declare. What the peers declared the filters stands,
             // but where the record itself moved it.
@@ -2111,7 +2151,67 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others);
             // The next link's drops are told from its first.
             set.dropped = Default::default();
+            // The next link's peer says all it declares unasked, and the tokens this one left are
+            // let go of whole.
+            set.reask = Default::default();
         });
+    }
+
+    /// The peer of face `face` answered an ask for all it declares whole: each subscriber and
+    /// queryable it did not say again is taken as undeclared, and the matching listeners are told
+    /// what that makes of them (`SlotObserverOf::let_go_unheard_among`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn let_go_unheard(&mut self, face: HeldFace) {
+        self.with_face(face, true, |app, _, set, _, others| {
+            app.let_go_unheard_among(&mut set.peer, &others);
+        });
+    }
+}
+
+/// Tell the ask of the face `set` is of, where one is under way, that its peer declared `record`: one
+/// that names the ask is of its answer. An answer under no id of its own clears no mark of what the
+/// peer declared, so the marks go and what it declared stays read as it was.
+#[cfg(feature = "declare")]
+#[inline(always)]
+fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>) {
+    let declare = record.view();
+    let named = declare.interest_id.as_option().copied();
+    let Some(reask) = set.reask.first_mut().filter(|reask| reask.names(named)) else {
+        return;
+    };
+    core::hint::cold_path();
+    let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
+    let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
+    if reask.hears(named, ends, unnumbered) {
+        set.peer.remote_mut().mark_unheard(false);
+    }
+}
+
+/// Tell the ask of the face `set` is of that its peer's declaration `record`, which came to `came`,
+/// names its key by a number the peer is not known to have said the key of, if it does: on a link
+/// that lost a frame the key was in it (`Reask::unknown_number`).
+#[cfg(feature = "declare")]
+#[inline(always)]
+fn miss_number(
+    set: &mut FaceRow,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    came: wz_session_core::declare::remote::DeclareCame,
+) {
+    if !wz_session_core::sn::GAPS_ARE_REACTED_TO
+        || !came.names_unknown_number()
+        || record.sender() != 0
+    {
+        return;
+    }
+    core::hint::cold_path();
+    let named = record.view().interest_id.as_option().copied();
+    if set
+        .reask
+        .first_mut()
+        .is_some_and(|reask| reask.unknown_number(named))
+    {
+        set.peer.remote_mut().mark_unheard(false);
     }
 }
 
@@ -2122,8 +2222,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// moved. An alive token answering a pending liveliness get is that get's, its key written into the
 /// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
 /// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
-/// whose interest a pending get names. What it read is written in `room`; whether the face's rows
-/// refused the token is its answer. Called with a token's record alone.
+/// whose interest a pending get names. What it read is written in `room`; its answer is what the
+/// token's Declare came to beside that, none of it moved. Called with a token's record alone.
 // Out of line: written into the entry, its places would stand on the stack of every declaration.
 #[cfg(feature = "liveliness")]
 #[inline(never)]
@@ -2134,7 +2234,7 @@ fn lend_token<Abi: EngineCallbacks>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
     #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
-) -> bool {
+) -> wz_session_core::declare::remote::DeclareCame {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
     let named = declare.interest_id.as_option().copied();
@@ -2183,19 +2283,21 @@ fn lend_token<Abi: EngineCallbacks>(
         );
         if claimed.is_some() {
             room.lent = TokenLent::Token { interest_id, get };
-            return false;
+            return wz_session_core::declare::remote::DeclareCame::NOTHING;
         }
         // An alive token whose key cannot be read is an answer lost.
         if token.is_some() {
             super::tables_mut(app).lose_reply(get, GetKind::Snapshot, at, None);
         }
         asks.claimed = named;
-        return false;
+        return wz_session_core::declare::remote::DeclareCame::NOTHING;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(named);
+    // What the link may have lost is news as it is said again, whatever asked for it.
+    let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]
-    let historical = historical && !room.returned;
+    let historical = historical && !room.owed;
     #[cfg(feature = "advanced")]
     let mut composed = composed;
     let came = tokens.take_token_view(
@@ -2222,22 +2324,23 @@ fn lend_token<Abi: EngineCallbacks>(
             missed,
         };
     }
-    came.refused()
+    came.unmoved()
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a
 /// write filter addressed to one node are read by ([`Peers::declares_at`]).
 #[cfg(feature = "publish-target")]
 pub(super) trait FaceNodes {
-    /// Whether the peer of the face `face` is the node `node` names, as
-    /// [`wz_session_core::peer_target::names_node`] compares them: `false` for a face the table
-    /// does not hold, and for one whose peer said nothing of itself.
-    fn names(&self, face: FaceId, node: &[u8]) -> bool;
+    /// Whether the peer of the face at place `at` is the node `node` names, as
+    /// [`wz_session_core::peer_target::names_node`] compares them: `false` for a place that holds
+    /// no face, and for a face whose peer said nothing of itself. Asked of each face a walk of the
+    /// table is at, so by the place, which is no search of the table.
+    fn names(&self, at: usize, node: &[u8]) -> bool;
 }
 
 /// The one question of [`FaceNodes`], as a table of faces that has nodes answers it.
 #[cfg(feature = "publish-target")]
-type NamesNode<F> = fn(&F, FaceId, &[u8]) -> bool;
+type NamesNode<F> = fn(&F, usize, &[u8]) -> bool;
 
 /// What a write filter's verdict and a matching listener's are read off: every face's peer's
 /// declarations, as the face table holds them, each search of them counted for the tests
@@ -2379,9 +2482,9 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
         #[cfg(feature = "publish-target")]
         if let Some(names) = self.names {
             let mut declared = false;
-            self.faces.each(OnFace::new(&mut |id, face| {
+            self.faces.each(OnFace::new(&mut |at, face| {
                 declared = declared
-                    || (names(self.faces, id, node)
+                    || (names(self.faces, at, node)
                         && face_declares(face, plane, key, KeyRule::Meets));
             }));
             return declared;
@@ -2402,14 +2505,36 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
         if self.routed.is_some() {
             return false;
         }
-        self.faces.any_untold(links, told_all, |id| match node {
+        self.faces.any_untold(links, told_all, |at| match node {
             None => true,
             #[cfg(feature = "publish-target")]
-            Some(node) => self.names.is_some_and(|names| names(self.faces, id, node)),
+            Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
             // No face is any node's where the engine reads no node.
             #[cfg(not(feature = "publish-target"))]
             Some(_) => {
-                let _ = id;
+                let _ = at;
+                false
+            }
+        })
+    }
+
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        node: Option<&[u8]>,
+    ) -> bool {
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return false;
+        }
+        self.faces.any_unfiltered(links, |at| match node {
+            None => true,
+            #[cfg(feature = "publish-target")]
+            Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
+            #[cfg(not(feature = "publish-target"))]
+            Some(_) => {
+                let _ = at;
                 false
             }
         })
@@ -2783,6 +2908,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             self.control()
                 .with_face(face, true, |app, _, set, _, others| {
                     app.miss_declarations_among(&mut set.peer, &others);
+                    // The answer of an ask under way may be what was lost: it lets go of nothing.
+                    if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
+                        set.peer.remote_mut().mark_unheard(false);
+                    }
                 });
         }
         self.control().tell_watches_after(
@@ -3653,10 +3782,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let asking = false;
         let mut from = 0;
         let beside = loop {
-            let Some((other, _)) = faces.next_standing(from) else {
+            let Some((other, ..)) = next_beside(faces, token, from) else {
                 break false;
             };
-            if (asking || row.owed().owes(other)) && faces.token_beside(token, other).is_some() {
+            if asking || row.owed().owes(other) {
                 break true;
             }
             from = other.saturating_add(1);
@@ -3828,17 +3957,36 @@ fn read_before(
     key: &str,
 ) -> bool {
     let mut from = 0;
-    while let Some((place, set)) = faces.next_standing(from).filter(|(at, _)| *at < token.0) {
+    while let Some((place, set, id)) =
+        next_beside(faces, token, from).filter(|(at, ..)| *at < token.0)
+    {
         from = place.saturating_add(1);
-        let held = known.reads(place, set)
-            && faces
-                .token_beside(token, place)
-                .is_some_and(|id| set.peer.tokens().holds(id, key, known.given));
-        if held {
+        if known.reads(place, set) && set.peer.tokens().holds(id, key, known.given) {
             return true;
         }
     }
     false
+}
+
+/// The first face from the place `from` on whose peer is the node that declared `token` too, a place
+/// and the id its rows hold it under: its place, its set and the id its rows hold the token under
+/// ([`FaceSets::token_beside`]).
+// Out of line: a snapshot's answer and a walk of the tokens the session knows go by this one walk.
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[cold]
+#[inline(never)]
+fn next_beside(
+    faces: &impl FaceSets,
+    token: (usize, u64),
+    mut from: usize,
+) -> Option<(usize, &FaceRow, u64)> {
+    loop {
+        let (place, set) = faces.next_standing(from)?;
+        if let Some(id) = faces.token_beside(token, place) {
+            return Some((place, set, id));
+        }
+        from = place.saturating_add(1);
+    }
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
@@ -4361,10 +4509,10 @@ pub(super) mod test_faces {
 
         #[cfg(wz_walks_face_sets)]
         fn each(&self, mut each: OnFace<'_>) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
-                if let Some(id) = id {
+            for (at, (id, set)) in self.ids.iter().zip(self.sets.iter()).enumerate() {
+                if id.is_some() {
                     // SAFETY: a held place holds a whole set.
-                    each.call(*id, unsafe { set.assume_init_ref() });
+                    each.call(at, unsafe { set.assume_init_ref() });
                 }
             }
         }
@@ -4389,18 +4537,28 @@ pub(super) mod test_faces {
             &self,
             links: wz_session_core::link_restriction::RowLinks,
             told_all: ToldAll,
-            asked: impl Fn(FaceId) -> bool,
+            asked: impl Fn(usize) -> bool,
         ) -> bool {
             let places = self.ids.iter().zip(self.sets.iter()).enumerate();
             places
-                .filter_map(|(at, (id, set))| Some((at, (*id)?, set)))
-                .any(|(at, id, set)| {
+                .filter(|(_, (id, _))| id.is_some())
+                .any(|(at, (_, set))| {
                     // SAFETY: a held place holds a whole set.
                     let face: &FaceRow = unsafe { set.assume_init_ref() };
                     links.admits(crate::engine::link_sets::face_link(face))
                         && !super::face_told_all(face, at, told_all)
-                        && asked(id)
+                        && asked(at)
                 })
+        }
+
+        /// The sets a test lays out are of no link.
+        #[cfg(feature = "link-write-filter")]
+        fn any_unfiltered(
+            &self,
+            _: wz_session_core::link_restriction::RowLinks,
+            _: impl Fn(usize) -> bool,
+        ) -> bool {
+            false
         }
 
         /// The sets a test lays out name no node.
@@ -5584,6 +5742,36 @@ mod tests {
             searched + 1,
             "one search, counted in the state's delivery"
         );
+    }
+
+    /// What a write filter addressed to one node reads asks whose peer each face is by the face's
+    /// place, which the walk is at, and reads the declarations of that node's face alone. Turned
+    /// red by an ask by the face's id, which has to be searched for in the table again at each face
+    /// ([`FaceNodes::names`]).
+    #[cfg(all(
+        feature = "std",
+        feature = "publish-target",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[test]
+    fn a_filter_addressed_to_one_node_asks_each_face_by_its_place() {
+        /// A node named by the place of its face.
+        fn at_place(_: &FaceTable<LinklessParts>, at: usize, node: &[u8]) -> bool {
+            node.first().copied().map(usize::from) == Some(at)
+        }
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
+        let face = add_in(&mut held.state, 5, &SessionLimits::defaults()).expect("a free place");
+        assert_eq!((face.at(), face.id()), (1, 5), "CONTROL");
+        let mut peers = Peers::of(&held.state);
+        peers.names = Some(at_place);
+        let faces_read = |node: u8| {
+            let before = FACES_ASKED.get();
+            assert!(!peers.declares_at(Plane::Subscribers, "demo/none", &[node]));
+            FACES_ASKED.get() - before
+        };
+        assert_eq!(faces_read(1), 1, "the face at the place");
+        assert_eq!(faces_read(5), 0, "no face is at the place its id numbers");
     }
 
     /// A face's row lies in the session's table of faces at the face's place, of the kind its

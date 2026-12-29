@@ -106,6 +106,11 @@ impl UnsentReplies {
         self.rows.iter().any(|row| row.to.same_query(of))
     }
 
+    /// How many replies are held for place `at`.
+    pub fn held_at(&self, at: usize) -> usize {
+        self.rows.iter().filter(|row| row.to.place() == at).count()
+    }
+
     /// The oldest reply held for place `at`: the query it answers, what its writer said of it and
     /// its bytes.
     pub fn first_at(&self, at: usize) -> Option<(&UnsentFinal, &WrittenReply, &[u8])> {
@@ -226,7 +231,7 @@ mod tests {
     /// Replies share the bytes in the order held: one let go of from the middle moves those after it
     /// down whole and the bytes it took are held again, and whether its place holds another is
     /// told. Turned red by a reply read from where another lay, by bytes let go of not held again,
-    /// or by a place told empty while it holds one.
+    /// by a place told empty while it holds one, or by the replies of another place counted.
     #[test]
     fn a_reply_let_go_of_moves_those_after_it_down() {
         let mut held = store();
@@ -235,6 +240,7 @@ mod tests {
         for (to, len, byte) in [(three, 2, 0xa1), (four, 3, 0xb1), (three, 4, 0xa2)] {
             assert!(held.hold(to, reply(len, byte)).is_ok());
         }
+        assert_eq!([3, 4, 5].map(|at| held.held_at(at)), [2, 1, 0]);
         assert!(!held.let_go_first_at(4), "place 4 held one");
         assert!(!held.holds_for(&four) && held.holds_for(&three));
         assert!(held.first_at(4).is_none());

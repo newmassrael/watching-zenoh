@@ -5857,19 +5857,19 @@ mod tests {
 mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
-        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, Original,
-        RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait, ORIGINAL_DEFAULTS,
-        ORIGINAL_PROFILES, POLICIES,
+        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, LeaseBesideRead,
+        Original, RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait,
+        ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
-    /// the profile states zenoh-pico's own value of every policy a document may state. The three
-    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace` and
-    /// `tx-held-wait`, are at zenoh-pico's under the profile and at the default where nothing is
-    /// stated.
+    /// the profile states zenoh-pico's own value of every policy a document may state. The four
+    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace`,
+    /// `lease-beside-read` and `tx-held-wait`, are at zenoh-pico's under the profile and at the
+    /// default where nothing is stated.
     #[test]
     fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
         let held = ORIGINAL_PROFILES
@@ -5885,6 +5885,9 @@ mod build_default_tests {
             .expect("a build that holds zenoh-pico's profile holds its drop");
         own.select_keep_alive_pace(KeepAlivePace::Tick)
             .expect("a build that holds zenoh-pico's profile holds its pace");
+        assert_eq!(opened.lease_beside_read(), LeaseBesideRead::DEFAULT.is_on());
+        own.select_lease_beside_read(LeaseBesideRead::Off)
+            .expect("a build that holds zenoh-pico's profile holds its one executor");
         assert_eq!(opened.tx_held_wait(), TxHeldWait::DEFAULT.is_on());
         own.select_tx_held_wait(TxHeldWait::Off)
             .expect("a build that holds zenoh-pico's profile holds its drop at once");
@@ -5899,6 +5902,35 @@ mod build_default_tests {
             };
             assert_eq!(resolved.policy, own);
         }
+    }
+
+    /// A config that states nothing opens at each default the owner ruled apart from zenoh-pico's, in the
+    /// builds of the package's profiles as in one that states no policy: a put is dropped for the held
+    /// faces alone, a link's keep-alive follows its last send, and the session has a lease task of its
+    /// own, each where the build carries the policy's code. Turned red by a profile of the package that
+    /// keeps the zenoh-pico defconfig's `WZ_POLICIES_ZENOH_PICO`, whose build states zenoh-pico's own
+    /// value of each.
+    #[test]
+    fn a_config_that_states_nothing_opens_at_the_defaults_the_owner_ruled() {
+        let statements = PolicyStatements::none();
+        let opened = statements.policy();
+        let opened = opened.get();
+        assert_eq!(opened.held_publish_drop(), HeldPublishDrop::HeldFaces);
+        let pace = if cfg!(feature = "keep-alive-after-send") {
+            KeepAlivePace::AfterLastSend
+        } else {
+            KeepAlivePace::Tick
+        };
+        assert_eq!(opened.keep_alive_pace(), pace);
+        assert_eq!(
+            opened.lease_beside_read(),
+            cfg!(feature = "lease-beside-read")
+        );
+        // Off by name in the package, which keeps zenoh-pico's own value of this one.
+        assert_eq!(
+            opened.tx_held_wait(),
+            cfg!(feature = "tx-held-wait") && !TxHeldWait::STATED
+        );
     }
 
     /// A config that states nothing opens under the policies and the limits a session of this ABI

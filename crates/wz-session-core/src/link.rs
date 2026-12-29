@@ -4185,9 +4185,105 @@ pub enum LostCause {
     /// or a send on it failed, told with the kind of the event. The statement ends the link on that
     /// stack, which takes no more bytes over it.
     Stated(LinkCause),
+    /// The secure channel over the link's stream failed, with its own number
+    /// ([`Self::of_channel`]): a certificate one end does not take, an alert, a record that does not
+    /// open. The stream below still takes bytes, as it does past any read that failed.
+    #[cfg(feature = "call-cause")]
+    Channel(i32),
+    /// What THIS side found of the link's end that no other cause here says, by its kind: a stream
+    /// that ended inside a unit ([`Self::inside`]), or what [`Self::found`] is told of. The link
+    /// still takes bytes, as one that ended for the cause this one stands in place of does.
+    #[cfg(feature = "call-cause")]
+    Found(LinkCauseKind),
+}
+
+/// How much of a unit of its framing a link held as it ended: what tells an end inside a unit from
+/// one between two. It holds nothing in a build that tells the two alike (no `call-cause`).
+#[derive(Debug, Clone, Copy)]
+pub struct UnitPart {
+    #[cfg(feature = "call-cause")]
+    held: bool,
+}
+
+impl UnitPart {
+    /// None of one: the link ended between two units, or not at its stream's end.
+    pub const NONE: Self = Self::held(0);
+
+    /// `bytes` of one, not all.
+    #[inline(always)]
+    pub const fn held(bytes: usize) -> Self {
+        #[cfg(not(feature = "call-cause"))]
+        let _ = bytes;
+        Self {
+            #[cfg(feature = "call-cause")]
+            held: bytes > 0,
+        }
+    }
 }
 
 impl LostCause {
+    /// A failure of the secure channel over the link's stream, `code` being the channel's own
+    /// number: [`Self::OsError`] with no number, as it is of no host's, in a build that tells no
+    /// program why (`call-cause` off).
+    pub const fn of_channel(code: i32) -> Self {
+        #[cfg(feature = "call-cause")]
+        {
+            Self::Channel(code)
+        }
+        #[cfg(not(feature = "call-cause"))]
+        {
+            let _ = code;
+            Self::OsError(0)
+        }
+    }
+
+    /// This side found `kind` of the link's end, told as `otherwise` in a build that names no such
+    /// kind (no `call-cause`).
+    #[inline(always)]
+    pub const fn found(kind: LinkCauseKind, otherwise: Self) -> Self {
+        #[cfg(feature = "call-cause")]
+        {
+            let _ = otherwise;
+            Self::Found(kind)
+        }
+        #[cfg(not(feature = "call-cause"))]
+        {
+            let _ = kind;
+            otherwise
+        }
+    }
+
+    /// This cause as that of a link that held `part` of a unit as it ended: the peer's end of its
+    /// stream, read here or told by the stack that carries the link, is an end inside the unit where
+    /// the link held some of one. Any other cause says itself why the rest never came.
+    #[inline(always)]
+    pub fn inside(self, part: UnitPart) -> Self {
+        #[cfg(feature = "call-cause")]
+        if part.held {
+            return match self {
+                Self::PeerClosed => Self::Found(LinkCauseKind::MidFrame),
+                Self::Stated(LinkCause {
+                    kind: LinkCauseKind::ClosedByPeer,
+                    native,
+                }) => Self::Stated(LinkCause::new(LinkCauseKind::MidFrame, native)),
+                other => other,
+            };
+        }
+        let _ = part;
+        self
+    }
+
+    /// Whether a link that ended for this cause takes its session's Close still: it ended by what it
+    /// read, a unit it could not or the end of what its peer sends, and the peer may read on.
+    #[inline(always)]
+    pub const fn ended_by_reading(self) -> bool {
+        #[cfg(feature = "call-cause")]
+        if matches!(self, Self::Found(_)) {
+            return true;
+        }
+        matches!(self, Self::Unreadable | Self::PeerClosed)
+    }
+
     /// Whether this end let go of the link while it could still write to it, so the session's
     /// `loss-close` policy may have a Close written first: a link the peer ended, whose read or
     /// send failed, or whose read met a unit it cannot read, and not one the network reset, nor one
@@ -4205,6 +4301,11 @@ impl LostCause {
             // zenoh-pico's read task fails on such a unit as on any read that fails, so the
             // policy decides for it as it decides for those.
             Self::Unreadable => true,
+            #[cfg(feature = "call-cause")]
+            Self::Channel(_) => true,
+            // As the cause each stands in place of (`Self::found`).
+            #[cfg(feature = "call-cause")]
+            Self::Found(_) => true,
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
@@ -4217,7 +4318,8 @@ impl LostCause {
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
     /// the link could not read, a close that gave up on its peer or one that ended in order) as
-    /// `Other`, there being no number of a stack for it.
+    /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
+    /// side found by its own kind.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -4231,6 +4333,10 @@ impl LostCause {
             | Self::ClosedHere
             | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
+            #[cfg(feature = "call-cause")]
+            Self::Channel(code) => LinkCause::new(LinkCauseKind::Secure, code),
+            #[cfg(feature = "call-cause")]
+            Self::Found(kind) => LinkCause::new(kind, 0),
         }
     }
 }
@@ -4238,6 +4344,16 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A secure channel's failure is told as such, with the channel's number, and lets the peer be
+    /// told a Close as a failed read does. Turned red by one told as another failure of the host's.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_channels_failure_is_told_with_its_own_number() {
+        let lost = LostCause::of_channel(-7);
+        assert_eq!(lost.link_cause(), LinkCause::new(LinkCauseKind::Secure, -7));
+        assert!(lost.may_tell_peer());
+    }
 
     /// A wait is asked whole of links that wait for room, and as none of links that answer at
     /// once, the message's kind kept either way: a droppable message is still asked as one.
@@ -4428,6 +4544,65 @@ mod tests {
             !LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)).may_tell_peer(),
             "CONTROL: a reset link takes no bytes"
         );
+    }
+
+    /// The peer's end of its stream is told as an end inside a frame where the link held part of a
+    /// unit, whether it was read here or stated by the link's stack, the stack's number kept; between
+    /// two units, and for any other cause, it is told as it was. What this side found itself is told by
+    /// its kind, and either may still tell the peer as the cause in whose place it stands; a stated
+    /// end may not. Turned red by `LostCause::inside` answering the cause it was given for a part
+    /// held, or another for none, and by `Found` left out of `LostCause::ended_by_reading`.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn an_end_inside_a_unit_is_told_apart_from_one_between_two() {
+        let kind = |cause: LostCause| cause.link_cause().kind;
+        let part = UnitPart::held(3);
+        let stated = |kind, native| LostCause::Stated(LinkCause::new(kind, native));
+        let inside = LostCause::PeerClosed.inside(part);
+        assert_eq!(kind(inside), LinkCauseKind::MidFrame);
+        assert!(inside.may_tell_peer() && inside.ended_by_reading());
+        assert_eq!(
+            stated(LinkCauseKind::ClosedByPeer, 7).inside(part),
+            stated(LinkCauseKind::MidFrame, 7)
+        );
+        for cause in [
+            LostCause::PeerClosed,
+            stated(LinkCauseKind::ClosedByPeer, 7),
+        ] {
+            for none in [UnitPart::NONE, UnitPart::held(0)] {
+                assert_eq!(cause.inside(none), cause, "between two units");
+            }
+        }
+        for other in [
+            LostCause::OsError(104),
+            LostCause::Timeout,
+            LostCause::Unreadable,
+            LostCause::ClosedHere,
+            stated(LinkCauseKind::Reset, 104),
+        ] {
+            assert_eq!(other.inside(part), other);
+        }
+        let broken = LostCause::found(LinkCauseKind::BrokenState, LostCause::Unreadable);
+        assert_eq!(kind(broken), LinkCauseKind::BrokenState);
+        assert!(broken.may_tell_peer() && broken.ended_by_reading());
+    }
+
+    /// A build that names none of the kinds tells each such end as it always did, and holds nothing
+    /// for it. Turned red by a cause changed without `call-cause`.
+    #[cfg(not(feature = "call-cause"))]
+    #[test]
+    fn a_build_without_the_kinds_tells_each_end_as_before() {
+        let part = UnitPart::held(3);
+        assert_eq!(size_of_val(&part), 0);
+        assert_eq!(LostCause::PeerClosed.inside(part), LostCause::PeerClosed);
+        assert_eq!(
+            LostCause::found(LinkCauseKind::BrokenState, LostCause::Unreadable),
+            LostCause::Unreadable
+        );
+        assert!(
+            LostCause::Unreadable.ended_by_reading() && LostCause::PeerClosed.ended_by_reading()
+        );
+        assert!(!LostCause::OsError(0).ended_by_reading());
     }
 
     /// A link its stack said went is ended on that stack, so no Close is owed over it whatever

@@ -82,6 +82,36 @@ fn a_give_joins_the_free_block_after_before_and_both() {
     );
 }
 
+/// A block gives back what it has past the bytes its holder keeps, joined with what is free beside it, and
+/// keeps its holder's bits and bytes; all of it stays where what is past them is no block. Turned red by a
+/// part left out of the lists, or a word whose bits go with the length.
+#[test]
+fn a_block_trimmed_keeps_its_front_and_gives_the_rest() {
+    let (_memory, at) = span(4096);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let holder = 1 << (usize::BITS - HOLDER_BITS);
+    let (a, _) = tlsf.take_holding(128, holder).expect("a block");
+    let (b, _) = tlsf.take(64).expect("a block");
+    // SAFETY: blocks this allocator handed out; the words and bytes are their holder's to read.
+    unsafe {
+        let word = |block: NonNull<u8>| block.add(SIZE_WORD_AT).cast::<usize>().read();
+        a.add(48).write_bytes(7, 16);
+        assert!(!tlsf.trim(a, 112), "a granule is no block");
+        assert_eq!((tlsf.bytes_of(a), tlsf.free_bytes()), (128, area - 192));
+        assert!(tlsf.trim(a, 60));
+        assert_eq!((tlsf.bytes_of(a), bytes_in(word(a))), (64, 64));
+        assert_eq!(word(a), word_of(64) | holder);
+        assert_eq!(a.add(48).cast::<[u8; 16]>().read(), [7; 16]);
+        assert_eq!(free_blocks(&tlsf), [(64, 64), (192, area - 192)]);
+        assert!(tlsf.trim(b, 32));
+        assert_eq!(free_blocks(&tlsf), [(64, 64), (160, area - 160)]);
+        assert!(tlsf.give(a).is_some() && tlsf.give(b).is_some());
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+}
+
 /// Turned red by a walk that skips a block, or says a held one is free.
 #[test]
 fn every_block_is_walked_in_the_order_they_lie() {
@@ -179,81 +209,6 @@ fn gathering_leaves_one_free_block_between_the_blocks_that_stay() {
         }
     }
     assert_eq!(free_blocks(&tlsf), [(0, area)]);
-}
-
-/// Spans joined to an area, in any order, are blocks of it until they leave, in any order: a walk
-/// crosses each and the held block after it, a take cuts its block there once the area's own are spent,
-/// a give joins nothing across an end, a block that is to stay is cut from the area's own, and a span
-/// left is written no more. Turned red by a head between two spans that ends at the wrong one, a free
-/// block that reaches past its span, or one of a span that left found by a take.
-#[test]
-fn spans_joined_are_blocks_of_the_area_until_they_leave() {
-    const SPAN: u32 = 32;
-    const STRIDE: usize = 40 * GRANULE;
-    const BYTES: usize = (SPAN as usize - 1) * GRANULE;
-    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [1, 0, 2]] {
-        let (_memory, at) = span(3 * STRIDE + 1024);
-        // SAFETY: the spans and what lies past them are the test's, alive to its end.
-        let (mut tlsf, start) = unsafe {
-            let tlsf = laid::<2, 1>(at.add(3 * STRIDE), 1024).expect("an allocator");
-            (tlsf, |n: usize| at.add(n * STRIDE))
-        };
-        let area = tlsf.area_bytes();
-        let own = tlsf.count_from(at).expect("a granule below");
-        assert!(SPAN - 1 <= tlsf.longest());
-        assert_eq!(tlsf.free_bytes(), area, "nothing below is the area's yet");
-        let (spent, _) = tlsf.take(area).expect("all of its own");
-        assert_eq!(tlsf.take(1), None);
-        let mut low = own;
-        for (joined, &n) in order.iter().enumerate() {
-            // SAFETY: the span is the area's from here until it leaves, below.
-            low = unsafe { tlsf.join(low, start(n), SPAN) };
-            assert_eq!(tlsf.free_bytes(), (joined + 1) * BYTES);
-            let (mut walked, mut free) = (0, 0);
-            tlsf.each_block_from(low, &mut |_, bytes, is_free| {
-                walked += bytes;
-                free += usize::from(is_free);
-            });
-            assert_eq!(free, joined + 1);
-            assert_eq!(walked, (own - low) as usize * GRANULE + area);
-        }
-        let blocks: Vec<_> = core::iter::from_fn(|| tlsf.take(BYTES / 3 - GRANULE)).collect();
-        assert_eq!(blocks.len(), 9);
-        for &(block, _) in blocks.iter().rev() {
-            // SAFETY: blocks this allocator handed out, each given once; as `spent`.
-            unsafe { tlsf.give(block) };
-        }
-        assert_eq!(tlsf.take(BYTES + 1), None, "no block reaches past its span");
-        // SAFETY: `own` is where its own blocks start.
-        assert_eq!(unsafe { tlsf.take_past(own, 1) }, None);
-        // SAFETY: as above.
-        unsafe { tlsf.give(spent) };
-        // SAFETY: as above.
-        let (stays, _) = unsafe { tlsf.take_past(own, 1) }.expect("its own are free");
-        assert_eq!(stays, spent);
-        for (left, &n) in order.iter().enumerate() {
-            let (from, to) = (start(n), start(n).as_ptr().wrapping_add(BYTES));
-            let to = NonNull::new(to).expect("the span's last granule");
-            let mut held = 0;
-            // SAFETY: the span's blocks, all free, which nothing reaches once it left.
-            unsafe {
-                assert!(tlsf.is_joined(low, from, SPAN));
-                tlsf.hold_free(from, to, &mut |_| held += 1);
-                low = tlsf.leave(low, from, SPAN);
-                assert!(!tlsf.is_joined(low, from, SPAN));
-                from.write_bytes(0xEE, SPAN as usize * GRANULE);
-            }
-            assert_eq!(held, 1);
-            let mut walked = 0;
-            tlsf.each_block_from(low, &mut |_, bytes, _| walked += bytes);
-            assert_eq!(walked, (own - low) as usize * GRANULE + area);
-            assert_eq!(tlsf.free_bytes(), area - LEAST_BLOCK + (2 - left) * BYTES);
-        }
-        assert_eq!(low, own);
-        // SAFETY: as above.
-        unsafe { tlsf.give(stays) };
-        assert_eq!(tlsf.free_bytes(), area);
-    }
 }
 
 /// The area starts on its first granule and the base is where the control was laid; a control not

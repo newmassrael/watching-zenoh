@@ -572,8 +572,8 @@ mod tests {
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, HeldPublishDrop, KeepAlivePace, SessionPolicy, TxHeldWait,
-        ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
+        original_default, HeldPublishDrop, KeepAlivePace, LeaseBesideRead, SessionPolicy,
+        TxHeldWait, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
@@ -673,6 +673,7 @@ mod tests {
             let own = [
                 (HeldPublishDrop::POLICY, HeldPublishDrop::EveryFace.id()),
                 (KeepAlivePace::POLICY, KeepAlivePace::Tick.id()),
+                (LeaseBesideRead::POLICY, LeaseBesideRead::Off.id()),
                 (TxHeldWait::POLICY, TxHeldWait::Off.id()),
             ];
             if let Some((_, value)) = own.iter().find(|(id, _)| *id == policy) {
@@ -737,6 +738,9 @@ mod tests {
                         opened
                             .select_held_publish_drop(HeldPublishDrop::EveryFace)
                             .expect("a build that holds the profile holds its drop");
+                        opened
+                            .select_lease_beside_read(LeaseBesideRead::Off)
+                            .expect("a build that holds the profile holds its one executor");
                         opened
                             .select_tx_held_wait(TxHeldWait::Off)
                             .expect("a build that holds the profile holds its drop at once");
@@ -1283,6 +1287,62 @@ mod tests {
             .expect("what resolve_under took");
             assert_eq!((policy, limits), (resolved.policy, resolved.limits.session));
         }
+    }
+
+    /// A session of a profile that states the two waits for a full link has them in its queue, and one
+    /// that names no profile the build's. Turned red by a wait only the build decides, which no build
+    /// that declares the profile compiles with, or by a queue that reads the build's past its session's.
+    #[cfg(wz_profile_limits)]
+    #[test]
+    fn the_waits_a_profile_states_are_those_of_its_sessions_queue() {
+        use crate::session_init_params::{TxQueueConf, WAIT_BEFORE_CLOSE_US, WAIT_BEFORE_DROP_US};
+
+        let waits_under = |overrides| {
+            let resolved =
+                resolve_under(SessionPolicy::defaults(), overrides).expect("the build's profile");
+            let queue = TxQueueConf::of_snapshot(&resolved.policy, &resolved.limits.session);
+            (queue.wait_before_drop_us, queue.wait_before_close_us)
+        };
+        let mut found = 0;
+        for (id, _) in BUILD_PROFILE_LIMITS {
+            let profile = Profile::find(id).expect("a profile the build declares");
+            let stated = |limit| {
+                profile
+                    .limits()
+                    .find(|stated| stated.limit == limit)
+                    .map(|stated| match stated.value {
+                        LimitValue::Integer(value) => value as u64,
+                        LimitValue::Unbounded => panic!("{id}: {limit} has no bound"),
+                    })
+            };
+            let (Some(drop_us), Some(close_us)) = (
+                stated("WAIT_BEFORE_DROP_US"),
+                stated("WAIT_BEFORE_CLOSE_US"),
+            ) else {
+                continue;
+            };
+            found += 1;
+            assert_ne!(
+                (drop_us, close_us),
+                (WAIT_BEFORE_DROP_US, WAIT_BEFORE_CLOSE_US)
+            );
+            assert_eq!(
+                waits_under(Overrides {
+                    profile: Some(profile),
+                    ..Overrides::default()
+                }),
+                (drop_us, close_us),
+                "{id}"
+            );
+        }
+        assert_ne!(
+            found, 0,
+            "CONTROL: a profile of the build states both waits"
+        );
+        assert_eq!(
+            waits_under(Overrides::default()),
+            (WAIT_BEFORE_DROP_US, WAIT_BEFORE_CLOSE_US)
+        );
     }
 
     /// A document's limits lie over those of the profile it names, which lie over the build's.

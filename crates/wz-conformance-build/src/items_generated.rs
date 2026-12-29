@@ -61,6 +61,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
     ("link-event-cause", &["core", "pico"]),
+    ("call-cause", &["core", "pico"]),
     ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("session-counts", &["core", "pico"]),
@@ -155,6 +156,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-times", &["core", "pico"]),
     ("link-tasks", &["core", "pico"]),
     ("link-dispatch", &["core", "pico"]),
+    ("link-write-filter", &["core", "pico"]),
+    ("link-capacity", &["core", "pico"]),
     ("task-attributes", &["core", "pico"]),
     ("task-deadlines", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
@@ -202,6 +205,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-loopback", &["core", "pico", "c"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("connect-joins-group", &["core", "pico"]),
+    ("group-link-once", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
@@ -1234,6 +1238,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "group-link-once",
+        "WZ_POLICY_GROUP_LINK_ONCE",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "govern-multicast",
         "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
@@ -1459,7 +1469,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "lease-beside-read",
         "WZ_POLICY_LEASE_BESIDE_READ",
         &["off", "on"],
-        "off",
+        "on",
     ),
 ];
 
@@ -1516,6 +1526,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
     ("WZ_POLICY_CONNECT_JOINS_GROUP", "connect-joins-group"),
+    ("WZ_POLICY_GROUP_LINK_ONCE", "group-link-once"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
@@ -1660,6 +1671,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh-c", "off"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh", "off"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

@@ -87,7 +87,7 @@
               "x-zext-wire": "visible"
             },
             "send-without-link": {
-              "description": "What a write tells its program where its link failed it: a put, a delete, a publisher's put or a get whose link was gone or failed the write, and the flush or the stop of a batch window whose link failed what it held, where no other link or group took it.",
+              "description": "What a write tells its program where its link failed it: a put, a delete or a publisher's put whose link was gone or failed the write, a get whose link failed it, and the flush or the stop of a batch window whose link failed what it held, where no other link or group took it.",
               "enum": [
                 "refuse",
                 "accept"
@@ -1007,6 +1007,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "group-link-once": {
+              "description": "Whether a put or a delete that reaches a node both on a link and through a group is handed to its program once.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "govern-multicast": {
               "description": "Whether the session's traffic policy holds its multicast groups too.",
               "enum": [
@@ -1412,7 +1424,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -2378,6 +2390,32 @@
               "x-zext-binding-heap": "live",
               "x-zext-binding-fixed": "none",
               "x-zext-wire": "none"
+            },
+            "WAIT_BEFORE_DROP_US": {
+              "description": "How long, in microseconds, a message that may be dropped waits in all for room on the links of its peers before it is dropped on those that have none, where the session's document states no transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands over this whichever layer states it; a link that states its own wait is waited for as long as that.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 1000,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
+            },
+            "WAIT_BEFORE_CLOSE_US": {
+              "description": "How long, in microseconds, a message that may not be dropped (a blocking put, a get, a declaration, an answer made in its query's callback) waits for a peer that takes nothing before it is given up on that link, where the session's document states no transport/link/tx/queue/congestion_control/block/wait_before_close, which stands over this whichever layer states it; a link that states its own wait is waited for as long as that, and none longer than the session's lease leaves.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 5000000,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
             },
             "TX_NO_PROGRESS_WINDOW_US": {
               "description": "How long, in microseconds, a blocking message may wait with no progress when the tx-no-progress-deadline policy is on: no fragment of it going out.",
