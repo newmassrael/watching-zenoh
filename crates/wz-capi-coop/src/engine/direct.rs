@@ -19905,6 +19905,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", wz_runtime_link_owes))]
         let owed_write = face.site.facts().owes_write();
         pump_of(slot)?;
+        // What other threads sent leaves first and in every step, one that then reads its input too:
+        // the step is all that writes the link.
+        #[cfg(feature = "app-transport")]
+        if face.site.facts().owes_write() && self.program_drives() {
+            self.write_left(face);
+        }
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
         #[cfg(all(test, any(feature = "listen", feature = "group")))]
         if wz_session_core::due_word::wait_due_ms(&face.words.due_word.0) == 0 {
@@ -20014,6 +20020,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             hands_kept: served.hands_kept,
         })
+    }
+
+    /// Send what other threads left the program's step on the link of `face`, or on its group: a
+    /// value, a get, a declaration or a reply, each in the batch the row's send place holds
+    /// (`SessionLinkActions::step_writes`). The place is waited for: no send of a session its
+    /// program steps waits under it, and one passed over here would leave the messages before it to
+    /// a later step than the next.
+    #[cfg(feature = "app-transport")]
+    #[cold]
+    #[inline(never)]
+    fn write_left(&self, face: &DirectFace<L, C, Abi>) {
+        let turn = self.place_turn();
+        let mut send = face.site.hold_send_under(turn.key());
+        match send.as_mut().and_then(|send| send.tx()).map(|tx| &tx.part) {
+            Some(RowTx::Link(session)) => session.actions.step_writes(),
+            #[cfg(feature = "group")]
+            Some(RowTx::Group(group)) => group.step_writes(),
+            None => {}
+        }
     }
 
     /// Serve what `face` owes before its input is read, its word `debts` read once by the walk

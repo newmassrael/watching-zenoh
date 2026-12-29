@@ -3868,6 +3868,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Send what other threads left the program's step (`SessionLinkActions::step_writes`), through
+    /// the row's send place its caller holds.
+    #[cfg(feature = "app-transport")]
+    pub(super) fn step_writes(&self) {
+        self.actions.step_writes();
+    }
+
     /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
     /// own sends, through the row's send place its caller holds. None is owed after it.
     fn drive_held(&self) {
