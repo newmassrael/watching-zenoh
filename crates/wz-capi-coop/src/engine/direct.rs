@@ -1065,7 +1065,7 @@ struct DirectSink<
     /// The row the step turns, whose records keep the answer its link's read owes, where it may be
     /// another than `row` or the build keeps no `row` (`Self::turned_row`).
     #[cfg(all(
-        any(feature = "interest-answer", wz_leaves_answers),
+        any(feature = "interest-answer", wz_leaves_answers, wz_close_waits_place),
         any(wz_face_joins, not(wz_owes_answers))
     ))]
     turned: &'a DirectFace<L, C, Abi>,
@@ -1170,7 +1170,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(any(wz_owes_answers, wz_place_waits))]
             row,
             #[cfg(all(
-                any(feature = "interest-answer", wz_leaves_answers),
+                any(feature = "interest-answer", wz_leaves_answers, wz_close_waits_place),
                 any(wz_face_joins, not(wz_owes_answers))
             ))]
             turned: face,
@@ -1191,9 +1191,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// The row the step turns, whose records keep what its link's read owes its peer's Interests:
-    /// `Self::row` where no link joins another row's face.
-    #[cfg(any(feature = "interest-answer", wz_leaves_answers))]
+    /// The row the step turns, whose records keep what its link's read owes its peer's Interests, and
+    /// whose word what a send kept out of it: `Self::row` where no link joins another row's face.
+    #[cfg(any(feature = "interest-answer", wz_leaves_answers, wz_close_waits_place))]
     #[inline(always)]
     fn turned_row(&self) -> &'a DirectFace<L, C, Abi> {
         #[cfg(any(wz_face_joins, not(wz_owes_answers)))]
@@ -1257,7 +1257,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(any(wz_owes_answers, wz_place_waits))]
             row: Self::row_of(engine, face, records.face),
             #[cfg(all(
-                any(feature = "interest-answer", wz_leaves_answers),
+                any(feature = "interest-answer", wz_leaves_answers, wz_close_waits_place),
                 any(wz_face_joins, not(wz_owes_answers))
             ))]
             turned: face,
@@ -3229,9 +3229,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds the lock possibly waiting for room only this session's read makes where every send
     /// ends in its call, and the place, taken under it, is held by no send then. Elsewhere a send holds the place for its write and waits for room with nothing held
     /// (`Session::until_room`), so a step that waits for the place waits for one write, never for
-    /// room; one that may not wait is not run while another holds the place. A place that holds
-    /// no link's parts has no other writer, and the step runs. A group's row is written under its
-    /// own place by the group's sends, which its step makes, so its step takes no face's place.
+    /// room; one that may not wait is not run while another holds the place, and is made again as
+    /// that one lets go. A place that holds no link's parts has no other writer, and the step runs.
+    /// A group's row is written under its own place by the group's sends, which its step makes, so
+    /// its step takes no face's place.
     #[cfg(wz_place_waits)]
     fn sends(&mut self, waits: bool, mut step: wz_session_core::thin_call::Step<'_>) -> bool {
         #[cfg(feature = "group")]
@@ -3265,7 +3266,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             site.try_hold_send()
         };
         if matches!(held, Lend::Held) {
-            return false;
+            // Asked for again as that send lets go, the walk's end leaving it the word to
+            // (`Session::debts_left`): asked at once, the read would turn without sleeping until the
+            // holder ran.
+            #[cfg(wz_close_waits_place)]
+            self.turned_row().words.owes.keep_out();
+            return cfg!(wz_close_waits_place);
         }
         step.call();
         true
@@ -18436,6 +18442,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> DebtsServed {
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer")))]
         let _ = (face, &slot, debts);
+        // What a send kept out of the last step is asked for by this one, due whatever its deadlines
+        // say.
+        #[cfg(wz_close_waits_place)]
+        let let_in = debts.kept_out();
+        #[cfg(not(wz_close_waits_place))]
+        let let_in = false;
+        #[cfg(wz_close_waits_place)]
+        if let_in {
+            cold_path();
+            face.words.owes.let_in();
+            if let Some(pump) = pump_of(slot) {
+                pump.due_as_let_in();
+            }
+        }
         #[cfg(not(wz_owes_answers))]
         let _ = pass;
         // A face owed changes of the declarations its link had no room for is written them before
@@ -18480,7 +18500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             stopped,
             // A send past its wait may have asked the session for its close
             // (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
-            asked: pump_of(slot).is_some_and(|pump| pump.owes_out_of_band()),
+            asked: let_in || pump_of(slot).is_some_and(|pump| pump.owes_out_of_band()),
             #[cfg(wz_owes_answers)]
             hands_kept: !after.requests_wait() && debts.keeps_requests(),
         }
@@ -18569,6 +18589,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left = DebtsLeft {
             waits_holder: left.waits_room && self.waits_holder(face),
             ..left
+        };
+        // A write of the read's own that a send kept out waits for that send, on the row whose place
+        // the write takes, and is due at once where the send let go meanwhile.
+        #[cfg(wz_close_waits_place)]
+        let left = if debts.kept_out() {
+            cold_path();
+            #[cfg(wz_face_joins)]
+            let place = records_of(read)
+                .and_then(|records| self.direct.get(records.face.at()))
+                .unwrap_or(face);
+            #[cfg(not(wz_face_joins))]
+            let place = face;
+            let held = self.waits_holder(place);
+            DebtsLeft {
+                waits_holder: left.waits_holder || held,
+                due_us: if held { left.due_us } else { pass.now_us() },
+                ..left
+            }
+        } else {
+            left
         };
         left
     }
