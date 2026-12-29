@@ -8299,23 +8299,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match row.kept_answer(written) {
             PeersAnswer::Shut => false,
             PeersAnswer::Open | PeersAnswer::OpenByOne => true,
-            PeersAnswer::Unread => {
-                let verdict = match node {
-                    Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-                    // A listener on a key holds no write back, so it counts the peers by the
-                    // rule of a matching status, which is not always where a write goes.
-                    None if on_key => peers.matching_declares(row.plane, key),
-                    None => peers.declares_asked(row.plane, key, row.aggregated()),
-                };
-                let answer = if verdict {
-                    PeersAnswer::Open
-                } else {
-                    PeersAnswer::Shut
-                };
-                row.keep_answer(answer, written);
-                verdict
-            }
+            PeersAnswer::Unread => Self::read_peers(row, key, node, on_key, peers),
         }
+    }
+
+    /// [`Self::peers_answer`] of a row that keeps none: every peer's declarations read, and the row
+    /// keeping what they say.
+    // Out of line: the read of a filter's listeners, its judge and its own question read them by this
+    // one body, each filter once until a peer declares.
+    #[inline(never)]
+    fn read_peers<R: PeerDeclarations>(
+        row: &WriteFilterRow<P::Key>,
+        key: &str,
+        node: Option<&SessionZid>,
+        on_key: bool,
+        peers: &R,
+    ) -> bool {
+        let verdict = match node {
+            Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+            // A listener on a key holds no write back, so it counts the peers by the
+            // rule of a matching status, which is not always where a write goes.
+            None if on_key => peers.matching_declares(row.plane, key),
+            None => peers.declares_asked(row.plane, key, row.aggregated()),
+        };
+        let answer = if verdict {
+            PeersAnswer::Open
+        } else {
+            PeersAnswer::Shut
+        };
+        row.keep_answer(answer, peers.written());
+        verdict
     }
 
     /// Whether a peer of `peers` declared what meets the key of the write filter in `row`, for which
