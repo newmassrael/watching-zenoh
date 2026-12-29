@@ -410,8 +410,10 @@ impl SendWait {
     /// The wait of a reply past what the session holds for its link, which its maker makes having
     /// found that it may (`Session::reply_lacks_room`): in its query's callback the reader waits it
     /// out where it waits for no other send.
+    /// `reads`: the place of that link, where the calling thread is that reader, or the build's one
+    /// thread, and so reads the session's links on while it waits.
     #[cfg(wz_replies_wait)]
-    pub(super) fn past_the_store(at: usize, reads: bool) -> Self {
+    pub(super) fn past_the_store(reads: Option<usize>) -> Self {
         #[cfg(not(wz_reads_on))]
         let _ = reads;
         Self {
@@ -429,8 +431,6 @@ impl SendWait {
     #[cfg(wz_reads_on)]
     fn reads_on(&self) -> Option<usize> {
         self.reads
-            .then_some(self.reply_at)
-            .and_then(|at| at.checked_sub(1))
     }
 
     /// Whether the calling thread waits with the message, the session's reader among them, and has the
