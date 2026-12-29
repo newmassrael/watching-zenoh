@@ -1065,9 +1065,8 @@ fn opened_over_tcp(
 
 /// An open that fails beside a link that came up tells that link's node its Close and returns: it
 /// waits for no end of a node that hangs and keeps its stream, as it left it nothing to read but that.
-/// The CONTROLs are the same open beside a node that ends its stream as it reads the Close, which takes
-/// as long, and the close of a session that opened, which waits for the node that hangs. Turned red by
-/// a refused open whose close waits as a session's does (`Session::open_refused`).
+/// The CONTROL is the close of a session that opened, which waits for the node. Turned red by a
+/// refused open whose close waits as a session's does (`Session::open_refused`).
 #[cfg(all(
     feature = "link-times",
     feature = "listen",
@@ -1077,18 +1076,16 @@ fn opened_over_tcp(
 ))]
 #[test]
 fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
-    let opens = |hangs: bool, fails: bool| {
+    for fails in [true, false] {
         let sim = Sim::new(0x5eed_d1b6);
         sim.spend_idle_waits();
         // A shutdown ends what its own end sends alone, as a host's does.
         sim.reset_takes_unread();
         let node = std::rc::Rc::new(sim.tcp_stand_in(STAND_IN_AT, SECOND_ZID, CatchAll::None));
-        // No node answers there, so the open waits at rest once the first link is up.
         let mut to = vec![format!("tcp/{STAND_IN_AT}")];
         if fails {
+            // No node answers there, so the open waits at rest once the first link is up.
             to.push(format!("udp/{THIRD_AT}"));
-        }
-        if hangs {
             let (up, hung) = (node.clone(), node.clone());
             sim.beside_idle_wait(move || up.established(), move || hung.freeze());
         }
@@ -1107,37 +1104,28 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
             })
             .dial(to);
         let (opened, _) = opened_over_tcp(&sim, config);
-        let waits = sim.waits_on_one_stream();
-        (sim, node, opened, waits)
-    };
-
-    let (_sim, _node, opened, ended) = opens(false, true);
-    assert!(matches!(
-        opened.err(),
-        Some(OpenError::PartialConnectivity(_))
-    ));
-    let (sim, node, opened, hung) = opens(true, true);
-    assert!(matches!(
-        opened.err(),
-        Some(OpenError::PartialConnectivity(_))
-    ));
-    assert!(!node.read_a_close(), "CONTROL: the node hangs");
-    assert!(
-        hung <= ended,
-        "the open that failed waited {hung} times for a node that hangs, {ended} for one that ends"
-    );
-    node.thaw();
-    sim.turns_to_rest();
-    assert!(node.read_a_close(), "the node was told the Close");
-
-    let (sim, node, opened, before) = opens(false, false);
-    let engine = opened.expect("CONTROL: the node answers");
-    node.freeze();
-    SessionDrive::close(&*engine);
-    assert!(
-        sim.waits_on_one_stream() > before,
-        "CONTROL: a session's close waits"
-    );
+        if fails {
+            assert!(matches!(
+                opened.err(),
+                Some(OpenError::PartialConnectivity(_))
+            ));
+        } else {
+            node.freeze();
+            SessionDrive::close(&*opened.expect("CONTROL: the node answers"));
+        }
+        assert!(!node.read_a_close(), "the node hangs");
+        assert_eq!(
+            sim.waits_on_one_stream() > 0,
+            !fails,
+            "the waits for the node to end its stream, of a failed open: {fails}"
+        );
+        node.thaw();
+        sim.turns_to_rest();
+        assert!(
+            node.read_a_close(),
+            "told the Close, of a failed open: {fails}"
+        );
+    }
 }
 
 /// An endpoint that takes the link and says nothing over it holds an open for the connect timeout
