@@ -1798,11 +1798,11 @@ fn an_open_that_waits_dials_until_an_open_ack_comes_within_its_time() {
     const OPEN_MS: u64 = 10_000;
     /// More OpenAcks than an open dials for.
     const EVERY: usize = 1_000;
-    type Carries = fn() -> std::sync::Arc<World>;
+    type Carries = fn(u64) -> std::sync::Arc<World>;
     let worlds: &[(&str, Carries)] = &[
-        ("streams", World::new),
+        ("streams", World::moving),
         #[cfg(feature = "udp-listen")]
-        ("datagrams", World::datagram),
+        ("datagrams", World::moving_datagrams),
     ];
     for (carried, world_of) in worlds {
         for (peer, lost) in [false, true]
@@ -1810,7 +1810,7 @@ fn an_open_that_waits_dials_until_an_open_ack_comes_within_its_time() {
             .flat_map(|peer| [0, 1, 2, 3, 5, EVERY].map(|lost| (peer, lost)))
         {
             let cell = format!("{carried}, peer {peer}, {lost} lost");
-            let world = world_of();
+            let world = world_of(1);
             let listening = world.listening();
             if peer {
                 world.peer_next_open();
