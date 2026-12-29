@@ -2424,6 +2424,12 @@ enum PeerRead {
     More,
 }
 
+/// Whether a frame of `len` bytes at `priority` is the session's Close, which alone goes in
+/// `CLOSE_BYTES` at `Priority::Control` (`StreamFlow::tx_last`).
+const fn is_close(priority: Priority, len: usize) -> bool {
+    matches!(priority, Priority::Control) && len == CLOSE_BYTES
+}
+
 /// Whether a frame is written whole in the call that sends it (`in_call`), so one its stream took
 /// no byte of is let go there; of one it took in part a rest is left for the link's next write.
 const WRITES_IN_CALL: bool = cfg!(not(feature = "keeps-rest"));
@@ -4173,14 +4179,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether the link takes no frame of `len` bytes at `priority`: it writes nothing more, but for
-    /// the session's Close, which alone goes in `CLOSE_BYTES` at `Priority::Control`
-    /// (`Self::tx_last`), where the link ended by what it read, a unit it could not or the end of
-    /// what its peer sends: the peer may read still, and is told of the end
+    /// the session's Close ([`is_close`]), where the link ended by what it read, a unit it could not
+    /// or the end of what its peer sends: the peer may read still, and is told of the end
     /// (`LostCause::may_tell_peer`).
     #[inline(always)]
     fn refuses(&self, priority: Priority, len: usize) -> bool {
-        self.unwritable()
-            && (priority != Priority::Control || len != CLOSE_BYTES || !self.takes_close())
+        self.unwritable() && !(is_close(priority, len) && self.takes_close())
     }
 
     /// Whether a link that writes nothing more takes its session's Close all the same
@@ -5759,7 +5763,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.seal(bytes, at, end)
             },
             |frame| {
-                self.write_frame(&tx, frame, lane_mark(priority))
+                let last = is_close(priority, len);
+                self.write_frame(&tx, frame, lane_mark(priority), last)
                     .unwrap_or_else(|e| {
                         failed = Some(e);
                         0
