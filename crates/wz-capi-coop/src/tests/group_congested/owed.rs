@@ -25,19 +25,21 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::MulticastSendHold;
 
 use crate::tests::app_links;
+#[cfg(any(feature = "queryable", feature = "group-answer-resume"))]
+use crate::tests::group_said::ASKING;
+use crate::tests::group_said::{
+    ask, declarations, read_until, said, said_in, subscribe, subscribers_on, Said,
+};
+use crate::tests::group_stack::{member_config, Engine, MemberStack, Network, GROUP};
 #[cfg(feature = "queryable")]
-use crate::tests::group_said::beacon;
+use crate::tests::group_wire::beacon;
+#[cfg(any(feature = "queryable", feature = "group-answer-resume"))]
+use crate::tests::group_wire::hand_in;
 #[cfg(any(
     feature = "queryable",
     all(feature = "liveliness", not(feature = "group-answer-resume"))
 ))]
-use crate::tests::group_said::walk_datagram;
-use crate::tests::group_said::{
-    ask, declarations, read_until, said, said_in, subscribe, subscribers_on, Said,
-};
-#[cfg(any(feature = "queryable", feature = "group-answer-resume"))]
-use crate::tests::group_said::{hand_in, ASKING};
-use crate::tests::group_stack::{member_config, Engine, MemberStack, Network, GROUP};
+use crate::tests::group_wire::walk_datagram;
 use crate::EngineHold;
 
 /// The group socket of member 1's stack: it takes every datagram until the one that

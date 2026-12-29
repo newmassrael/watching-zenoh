@@ -240,51 +240,80 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         (self.granules - self.fresh) as usize * GRANULE
     }
 
-    /// Move each held block `moves` answers for down over the free block before it, so the free
-    /// bytes between the blocks that stay lie in one block each, and tell `moved` where it lay and
-    /// where it lies, the arena whole between two of them; whether any moved.
+    /// The block that starts at `place`: its bytes and whether it is free, the untouched tail one free
+    /// block; `None` at the area's end.
     ///
     /// # Safety
-    /// A block `moves` answers for is its holder's bytes alone, read and written by nothing while
-    /// this runs, and is reached after it where `moved` said it lies. The area's first block is the
-    /// granule `first`.
-    pub unsafe fn gather(
-        &mut self,
-        first: u32,
-        moves: impl Fn(NonNull<u8>) -> bool,
-        mut moved: impl FnMut(&Self, NonNull<u8>, NonNull<u8>),
-    ) -> bool {
-        let (mut at, mut any) = (first, false);
-        while at < self.fresh {
-            // SAFETY: as in [`Self::each_block`]; the block after a free one is held. The free block is
-            // off its list before the held one is written over it, and the granules it had lie after
-            // that one from there: a held block of their own, its head written, which is given back.
-            unsafe {
-                let (hole, free) = (self.granules_of(at), self.is_free(at));
-                let from = at + hole;
-                if !free || from >= self.fresh || !moves(self.place(from)) {
-                    at = from;
-                    continue;
-                }
-                let word = self.size_word(from).load(Ordering::Relaxed);
-                let held = granules_in(word);
-                self.remove(at, hole);
-                core::ptr::copy(
-                    self.area_at(from),
-                    self.area_at(at),
-                    held as usize * GRANULE,
-                );
-                self.size_word(at)
-                    .store(word & !PREV_FREE, Ordering::Relaxed);
-                self.size_word(at + held)
-                    .store(room_of(hole), Ordering::Relaxed);
-                let _ = self.give(self.place(at + held));
-                moved(self, self.place(from), self.place(at));
-                at += held;
-            }
-            any = true;
+    /// A block starts there, or the one before it ends there.
+    pub unsafe fn block_at(&self, place: NonNull<u8>) -> Option<(usize, bool)> {
+        let block = self.index_of(place);
+        if block >= self.fresh {
+            return (block < self.granules).then(|| (self.tail_bytes(), true));
         }
-        any
+        // SAFETY: the caller's.
+        unsafe {
+            Some((
+                self.granules_of(block) as usize * GRANULE,
+                self.is_free(block),
+            ))
+        }
+    }
+
+    /// Where the free block before the held one at `place` starts, or `place` where none lies there.
+    ///
+    /// # Safety
+    /// A held block starts there.
+    pub unsafe fn free_before(&self, place: NonNull<u8>) -> NonNull<u8> {
+        // SAFETY: the caller's; the tag of a free block is its last word.
+        unsafe {
+            let word = self.size_word(self.index_of(place)).load(Ordering::Relaxed);
+            if word & PREV_FREE == 0 {
+                return place;
+            }
+            place.sub(place.sub(WORD).cast::<usize>().read())
+        }
+    }
+
+    /// A free block of the longest class that has one, the untouched tail none.
+    pub fn long_free(&self) -> Option<NonNull<u8>> {
+        let first = 31u32.checked_sub(self.first_bitmap.leading_zeros())?;
+        // SAFETY: a class the bitmaps say has a list, which holds a block.
+        let block = unsafe {
+            let second = 31 - self.second_bitmap(first).read().leading_zeros();
+            self.head(first, second).read()
+        };
+        Some(self.place(block))
+    }
+
+    /// Move the held block past the free one at `hole` down over it, and answer its bytes: it starts at
+    /// `hole` after, and the bytes that were free past it, joined with those free there.
+    ///
+    /// # Safety
+    /// A free block starts at `hole` and is not the untouched tail; the block past it is its holder's
+    /// bytes alone, read and written by nothing while this runs, and reached where it lies after.
+    pub unsafe fn slide(&mut self, hole: NonNull<u8>) -> usize {
+        let at = self.index_of(hole);
+        // SAFETY: the caller's; the block after a free one is held. The free block is off its list before
+        // the held one is written over it, and the granules it had lie after that one from there: a held
+        // block of their own, its head written, which is given back.
+        unsafe {
+            let free = self.granules_of(at);
+            let from = at + free;
+            let word = self.size_word(from).load(Ordering::Relaxed);
+            let held = granules_in(word);
+            self.remove(at, free);
+            core::ptr::copy(
+                self.area_at(from),
+                self.area_at(at),
+                held as usize * GRANULE,
+            );
+            self.size_word(at)
+                .store(word & !PREV_FREE, Ordering::Relaxed);
+            self.size_word(at + held)
+                .store(room_of(free), Ordering::Relaxed);
+            let _ = self.give(self.place(at + held));
+            held as usize * GRANULE
+        }
     }
 
     /// The bytes from the area's start that blocks have reached, up to the untouched tail: what a

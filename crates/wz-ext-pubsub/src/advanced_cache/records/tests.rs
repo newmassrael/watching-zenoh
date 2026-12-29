@@ -116,6 +116,21 @@ fn samples(queue: &RecordQueue, table: &CacheTable, mut each: impl FnMut(SampleR
     queue.each_at(table, &mut |record| each(unsafe { Record::view(record) }));
 }
 
+/// Move every sample of `table` together, however many: whether any moved.
+pub(crate) fn gather(table: &mut CacheTable) -> bool {
+    let mut any = false;
+    let all = || Effort {
+        moves: usize::MAX,
+        bytes: usize::MAX,
+        reads: usize::MAX,
+        goes: 0,
+    };
+    while join_free(table, usize::MAX, &mut all()) {
+        any = true;
+    }
+    any
+}
+
 /// The numbers of the samples `queue` keeps, oldest first.
 fn numbers(queue: &RecordQueue, table: &CacheTable) -> Vec<u32> {
     let mut sns = Vec::new();
@@ -351,8 +366,8 @@ fn a_refused_put_lets_nothing_go() {
     assert_eq!(numbers(&other, &table), [9]);
     let reserved = queue
         .admit(&mut table, &put(&fitting(2)), evict)
-        .expect("its last two lie side by side");
-    assert_eq!(numbers(&queue, &table), [0; 0], "its oldest went first");
+        .expect("its oldest two, the other cache's between them");
+    assert_eq!(numbers(&queue, &table), [2], "no more than it needs");
     queue.withdraw(&mut table, reserved);
     assert_eq!(numbers(&other, &table), [9]);
 }
@@ -545,6 +560,77 @@ fn a_cache_that_refuses_is_admitted_to_holes_gathered() {
         keep(&goes, &mut table, put(b"g"), 4, refuse),
         Err(PublishError::ExceedsCacheRoom)
     );
+}
+
+/// A cache that refuses new samples moves no more for one put than its length asks, so one that finds
+/// the bytes free in more pieces than that is refused, none let go of; what it joined stays joined, so a
+/// put like it is admitted a few later. Turned red by a put that moves until it has room however much
+/// that is, or by one refused for good while the bytes are there.
+#[test]
+fn a_cache_that_refuses_joins_the_bytes_free_a_put_at_a_time() {
+    const LONG: usize = 4_000;
+    const PAIRS: u32 = 40;
+    let long = block_of(2 + LONG);
+    let mut span = Span::of_blocks(2 * QUEUE_BYTES + PAIRS as usize * (long + BLOCK));
+    let mut table = span.table();
+    let refuse = Overflow::RefuseNew;
+    let [stays, goes] =
+        [(); 2].map(|()| RecordQueue::declare(&mut table, 100).expect("a free block"));
+    for sn in 0..PAIRS {
+        keep(&stays, &mut table, put(&[sn as u8; LONG]), sn, refuse).expect("room");
+        keep(&goes, &mut table, put(b"g"), sn, refuse).expect("room");
+    }
+    while goes.evict_oldest(&mut table) {}
+    assert_eq!(table.free_bytes(), PAIRS as usize * BLOCK, "CONTROL");
+    let body = vec![7; 12 * BLOCK - TAIL - OWN_STAMPS - 2];
+    let most = Effort::of(12 * BLOCK).bytes;
+    assert!(11 * long > most, "CONTROL: more than one put moves");
+    let mut refused = 0;
+    while keep(&goes, &mut table, put(&body), 0, refuse).is_err() {
+        refused += 1;
+        assert!(refused <= 11 * long / (most - long), "{refused}");
+        assert_eq!(stays.len(&table), PAIRS as usize);
+    }
+    assert!(refused >= 1);
+    let mut sn = 0;
+    samples(&stays, &table, |sample| {
+        assert_eq!(sample.payload, [sn as u8; LONG]);
+        sn += 1;
+    });
+    assert_eq!((sn, numbers(&goes, &table)), (PAIRS, vec![0]));
+}
+
+/// A put whose cache may let others' oldest go lets go of no more than its length asks: where the puts
+/// under way lie between all of those, so that none joins another, it is refused, and admitted once
+/// they are done. Turned red by a put that lets everything go for room it does not come to.
+#[test]
+fn a_put_lets_go_of_no_more_than_its_length_asks_for_room_it_does_not_find() {
+    const PAIRS: usize = 600;
+    let mut span = Span::of_blocks(3 * QUEUE_BYTES + 2 * PAIRS * BLOCK);
+    let mut table = span.table();
+    let evict = Overflow::EvictOldest;
+    let [fills, holds, own] =
+        [(); 3].map(|()| RecordQueue::declare(&mut table, 10_000).expect("a free block"));
+    let mut under_way = Vec::new();
+    for sn in 0..PAIRS {
+        keep(&fills, &mut table, put(b"f"), sn as u32, evict).expect("room");
+        under_way.push(holds.admit(&mut table, &put(b"h"), evict).expect("room"));
+    }
+    assert_eq!(table.free_bytes(), 0, "CONTROL");
+    let body = vec![7; 2 * BLOCK - TAIL - OWN_STAMPS - 2];
+    let asked = Effort::of(2 * BLOCK).goes;
+    assert!(asked < PAIRS / 2, "CONTROL");
+    assert_eq!(
+        keep(&own, &mut table, put(&body), 0, evict),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+    assert_eq!(fills.len(&table), PAIRS - asked);
+    for reserved in under_way {
+        holds.withdraw(&mut table, reserved);
+    }
+    keep(&own, &mut table, put(&body), 1, evict).expect("the puts are done");
+    assert_eq!(numbers(&own, &table), [1]);
+    assert_eq!(fills.len(&table), PAIRS - asked, "none more goes");
 }
 
 /// A cache that refuses new samples counts what it admitted with what it keeps against its depth,

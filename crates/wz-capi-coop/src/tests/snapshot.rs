@@ -307,6 +307,45 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
     });
 }
 
+/// A snapshot whose session dials a node that never answered is told so where no token answers it, and
+/// not beside the session's own token. Turned red by an own token that does not count as an answer
+/// (`GetRow::answered`). The CONTROL is the snapshot of a key the session holds no token on.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_snapshot_its_sessions_own_token_answered_is_not_told_that_no_node_is_linked() {
+    let tells = wz_session_core::session_tables::MAY_TELL_CUT
+        && wz_session_core::policy::SessionPolicy::defaults().get_tells_cut_short();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+            ..config
+        }));
+        engine
+            .declare_entity_on_wire(
+                "demo/snap/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the engine has liveliness");
+        let unlinked = (ReplyKind::Err, String::new(), b"Not linked yet".to_vec());
+        for (key, expected) in [
+            (
+                "demo/snap/**",
+                vec![(ReplyKind::Put, "demo/snap/own".to_owned(), Vec::new())],
+            ),
+            ("demo/none/**", Vec::from_iter(tells.then_some(unlinked))),
+        ] {
+            let (_, leg) = ask(&engine, key, 0, None);
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "seed {seed:#x}, {key}: over inside the call");
+            assert_eq!(leg.replies, expected, "seed {seed:#x}, {key}");
+        }
+    });
+}
+
 /// A snapshot is handed a key the session itself and a peer both hold a token on once in a session
 /// told each token, whose own answer came first, and once from each in a session told of keys, as
 /// upstream's is. A token the session declared after the snapshot was asked answered nothing, so

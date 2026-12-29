@@ -2509,6 +2509,13 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
         }
     }
 
+    fn error_code(error: &Self::Error) -> Option<i32> {
+        match error {
+            PortPeerError::Socket(error) => S::error_code(error),
+            PortPeerError::Unbound => None,
+        }
+    }
+
     type Net = S::Net;
 
     fn bind(_net: &S::Net, _at: SocketAddr) -> Result<Self, Self::Error> {
@@ -2776,6 +2783,10 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
 
     fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
         PortPeer::<S, N>::lost_datagram(error)
+    }
+
+    fn error_code(error: &Self::Error) -> Option<i32> {
+        PortPeer::<S, N>::error_code(error)
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {

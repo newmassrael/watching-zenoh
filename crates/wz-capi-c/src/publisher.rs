@@ -326,7 +326,7 @@ pub(crate) const DEFAULT_CONGESTION: CongestionControl =
 ///
 /// `encoding` is a `z_moved_encoding_t*`, and R311y545 made it a TYPED pointer
 /// because the field is now READ: the declare path resolves the label through
-/// `take_moved_encoding` and every put
+/// `take_stated_encoding` and every put
 /// on this publisher carries it. The layout is unchanged — a pointer is a
 /// pointer — but the type now says what the code does.
 #[repr(C)]
@@ -668,7 +668,7 @@ pub(crate) unsafe fn resolve_publisher_options(
     // The moved encoding is taken whatever the levels read, so a refused declaration consumes it
     // as a declared one does.
     // SAFETY: the caller's contract for the pointee.
-    let encoding = unsafe { crate::encoding::take_moved_encoding(opts.encoding) };
+    let encoding = unsafe { crate::encoding::take_stated_encoding(&mut opts.encoding) };
     let resolved = crate::put::stated_qos(
         base,
         opts.priority,
@@ -739,7 +739,7 @@ impl PutOverrides {
             // SAFETY: as above. TAKEN — an encoding may be heap-owned since
             // R311y564 (`z_encoding_from_str`), so a read would leak the
             // caller's label and leave their owned value non-null.
-            encoding: unsafe { crate::encoding::take_moved_encoding(opts.encoding) },
+            encoding: unsafe { crate::encoding::take_stated_encoding(&mut opts.encoding) },
             // SAFETY: as above. TAKEN — `take_payload` reclaims the box and
             // gravestones the caller's slot, so a program that puts twice with
             // one options struct does not double-free.
