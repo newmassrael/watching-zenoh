@@ -2435,7 +2435,8 @@ fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
                 wz_session_core::sample::SampleKind::Put,
                 wz_session_core::reliability::Reliability::Reliable,
             )
-        };
+        }
+        .stating_link_peer(Some([8; 16].into()));
         let beside = "demo/data".len() + "schema".len() + "att".len();
         let bytes = hold_back_bytes(samples, beside + payload.len()).expect("a span");
         let mut words = vec![u64::MAX; bytes.div_ceil(8)];

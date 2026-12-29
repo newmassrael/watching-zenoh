@@ -80,7 +80,8 @@ fn the_matchers_measured_on_the_shapes_a_router_meets() {
                 };
                 let declaration = &split[..split_len];
                 met += usize::from(reference::intersect_by_descent(declaration, key));
-                met += usize::from(reference::includes_by_descent(declaration, key));
+                // A key with no wildcard is covered where it is matched.
+                met += usize::from(reference::matches_by_walk(declaration, key));
             }
         }
         (started.elapsed().as_nanos(), met)

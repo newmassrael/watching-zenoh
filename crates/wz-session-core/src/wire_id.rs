@@ -67,6 +67,19 @@ pub const fn declared_sender_peer_key(sender: u64, wire: u64) -> u64 {
     sender_peer_key(sender, declared_expr_id(wire))
 }
 
+/// The id a table that holds the entities of more than one sender, the members of a group, holds the
+/// entity `id` of `sender` under: `sender` in the high half, the id in the low, narrowed as upstream
+/// narrows it, so no id a sender names reaches another's rows. A link's one peer is sender 0, whose
+/// entities are held under their own ids.
+pub const fn sender_entity_id(sender: u64, id: u64) -> u64 {
+    (sender << 32) | (id & u32::MAX as u64)
+}
+
+/// The sender an entity held under `id` is of, as [`sender_entity_id`] put it there.
+pub const fn entity_sender(id: u64) -> u64 {
+    id >> 32
+}
+
 /// A request's id, which its responses name
 /// (`commons/zenoh-protocol/src/network/request.rs` @ `pub type RequestId = u32;`).
 pub type RequestId = u32;

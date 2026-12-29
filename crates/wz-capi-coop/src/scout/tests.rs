@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use wz_runtime_posix::host;
 use wz_runtime_posix::scouting::ScoutMember;
 use wz_session_core::caps;
-use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+use wz_session_core::ext_admit::ScoutingExtRule;
 #[cfg(feature = "scout-rx-verdicts")]
 use wz_session_core::scout_initiator::ScoutRxIgnored;
 use wz_session_core::scouting_host::decode_scouted_hello;
@@ -90,7 +90,6 @@ fn ask(
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: wz_session_core::ext_admit::ChainRules::PICO,
         wildcard: false,
         multicast_interfaces: false,
     }
@@ -328,28 +327,22 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
     }
 }
 
-/// A window judges a Hello's chain by the rules its host asks (the session's `ext-body-rules`
-/// policy): an entry of the reserved encoding is taken under zenoh-pico's rules and refused under
-/// the build's where they add C33's. Turned red by a window that judges by the build's rules rather
-/// than its ask's (`scout_port::scout_once`, `HelloMarks::read_chains_by`).
+/// A window refuses a Hello whose chain holds an entry of the reserved encoding, whatever it does
+/// with an unknown mandatory one, and takes the plain Hello beside it. Turned red by a window whose
+/// read passes the encoding by.
 #[test]
-fn a_window_judges_a_hellos_chain_by_the_rules_its_host_asks() {
+fn a_window_refuses_a_hello_carrying_the_reserved_encoding() {
     // Id 15, the reserved encoding, the last.
     let responder = chained_beside_plain(0x6F);
-    for chain_rules in [ChainRules::PICO, ChainRules::BUILD] {
+    for &chains in ScoutingExtRule::HELD {
         let asked = ScoutAsk {
-            chain_rules,
+            chains,
             ..ask(responder.at, None, 300)
         };
         let seen = datagram_answers(asked, &mut [0u8; 2048]);
-        let taken: &[u8] = if chain_rules.adds_body_rules() {
-            &[0x22]
-        } else {
-            &[0x11, 0x22]
-        };
         assert!(
-            seen.iter().map(|(zid, _)| zid).eq(taken),
-            "{chain_rules:?}: {seen:?}"
+            seen.iter().map(|(zid, _)| zid).eq(&[0x22]),
+            "{chains:?}: {seen:?}"
         );
     }
 }

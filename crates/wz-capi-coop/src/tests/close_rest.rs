@@ -9,12 +9,14 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, WireKey};
+use wz_capi_port::{GetOf, GetOrder, ReplyCallback, SessionDrive, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::WhatAmI;
 
@@ -321,6 +323,68 @@ fn a_close_waits_its_linger_once_however_many_of_its_peers_hang() {
         if !second_hangs {
             assert!(heard(&peers[1]).len() >= took);
         }
+    }
+}
+
+/// A get that stands as its session closes ends with the close and not with the close's wait for a
+/// peer that never reads again: within the time it was asked with, whichever wait that is, the one for
+/// room of a link that owes its peer puts, or the one for the end of a peer that has every byte in its
+/// stack. The CONTROLs are the get, which stands as the close begins, and the close, which waits past
+/// the get's time.
+/// Turned red by a close that ends its gets after either wait (`Session::close`).
+#[test]
+fn a_get_ends_as_its_session_closes_whatever_the_close_waits_for() {
+    const TIMEOUT_MS: u32 = 3_000;
+
+    /// Notes the world's clock as the get's callback is let go of.
+    struct LetGo(SetClock, Arc<Mutex<Option<u64>>>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            *self.1.lock().unwrap() = Some(self.0.now_us());
+        }
+    }
+
+    for owes in [true, false] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled(&sim, 30_000);
+        router.send(super::Command::Silence);
+        sim.rest(&engine);
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let asked = sim.clock().now_us();
+        let ended = Arc::<Mutex<Option<u64>>>::default();
+        let held = LetGo(sim.clock(), Arc::clone(&ended));
+        let mut opts = super::get::remote_get();
+        opts.timeout_ms = TIMEOUT_MS;
+        let issued = engine.issue_get(
+            &GetOrder::plain(
+                "demo/close/ask",
+                &WireKey::literal(),
+                GetOf::Query(opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(1));
+        if owes {
+            let took = (0..MOST)
+                .take_while(|&n| put(&engine, n, 700, &blocking()))
+                .count();
+            assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+        }
+        assert_eq!(*ended.lock().unwrap(), None, "CONTROL: owes {owes}");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        assert!(took_ms >= LINGER_MS, "CONTROL: closed in {took_ms} ms");
+        let ended = ended.lock().unwrap().expect("the close ended the get");
+        let lasted_ms = (ended - asked) / 1_000;
+        assert!(
+            lasted_ms <= u64::from(TIMEOUT_MS),
+            "owes {owes}: the get ended after {lasted_ms} ms"
+        );
     }
 }
 

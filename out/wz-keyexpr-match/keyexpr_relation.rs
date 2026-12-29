@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 611296484dfe493c477dcdbb6d76bedc014df070fddc5984b26aef7afd199dd1
+// source-hash: b429363070056121f434b0ea72e91805a26b29fdf72bb8b5f33c1334da7c3b72
 // source: keyexpr_relation.scxml
 // SCE-MAP: keyexpr_relation.scxml:46 :: _forge_body
 
@@ -19,7 +19,7 @@ use super::key_facts;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x611296484dfe493c;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb429363070056121;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]

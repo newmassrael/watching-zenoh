@@ -43,9 +43,6 @@ use wz_capi_port::column::Entry;
 use wz_capi_port::{EntityRow, Refusal, SessionApi};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
-use wz_session_core::locality::Locality;
-use wz_session_core::peer_target::NodeFallback;
-use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_zid::SessionZid;
 
 use super::{ask_history, decide, in_turn, Finish, GetOn, Shared, SubscriberHost};
@@ -177,18 +174,14 @@ unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
         return;
     };
     // SAFETY: the caller's.
-    unsafe { ask_history(shared, GetOn::Peer(peer), Finish::Link(ticket), false) };
-}
-
-/// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is
-/// asked nothing, and the get ends at once.
-pub(super) fn addressed(query: QueryAsk<'_>, peer: GateKey) -> QueryAsk<'_> {
-    QueryAsk {
-        allowed_destination: Locality::Remote,
-        target_peer: Some(SessionZid::from_array(peer)),
-        node_fallback: NodeFallback::Nothing,
-        ..query
-    }
+    unsafe {
+        ask_history(
+            shared,
+            GetOn::Peer(SessionZid::from_array(peer)),
+            Finish::Link(ticket),
+            false,
+        )
+    };
 }
 
 /// Open the gate of each node a link of `engine`'s session reaches now: the startup get asks
