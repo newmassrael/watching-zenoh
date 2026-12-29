@@ -873,3 +873,184 @@ fn a_read_of_one_unit_ends_no_link_whose_input_it_passed_over() {
         });
     });
 }
+
+/// Links that lost a frame of their peer's reliable channel under `until-declarations-synced`.
+#[cfg(feature = "udp-listen")]
+mod after_a_loss {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite, MatchingSink};
+    use wz_session_core::declare_form::InterestAsk;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::WhatAmI;
+
+    use super::super::sim::SESSION_HOST;
+    use super::super::{client_config, Command};
+    use super::*;
+    use crate::EngineHold;
+
+    /// A session that listens over `scheme` under `until-declarations-synced` and awaits the end of a
+    /// peer's sync for ever, and the stand-in of `whatami` that dialled it.
+    fn dialled_by(
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_reliable_gap_reconnect(ReliableGapReconnect::UntilDeclarationsSynced)
+            .expect("a test build carries every value");
+        let mut limits = SessionLimits::defaults();
+        limits
+            .select_declaration_sync_final_timeout_ms(u32::MAX as usize)
+            .expect("a test build's domain holds every wait");
+        let sim = Sim::new(seed);
+        let listener = SocketAddr::new(SESSION_HOST, 7447);
+        let config = client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![format!("{scheme}/{listener}")])
+            .under(limits);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = match scheme {
+            "udp" => sim.udp_stand_in_dialling(host, listener, 0xc1, whatami),
+            _ => sim.tcp_stand_in_dialling(host, listener, 0xc1, whatami),
+        };
+        sim.reads_until(&engine, "the stand-in's link", || {
+            peer.established() && engine.faces_up() == 1
+        });
+        (sim, engine, peer)
+    }
+
+    /// While a peer has not ended its initial declarations, a jump of its reliable channel ends the
+    /// link where the link brings each message once, the frame that showed it dropped with it, and no
+    /// datagram link, whose jump is the network's: the push past it is heard there. Turned red by a
+    /// jump judged by the sync alone (`sn::on_gap`).
+    #[test]
+    fn a_jump_while_a_peer_declares_ends_a_streamed_link_alone() {
+        for (scheme, stays) in [("tcp", false), ("udp", true)] {
+            let (sim, engine, peer) = dialled_by(7, scheme, WhatAmI::Peer);
+            let heard = Arc::new(AtomicUsize::new(0));
+            let count = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            peer.send(Command::DeclareSubscriber(1, "demo/other"));
+            peer.send(Command::SkipReliable);
+            peer.send(Command::Push(KEY, b"x"));
+            sim.rest(&engine);
+            let stands = usize::from(stays);
+            assert_eq!(
+                (heard.load(Ordering::SeqCst), engine.faces_up()),
+                (stands, stands),
+                "over {scheme}: pushes heard past the jump and links up"
+            );
+            SessionDrive::close(&*engine);
+        }
+    }
+
+    /// A subscriber whose declaration a datagram link lost is sent the puts after the loss: the
+    /// session, which cannot know what the lost numbers carried, reads the node as one that may want
+    /// any key, tells the matching listener so and keeps the link. Whether the node ended its initial
+    /// declarations before the loss, never does, answers no Interest, or is a client. CONTROL: before
+    /// the loss the node that ended them is known to want nothing, and the listener is told nothing.
+    /// Turned red by a jump the session is told nothing of (`IterationEvent::DeclarationsMissed`), or
+    /// one that leaves the peer's rows as they were (`SlotObserverOf::miss_declarations_among`).
+    #[test]
+    fn a_subscriber_whose_declaration_the_link_lost_is_sent_the_puts_after_it() {
+        each_seed(|seed| {
+            for (whatami, ends, answers) in [
+                (WhatAmI::Peer, true, true),
+                (WhatAmI::Peer, true, false),
+                (WhatAmI::Peer, false, false),
+                (WhatAmI::Client, false, true),
+                (WhatAmI::Client, false, false),
+            ] {
+                let what =
+                    format!("{whatami:?}, ends: {ends}, answers: {answers} (seed {seed:#x})");
+                let (sim, engine, peer) = dialled_by(seed, "udp", whatami);
+                if !answers {
+                    peer.send(Command::MuteInterests);
+                }
+                peer.send(Command::DeclareSubscriber(1, "demo/other"));
+                if ends {
+                    peer.send(Command::FinishInitial);
+                }
+                sim.rest(&engine);
+                let filter = engine
+                    .declare_write_filter(
+                        FilterPlane::Subscribers,
+                        KEY,
+                        &WireKey::literal(),
+                        Some(InterestAsk {
+                            mapping_id: 0,
+                            suffix: Some(KEY),
+                            aggregate: false,
+                        }),
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares")
+                    .id;
+                let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+                let into = Arc::clone(&told);
+                engine
+                    .declare_filter_matching_listener(
+                        filter,
+                        MatchingSink::shared(move |matching: bool| {
+                            into.lock().unwrap().push(matching)
+                        }),
+                    )
+                    .expect("a row is free");
+                sim.rest(&engine);
+                assert_eq!(
+                    *told.lock().unwrap(),
+                    [],
+                    "CONTROL: nothing matches, {what}"
+                );
+                // The frame of the lost declaration is numbered and never sent; the next shows it.
+                peer.send(Command::SkipReliable);
+                peer.send(Command::DeclareSubscriber(3, "demo/another"));
+                sim.rest(&engine);
+                assert_eq!(*told.lock().unwrap(), [true], "a match may be, {what}");
+                let before = peer.seen(|seen| seen.pushes);
+                assert!(
+                    matches!(
+                        engine.publish_filtered(
+                            filter,
+                            b"x",
+                            FilteredWrite::Options(&PublishOptions::put()),
+                        ),
+                        FilteredPut::Sent(Ok(_))
+                    ),
+                    "the put is let through, {what}"
+                );
+                sim.rest(&engine);
+                assert_eq!(
+                    (peer.seen(|seen| seen.pushes) - before, engine.faces_up()),
+                    (1, 1),
+                    "puts the node was sent and links up, {what}"
+                );
+                SessionDrive::close(&*engine);
+            }
+        });
+    }
+}
