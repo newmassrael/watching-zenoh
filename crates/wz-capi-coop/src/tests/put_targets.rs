@@ -1388,6 +1388,52 @@ fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() 
     }
 }
 
+/// A blocking put to a set of two nodes waits for the room of one's link, and in that wait the
+/// connection of the other is reset: its caller is told the reset, whether the listener was told of it
+/// before the put wakes or the put's own write meets it. CONTROL: the link was lost inside the wait.
+/// Turned red by a set's lost face told as a link unknown, or not told at all.
+#[cfg(all(feature = "call-cause", not(wz_in_place)))]
+#[test]
+fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::write_failure;
+
+    for told_first in [true, false] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = TwoClients::up(&sim);
+            let [stalled, lost] = world.reads_at;
+            let watch = EngineHold::clone(world.listener.holder());
+            let waited = Arc::new(AtomicUsize::new(0));
+            let waits = Arc::clone(&waited);
+            sim.withhold_room(stalled);
+            sim.beside_withheld_room(move || {
+                waits.fetch_add(1, Ordering::Relaxed);
+                leave_stream_beside(lost, Leaves::Reset);
+                for _ in 0..10_000 {
+                    if !told_first || watch.faces_up() < 2 {
+                        break;
+                    }
+                    turn_beside();
+                }
+                assert_eq!(watch.faces_up() < 2, told_first, "CONTROL: what was told");
+                room_again(stalled);
+            });
+            write_failure::forget();
+            let (_, refused) = world.block_until_refused("demo/set/reset");
+            let told = write_failure::take();
+            assert_eq!(waited.load(Ordering::Relaxed), 1, "CONTROL: lost in a wait");
+            assert!(refused.is_some(), "told first {told_first}");
+            let told = told.map(|told| (told.links, told.cause.kind));
+            assert_eq!(
+                told,
+                Some((1, LinkCauseKind::Reset)),
+                "told first {told_first}, seed {seed:#x}, {refused:?}"
+            );
+        });
+    }
+}
+
 /// A blocking put to both clients waits for the first client's link's room, and while it waits
 /// the second client's connection is lost and the first client reads again: the put is answered the
 /// loss and heard by neither, the first client, whose link has room now, among them. Turned
