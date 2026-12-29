@@ -898,8 +898,8 @@ fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
     crate::dues::deadline_after(now_ms, config.lease_ms / Return::PAUSE_OF_LEASE)
 }
 
-/// How long after this session's last JOIN, in milliseconds, the one that answers a member never met
-/// before leaves: those met meanwhile are answered by it together, so nodes that open at one time
+/// How long after this session's last JOIN that answered one, or the one it opened with, in
+/// milliseconds, the next that answers a member never met before leaves: those met meanwhile are answered by it together, so nodes that open at one time
 /// say one answer each, not one for each other. What a new node asks before it is answered reaches
 /// no member it does not know yet, so this is the shortest that still gathers: a few times what a
 /// datagram takes to every member of a segment and back.
@@ -917,17 +917,19 @@ pub const JOIN_APART_MS: u64 = 100;
 const JOIN_SOON_MOST: u8 = 128;
 
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
-/// One met for the first time is answered [`JOIN_SOON_MS`] after the last JOIN at the latest. One met
+/// One met for the first time is answered [`JOIN_SOON_MS`] after the last answer at the latest, and
+/// at once behind a beacon. One met
 /// again, at an address or under an id already known, waits twice as long at each answer, up to
-/// [`JOIN_APART_MS`], until the session said no JOIN for twice that.
+/// [`JOIN_APART_MS`], until the session answered none for twice that.
 struct JoinDebt {
     /// Whether it is owed, and when: a word shared for writes, as a member's return is.
     owes: AtomicU8,
-    /// How long after the last JOIN one for members met again leaves.
+    /// How long after the last answer one for members met again leaves.
     apart_ms: u8,
     /// How many more JOINs answer members never met before soon ([`JOIN_SOON_MOST`]).
     soon_left: u8,
-    /// [`JOIN_SOON_MS`] after the last JOIN, 0 before the first.
+    /// [`JOIN_SOON_MS`] after the last JOIN that answered, or the one the session opened with; 0
+    /// before that.
     from_ms: u64,
     /// Until when a member that stood as this session joined answers the JOIN it opened with
     /// ([`Self::answered_by`]), 0 before that left.
@@ -987,7 +989,7 @@ impl JoinDebt {
         }
     }
 
-    /// Answer the next member as the first where the session said no JOIN for a while.
+    /// Answer the next member as the first where the session answered none for a while.
     fn rest(&mut self, now_ms: u64) {
         if now_ms >= self.from_ms.saturating_add(2 * JOIN_APART_MS) {
             self.apart_ms = Self::SOON_MS;
@@ -1033,14 +1035,18 @@ impl JoinDebt {
         if self.is(Self::LATER) {
             self.answered();
         }
+        let opens = self.opening_ms == 0;
+        // A beacon that answers no member holds none back: one met right behind it asks as soon.
+        if opens || !self.is(Self::NONE) {
+            self.from_ms = now_ms.saturating_add(JOIN_SOON_MS);
+        }
         let owes = self.owes.get_mut();
         *owes = if to_all {
             Self::NONE
         } else {
             Self::LATER | (*owes & Self::AGAIN)
         };
-        self.from_ms = now_ms.saturating_add(JOIN_SOON_MS);
-        if self.opening_ms == 0 {
+        if opens {
             // One that stood answers no later than its own interval, and its JOIN takes a while more.
             self.opening_ms = now_ms.saturating_add(2 * JOIN_APART_MS);
         }
@@ -6716,8 +6722,8 @@ mod tests {
     /// Nodes that open again and again at one address, under the id they had or another each time, or
     /// at two addresses under one id, are answered by JOINs twice as far apart at each, up to
     /// [`JOIN_APART_MS`], and a node never met before is answered [`JOIN_SOON_MS`] after the last
-    /// beside them. A while without a JOIN has the next answered at once. The CONTROL is a beacon, which
-    /// widens nothing. Turned red by an interval that stays (`JoinDebt::answered`), one that stays wide
+    /// beside them. After a while without an answer the next leaves at once, as does one behind a
+    /// beacon, which holds none back. Turned red by an interval that stays (`JoinDebt::answered`), one that stays wide
     /// (`JoinDebt::rest`), or one that holds a new node back (`JoinDebt::owe`).
     #[test]
     fn nodes_that_open_again_and_again_are_answered_further_and_further_apart() {
@@ -6760,8 +6766,7 @@ mod tests {
             now_ms += 4 * JOIN_APART_MS;
             d.note_joined(now_ms, true);
             opens(&mut d, now_ms);
-            let due_ms = d.join_due_ms();
-            assert_eq!(due_ms, now_ms + JOIN_SOON_MS, "CONTROL: past the storm");
+            assert_eq!(d.join_due_ms(), 0, "past the storm, right behind a beacon");
         }
     }
 

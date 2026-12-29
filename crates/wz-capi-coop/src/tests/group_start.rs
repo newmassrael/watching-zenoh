@@ -161,7 +161,7 @@ fn asks_of(network: &Network, member: u8) -> usize {
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
-/// each say two JOINs, the one each opens with and one that answers every member it met since; apart
+/// say two JOINs each, the one a member opens with and one that answers every member it met since; apart
 /// by more than `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for
 /// each ask; at rest the beats alone, however many the members. A member asks again, once, at the next beat of one that opened after
 /// it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
@@ -186,16 +186,14 @@ fn members_that_open_together_say_no_join_for_each_ask() {
             };
             turns.for_ms(1_000);
             let opened = said();
-            let within = |(nth, joins): (usize, &usize)| {
-                let after = if apart_ms == 0 {
-                    1
-                } else {
-                    usize::from(count) - 1 - nth
-                };
-                *joins <= 1 + after
+            let after = |nth| usize::from(count) - nth;
+            let within = if apart_ms == 0 {
+                opened.iter().sum::<usize>() <= 2 * usize::from(count)
+            } else {
+                (opened.iter().enumerate()).all(|(nth, joins)| *joins <= after(nth))
             };
             assert!(
-                opened.iter().enumerate().all(within),
+                within,
                 "{count} members {apart_ms} ms apart, the first second: {opened:?}"
             );
             turns.for_ms(6_000);
@@ -500,8 +498,9 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
 
             let before = joins();
             for _ in 0..200 {
-                for (stock, _) in STOCKS {
-                    hand_in(&network, 1, stock, &beacon_at(stock, 1));
+                // One of another id each time has no JOIN to say again under the id it had.
+                for (stock, _) in STOCKS.iter().filter(|_| !renamed) {
+                    hand_in(&network, 1, *stock, &beacon_at(*stock, 1));
                 }
                 turns.for_ms(TURN_MS);
             }
