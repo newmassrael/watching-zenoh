@@ -2333,6 +2333,17 @@ pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
     Some((Answered::Interest(interest), true))
 }
 
+/// What a message past the longest the session rejoins answers, read off `staged`, the bytes of it
+/// that were rejoined before it was given up. `None` in a build whose gets are never told that they
+/// were cut short, which reads nothing of it.
+#[cfg(feature = "reassembly")]
+pub(crate) fn answers_overlong(staged: &[u8]) -> Option<Answered> {
+    if !crate::session_tables::MAY_TELL_CUT {
+        return None;
+    }
+    answered_by(staged).map(|(answered, _)| answered)
+}
+
 /// Whether a network message of the header `header` answers one that asked: a Response, or a Declare
 /// made for an Interest.
 #[inline(always)]

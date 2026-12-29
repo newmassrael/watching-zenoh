@@ -8990,6 +8990,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// An answer to the standing get `handle` names, of the kind `answers`, that came from the face at
+    /// place `at`, and from `member` of a group there where the engine names one, was let go of before
+    /// it could be read ([`IterationEvent::AnswerOverlong`](crate::driver_loop::IterationEvent)): the
+    /// get is told a reply was lost at its end ([`GetFate::Short`]). A get that face owes nothing is
+    /// told nothing of it.
+    #[cfg(feature = "storage-profile")]
+    pub fn lose_reply(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: GetKind,
+        at: usize,
+        member: Option<&[u8]>,
+    ) {
+        use crate::get_legs::LegColumn;
+        if let Some(row) = self.kept_pending_get(handle) {
+            if row.is_of(answers) && row.owed.owes(at) && row.answered_by(member) {
+                row.cut(GetFate::Short);
+            }
+        }
+    }
+
     /// Begin a call of the get `handle` names, the tables held, whether or not it still stands:
     /// what the call is made with once they are let go, `None` when no live row is named. See
     /// [`Self::begin_entity`].
