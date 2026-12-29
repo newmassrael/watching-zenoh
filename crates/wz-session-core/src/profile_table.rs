@@ -566,6 +566,29 @@ pub(crate) const FIRST_BUILD_PROFILE: u8 = {
 #[cfg(wz_profile_when_built)]
 pub(crate) use built::BUILD_PROFILE_UNAPPLIED;
 
+/// `policy` with each policy whose default the owner ruled apart from zenoh-pico's
+/// (`owner_default` in deploy/wz-config.toml) at zenoh-pico's own value: what a session opened under
+/// the profile `zenoh-pico` holds, where its ABI opens at the defaults.
+#[cfg(test)]
+pub(crate) fn at_zenoh_picos_own(
+    mut policy: crate::policy::SessionPolicy,
+) -> crate::policy::SessionPolicy {
+    use crate::policy::{HeldPublishDrop, KeepAlivePace, LeaseBesideRead, TxHeldWait};
+    policy
+        .select_keep_alive_pace(KeepAlivePace::Tick)
+        .expect("a build that holds the profile holds its pace");
+    policy
+        .select_held_publish_drop(HeldPublishDrop::EveryFace)
+        .expect("a build that holds the profile holds its drop");
+    policy
+        .select_lease_beside_read(LeaseBesideRead::Off)
+        .expect("a build that holds the profile holds its one executor");
+    policy
+        .select_tx_held_wait(TxHeldWait::Off)
+        .expect("a build that holds the profile holds its drop at once");
+    policy
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,18 +755,7 @@ mod tests {
                 if base == SessionPolicy::defaults() {
                     let mut opened = SessionPolicy::of_original(one.original);
                     if one.original == Original::ZenohPico {
-                        opened
-                            .select_keep_alive_pace(KeepAlivePace::Tick)
-                            .expect("a build that holds the profile holds its pace");
-                        opened
-                            .select_held_publish_drop(HeldPublishDrop::EveryFace)
-                            .expect("a build that holds the profile holds its drop");
-                        opened
-                            .select_lease_beside_read(LeaseBesideRead::Off)
-                            .expect("a build that holds the profile holds its one executor");
-                        opened
-                            .select_tx_held_wait(TxHeldWait::Off)
-                            .expect("a build that holds the profile holds its drop at once");
+                        opened = at_zenoh_picos_own(opened);
                     }
                     assert_eq!(resolved.policy, opened, "{id}");
                 }
