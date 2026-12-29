@@ -735,6 +735,8 @@ mod tests {
             qos: Some(QosLevel::from_raw(0x05)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         }
     }
 

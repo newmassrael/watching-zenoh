@@ -3307,7 +3307,7 @@ impl PushParts<'_> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Option<crate::lent_push::KeptHead> {
         self.form()?;
-        if !self.meta.carries_no_ts_stack() {
+        if !self.meta.outer_chain_is_qos_alone() {
             return None;
         }
         crate::lent_push::PutHead::on(key.wire(), push_qos(self.meta.qos))
@@ -16245,6 +16245,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             },
             None => (parts, send),
         };
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let mut bare = None;
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let parts = PushParts {
+            meta: self.numbered_meta(
+                (key.wire().id(), key.wire().suffix()),
+                parts.kind,
+                &parts.value,
+                parts.meta,
+                send.reliable,
+                &mut bare,
+            ),
+            ..parts
+        };
         let form = parts.form()?;
         if self.rewrites_originated_keys() {
             return None;
@@ -16279,6 +16293,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             encode,
         );
         Some(self.send_push_message(&message, send.express, ask))
+    }
+
+    /// `meta` as this link or group sends a publication of `key`, `kind` and `value` with it: without
+    /// the number of one sent both ways, where it would cost this way a frame
+    /// ([`crate::lent_push::numbered_within`]). One that is not open sends neither.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        feature = "codec-push",
+        feature = "alloc"
+    ))]
+    pub fn numbered_meta<'p>(
+        &self,
+        (mapping_id, suffix): (crate::wire_id::ExprId, Option<&str>),
+        kind: crate::sample::SampleKind,
+        value: &crate::byte_run::RunRef<'_>,
+        meta: &'p crate::metadata::PushMetadata<'p>,
+        reliable: bool,
+        bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
+    ) -> &'p crate::metadata::PushMetadata<'p> {
+        if meta.way_number.is_none() {
+            return meta;
+        }
+        let class = crate::reliability::Reliability::from_reliable_bool(reliable);
+        match self.negotiated_tx_limits_for(class) {
+            Some((mtu, _)) => {
+                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu, bare)
+            }
+            None => meta,
+        }
     }
 
     /// The class a Push of `kind` on `key`, `len` bytes of payload with `meta` beside them, is
