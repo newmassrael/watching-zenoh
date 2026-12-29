@@ -21,12 +21,16 @@ use wz_capi_port::{
 use wz_codecs::declare::DeclareViewVariant;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::declare_form::InterestAsk;
+#[cfg(feature = "interest-answer")]
+use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{InterestAnswer, KeyWireForm, RetractionNaming, SessionPolicy};
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_sink::ReplyRef;
+#[cfg(feature = "interest-answer")]
+use wz_session_core::session_actions::InterestAsk as PeerAsk;
 use wz_session_core::session_tables::own_key::RowAsk;
 use wz_session_core::session_tables::{KeyexprRef, ListenerAsk};
 use wz_session_core::shared_key_ids::KeyIds;
@@ -243,17 +247,17 @@ fn own_declaration(engine: &IpEngine, key: &str) -> (KeyHold, ExprId) {
 }
 
 /// How the declarations of a subscriber, a queryable and a token on `key`, and then their
-/// retractions, name it to a vouched peer of the role `role`, each named by the session's own
-/// declaration of the key. With `apart`, the peer declared another key under an id of the dictionary
+/// retractions, name it to a peer of the role `role` of a session of the role `own`, each named by
+/// the session's own declaration of the key. With `apart`, the peer declared another key under an id of the dictionary
 /// first.
 fn entities_naming(
     sim: &Sim,
     over: Over,
-    role: WhatAmI,
+    (own, role): (WhatAmI, WhatAmI),
     key: &str,
     apart: bool,
 ) -> Vec<(&'static str, Named)> {
-    let (peer, engine) = beside(sim, over, WhatAmI::Peer, role);
+    let (peer, engine) = beside(sim, over, own, role);
     if apart {
         numbers_its_own(sim, &engine, &peer);
     }
@@ -278,51 +282,66 @@ fn entities_naming(
     peer.seen(|seen| seen.names.clone())
 }
 
-/// How the Interests of a publisher, a liveliness subscriber and a liveliness get on `key`, a query
-/// and a put name it to a vouched peer of the role `role`, as [`entities_naming`] of the
-/// declarations. The session is a client, which asks its one link whatever its peer declared.
+/// How the Interests of a publisher, a querier, a liveliness subscriber and a liveliness get on
+/// `key`, a query, the querier's and a put name it to a peer of the role `role` that declared a
+/// queryable and a subscriber, as [`entities_naming`] of the declarations.
 fn asks_naming(
     sim: &Sim,
     over: Over,
-    role: WhatAmI,
+    (own, role): (WhatAmI, WhatAmI),
     key: &'static str,
     apart: bool,
 ) -> Vec<(&'static str, Named)> {
-    let (peer, engine) = beside(sim, over, WhatAmI::Client, role);
+    let (peer, engine) = beside(sim, over, own, role);
+    peer.send(Command::DeclareSubscriber(1, "lab/**"));
+    peer.send(Command::DeclareQueryable(2, "lab/**", true));
     if apart {
         numbers_its_own(sim, &engine, &peer);
     }
+    sim.rest(&engine);
     let (held, id) = own_declaration(&engine, key);
     let wire = WireKey::aliased(id, None);
-    engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            key,
-            &wire,
-            Some(InterestAsk {
-                mapping_id: id,
-                suffix: None,
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares");
+    let queryables = FilterPlane::Queryables {
+        complete_required: false,
+    };
+    let [_, querier] = [FilterPlane::Subscribers, queryables].map(|plane| {
+        let ask = InterestAsk {
+            mapping_id: id,
+            suffix: None,
+            aggregate: false,
+        };
+        engine
+            .declare_write_filter(plane, key, &wire, Some(ask), Locality::Remote, None)
+            .expect("a session with ids left declares")
+            .id
+    });
     let sink = LivelinessSink::shared(|_: LivelinessSample<'_>| {});
     let ask = ListenerAsk::liveliness_subscriber(false, sink);
     engine
         .declare_entity_on_wire(key, WireKey::aliased(id, None), None, ask)
         .expect("a row is free");
-    for (what, of) in [
-        ("the tokens", GetOf::tokens(5_000)),
-        ("a query", GetOf::Query(remote_get().ask())),
+    sim.rest(&engine);
+    // A peer asks a client for its tokens only where the client declared one.
+    let tokens = usize::from((own, role) != (WhatAmI::Peer, WhatAmI::Client));
+    for (what, of, filter, legs) in [
+        ("the tokens", GetOf::tokens(5_000), None, tokens),
+        ("a query", GetOf::Query(remote_get().ask()), None, 1),
+        (
+            "a querier's",
+            GetOf::Query(remote_get().ask()),
+            Some(querier),
+            1,
+        ),
     ] {
         let issued = engine.issue_get(
-            &GetOrder::plain(key, &wire, of),
+            &GetOrder {
+                filter,
+                ..GetOrder::plain(key, &wire, of)
+            },
             None,
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
         );
-        assert_eq!(issued, Ok(1), "{what} of a {role:?}: one leg, its face's");
+        assert_eq!(issued, Ok(legs), "{what} of a {role:?}: its face's leg");
     }
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     engine
@@ -377,7 +396,9 @@ fn every_message_to_a_vouched_peer_names_its_key_by_an_entry_it_was_declared_or_
     if retractions_name() {
         entities.extend(["no subscriber", "no queryable", "no token"]);
     }
-    let asks = ["interest", "interest", "interest", "query", "put"];
+    let asks = [
+        "interest", "interest", "interest", "interest", "query", "query", "put",
+    ];
     each_seed(|seed| {
         let cases = ROLES.map(|role| APART.map(|apart| OVER.map(|over| (role, apart, over))));
         let to_a_router = APART.map(|apart| (WhatAmI::Router, apart, Over::Datagrams));
@@ -389,9 +410,10 @@ fn every_message_to_a_vouched_peer_names_its_key_by_an_entry_it_was_declared_or_
                     let named = kinds.iter().map(|kind| (*kind, named.clone()));
                     entry.clone().into_iter().chain(named).collect::<Vec<_>>()
                 };
-                let told = entities_naming(&Sim::new(seed), over, role, key, apart);
+                let from = |own| (own, role);
+                let told = entities_naming(&Sim::new(seed), over, from(WhatAmI::Peer), key, apart);
                 assert_eq!(told, of(&entities), "{what}");
-                let asked = asks_naming(&Sim::new(seed), over, role, key, apart);
+                let asked = asks_naming(&Sim::new(seed), over, from(WhatAmI::Client), key, apart);
                 assert_eq!(asked, of(&asks), "{what}");
                 for (sent, kinds) in [(told, &entities[..]), (asked, &asks)] {
                     let of: Vec<_> = kinds.iter().map(|kind| (*kind, Some(key.into()))).collect();
@@ -424,8 +446,8 @@ fn a_peer_that_announced_a_dictionary_is_told_no_entry_of_the_same_and_every_key
                         sim
                     };
                     for sent in [
-                        entities_naming(&sim(), over, role, key, false),
-                        asks_naming(&sim(), over, role, key, false),
+                        entities_naming(&sim(), over, (WhatAmI::Peer, role), key, false),
+                        asks_naming(&sim(), over, (WhatAmI::Client, role), key, false),
                     ] {
                         let read = read_by(same, &sent);
                         assert!(!read.is_empty(), "{what}");
@@ -452,6 +474,138 @@ fn a_peer_that_announced_a_dictionary_is_told_no_entry_of_the_same_and_every_key
                 }
             }
         }
+    });
+}
+
+/// How the replies of a queryable, and the declarations that answer the peer's Interests where the
+/// build answers them, name `key` to a peer of the role `role` of a session of the role `own`,
+/// which declared the key.
+fn answers_naming(
+    sim: &Sim,
+    over: Over,
+    (own, role): (WhatAmI, WhatAmI),
+    key: &'static str,
+) -> Vec<(&'static str, Named)> {
+    let (at, zid) = (STAND_IN_AT, ROUTER_ZID);
+    let (peer, config) = match over {
+        Over::Stream => (
+            sim.tcp_stand_in_announcing(at, zid, role, CatchAll::None),
+            sim.config().dial(vec![format!("tcp/{at}")]),
+        ),
+        Over::Datagrams => (
+            sim.stand_in_announcing(at, zid, role, CatchAll::None),
+            sim.config(),
+        ),
+    };
+    let mut policy = shared_policy();
+    if answers_interests() {
+        policy
+            .select_interest_answer(InterestAnswer::On)
+            .expect("a value of the build's domain");
+    }
+    let engine = dials_under(sim, own, config, policy);
+    let (held, id) = own_declaration(&engine, key);
+    let queryable = answering(&engine, |query, out| {
+        let answer = wz_session_core::query_sink::AnswerParts::keyed(query.keyexpr, b"answer");
+        out.send(answer).expect("a reply on the query's own key");
+    });
+    declared(
+        &engine,
+        key,
+        id,
+        ListenerAsk::queryable(Locality::Any, false, false, queryable),
+    );
+    declared(&engine, key, id, ListenerAsk::token(()));
+    sim.rest(&engine);
+    #[cfg(feature = "interest-answer")]
+    for (id, kinds) in [(90, InterestKinds::QUERYABLES), (91, InterestKinds::TOKENS)] {
+        let ask = PeerAsk {
+            kinds,
+            current: true,
+            future: false,
+            aggregate: false,
+        };
+        peer.send(Command::Ask(id, ask, "lab/**"));
+        sim.rest(&engine);
+    }
+    peer.send(Command::Query(9, key));
+    sim.rest(&engine);
+    held.release(&*engine);
+    peer.seen(|seen| {
+        let replies = seen.reply_keys.iter();
+        let replies = replies.map(|(id, rest, _)| ("reply", (*id, rest.clone())));
+        seen.names.iter().cloned().chain(replies).collect()
+    })
+}
+
+/// Over datagrams every kind of message that names a key names it whole, and no key is declared: to a
+/// router, a peer and a client that announced no dictionary or another, from a client and from a
+/// peer. The CONTROLs are the same messages to a peer of the same dictionary, each by its list, and
+/// each kind is counted, so none is left out. Turned red, a line for each kind, by a kind that names
+/// its key as the session does or by an id of the dictionary (`LinkKeys::goes_whole`).
+#[test]
+fn every_kind_of_message_over_datagrams_names_its_key_whole_to_a_peer_that_holds_no_list_of_ours() {
+    let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");
+    let mut kinds = std::collections::BTreeSet::from([
+        "interest",
+        "put",
+        "query",
+        "queryable",
+        "reply",
+        "subscriber",
+        "token",
+    ]);
+    if retractions_name() {
+        kinds.extend(["no subscriber", "no queryable", "no token"]);
+    }
+    let nodes = [
+        (WhatAmI::Peer, WhatAmI::Router),
+        (WhatAmI::Client, WhatAmI::Router),
+        (WhatAmI::Peer, WhatAmI::Peer),
+        (WhatAmI::Client, WhatAmI::Peer),
+        (WhatAmI::Peer, WhatAmI::Client),
+    ];
+    let over = Over::Datagrams;
+    each_seed(|seed| {
+        let mut leaks = std::collections::BTreeSet::new();
+        for (nodes, says) in nodes
+            .map(|nodes| [None, Some(another()), Some(dictionary())].map(|says| (nodes, says)))
+            .concat()
+        {
+            let same = nodes.1 != WhatAmI::Router && says == Some(dictionary());
+            for (key, by_id) in KEYS.into_iter().zip(by_dictionary()) {
+                let sim = || {
+                    let sim = Sim::new(seed);
+                    if let Some(ids) = says.clone() {
+                        sim.stand_ins_hold(ids);
+                    }
+                    sim
+                };
+                let named = if same { by_id } else { whole(key) };
+                let sent = [
+                    entities_naming(&sim(), over, nodes, key, false),
+                    asks_naming(&sim(), over, nodes, key, false),
+                    answers_naming(&sim(), over, nodes, key),
+                ]
+                .concat();
+                let of: std::collections::BTreeSet<_> =
+                    sent.iter().map(|(kind, _)| *kind).collect();
+                // A peer asks a client no Interest: it is the client that asks.
+                let unasked = (nodes == (WhatAmI::Peer, WhatAmI::Client)).then_some("interest");
+                for missing in kinds.difference(&of).filter(|kind| Some(**kind) != unasked) {
+                    leaks.insert(format!("{nodes:?} {says:?}: no {missing}"));
+                }
+                for (kind, by) in sent {
+                    // The peer asked on the whole key, which its reply says again.
+                    let asked = kind == "reply" && by == whole(key);
+                    if by != named && !asked {
+                        leaks.insert(format!("{nodes:?} {says:?}: a {kind} on {key} by {by:?}"));
+                    }
+                }
+            }
+        }
+        let leaks: Vec<_> = leaks.into_iter().collect();
+        assert!(leaks.is_empty(), "seed {seed:#x}:\n{}", leaks.join("\n"));
     });
 }
 
