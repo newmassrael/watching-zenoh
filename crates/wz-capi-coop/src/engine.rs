@@ -25295,6 +25295,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             first: core::cell::Cell::new(true),
             #[cfg(wz_owes_answers)]
             lacks: core::cell::Cell::new(false),
+            #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+            counted: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             waits: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
@@ -25320,8 +25322,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = reply.told();
         if let Err(refused @ (ReplyError::NoRoom | ReplyError::PayloadTooLarge)) = told {
             self.reply_refused(answer, refused == ReplyError::NoRoom);
+            // One refused with no link to send it on, the session closed or in its program's own
+            // call, or another link in its place, is lost on none.
+            #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+            if stale == Some(false) {
+                let unsaid = refused == ReplyError::NoRoom && !reply.counted.get();
+                self.refused_reply_lost(answer, unsaid);
+            }
         }
         told
+    }
+
+    /// Count lost, on the link its query came by, the reply of `answer` refused before the one its
+    /// maker was refused now, which it did not make again. The one refused now is counted as the
+    /// next is refused or as the query's Final is written (`Self::write_owed`), unless its maker
+    /// asks for the room to make it again first (`Self::ask_room`); not at all where its link's own
+    /// send counted it (not `unsaid`), nor on a session its program drives, which keeps what it is
+    /// refused.
+    #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+    #[cold]
+    #[inline(never)]
+    fn refused_reply_lost(&self, answer: &query::Answer, unsaid: bool) {
+        let unsaid = unsaid && !self.keeps_refused();
+        let (generation, rid) = (answer.generation, answer.rid);
+        let lost = self
+            .plane
+            .with_holds(|holds| holds.say_refused(generation, rid, unsaid));
+        if lost {
+            // A place past what a count of places holds is none.
+            let place = u32::try_from(answer.at).unwrap_or(u32::MAX);
+            self.given_up_on(place, generation, 1);
+        }
     }
 
     /// Mark the query of `answer` as short of the reply its maker was refused, for want of room where
@@ -25780,7 +25811,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the caller's, whose node it is again and who has it stand for this call.
         let (place, generation, lost) = unsafe { node.as_ref() }.given_up();
         if lost != 0 {
-            self.puts_lost(place, generation, lost);
+            self.given_up_on(place, generation, lost);
         }
         Ok(())
     }
@@ -25889,7 +25920,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 over: &|generation, rid| !self.answers(wz_capi_port::QueryRow { generation, rid }),
                 stands: &|place, generation| self.stands_for(place, generation),
                 asks: &|place| self.request_kept_at(place),
-                lost: &|place, generation, puts| self.puts_lost(place, generation, puts),
+                lost: &|place, generation, puts| self.given_up_on(place, generation, puts),
             },
         );
     }

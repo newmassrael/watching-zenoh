@@ -895,7 +895,10 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * cause on its own side and whatever the calls that sent them answered: every
  * message of a frame the link did not write or of a batch given up, one
  * dropped for want of room, one sent in fragments once, and each piece of a
- * message put in pieces, a network message of its own. A link that comes
+ * message put in pieces, a network message of its own. A reply refused for
+ * want of room is counted once the next one to its query is refused too or
+ * the answer ends, and not at all where the program asked for that room
+ * first (ZEXT_AFTER_ANSWER_ROOM). A link that comes
  * back is a new link and starts at 0, and messages_lost_every_life goes on
  * across the links one dial brought up; a group's member reports its group's
  * link. */
