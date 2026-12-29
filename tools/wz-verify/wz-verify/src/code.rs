@@ -119,9 +119,9 @@ mod tests {
             ("Cargo.lock", ""),
             (".cargo/config.toml", ""),
             ("wz-corpus/src/lib.rs", "pub fn a() {}"),
-            ("wz-plan/Cargo.toml", ""),
+            ("wz-linked/Cargo.toml", ""),
             (
-                "wz-plan/src/lib.rs",
+                "wz-linked/src/lib.rs",
                 "use wz_corpus::a; // b_gate\nfn c_gate() {}",
             ),
             ("wz-verify/src/main.rs", "gates::ALL"),
@@ -210,13 +210,13 @@ mod tests {
             shared_and(&["gates/a_gate.rs", "gates/b_gate.rs", "gates/c_gate.rs"])
         );
         // Red when a gate that uses a crate has not each file of it.
-        let links = ("wz-verify/src/gates/c_gate.rs", "wz_plan::f()");
+        let links = ("wz-verify/src/gates/c_gate.rs", "wz_linked::f()");
         assert_eq!(
             has("c_gate", &[links]),
             shared_and(&[
                 "gates/c_gate.rs",
-                "wz-plan/Cargo.toml",
-                "wz-plan/src/lib.rs"
+                "wz-linked/Cargo.toml",
+                "wz-linked/src/lib.rs"
             ])
         );
     }

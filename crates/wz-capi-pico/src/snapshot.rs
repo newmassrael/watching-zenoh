@@ -188,6 +188,11 @@ pub unsafe extern "C" fn zext_snapshot_poll(session: *const z_loaned_session_t) 
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
+        // The counts are read under the session's lock, which the frames below a call of its own
+        // transport may hold.
+        if handle.drive.engine_ref().is_in_program_call() {
+            return crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+        }
         ZResult::from(snapshot::poll(|| {
             wz_capi_port::SessionApi::message_reading(handle.drive.engine_ref())
         }))

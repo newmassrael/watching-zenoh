@@ -691,14 +691,15 @@ mod tests {
     use sce_build::ttcn3_export::names::RESERVED;
 
     use super::*;
-    use crate::structure::{ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
+    use crate::structure::{ASP, CONFIGURATIONS, PURPOSES, PURPOSE_FILES, TMP};
 
     fn committed() -> (Suite, Structure) {
         (Suite::committed().unwrap(), Structure::committed().unwrap())
     }
 
     fn edited(asp: &str, tmp: &str) -> Structure {
-        Structure::parse(CONFIGURATIONS, PURPOSE_FILES, asp, tmp).expect("the edited files read")
+        Structure::parse(CONFIGURATIONS, PURPOSES, PURPOSE_FILES, asp, tmp)
+            .expect("the edited files read")
     }
 
     fn edit(base: &str, from: &str, to: &str) -> String {

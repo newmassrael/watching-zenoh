@@ -2304,6 +2304,97 @@ pub(crate) fn for_each_record<'f>(
     .map(|_| ())
 }
 
+/// What a network message answers, by the id it names ([`answered_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// The Request of this id: the message is a Response.
+    Request(crate::wire_id::RequestId),
+    /// The Interest of this id: the message is a Declare made for one.
+    Interest(crate::wire_id::InterestId),
+}
+
+/// What the network message that begins with `head` answers, read off its first bytes alone, and
+/// whether its key names a declared one, and so is longer written out than on the wire. `None` of a
+/// message that answers nothing one by one, and of a `head` that ends before the id.
+pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
+    let mut cursor = sce_forge_runtime::codec::SceCursor::new(head);
+    let header = cursor.peek_u8().ok()?;
+    if !answers(header) {
+        return None;
+    }
+    cursor.advance(1).ok()?;
+    #[cfg(feature = "codec-response")]
+    if header & 0x1F == wz_codecs::wire_const::N_MID_RESPONSE {
+        let request = cursor.read_vle_u32().ok()?;
+        let named = cursor.read_vle_u64().is_ok_and(|scope| scope != 0);
+        return Some((Answered::Request(request), named));
+    }
+    let interest = crate::wire_id::interest_id_as_read(cursor.read_vle_u64().ok()?);
+    Some((Answered::Interest(interest), true))
+}
+
+/// What a message past the longest the session rejoins answers, read off `staged`, the bytes of it
+/// that were rejoined before it was given up. `None` in a build whose gets are never told that they
+/// were cut short, which reads nothing of it.
+#[cfg(feature = "reassembly")]
+pub(crate) fn answers_overlong(staged: &[u8]) -> Option<Answered> {
+    if !crate::session_tables::MAY_TELL_CUT {
+        return None;
+    }
+    answered_by(staged).map(|(answered, _)| answered)
+}
+
+/// Whether a network message of the header `header` answers one that asked: a Response, or a Declare
+/// made for an Interest.
+#[inline(always)]
+pub(crate) fn answers(header: u8) -> bool {
+    match header & 0x1F {
+        #[cfg(feature = "codec-response")]
+        wz_codecs::wire_const::N_MID_RESPONSE => true,
+        #[cfg(feature = "codec-declare")]
+        wz_codecs::wire_const::N_MID_DECLARE => {
+            header & wz_codecs::wire_const::FLAG_N_DECLARE_I != 0
+        }
+        _ => false,
+    }
+}
+
+/// Whether the network message that begins with `head` is a Declare.
+#[cfg(feature = "codec-declare")]
+#[inline(always)]
+pub fn declares(head: &[u8]) -> bool {
+    head.first()
+        .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_DECLARE)
+}
+
+/// Whether a host may leave the network message of the header `header` unread
+/// ([`EachRecord::leaves_answer`]): one that answers ([`answers`]), or a Declare of any kind.
+// Gated as the walk that asks it is (`pull`); a session's fragments (`drive::leaves_answer`) ask it
+// in builds that have the walk.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        all(
+            test,
+            feature = "alloc",
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+#[inline(always)]
+pub(crate) fn may_be_left(header: u8) -> bool {
+    #[cfg(feature = "codec-declare")]
+    if declares(&[header]) {
+        return true;
+    }
+    answers(header)
+}
+
 /// Whether `mid` names a TRANSPORT message (OAM, INIT, OPEN, CLOSE, KEEPALIVE, FRAME, FRAGMENT
 /// or JOIN) and not a network one. A Frame's records are network messages, and the next
 /// transport message of a batch (a second Frame header: the sender puts a message of the other
@@ -2575,8 +2666,12 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         self.each.takes(follows, request)
+    }
+
+    fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        self.each.leaves_answer(ahead)
     }
 
     #[inline(always)]
@@ -2697,8 +2792,12 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         self.each.takes(follows, request)
+    }
+
+    fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        self.each.leaves_answer(ahead)
     }
 
     #[inline(always)]
@@ -2878,11 +2977,18 @@ pub(crate) trait EachRecord<'f> {
     }
 
     /// Whether the consumer takes the record at the walk's front, which follows one the walk read
-    /// before it or not (`follows`), a Request or not (`request`): one it does not take stays unread where it lies, for
+    /// before it or not (`follows`), a Request of so many bytes at most or not one (`request`): one it does not take stays unread where it lies, for
     /// a later walk of the same bytes. Asked before the record is read, of each that follows
     /// another and of each Request: of the first of any other kind a walk asks nothing.
-    fn takes(&mut self, _follows: bool, _request: bool) -> bool {
+    fn takes(&mut self, _follows: bool, _request: Option<usize>) -> bool {
         true
+    }
+
+    /// Whether the consumer leaves the record at the front of `ahead`, which answers a get
+    /// ([`answered_by`]) or is a Declare ([`may_be_left`]), unread where it lies, for a later walk of
+    /// the same bytes. Asked of each such record before it is read, the first of a walk too.
+    fn leaves_answer(&mut self, _ahead: &[u8]) -> bool {
+        false
     }
 
     /// Whether the consumer does nothing with the Interest the walk reads next: it is read and judged
@@ -4325,12 +4431,17 @@ pub fn reply_parts_stats_class(
     keyexpr: &str,
     kind: &crate::reply_stage::PartsKind<'_>,
 ) -> crate::stats::NetworkStatsClass {
-    use crate::reply_stage::{PartsBody, PartsKind};
+    #[cfg(feature = "query-reply-err")]
+    use crate::reply_stage::ErrParts;
+    use crate::reply_stage::{AnswerParts, PartsBody, PartsKind};
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
     let space = StatSpace::of_keyexpr(keyexpr);
     match kind {
         PartsKind::Reply {
-            body, attachment, ..
+            answer: AnswerParts {
+                body, attachment, ..
+            },
+            ..
         } => {
             #[cfg(feature = "pubsub-attachment")]
             let attachment = attachment.map_or(0, |attachment| attachment.len());
@@ -4353,7 +4464,9 @@ pub fn reply_parts_stats_class(
             )
         }
         #[cfg(feature = "query-reply-err")]
-        PartsKind::Err { payload, .. } => NetworkStatsClass::net(
+        PartsKind::Err {
+            error: ErrParts { payload, .. },
+        } => NetworkStatsClass::net(
             MessageLabel::ReplyErr,
             StatMessage::Reply,
             space,
@@ -5595,7 +5708,7 @@ mod record_walk_tests {
             Ok(())
         }
 
-        fn takes(&mut self, follows: bool, _request: bool) -> bool {
+        fn takes(&mut self, follows: bool, _request: Option<usize>) -> bool {
             !follows
         }
     }
@@ -5968,7 +6081,7 @@ mod record_walk_tests {
         fn a_consumer_is_asked_of_a_request_and_of_what_follows_before_either_is_read() {
             #[derive(Default)]
             struct Asked {
-                asked: Vec<(bool, bool)>,
+                asked: Vec<(bool, Option<usize>)>,
                 refuses: bool,
             }
             impl<'f> EachRecord<'f> for Asked {
@@ -5978,7 +6091,7 @@ mod record_walk_tests {
                 ) -> Result<(), InboundParseError> {
                     Ok(())
                 }
-                fn takes(&mut self, follows: bool, request: bool) -> bool {
+                fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
                     self.asked.push((follows, request));
                     !self.refuses
                 }
@@ -5987,7 +6100,7 @@ mod record_walk_tests {
             let two = [subscriber(7), subscriber(8)].concat();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
             assert_eq!(read.ok(), Some((two.len(), false)));
-            assert_eq!(asked.asked, vec![(true, false)], "of the second alone");
+            assert_eq!(asked.asked, vec![(true, None)], "of the second alone");
             asked.refuses = true;
             asked.asked.clear();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
@@ -5995,11 +6108,112 @@ mod record_walk_tests {
             #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             {
                 asked.asked.clear();
-                let torn = [wire_const::N_MID_REQUEST];
+                let torn = [wire_const::N_MID_REQUEST, 0x80, 0x80];
                 let read =
                     pull::hand_records(crate::ext_admit::ChainRules::BUILD, &torn, &mut asked);
                 assert_eq!(read.ok(), Some((0, true)), "left, unread");
-                assert_eq!(asked.asked, vec![(false, true)]);
+                assert_eq!(
+                    asked.asked,
+                    vec![(false, Some(torn.len()))],
+                    "with every byte left of the walk"
+                );
+            }
+        }
+
+        /// An answer a consumer leaves ends the walk before it, unread, and a walk that begins there
+        /// hands it, once in both: of what the walk reads, the consumer is asked of the answer and of
+        /// each Declare, with every byte left of the walk. A first record is asked of as one that
+        /// follows. Turned red by a pull that reads the answer before it asks, by one that stops past
+        /// it, and by one that asks of no Declare made for no Interest (`may_be_left`).
+        #[cfg(wz_asked_replies)]
+        #[test]
+        fn an_answer_a_consumer_leaves_is_read_once_by_the_walk_that_takes_it() {
+            #[derive(Default)]
+            struct Leaves {
+                leaves: bool,
+                ahead: Vec<usize>,
+                declared: usize,
+                taken: usize,
+            }
+            impl<'f> EachRecord<'f> for Leaves {
+                fn take_record(
+                    &mut self,
+                    _one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    self.taken += 1;
+                    Ok(())
+                }
+                fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+                    if declares(ahead) {
+                        self.declared += 1;
+                        return false;
+                    }
+                    assert_eq!(answered_by(ahead), Some((Answered::Request(300), false)));
+                    self.ahead.push(ahead.len());
+                    self.leaves
+                }
+            }
+            let reply = crate::response_build::ResponseReplyBuilder::new(
+                300,
+                crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
+                b"v",
+            )
+            .build()
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec();
+            let frame = [subscriber(7), reply.clone(), subscriber(8)].concat();
+            let before = subscriber(7).len();
+            let left = frame.len() - before;
+            let mut each = Leaves {
+                leaves: true,
+                ..Leaves::default()
+            };
+            let rules = crate::ext_admit::ChainRules::BUILD;
+            let read = pull::hand_records(rules, &frame, &mut each);
+            assert_eq!(read.ok(), Some((before, true)), "left where it lies");
+            let read = pull::hand_records(rules, &frame[before..], &mut each);
+            assert_eq!(read.ok(), Some((0, true)), "and left again");
+            assert_eq!(each.taken, 1, "the record before it alone was read");
+            each.leaves = false;
+            let read = pull::hand_records(rules, &frame[before..], &mut each);
+            assert_eq!(read.ok(), Some((left, false)));
+            assert_eq!(each.taken, 3, "each record once");
+            assert_eq!(each.ahead, [left; 3], "asked of the answer each time");
+            assert_eq!(each.declared, 2, "and of each Declare once");
+        }
+
+        /// What a message answers is read off its first bytes: the request a Response names, with
+        /// whether its key names a declared one, and the Interest a Declare is made for. A message that
+        /// answers nothing one by one, one cut before its id, and a Response whose id is wider than a
+        /// request's, answer none. Turned red by a token pushed to a subscriber read as an answer, by a
+        /// panic at a cut head, or by an id cut to a request's width.
+        #[cfg(all(feature = "codec-push", feature = "codec-response"))]
+        #[test]
+        fn a_message_says_what_it_answers_in_its_first_bytes() {
+            use wire_const::{FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_PUSH, N_MID_RESPONSE};
+            // Request 300 in two bytes, then the key's scope.
+            let named = |scope: u8| [N_MID_RESPONSE, 0xac, 0x02, scope];
+            assert_eq!(
+                answered_by(&named(0)),
+                Some((Answered::Request(300), false))
+            );
+            assert_eq!(answered_by(&named(4)), Some((Answered::Request(300), true)));
+            assert_eq!(
+                answered_by(&[N_MID_DECLARE | FLAG_N_DECLARE_I, 9]),
+                Some((Answered::Interest(9), true))
+            );
+            for none in [
+                &[N_MID_DECLARE, 9][..],
+                &[N_MID_PUSH, 9],
+                &[N_MID_RESPONSE, 0xac],
+                // One past `u32::MAX`, whose low 32 bits are 0.
+                &[N_MID_RESPONSE, 0x80, 0x80, 0x80, 0x80, 0x10, 0],
+                &[N_MID_DECLARE | FLAG_N_DECLARE_I],
+                &[],
+            ] {
+                assert_eq!(answered_by(none), None, "{none:?}");
             }
         }
 

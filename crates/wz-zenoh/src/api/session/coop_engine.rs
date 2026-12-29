@@ -354,8 +354,7 @@ fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTu
 fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTurns> {
     // A session whose read task cannot start is one that could not be established; the drive
     // closes it as it drops.
-    drive
-        .start_read_task()
+    wz_capi_port::ReadTaskStartRefused::of_an_open(drive.start_read_task())
         .map_err(|refused| zerror!("the session's read task did not start: {refused:?}"))?;
     drive
         .start_lease_task()
@@ -605,6 +604,7 @@ impl CoopSession {
         let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
         let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
         let groups = plan.groups.clone();
+        let runtime_limits = plan.runtime_limits;
         let PlannedOpen {
             config,
             limits,
@@ -744,6 +744,7 @@ impl CoopSession {
                 statement.read,
                 statement.metadata_json,
                 statement.config_json,
+                &runtime_limits,
             )
         });
         Ok((
@@ -815,6 +816,14 @@ impl CoopSession {
         self.drive.is_closed()
     }
 
+    /// Whether the calling thread is inside a call one of the session's links makes into the
+    /// program's transport, where the session takes nothing of it and a wait for it is a wait for
+    /// the thread itself (`wz_capi_coop::Shut::InCall`).
+    #[cfg(feature = "app-transport")]
+    pub(super) fn is_in_program_call(&self) -> bool {
+        self.drive.engine_ref().is_in_program_call()
+    }
+
     /// Stop the keep-alives and the read and close the links: the close returns once the read's
     /// driver, a task or the read task, has ended its run. Closing a closed session is no error.
     pub(super) fn close(&self) {
@@ -845,7 +854,7 @@ impl CoopSession {
     }
 
     /// Declare the runtime admin space the open enabled, as the engine's own space answers it:
-    /// one queryable on `@/<zid>/<whatami>/**`, incomplete as upstream's runtime declares it, each
+    /// its queryables (`AdminSpace::queryables`), upstream's `@/<zid>/<whatami>/**` first, each
     /// query answered under the read permission, the metadata and the document `config` holds at
     /// that query, which the space's own `config/**` writes change, as upstream's runtime reads
     /// them there (`zenoh/src/net/runtime/adminspace.rs` @
@@ -858,17 +867,17 @@ impl CoopSession {
         config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
         #[cfg(feature = "plugins")] plugins: crate::api::plugins::PluginsStatus,
     ) {
-        use wz_capi_coop::admin_space::{AdminStated, COMPLETE};
-        use wz_capi_port::{EngineHolder, ListenerAsk, QueryRow, QueryableSink};
+        use wz_capi_coop::admin_space::AdminStated;
+        use wz_capi_port::{EngineHolder, ListenerAsk, QblId, QueryRow, QueryableSink};
         use wz_session_core::query_sink::QueryRef;
 
         let Some(space) = self.admin_space.clone() else {
             return;
         };
         type Held = wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>;
-        let key = space.queryable_key();
+        let queryables = space.queryables();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _queryable| {
+        let answer = move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
             let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
@@ -885,21 +894,24 @@ impl CoopSession {
                 };
                 let _ = space.answer_stated(&*engine, query, row, stated);
             }
-        });
-        let declared = SessionApi::declare_entity_on_wire(
-            self.drive.engine_ref(),
-            &key,
-            port_glue::wire_key_of(0, None),
-            None,
-            ListenerAsk::queryable(
-                port_glue::engine_locality(Locality::Any),
-                COMPLETE,
-                false,
-                sink,
-            ),
-        );
-        if let Err(refused) = declared {
-            tracing::error!("Unable to serve the admin space: {refused}");
+        };
+        let answers = std::iter::repeat_n(answer, queryables.len());
+        for ((key, complete), answer) in queryables.into_iter().zip(answers) {
+            let declared = SessionApi::declare_entity_on_wire(
+                self.drive.engine_ref(),
+                &key,
+                port_glue::wire_key_of(0, None),
+                None,
+                ListenerAsk::queryable(
+                    port_glue::engine_locality(Locality::Any),
+                    complete,
+                    false,
+                    QueryableSink::shared(answer),
+                ),
+            );
+            if let Err(refused) = declared {
+                tracing::error!("Unable to serve the admin space: {refused}");
+            }
         }
     }
 
@@ -1422,10 +1434,7 @@ impl CoopSession {
                     ..wz_capi_port::GetOrder::plain(
                         key,
                         wire,
-                        wz_capi_port::GetOf::tokens(
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
-                        ),
+                        wz_capi_port::GetOf::tokens(timeout_ms),
                     )
                 };
                 SessionApi::issue_get(engine, &order, token, reply)
@@ -1796,7 +1805,7 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
         // it (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!("timeout")`).
         (
             OpenError::Unreachable(EndpointRefusal {
-                why: Refusal::NoNodeFound,
+                why: Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost,
                 ..
             }),
             _,
@@ -1911,6 +1920,12 @@ mod tests {
         feature = "time-base"
     ))]
     mod plugins;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod program_calls;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
@@ -2326,8 +2341,14 @@ mod tests {
             reached_none.starts_with("Unable to connect to any of [tcp/10.0.0.1:7447]"),
             "CONTROL: {reached_none}"
         );
-        let found_none = open_error(unreachable(Refusal::NoNodeFound), scope(None)).to_string();
-        assert!(found_none.starts_with("timeout"), "{found_none}");
+        for none in [
+            Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
+        ] {
+            let found_none = open_error(unreachable(none), scope(None)).to_string();
+            assert!(found_none.starts_with("timeout"), "{none:?}: {found_none}");
+        }
     }
 
     #[cfg(any(

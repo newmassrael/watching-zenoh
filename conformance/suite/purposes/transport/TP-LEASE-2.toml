@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-OPEN-1", words = ["T (bit 6, the lease is in seconds)", "lease as a variable-length integer, in seconds when T is set"] },
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated the lease 2 with flag T set."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once 2 seconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."

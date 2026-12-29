@@ -164,8 +164,10 @@ fn a_taken_endpoint_is_waited_for_inside_the_budget() {
 }
 
 /// An endpoint that stays taken fails the open when its budget is spent: the waits double up to the
-/// longest the schedule allows, and the last is cut to what is left. Turned red by a schedule that
-/// does not lengthen, by a wait past the budget, or by an open that never gives up.
+/// longest the schedule allows, and the budget ends the last with nothing asked at its end, as zenoh
+/// bounds the whole of a retry, its waits with it (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `let res = tokio::time::timeout(timeout, async {`). Turned red by a schedule that does not
+/// lengthen, by an attempt at the budget's end or past it, or by an open that never gives up.
 #[test]
 fn an_endpoint_that_stays_taken_fails_the_open_when_its_budget_is_spent() {
     let world = World::new();
@@ -181,7 +183,7 @@ fn an_endpoint_that_stays_taken_fails_the_open_when_its_budget_is_spent() {
         ],
     ));
     assert_eq!(code, Z_ENETWORK);
-    assert_eq!(world.asks(0), 5, "at the open and after 1, 3, 7 and 10 ms");
+    assert_eq!(world.asks(0), 4, "at the open and after 1, 3 and 7 ms");
     world.end([refused]);
 }
 

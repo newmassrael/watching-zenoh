@@ -12,14 +12,13 @@
 //! the wz end declares what answers before pico is started.
 
 use std::fs::File;
-use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use wz_host_test_support::free_port;
 use wz_integration_tests::common::{
-    read_captured, spawn_counting_relay, zenoh_pico_cli_binary, ChildGuard, CountingRelay,
-    RelayFault,
+    read_captured, spawn_counting_relay, start_once, zenoh_pico_cli_binary, ChildGuard,
+    CountingRelay, Door, RelayFault,
 };
 use zenoh::pubsub::Publisher;
 use zenoh::query::Querier;
@@ -32,13 +31,6 @@ pub(super) const DECLARED: &str = "Press CTRL-C to quit...";
 
 /// The line `z_get.c` prints once its session opened, before it sends its one query.
 pub(super) const QUERYING: &str = "Sending Query";
-
-/// How many times a pico program is started before the leg is named failed: its one-shot open
-/// can miss on a loaded host, which is a retry and not a verdict.
-const OPEN_ATTEMPTS: usize = 6;
-
-/// How long one pico program is given to open and say it is ready.
-const READY_WAIT: Duration = Duration::from_secs(8);
 
 /// A zenoh-pico example program, and what it printed.
 pub(super) struct PicoProgram {
@@ -139,8 +131,8 @@ pub(super) fn relay_in_front_of(endpoint: &str, counted_mid: u8) -> (CountingRel
     (relay, through)
 }
 
-/// The pico example `program` on `key`, dialled into `endpoint` as a client, started again
-/// until it prints `ready`.
+/// The pico example `program` on `key`, dialled into `endpoint` as a client, once it printed
+/// `ready`.
 pub(super) fn pico_client(
     program: &'static str,
     key: &str,
@@ -160,44 +152,30 @@ pub(super) fn pico_client_with(
 ) -> PicoProgram {
     let mut args = vec!["-k", key, "-e", endpoint, "-m", "client"];
     args.extend_from_slice(more);
-    pico_program(program, &args, ready)
+    pico_program(program, &args, Door::Dials(endpoint), ready)
 }
 
-/// The pico example `program` run with `args`, started again until it prints `ready`.
-pub(super) fn pico_program(program: &'static str, args: &[&str], ready: &str) -> PicoProgram {
-    let binary = zenoh_pico_cli_binary(program);
-    for attempt in 1..=OPEN_ATTEMPTS {
-        let stdout = tempfile::tempfile().expect("tempfile for the pico program's stdout");
-        let writer = stdout
-            .try_clone()
-            .expect("dup the pico program's stdout handle");
-        let held = stdout
-            .try_clone()
-            .expect("dup the pico program's stdout for its guard");
-        let mut started = PicoProgram {
-            program,
-            child: ChildGuard::wrap(
-                program,
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&binary)
-                    .args(args)
-                    .stdout(Stdio::from(writer))
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                    .expect("spawn the pico program via stdbuf"),
-            )
-            .holding(held),
-            stdout,
-        };
-        match started.printed(READY_WAIT, "to say it is ready", |captured| {
-            captured.contains(ready)
-        }) {
-            Ok(_) => return started,
-            Err(why) => eprintln!("attempt {attempt}/{OPEN_ATTEMPTS}: {why}"),
-        }
+/// The pico example `program` run with `args`, its session opened at `door`, once it printed
+/// `ready` ([`start_once`]).
+pub(super) fn pico_program(
+    program: &'static str,
+    args: &[&str],
+    door: Door<'_>,
+    ready: &str,
+) -> PicoProgram {
+    let (child, stdout) = start_once(
+        program,
+        &zenoh_pico_cli_binary(program),
+        args,
+        door,
+        ready,
+        tempfile::tempfile().expect("a capture for the pico program"),
+    );
+    PicoProgram {
+        program,
+        child,
+        stdout,
     }
-    panic!("no pico {program} was ready in {OPEN_ATTEMPTS} attempts");
 }
 
 /// A wz peer listening on loopback and a pico `z_sub_attachment` client subscribed on

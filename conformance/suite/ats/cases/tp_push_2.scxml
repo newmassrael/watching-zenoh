@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUSH-2 (purposes/network.toml): the Push of a publisher carries its priority, congestion
+  TP-PUSH-2 (purposes/network): the Push of a publisher carries its priority, congestion
   control and express in the network QoS extension.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

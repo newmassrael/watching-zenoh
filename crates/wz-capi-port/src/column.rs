@@ -61,11 +61,14 @@ pub enum Entry<'a> {
     GetEnd {
         /// The get's tag ([`Ask::tag`]).
         tag: u64,
+        /// How it ended.
+        end: crate::GetOutcome,
     },
     /// Word of a row for a get, after the engine refused the machine one for want of it
     /// ([`crate::Refusal::TableFull`]), from an engine that tells of it
-    /// ([`crate::SessionApi::tells_get_room`]). Every machine of the engine is told, whichever was
-    /// refused.
+    /// ([`crate::SessionApi::tells_get_room`]), or of a node to ask, after the machine was answered
+    /// there was none ([`crate::SessionApi::awaits_node`]). Every machine of the engine is told,
+    /// whichever was refused.
     GetRoom {
         /// No get left the table by the deadline the refused get would have had: the machine waits
         /// for a row no longer.
@@ -336,7 +339,13 @@ mod tests {
         // SAFETY: one walk at a time, on this thread.
         unsafe {
             column.walk(Entry::Tick(Job::Periodic), 5);
-            column.walk(Entry::GetEnd { tag: 7 }, 9);
+            column.walk(
+                Entry::GetEnd {
+                    tag: 7,
+                    end: crate::GetOutcome::Answered,
+                },
+                9,
+            );
         }
         assert_eq!(column.at(), core::ptr::from_ref(&machine).cast::<c_void>());
         assert_eq!(machine.walked, [("tick", 5), ("end", 9)]);

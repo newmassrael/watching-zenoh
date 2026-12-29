@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-5 (purposes/transport.toml): a message whose first Fragment is marked is received whole
+  TP-FRAG-5 (purposes/transport): a message whose first Fragment is marked is received whole
   after one whose last Fragment was lost.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

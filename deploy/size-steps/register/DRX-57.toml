@@ -1,0 +1,13 @@
+title = "a token lends our own key space where it names it"
+design = "docs/size/steps/decl-receive.md"
+section = "50"
+status = "branch"
+branch = "drx-runs-1227"
+change = "I94f475fc54caa7f5e279a2758fa4681c4a41009c"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-56"]
+# A step for instructions: a question before a lend.
+estimate = [-32, 32]
+deletes = ["the lend of our key space for a token that names its peer's"]

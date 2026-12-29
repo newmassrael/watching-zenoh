@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-4 (purposes/network.toml): a subscriber made after the Interest of mode final is not
+  TP-INT-4 (purposes/network): a subscriber made after the Interest of mode final is not
   declared.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

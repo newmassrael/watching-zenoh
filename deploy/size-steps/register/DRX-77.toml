@@ -1,0 +1,12 @@
+title = "a publisher reserves its room at its own door"
+design = "docs/size/steps/decl-receive.md"
+section = "63"
+status = "branch"
+branch = "drx-quiet-docs-1228"
+change = "Icbfc3660478ced53b83f68d76c694d2cc12d0c79"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-76"]
+estimate = [-120, 60]
+deletes = ["a publisher's reservation in the body every declaration shares"]

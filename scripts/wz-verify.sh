@@ -190,7 +190,7 @@ select_package() {
     # Cargo loads the manifest of every member, whose sources it does not read.
     wz-round-prose)
         inputs=(tools/wz-verify/wz-corpus tools/wz-verify/wz-round-prose tools/wz-verify/Cargo.toml
-            tools/wz-verify/Cargo.lock tools/wz-verify/wz-home-path/Cargo.toml tools/wz-verify/wz-plan/Cargo.toml
+            tools/wz-verify/Cargo.lock tools/wz-verify/wz-home-path/Cargo.toml
             tools/wz-verify/wz-verify/Cargo.toml rust-toolchain.toml .cargo/config.toml)
         ;;
     *)

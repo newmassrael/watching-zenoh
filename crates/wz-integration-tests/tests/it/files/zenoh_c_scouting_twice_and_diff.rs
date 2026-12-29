@@ -1168,6 +1168,7 @@ fn dialled(listener: &TcpListener) -> Option<TcpStream> {
 
 /// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
 /// red, as a run that says it waits and never ends, by a wait for the dial alone.
+// wz-proves: none -- the harness's own wait, on a program that is no zenoh program
 #[test]
 #[should_panic(expected = "the program ended before its dial")]
 fn a_program_that_ends_before_it_dials_ends_the_wait_for_its_dial() {

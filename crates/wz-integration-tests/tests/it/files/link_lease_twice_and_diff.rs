@@ -10,7 +10,7 @@
 //! `deploy/capi-pico-differential/cells.toml`). No lease is written here as the expected value:
 //! zenoh-c's run is.
 //!
-//! Two scenes, one for each side of the handshake:
+//! Two scenes ask whose lease governs, one for each side of the handshake:
 //!
 //! - the dialler's side: a client dials a stock zenohd that advertises a lease longer than the
 //!   client's own, and the relay stops carrying the router's bytes. zenoh holds the link for the
@@ -22,6 +22,13 @@
 //!   the listener's own dials it, and the relay stops carrying the dialler's bytes. zenoh holds the
 //!   link for the dialler's lease (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
 //!   `other_lease: open_syn.lease,`), zenoh-pico for its own.
+//!
+//! A third asks when the lease that governs a link has run out, both ends' being one: the dialler's
+//! side again, the router's lease the smaller of the two, its bytes stopped a little past a whole
+//! lease from the open. zenoh lets go a lease after the last bytes it read
+//! (`io/zenoh-transport/src/unicast/universal/link.rs` @ `lease_tracker.reset();`), zenoh-pico at
+//! the second turn of its lease task past them (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `return !peer->common._received;`), as the cell `z_open 0 scene-dead-peer` judges.
 //!
 //! ## The oracles are build products
 //!
@@ -47,17 +54,39 @@ use wz_integration_tests::common::{
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
-/// The lease the router of the first scene advertises: past the budget, so a client that holds
-/// the link for it is still holding it when the budget ends.
-const ROUTER_LEASE_MS: u64 = 60_000;
+/// What the router of a dialler's scene advertises, how long the link speaks before its bytes stop,
+/// and how long the scene then waits for the client to let go.
+struct Quiet {
+    router_lease_ms: u64,
+    after: Duration,
+    budget: Duration,
+}
+
+/// The first scene's: the router's lease is past the budget, so a client that holds the link for it
+/// is still holding it when the budget ends. zenoh-pico judges its lease once a lease, so it lets go
+/// within two of its own; the budget is past that.
+const LONG_LEASE: Quiet = Quiet {
+    router_lease_ms: 60_000,
+    after: SETTLE,
+    budget: Duration::from_secs(25),
+};
+
+/// The third scene's: the router's lease is short of either client's own, and it speaks four times
+/// in each. The bytes stop past the first whole lease by more than the time between two of its
+/// words, so zenoh-pico's turns at the second lease find it heard and those at the third let it go,
+/// ten seconds after they stopped, where a client that counts from the last word lets go within six.
+const SHORTER_LEASE: Quiet = Quiet {
+    router_lease_ms: 6_000,
+    after: Duration::from_millis(7_700),
+    budget: Duration::from_secs(8),
+};
+
+/// How long the handshake's keepalives settle before a link's bytes stop.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// The lease the zenoh-c programs of both scenes state for themselves: shorter than zenoh-pico's
 /// built-in one and than the router's.
 const SHORT_LEASE_MS: u64 = 2_000;
-
-/// How long the first scene waits for the client to let go. zenoh-pico judges its lease once a
-/// lease, so it lets go within two of its own; this is past that and short of the router's.
-const DIALLER_BUDGET: Duration = Duration::from_secs(25);
 
 /// How long the second scene waits for the listener to let go: past twice the dialler's lease and
 /// short of zenoh-pico's own.
@@ -302,11 +331,10 @@ enum Held {
     StillHeld,
 }
 
-/// Silence the relay once the session over it is up and read whether the timed end let the link
+/// Silence the relay `after` the session over it came up and read whether the timed end let the link
 /// go within `budget`.
-fn time_the_quiet(relay: &SilencingRelay, budget: Duration) -> Held {
-    // The handshake's keepalives settle before the quiet starts.
-    std::thread::sleep(Duration::from_millis(500));
+fn time_the_quiet(relay: &SilencingRelay, after: Duration, budget: Duration) -> Held {
+    std::thread::sleep(after);
     assert!(
         relay.closed_at.lock().expect("the stamp's lock").is_none(),
         "the timed end let go before its peer went quiet"
@@ -322,9 +350,9 @@ fn time_the_quiet(relay: &SilencingRelay, budget: Duration) -> Held {
     Held::StillHeld
 }
 
-/// The first scene: `client` dials a stock zenohd advertising `ROUTER_LEASE_MS`, whose bytes
-/// stop; whether the client let go within `DIALLER_BUDGET`.
-fn dialler_scene(client: &Path, args: &[&str], arm: &str) -> Held {
+/// A dialler's scene: `client` dials a stock zenohd advertising the lease `quiet` says, whose bytes
+/// stop as it says; whether the client let go within its budget.
+fn dialler_scene(client: &Path, args: &[&str], quiet: &Quiet, arm: &str) -> Held {
     let router_port = wz_host_test_support::free_port();
     let mut router = Command::new(zenohd_binary());
     router
@@ -334,7 +362,7 @@ fn dialler_scene(client: &Path, args: &[&str], arm: &str) -> Held {
         .arg("none")
         .arg("--no-multicast-scouting")
         .arg("--cfg")
-        .arg(format!("transport/link/tx/lease:{ROUTER_LEASE_MS}"))
+        .arg(format!("transport/link/tx/lease:{}", quiet.router_lease_ms))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let _router = ChildGuard::wrap(
@@ -353,7 +381,7 @@ fn dialler_scene(client: &Path, args: &[&str], arm: &str) -> Held {
         Duration::from_secs(15),
         &format!("{arm} client"),
     );
-    time_the_quiet(&relay, DIALLER_BUDGET)
+    time_the_quiet(&relay, quiet.after, quiet.budget)
 }
 
 /// The second scene: `listener` listens and a real zenoh-c peer stating `SHORT_LEASE_MS` dials
@@ -384,7 +412,7 @@ fn acceptor_scene(listener: &Path, args: &[&str], dialler: &Path, arm: &str) -> 
         Duration::from_secs(15),
         &format!("{arm} dialler"),
     );
-    time_the_quiet(&relay, ACCEPTOR_BUDGET)
+    time_the_quiet(&relay, SETTLE, ACCEPTOR_BUDGET)
 }
 
 /// Wait until something listens on `port`.
@@ -399,17 +427,17 @@ fn wait_for_port(port: u16, what: &str) {
     panic!("{what}: nothing listens on {port}");
 }
 
-/// Each wz arm holds a quiet peer's link for the lease the peer said, as zenoh-c does, on the side
-/// that dialled and on the side that accepted. zenoh-pico's dialler lets go by its own shorter
-/// lease, as the cell `z_open 0 scene-dialled-lease` judges, and its acceptor holds on by its own
-/// longer one, as the cell `z_open 0 scene-accepted-lease` does. Turned red by a session that
-/// holds a peer for its own lease on either side.
-// wz-proves: none -- grades how long a quiet peer is held against both originals
-#[test]
-#[ignore = "cc-compiles a session program against both pico and both zenoh-c libraries and \
-            times a quiet peer against a stock zenohd and a real zenoh-c peer; run by run-ci \
-            Layer C1cc"]
-fn a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original() {
+/// The two session programs, each over its original and over wz in its place.
+struct Programs {
+    _dir: tempfile::TempDir,
+    pico_reference: PathBuf,
+    pico_wz: PathBuf,
+    zc_reference: PathBuf,
+    zc_wz: PathBuf,
+}
+
+/// Compile [`Programs`].
+fn programs() -> Programs {
     let dir = tempfile::tempdir().expect("tempdir");
     let (zc_include, _libdir, _examples) = zenoh_c_oracle();
     let zc_libdir = zenoh_c_shared_library()
@@ -441,10 +469,37 @@ fn a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_
         capi_c_libdir,
         "wz_capi_c",
     );
+    Programs {
+        _dir: dir,
+        pico_reference,
+        pico_wz,
+        zc_reference,
+        zc_wz,
+    }
+}
+
+/// Each wz arm holds a quiet peer's link for the lease the peer said, as zenoh-c does, on the side
+/// that dialled and on the side that accepted. zenoh-pico's dialler lets go by its own shorter
+/// lease, as the cell `z_open 0 scene-dialled-lease` judges, and its acceptor holds on by its own
+/// longer one, as the cell `z_open 0 scene-accepted-lease` does. Turned red by a session that
+/// holds a peer for its own lease on either side.
+// wz-proves: none -- grades how long a quiet peer is held against both originals
+#[test]
+#[ignore = "cc-compiles a session program against both pico and both zenoh-c libraries and \
+            times a quiet peer against a stock zenohd and a real zenoh-c peer; run by run-ci \
+            Layer C1cc"]
+fn a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original() {
+    let Programs {
+        _dir,
+        pico_reference,
+        pico_wz,
+        zc_reference,
+        zc_wz,
+    } = programs();
     let short = SHORT_LEASE_MS.to_string();
 
-    let pico = dialler_scene(&pico_reference, &[], "zenoh-pico dialler");
-    let zenoh_c = dialler_scene(&zc_reference, &[&short], "zenoh-c dialler");
+    let pico = dialler_scene(&pico_reference, &[], &LONG_LEASE, "zenoh-pico dialler");
+    let zenoh_c = dialler_scene(&zc_reference, &[&short], &LONG_LEASE, "zenoh-c dialler");
     each_its_own(
         &[JudgedCell::named("z_open 0 scene-dialled-lease")],
         Answer {
@@ -452,12 +507,12 @@ fn a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_
             own: Held::LetGoWithin,
         },
         Answer {
-            said: dialler_scene(&pico_wz, &[], "wz pico dialler"),
+            said: dialler_scene(&pico_wz, &[], &LONG_LEASE, "wz pico dialler"),
             own: zenoh_c,
         },
     );
     assert_eq!(
-        dialler_scene(&zc_wz, &[&short], "wz zenoh-c dialler"),
+        dialler_scene(&zc_wz, &[&short], &LONG_LEASE, "wz zenoh-c dialler"),
         zenoh_c,
         "wz under the zenoh-c interface held a quiet router otherwise than zenoh-c"
     );
@@ -479,5 +534,51 @@ fn a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_
         acceptor_scene(&zc_wz, &["-"], &zc_reference, "wz zenoh-c listener"),
         zenoh_c,
         "wz under the zenoh-c interface held a quiet dialler otherwise than zenoh-c"
+    );
+}
+
+/// A peer that dies is let go of a lease after its last word by each wz arm, as by zenoh-c, and by
+/// zenoh-pico's client later than that, at a turn of its lease task, as the cell `z_open 0
+/// scene-dead-peer` judges. Turned red by a session whose lease is judged a lease apart from its
+/// open.
+// wz-proves: none -- grades how late a dead peer is found against both originals
+#[test]
+#[ignore = "cc-compiles a session program against both pico and both zenoh-c libraries and \
+            times a dead peer against a stock zenohd; run by run-ci Layer C1cc"]
+fn a_dead_peer_is_found_late_on_zenoh_pico_alone_on_wz_and_on_the_original() {
+    let Programs {
+        _dir,
+        pico_reference,
+        pico_wz,
+        zc_reference,
+        zc_wz,
+    } = programs();
+    let pico = dialler_scene(
+        &pico_reference,
+        &[],
+        &SHORTER_LEASE,
+        "zenoh-pico dead router",
+    );
+    let zenoh_c = dialler_scene(&zc_reference, &["-"], &SHORTER_LEASE, "zenoh-c dead router");
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-dead-peer")],
+        Answer {
+            said: pico,
+            own: Held::StillHeld,
+        },
+        Answer {
+            said: dialler_scene(&pico_wz, &[], &SHORTER_LEASE, "wz pico dead router"),
+            own: zenoh_c,
+        },
+    );
+    assert_eq!(
+        zenoh_c,
+        Held::LetGoWithin,
+        "CONTROL: zenoh-c counts from the last word"
+    );
+    assert_eq!(
+        dialler_scene(&zc_wz, &["-"], &SHORTER_LEASE, "wz zenoh-c dead router"),
+        zenoh_c,
+        "wz under the zenoh-c interface held a dead router otherwise than zenoh-c"
     );
 }

@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-FRAME-2", words = ["Its value's bits 2 to 0 are the priority (0 control to 7 background)"] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends eight reliable Frames, each with a Push on a/b, one of each priority from 0 to 7 and all of the initial sequence number, each once the sample of the one before was indicated."
+then = "The UT indicates the sample of each of the eight."

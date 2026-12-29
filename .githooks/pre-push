@@ -391,6 +391,33 @@ if [[ $pushes_main -eq 1 && ${#push_shas[@]} -eq 1 ]] \
     exit 0
 fi
 
+# ─── the gates of seconds run side by side ─────────────────────────
+# Each gate below but 1p takes seconds, and one after another they are most of what the hook takes. So a
+# push to main starts them together here, once the public gates passed, and each section below reads its own:
+# `_prepush_judged` of the same words waits for the run started here, and of others runs them itself. What
+# is judged, in what order it is said and what a refusal says stay each section's, and a hook that ends at
+# one ends the rest. `push_verdict_gate.py` holds each command here to one a section below judges.
+if [[ $pushes_main -eq 1 && -n "$main_base" && "$main_base" != "$zero_sha" ]]; then
+    _prepush_start python3 -I scripts/lib/validate_once.py
+    _prepush_start python3 -I -B scripts/lib/held_counts.py --range "${main_base}..${main_sha}"
+    _prepush_start bash scripts/wz-verify.sh host_test_rule_gate --check --base "$main_base"
+    _prepush_start bash scripts/wz-verify.sh deterministic_test_layer_gate --check --base "$main_base"
+    _prepush_start bash scripts/wz-verify.sh retired_script_gate --check
+    _prepush_start python3 -I -B scripts/lib/neutral_basis_gate.py --range "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/runci_plan.py --check --tree "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/merge_keeps_parents_gate.py --range "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/merge_drivers.py --check --clone --tree "$main_sha" \
+        --registered-for "$main_base"
+    _prepush_start python3 -I -B scripts/lib/red_lanes.py --judge "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/size_ledger_gate.py --ceilings "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/router_pin_warm.py --landing "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/gate_provenance_lint.py --landed "${main_sha}:"
+    _prepush_start python3 -I -B scripts/lib/removed_module_callers_gate.py --range "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/capi_library_build.py --check "${main_sha}:"
+    _prepush_start python3 -I -B scripts/lib/capi_abi_baseline_gate.py --macros "${main_base}..${main_sha}"
+    _prepush_start python3 -I -B scripts/lib/feature_gate_diagnostic.py --check
+fi
+
 # ─── gate 0m — a merge keeps what each of its parents brought ────────
 # grades: pushed-range
 # A merge is a tree and its parents, and nothing in git says the tree holds what the
@@ -879,9 +906,10 @@ fi
 # grades: pushed-range
 # preflight: no -- it compiles, in the fleet and for minutes (scripts/lib/land_compiles.py)
 # Only what compiles enters main (owner, 2026-12-26). The library that ships, where the landing moved what it is
-# built by, and the packages it changed, each with `cargo check` in its default form, and the session core's library with
-# every feature on, where what it is made of moved, in the fleet (`[checks.land-compiles]` of bx.toml, `land_compiles.py`). It is the one compile a landing waits for: no test, no lint
+# built by, with the features it ships with, and the packages it changed, each with `cargo check` in its default form, and the session core's library with
+# every feature on and with all but what raises a bound, where what it is made of moved, in the fleet (`[checks.land-compiles]` of bx.toml, `land_compiles.py`). It is the one compile a landing waits for: no test, no lint
 # and no other form is asked here, and those run after it.
+# An item bx judges alone (BX_LAND_JUDGING), whose pass by itself lands nothing, is asked for none.
 #
 # It is the last gate and is not asked where one above refused or could not judge: it takes minutes and they take
 # seconds. The integrator starts the same command beside the derive and this hook (`[land.ahead]` of bx.toml, word for
@@ -910,5 +938,6 @@ fi
 # Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1m, 1n, 1o, 2 and 1p record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
+_prepush_times
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."
 exit 0

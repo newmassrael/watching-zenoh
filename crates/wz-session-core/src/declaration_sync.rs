@@ -140,12 +140,12 @@ pub fn finals_in_event(
 
     if let IterationEvent::InPlace(record) = event {
         if let Some(declare) = record.declare() {
-            if let (
-                Some(interest_id),
-                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
-            ) = (declare.interest_id.as_option().copied(), &declare.body)
-            {
-                each(interest_id);
+            if let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_) = &declare.body {
+                // One ends each interest, behind every declaration it asked for.
+                core::hint::cold_path();
+                if let Some(interest_id) = declare.interest_id.as_option().copied() {
+                    each(interest_id);
+                }
             }
         }
     }
@@ -183,6 +183,18 @@ pub fn declaration_progress_in(
         }
     }
     progress
+}
+
+/// Whether the sync of a peer that sent no end of it is over `since_ms` after its link came up
+/// (`None`: not up yet), its last declaration `declared_ms` after the establishment (0 for none).
+/// A peer need not send that end: zenoh-pico sends its first transport none, nor does a wz session
+/// whose `initial-final-every-peer-link` is off. So a sync that went `timeout_ms` with no
+/// declaration is given up as an unanswered Interest is, and the peer has none left to tell.
+pub const fn went_quiet(since_ms: Option<u64>, declared_ms: u32, timeout_ms: u64) -> bool {
+    match since_ms {
+        Some(since_ms) => since_ms.saturating_sub(declared_ms as u64) >= timeout_ms,
+        None => false,
+    }
 }
 
 /// What the end of a no-progress window means for the sync it watched.
@@ -419,6 +431,31 @@ mod tests {
         let progress = declaration_progress_in(record());
         assert!(progress.declared, "a lent declaration is progress");
         assert!(progress.initial_scope, "the initial interest's scope begun");
+    }
+
+    /// A peer's sync is over once it went the timeout with no declaration, counted from the
+    /// establishment where the peer declared nothing and from its last declaration where it did,
+    /// however long it declared; before the establishment no time passes. Turned red by a sync
+    /// only the peer's end ends, or one its declarations do not hold open.
+    #[test]
+    fn a_peers_sync_is_over_once_it_went_the_timeout_with_no_declaration() {
+        const TIMEOUT: u64 = 1_000;
+        for (since, declared, over) in [
+            (None, 0, false),
+            (Some(0), 0, false),
+            (Some(999), 0, false),
+            (Some(1_000), 0, true),
+            (Some(1_799), 800, false),
+            (Some(1_800), 800, true),
+            (Some(u64::from(u32::MAX) + 999), u32::MAX, false),
+            (Some(u64::from(u32::MAX) + 1_000), u32::MAX, true),
+        ] {
+            assert_eq!(
+                went_quiet(since, declared, TIMEOUT),
+                over,
+                "{since:?} ms after the establishment, declared {declared} ms after it"
+            );
+        }
     }
 
     /// A window that runs out ends the sync as empty only under the when-begun mode, on an

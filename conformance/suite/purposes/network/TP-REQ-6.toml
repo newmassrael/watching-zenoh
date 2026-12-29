@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
+    { of = "B-NET-2", words = ["The flag M says ... is read in", "clear, the receiver's."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "PUBLISHER-PUT", "QUERY"]
+with = "A session is established, the UT has declared the key expression a/b and a queryable on it, and the LT has read the id the implementation declared a/b, or a, under. Where it named the key expression of the queryable whole, a put on a/b through a publisher has made it declare that id."
+when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
+then = "The UT indicates one query on a/b."

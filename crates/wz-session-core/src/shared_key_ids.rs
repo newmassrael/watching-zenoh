@@ -98,6 +98,7 @@ use crate::limits::SessionLimits;
 use crate::policy::{KeyWireForm, SessionPolicy};
 use crate::policy_binding::PolicyValue;
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
+use crate::transport_refusal::EndpointAt;
 use crate::wire_id::ExprId;
 
 #[cfg(feature = "shared-key-ids")]
@@ -1026,23 +1027,35 @@ pub fn reply_key<'k>(
 }
 
 /// The `key-wire-form` of each link of a session: the session's value, and the links whose value
-/// a deployment states apart from it, each named by its locator as the configuration writes it.
+/// a deployment states apart from it, each by where the configuration lists its endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkKeyForms {
     session: KeyWireForm,
-    links: Vec<(String, KeyWireForm)>,
+    links: Vec<(EndpointAt, KeyWireForm)>,
 }
 
 impl LinkKeyForms {
-    /// The forms of a session whose links take `session` but those `links` name. Refused when a
-    /// locator is named twice, or when any of the forms is `shared` and the session holds no
-    /// dictionary (`holds_dictionary`).
-    pub fn new(
+    /// The forms of a session whose links take `session` but those `links` name by the locator the
+    /// configuration writes, each bound to every one of `rows`, where the configuration lists an
+    /// endpoint and its text as it writes it, of that text. Refused when a locator is named twice,
+    /// or when any of the forms is `shared` and the session holds no dictionary
+    /// (`holds_dictionary`).
+    pub fn new<'e>(
         session: KeyWireForm,
-        links: Vec<(String, KeyWireForm)>,
+        links: &[(String, KeyWireForm)],
         holds_dictionary: bool,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
     ) -> Result<Self, KeyIdsRefused> {
-        Self::judge(session, &links, holds_dictionary)?;
+        Self::judge(session, links, holds_dictionary)?;
+        if links.is_empty() {
+            return Ok(Self::session_only(session));
+        }
+        let links = rows
+            .filter_map(|(at, text)| {
+                let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
+                Some((at, *form))
+            })
+            .collect();
         Ok(Self { session, links })
     }
 
@@ -1065,17 +1078,16 @@ impl LinkKeyForms {
         Ok(())
     }
 
-    /// The form of the link to `locator`: the one stated for it, or the session's. A link whose
-    /// locator is not known takes the session's.
-    pub fn form_of(&self, locator: Option<&str>) -> KeyWireForm {
-        locator
-            .and_then(|locator| {
-                self.links
-                    .iter()
-                    .find(|(stated, _)| stated == locator)
-                    .map(|(_, form)| *form)
-            })
-            .unwrap_or(self.session)
+    /// The form of the link to the endpoint `at`: the one stated for it, or the session's. A link of
+    /// no endpoint takes the session's.
+    pub fn form_of(&self, at: Option<EndpointAt>) -> KeyWireForm {
+        at.and_then(|at| {
+            self.links
+                .iter()
+                .find(|(stated, _)| *stated == at)
+                .map(|(_, form)| *form)
+        })
+        .unwrap_or(self.session)
     }
 
     /// Every link at `session`, no link stated apart and nothing checked: the forms of a session
@@ -1136,10 +1148,14 @@ pub struct KeyIdsAtOpen {
 }
 
 impl KeyIdsAtOpen {
-    /// The forms of the session's links when the session's own form is `session`: refused as
-    /// [`LinkKeyForms::new`] refuses.
-    pub fn forms(&self, session: KeyWireForm) -> Result<LinkKeyForms, KeyIdsRefused> {
-        LinkKeyForms::new(session, self.links.clone(), self.holds_dictionary())
+    /// The forms of the session's links, the endpoints of `rows` among them, when the session's own
+    /// form is `session`: refused as [`LinkKeyForms::new`] refuses.
+    pub fn forms<'e>(
+        &self,
+        session: KeyWireForm,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+    ) -> Result<LinkKeyForms, KeyIdsRefused> {
+        LinkKeyForms::new(session, &self.links, self.holds_dictionary(), rows)
     }
 
     /// Whether the open hands the session a dictionary: never in a build without one.
@@ -1158,8 +1174,12 @@ impl KeyIdsAtOpen {
     /// `key-wire-form`. What every open of a session with the dictionary asks. Its
     /// `liveliness-interest-keyexprs` is no part of the judgement: `omit` costs a link that names
     /// keys otherwise than by the dictionary the peer's answers named whole, and refuses nothing.
-    pub fn forms_under(&self, policy: &SessionPolicy) -> Result<LinkKeyForms, KeyIdsRefused> {
-        self.forms(policy.key_wire_form())
+    pub fn forms_under<'e>(
+        &self,
+        policy: &SessionPolicy,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+    ) -> Result<LinkKeyForms, KeyIdsRefused> {
+        self.forms(policy.key_wire_form(), rows)
     }
 
     /// Whether [`Self::forms_under`] of `policy` makes the forms, with none made: what an open asks
@@ -2044,6 +2064,18 @@ fn id_cost(id: ExprId, rest: Option<&str>) -> usize {
     }))
 }
 
+/// The endpoints the tests' config dials, by where it lists them: the one the tests state a form
+/// for, and one they state none for.
+#[cfg(test)]
+const ROWS: [(EndpointAt, &str); 2] = [
+    (AT_STATED, "tcp/192.0.2.7:7447"),
+    (AT_UNSTATED, "tcp/192.0.2.8:7447"),
+];
+#[cfg(test)]
+const AT_STATED: EndpointAt = EndpointAt::Dial(0);
+#[cfg(test)]
+const AT_UNSTATED: EndpointAt = EndpointAt::Dial(1);
+
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod tests {
     use super::*;
@@ -2569,18 +2601,13 @@ mod tests {
     fn a_link_takes_its_stated_form_and_every_other_the_sessions() {
         let forms = LinkKeyForms::new(
             KeyWireForm::Shared,
-            vec![("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal)],
+            &[("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal)],
             true,
+            ROWS.into_iter(),
         )
         .expect("valid forms");
-        assert_eq!(
-            forms.form_of(Some("tcp/192.0.2.7:7447")),
-            KeyWireForm::Literal
-        );
-        assert_eq!(
-            forms.form_of(Some("tcp/192.0.2.8:7447")),
-            KeyWireForm::Shared
-        );
+        assert_eq!(forms.form_of(Some(AT_STATED)), KeyWireForm::Literal);
+        assert_eq!(forms.form_of(Some(AT_UNSTATED)), KeyWireForm::Shared);
         assert_eq!(forms.form_of(None), KeyWireForm::Shared);
     }
 
@@ -2589,8 +2616,9 @@ mod tests {
         assert_eq!(
             LinkKeyForms::new(
                 KeyWireForm::Declared,
-                vec![("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared)],
+                &[("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared)],
                 false,
+                ROWS.into_iter(),
             ),
             Err(KeyIdsRefused::SharedWithoutDictionary),
             "a link may not be shared with no dictionary either"
@@ -2598,11 +2626,12 @@ mod tests {
         assert_eq!(
             LinkKeyForms::new(
                 KeyWireForm::Declared,
-                vec![
+                &[
                     ("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared),
                     ("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal),
                 ],
                 true,
+                ROWS.into_iter(),
             ),
             Err(KeyIdsRefused::DuplicateLink {
                 locator: "tcp/192.0.2.7:7447".to_string()
@@ -2638,16 +2667,19 @@ mod tests {
             LivelinessInterestKeyexprs::Omit,
         ] {
             let declared = at_open(vec![])
-                .forms_under(&policy_of(KeyWireForm::Declared, keyexprs))
+                .forms_under(
+                    &policy_of(KeyWireForm::Declared, keyexprs),
+                    ROWS.into_iter(),
+                )
                 .expect("a session at declared has its forms");
             assert!(!declared.every_link_shared(), "{keyexprs:?}");
             let apart = at_open(vec![(endpoint(), KeyWireForm::Declared)])
-                .forms_under(&policy_of(KeyWireForm::Shared, keyexprs))
+                .forms_under(&policy_of(KeyWireForm::Shared, keyexprs), ROWS.into_iter())
                 .expect("an endpoint stated apart has its forms");
             assert!(!apart.every_link_shared(), "{keyexprs:?}");
             assert_eq!(
                 KeyIdsAtOpen::default()
-                    .forms_under(&policy_of(KeyWireForm::Shared, keyexprs))
+                    .forms_under(&policy_of(KeyWireForm::Shared, keyexprs), ROWS.into_iter())
                     .err(),
                 Some(KeyIdsRefused::SharedWithoutDictionary),
                 "{keyexprs:?}: a form refused is refused under either value"
@@ -2686,7 +2718,10 @@ mod tests {
                 .expect("a host build allows every key-wire form");
             let checked = at_open.check_under(&policy);
             assert_eq!(checked.is_ok(), taken, "{at_open:?} under {session:?}");
-            assert_eq!(checked.err(), at_open.forms_under(&policy).err());
+            assert_eq!(
+                checked.err(),
+                at_open.forms_under(&policy, ROWS.into_iter()).err()
+            );
         }
     }
 
@@ -3077,12 +3112,11 @@ mod link_keys_tests {
             at_open.links,
             [("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared)]
         );
-        let forms = at_open.forms(KeyWireForm::Declared).expect("valid");
+        let forms = at_open
+            .forms(KeyWireForm::Declared, ROWS.into_iter())
+            .expect("valid");
         assert!(forms.departs_from_declared());
-        assert_eq!(
-            forms.form_of(Some("tcp/192.0.2.7:7447")),
-            KeyWireForm::Shared
-        );
+        assert_eq!(forms.form_of(Some(AT_STATED)), KeyWireForm::Shared);
         assert!(!LinkKeyForms::session_only(KeyWireForm::Declared).departs_from_declared());
         assert_eq!(key_wire_form_named("literal"), Some(KeyWireForm::Literal));
         assert_eq!(key_wire_form_named("shared"), Some(KeyWireForm::Shared));
@@ -4107,22 +4141,19 @@ mod forms_tests {
         assert!(!at_open.holds_dictionary());
         at_open.set_link(AT, KeyWireForm::Literal);
         let forms = at_open
-            .forms(KeyWireForm::Declared)
+            .forms(KeyWireForm::Declared, ROWS.into_iter())
             .expect("no form but shared needs a dictionary");
-        assert_eq!(forms.form_of(Some(AT)), KeyWireForm::Literal);
-        assert_eq!(
-            forms.form_of(Some("tcp/192.0.2.8:7447")),
-            KeyWireForm::Declared
-        );
+        assert_eq!(forms.form_of(Some(AT_STATED)), KeyWireForm::Literal);
+        assert_eq!(forms.form_of(Some(AT_UNSTATED)), KeyWireForm::Declared);
         assert!(forms.departs_from_declared());
         assert_eq!(
-            at_open.forms(KeyWireForm::Shared),
+            at_open.forms(KeyWireForm::Shared, ROWS.into_iter()),
             Err(KeyIdsRefused::SharedWithoutDictionary),
             "the session's form"
         );
         at_open.set_link(AT, KeyWireForm::Shared);
         assert_eq!(
-            at_open.forms(KeyWireForm::Declared),
+            at_open.forms(KeyWireForm::Declared, ROWS.into_iter()),
             Err(KeyIdsRefused::SharedWithoutDictionary),
             "an endpoint's form"
         );
@@ -4238,14 +4269,14 @@ mod forms_tests {
         assert_eq!(check_open(KeyWireForm::OnUse, false), Ok(()));
         let mut at_open = KeyIdsAtOpen::default();
         let session = at_open
-            .forms(KeyWireForm::OnUse)
+            .forms(KeyWireForm::OnUse, ROWS.into_iter())
             .expect("the session's form");
         assert!(session.declares_on_use());
         at_open.set_link(AT, KeyWireForm::OnUse);
         let forms = at_open
-            .forms(KeyWireForm::Declared)
+            .forms(KeyWireForm::Declared, ROWS.into_iter())
             .expect("an endpoint's form");
-        assert_eq!(forms.form_of(Some(AT)), KeyWireForm::OnUse);
+        assert_eq!(forms.form_of(Some(AT_STATED)), KeyWireForm::OnUse);
         assert!(forms.declares_on_use());
         assert!(
             !LinkKeyForms::session_only(KeyWireForm::Declared).declares_on_use(),
@@ -4272,13 +4303,13 @@ mod forms_tests {
         );
         let mut at_open = KeyIdsAtOpen::default();
         assert_eq!(
-            at_open.forms(KeyWireForm::OnUse),
+            at_open.forms(KeyWireForm::OnUse, ROWS.into_iter()),
             Err(KeyIdsRefused::OnUseNotCarried),
             "the session's form"
         );
         at_open.set_link(AT, KeyWireForm::OnUse);
         assert_eq!(
-            at_open.forms(KeyWireForm::Declared),
+            at_open.forms(KeyWireForm::Declared, ROWS.into_iter()),
             Err(KeyIdsRefused::OnUseNotCarried),
             "an endpoint's form"
         );

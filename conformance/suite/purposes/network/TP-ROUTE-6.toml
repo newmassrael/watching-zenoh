@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends ... as its target says:", "those that declared themselves ... (all complete)", "It answers the requester ... has ended it."] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "2 all complete"] },
+    { of = "B-KE-3", words = ["one includes another when every key of the other is in it."] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable on q/**, complete; lt3 has declared one on q/1, complete, one on q/**, not complete, and a subscriber on b/*."
+when = "lt1 sends a Request on q/* with target all complete, which lt2 answers; once it has ended, lt1 sends a Push on b/x."
+then = "lt2 reads the Request; lt3 reads the Push on b/x, and before it no Request."

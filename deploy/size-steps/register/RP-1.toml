@@ -1,0 +1,17 @@
+title = "a paced replay's next turn is its face's alone"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "prepare-frames-in-turn-1227"
+change = "Id47d78da91b4a0e6fdb253dd82cb1bc5cbc8c493"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "one-owner"
+# A look and a bookkeeping of the session per paced turn, estimated; the images are not measured.
+estimate = [-400, 100]
+deletes = [
+  "ReplaysUnderWay, the count of the replays under way beside the faces' rows",
+  "Due, the ledger's second due for the links",
+  "replay_turn_ms, paced_turn_ms and replays_none",
+  "the look and the session's bookkeeping run for each paced turn",
+]

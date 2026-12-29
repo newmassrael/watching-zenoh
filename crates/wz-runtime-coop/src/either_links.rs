@@ -616,14 +616,26 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
-    fn calls_program_here(&self, alone: bool) -> bool {
+    #[cfg(feature = "app-link")]
+    fn calls_program_for(&self, calls_at: wz_session_core::app_link_table::CallsAt) -> bool {
         match &self.0 {
-            Sides::System(system) => system.calls_program_here(alone),
-            Sides::Program(program) => program.calls_program_here(alone),
+            Sides::System(system) => system.calls_program_for(calls_at),
+            Sides::Program(program) => program.calls_program_for(calls_at),
             #[cfg(feature = "link-settings")]
             Sides::Both(system, program) => {
-                system.calls_program_here(alone) || program.waits.calls_program_here(alone)
+                system.calls_program_for(calls_at) || program.waits.calls_program_for(calls_at)
             }
+        }
+    }
+
+    // Over both stacks the program's alone counts calls: the system's is a host's.
+    #[cfg(feature = "app-link")]
+    fn between_calls(&self, write: &mut dyn FnMut()) {
+        match &self.0 {
+            Sides::System(system) => system.between_calls(write),
+            Sides::Program(program) => program.between_calls(write),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(_, program) => program.waits.between_calls(write),
         }
     }
 
@@ -643,6 +655,21 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
                 }),
                 None => system.wake().map(every_wake),
             },
+        }
+    }
+
+    // The wake is the system's over both stacks (`Self::wake`), and its mark is lowered as each wait
+    // of the system's ends.
+    fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
+        match &self.0 {
+            Sides::System(system) => system.wait_wake(wake, within_us),
+            Sides::Program(program) => program.wait_wake(wake, within_us),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                let ended = system.wait_wake(wake, within_us);
+                program.waited();
+                ended
+            }
         }
     }
 
@@ -745,6 +772,11 @@ where
         on_side!(EitherListener, self, listener => listener.links_wait())
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        on_side!(EitherListener, self, listener => listener.hold(held));
+    }
+
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }
@@ -787,7 +819,7 @@ where
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
 /// second, its dial handed to `keep` as the side it is on.
 // Always inlined: a build begins every address of a session's dials in one body
-// (`crate::dial::step`'s walk), which this is a part of.
+// (`crate::dial::walk_on`), which this is a part of.
 #[inline(always)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
@@ -1016,6 +1048,25 @@ where
                         both.program.lend_wake(place)?;
                         both.system.lend_heap_wake()
                     }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_word(
+        &mut self,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
+    ) {
+        // SAFETY: the caller's, for each stack: every link either opened is dropped with these.
+        unsafe {
+            match self {
+                Self::Left(links) => links.lend_word(word),
+                Self::Right(links) => links.lend_word(word),
+                #[cfg(feature = "link-settings")]
+                Self::Both(both) => {
+                    both.system.lend_word(word);
+                    both.program.lend_word(word);
                 }
             }
         }
@@ -2132,6 +2183,7 @@ mod tests {
             DialPeer::of("udp/10.0.0.7:7447"),
             &chosen,
             &mut begun,
+            crate::dial::DialOver::default(),
             &mut core::mem::MaybeUninit::uninit(),
         );
         assert_eq!(answer, Ok(()));
@@ -3259,19 +3311,8 @@ mod tests {
             begun: &mut crate::dial::Begun<L::Dial>,
             place: &mut dyn BodyPlace<L::Body>,
         ) -> Result<(), wz_session_core::transport_refusal::Refusal> {
-            let turn = crate::dial::DialTurn::Begin {
-                over: crate::dial::DialOver { carrier },
-                asks: false,
-            };
-            crate::dial::step::<crate::link_cells::OneTask, L>(
-                || peer,
-                links,
-                begun,
-                turn,
-                || false,
-                place,
-            )
-            .unwrap_or(Ok(()))
+            let over = crate::dial::DialOver { carrier };
+            crate::dial::begin::<crate::link_cells::OneTask, L>(peer, links, begun, over, place)
         }
 
         /// A dial opens over the stack its endpoint states, and the next address of a host over

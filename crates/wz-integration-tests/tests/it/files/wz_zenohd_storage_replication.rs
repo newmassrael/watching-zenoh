@@ -78,10 +78,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    read_captured, storage_manager_plugin, wait_for_tcp_accept_alive, zenoh_pico_cli_binary,
-    zenohd_binary, ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
+    read_captured, start_once, storage_manager_plugin, wait_for_tcp_accept_alive,
+    zenoh_pico_cli_binary, zenohd_binary, ChildGuard, Door, PortReservation,
+    ZENOHD_TCP_ACCEPT_BUDGET,
 };
-use zenoh::{Config, Session, Wait};
 
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::sample::TimestampHint;
@@ -92,6 +92,8 @@ use wz_storage::storage_state::StorageState;
 use wz_storage_host::aligner::{AlignerService, DigestAligner};
 use wz_storage_host::replication::DigestPublisher;
 use wz_storage_host::session_zid;
+
+use super::router_events::client_of;
 
 /// The storage key space (the replication-config fingerprint seed). MUST match
 /// the `key_expr` in the zenohd storage config below.
@@ -212,68 +214,20 @@ fn spawn_zenohd_storage_replica(port: u16) -> ChildGuard {
 /// `z_pub` burst's earlier Puts land (the 1s inter-Put spacing flushes them).
 /// A foreign pico client (not the wz session) is used because a wz CLIENT is
 /// not told the router's storage subscription, so a wz-side Put would route to
-/// nobody; the pico client routes unconditionally. Retries the foreign
-/// one-shot's transient session opens.
+/// nobody; the pico client routes unconditionally.
 fn spawn_seeding_zpub(key: &str, value: &str, port: u16) -> ChildGuard {
-    let z_pub = zenoh_pico_cli_binary("z_pub");
     let endpoint = format!("tcp/127.0.0.1:{port}");
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_pub stdout");
-        let out_writer = out.try_clone().expect("dup z_pub stdout handle");
-        let mut out_reader = out;
-        let mut child = ChildGuard::wrap(
-            "z_pub seed (zenoh-pico)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(&z_pub)
-                .args([
-                    "-k", key, "-v", value, "-e", &endpoint, "-m", "client", "-n", "3",
-                ])
-                .stderr(Stdio::from(
-                    out_writer.try_clone().expect("dup stderr handle"),
-                ))
-                .stdout(Stdio::from(out_writer))
-                .spawn()
-                .expect("spawn z_pub via stdbuf"),
-        );
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let cap = read_captured(&mut out_reader);
-            if cap.contains("Putting Data") {
-                return child; // publishing; the burst settles after `-n` Puts
-            }
-            if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                break;
-            }
-            sleep(Duration::from_millis(50));
-        }
-        let _ = child.child_mut().kill();
-        let _ = child.child_mut().wait();
-        eprintln!("z_pub seed attempt {attempt}/{ATTEMPTS} did not start; retrying");
-    }
-    panic!("pico z_pub failed to seed zenohd after {ATTEMPTS} attempts");
-}
-
-/// Open a wz client session of the cooperative engine on zenohd, retrying to absorb
-/// zenohd's cold-start window between "listener up" (the TCP-accept gate) and
-/// "handshake-ready" (transport/routing tasks scheduled).
-fn connect_to_zenohd(port: u16) -> Session {
-    let config = format!(
-        r#"{{ mode: "client",
-              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-    );
-    let mut last = None;
-    for _ in 0..20 {
-        let config = Config::from_json5(&config).expect("a configuration zenoh reads");
-        match zenoh::open(config).wait() {
-            Ok(session) => return session,
-            Err(e) => last = Some(e),
-        }
-        sleep(Duration::from_millis(100));
-    }
-    panic!("wz never opened a session on zenohd: {last:?}");
+    start_once(
+        "z_pub seed (zenoh-pico)",
+        &zenoh_pico_cli_binary("z_pub"),
+        &[
+            "-k", key, "-v", value, "-e", &endpoint, "-m", "client", "-n", "3",
+        ],
+        Door::Dials(&endpoint),
+        "Putting Data",
+        tempfile::tempfile().expect("tempfile for z_pub stdout"),
+    )
+    .0
 }
 
 /// An in-process wz storage replica converges to a zenohd that holds an entry
@@ -312,7 +266,7 @@ fn wz_replica_converges_to_zenohd_storage_manager() {
     drop(port_res);
 
     // ── Open the wz session on zenohd.
-    let session = connect_to_zenohd(port);
+    let session = client_of(&format!("tcp/127.0.0.1:{port}"));
 
     // ── The wz REPLICA store: a separate, empty StorageState. The wz session has
     //    NO capture subscriber on the storage keyexpr, so it gains the seeded
@@ -426,7 +380,7 @@ fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
     drop(port_res);
 
     // ── Open the wz session on zenohd.
-    let session = connect_to_zenohd(port);
+    let session = client_of(&format!("tcp/127.0.0.1:{port}"));
 
     // ── The wz REPLICA store: a separate, empty StorageState with no capture
     //    subscriber, so it can only gain the wildcard update by pulling it off
@@ -580,7 +534,7 @@ fn zenohd_converges_to_wz_replica() {
     //    zenohd learns it (from wz's `Discovery` reply, or its digest keyexpr)
     //    and GETs the concrete `@zid/<that-zid>/<fp>/aligner` with `All`, which
     //    is exactly where wz declares its aligner queryable.
-    let session = connect_to_zenohd(port);
+    let session = client_of(&format!("tcp/127.0.0.1:{port}"));
     let wz_zid = session_zid(&session);
 
     // ── The wz SOURCE replica: a StorageState holding the entry zenohd lacks,

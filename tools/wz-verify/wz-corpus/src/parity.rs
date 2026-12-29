@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A port against the Python it ports: what each side printed and its exit code, and where the
-//! two differ (`wz-verify parity`, `wz-plan parity`).
+//! two differ (`wz-verify parity`).
 
 use std::fmt::Write as _;
 

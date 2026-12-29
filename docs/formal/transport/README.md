@@ -29,7 +29,9 @@ machine enters a module. The chart's modules of both variants are written togeth
 `bx --action formal-transport-models` (`scripts/formal/regen-transport-models.sh`), with the
 sce-codegen of the pinned SCE. The landing queue runs it on each candidate that moves the document, what
 it imports or the pin, so a commit carries the source alone; what a move changes in `models.json` (the
-events from outside, the counts of states) is written by hand. Layer B2 writes the modules again the
+events from outside, the counts of states) is written by hand. The units of a commit (the product
+`formal-units`) are listed of the modules it holds, before the landing writes them again, so a commit that
+gives `models.json` a module the tree does not have yet holds its first writing too. Layer B2 writes the modules again the
 same way and fails when one is not what is committed.
 
 ## 1. The bounds, and why each is small enough
@@ -44,7 +46,9 @@ same way and fails when one is not what is committed.
   (`--queue-slots 1`; `QueueCapacity = 1`, a settled row has at most one event waiting) and the
   delayed sends at two, the capacity the chart declares (`sce:scheduler-capacity="2"`, which
   `--delayed-slots 2` holds; a waiting state and its composite arm two, and every exit cancels its
-  own); the runs one below each show them as cutoffs. There are two variants, one per setting of
+  own); the runs one below each show them as cutoffs. `CallsComplete = TRUE`, as `Refines` takes it: the
+  chart makes no call that waits for its completion (`WaitingCalls == 0` in the flat module), so a host
+  that completes none has the same behaviours and is no run of its own. There are two variants, one per setting of
   `lease-expiry-close`, a preset axis: zenoh-pico's lease task tells the peer with a Close
   carrying EXPIRED, zenoh's reader ends the link with none. Each is modelled and judged on its own.
 - **The transport seam.** Byte strings over two byte values up to two bytes (data independence:
@@ -143,9 +147,12 @@ model's four violating runs break what they take out (exit order, entry order, a
 cutoff, delayed sends below theirs). The distinct states of each holding run, the two seams'
 among them, are `models.json`'s.
 
-The symbolic run is not judged yet: Apalache 0.63.0 refuses to type the generated flat module
-(`st_entrySeq == <<"Idle">>`, a one-element sequence literal it reads as a tuple), so it records
-no depth. The module is SCE's output; the fix is SCE's, and the run stays declared.
+The two symbolic runs are not judged yet: Apalache 0.63.0 refuses both generated flat modules for a
+recursive `LAMBDA`, so they record no depth. No operator of the modules calls itself. In their
+`DocExecute` the effects of two blocks (`onentry Established` and `onentry MemberActive`) write a
+`LAMBDA` inside the body of another, which no flat module SCE judges by Apalache does; that this
+is what it refuses is read from the text and not shown by a run. The modules are SCE's output
+(`sce-codegen model --flat`), so the change is SCE's to make, and both runs stay declared.
 
 Not judged yet: the properties, whose generated module SANY refuses at SCE 47a3e50b32b (the
 driver writes `{DOCUMENT_PREFIX}NoEvent` unsubstituted; fixed on SCE's side, waiting to land); and the bodies, whose

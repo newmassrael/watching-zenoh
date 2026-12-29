@@ -23,7 +23,7 @@ use crate::{ClockSource, CoopLinks, EngineHandle, Session};
 
 /// How often the session's periodic job looks at the peers, in milliseconds: a tenth of the wait
 /// zenoh dials a lost endpoint again after
-/// (`commons/zenoh-config/src/defaults.rs` @ `period_init_ms: 1000,`).
+/// (`commons/zenoh-config/src/defaults.rs` @ `period_init_ms: Some(ModeDependentValue::Unique(1000)),`).
 const LOOK_MS: u64 = 100;
 
 struct State {

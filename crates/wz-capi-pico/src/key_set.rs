@@ -23,10 +23,9 @@ use core::mem::{align_of, offset_of, size_of};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue};
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
+use crate::config::{stating, ConfigState};
 use crate::entity_kind::zext_entity_kind_t;
-use crate::ffi::guarded;
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
 use crate::sized_in::{read_in, SizedIn};
 
 /// One entity of a key set: its kind (`ZEXT_ENTITY_*`), the set of links it is declared on and the
@@ -169,37 +168,25 @@ pub unsafe extern "C" fn zext_config_set_key_set(
     config: *mut z_loaned_config_t,
     set: *const zext_key_set_t,
 ) -> ZResult {
-    guarded(|| {
-        // SAFETY: the caller's: `config` is null or a live loaned config.
-        if config.is_null() || unsafe { (*config).handle.is_null() } {
-            return Z_ERR_NULL;
-        }
-        // SAFETY: as above, and not null here.
-        let state = unsafe { &mut *((*config).handle as *mut ConfigState) };
+    let change = |state: &mut ConfigState| {
         if set.is_null() {
             state.key_set = None;
-            return Z_OK;
+            return Ok(());
         }
         // SAFETY: the caller's: `set` is a struct of `struct_size` readable bytes.
-        let set = match unsafe { read_in(set) } {
-            Ok(set) => set,
-            Err(code) => return code,
-        };
+        let set = unsafe { read_in(set) }?;
         // SAFETY: the caller's, of the arrays.
-        match unsafe { judged(&set) } {
-            Ok(catalogue) => {
-                state.key_set = Some(catalogue);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+        state.key_set = Some(unsafe { judged(&set) }?);
+        Ok(())
+    };
+    // SAFETY: the caller's: `config` is null or a live loaned config.
+    unsafe { stating(config, change) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::Z_EINVAL;
+    use crate::result::{Z_EINVAL, Z_OK};
 
     // Two keys, "lab/ks/out" and "lab/ks/pub", sorted by bytes: a publisher on the second, and no
     // entity on the first, a key of the set all the same. A key's cells are publisher, subscriber,

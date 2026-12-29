@@ -530,7 +530,8 @@ fn publisher_to(
     links: LinkRestriction,
     destination: Locality,
 ) -> Result<(wz_capi_port::FilterId, Loan), wz_capi_port::DeclareRefusal> {
-    let ask = super::publisher_ask(super::levels_to(destination), false);
+    let mut ask = super::publisher_ask(super::levels_to(destination), false);
+    let ask = wz_session_core::session_tables::own_key::RowAsk::WriteFilter(&mut ask);
     engine
         .declare_row(keyexpr, super::filter_key(None), links.into(), ask)
         .map(|(row, loan)| (row.row_id(), loan))
@@ -867,8 +868,8 @@ fn a_publish_on_one_connect_rows_slot_reaches_that_endpoint_alone() {
 
 /// A session that dials both of its connect rows and declares a publisher on the slot of row `row`,
 /// whose bare put goes the plain way: the session and the publisher's write filter. `opener`, the
-/// node behind the other row, declares the subscriber that opens the filter, so it stays open
-/// whatever becomes of the set's own link; the filter counts every face, whatever the set. A lost
+/// node whose link the test leaves up, declares the subscriber that opens the filter, so it stays
+/// open whatever becomes of the other link; the filter counts every face, whatever the set. A lost
 /// link is dialled again soon.
 #[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
 fn publisher_on_a_row(
@@ -909,7 +910,9 @@ fn publisher_on_a_row_under(
         .expect("a connect row of the build")
         .get();
     let filter = plain_publisher_on_set(&engine, "demo/pub/p", slots([slot]));
-    opener.send(super::Command::DeclareSubscriber(7, "demo/pub/**"));
+    // On the filter's own key, as a router answers an aggregated Interest: of a node that answers
+    // Interests a wider key opens no filter that asked so (`aggregate-filter-match = equals`).
+    opener.send(super::Command::DeclareSubscriber(7, "demo/pub/p"));
     sim.reads_until(
         &engine,
         "the opener's subscriber to open the filter",
@@ -934,7 +937,8 @@ fn plain_publisher_on_set(
     keyexpr: &str,
     links: LinkRestriction,
 ) -> wz_capi_port::FilterId {
-    let ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+    let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+    let ask = wz_session_core::session_tables::own_key::RowAsk::WriteFilter(&mut ask);
     engine
         .declare_row(keyexpr, super::filter_key(None), links.into(), ask)
         .expect("declared on its set")
@@ -2411,6 +2415,518 @@ fn a_liveliness_subscriber_on_a_set_asks_the_faces_of_its_set_alone() {
     });
 }
 
+/// A key two nodes say is told gone to each liveliness subscriber once, as the last of the nodes it
+/// hears ends: to one of every link, and one of a set that names both nodes' links, as the second
+/// ends, and to one limited to the link of the first as that ends, whatever the other link says.
+/// The two nodes are behind links the session dialled to two endpoints, one it dialled and one it
+/// took off its port, in both orders, two taken off one port, whose one slot either names, and two
+/// taken off two ports; they end one after the other and in one step. The CONTROLs are the faces
+/// up and the token of each node as it is said, told to the subscribers that hear its link. Turned
+/// red by a loss that asks the links of the lost one's slot alone, one that asks every link whatever
+/// the subscriber hears (`KeyHolders::reach`), or one that passes over a node whose retraction is
+/// owed (`still_said`). Run under each seed of `SEEDS`, the clock standing still: no link ends by
+/// a lease.
+#[cfg(all(feature = "link-sets", feature = "liveliness", feature = "listen"))]
+#[test]
+fn a_key_two_nodes_say_goes_for_each_subscriber_with_the_last_link_it_hears() {
+    use super::sim::{StandIn, SESSION_HOST, STAND_IN_AT};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::declare::liveliness_sample::{
+        LivelinessSample,
+        LivelinessSampleKind::{self, Delete, Put},
+    };
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/links/node";
+    /// The link a node is behind: the one to the endpoint of this row the session dials, or one
+    /// this port of the session took.
+    #[derive(Clone, Copy, Debug)]
+    enum Behind {
+        Dialled(usize),
+        Taken(usize),
+    }
+    use Behind::{Dialled, Taken};
+    type Told = std::sync::Arc<wz_host_sync::Mutex<Vec<LivelinessSampleKind>>>;
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let second_at = SocketAddr::new(host(3), 7447);
+    let port = |row: u16| SocketAddr::new(SESSION_HOST, 7450 + row);
+    let slot_of = |behind: Behind| {
+        match behind {
+            Dialled(row) => LinkSlot::dial(row),
+            Taken(row) => LinkSlot::listener(row),
+        }
+        .expect("a row of the build")
+        .get()
+    };
+    let hearing = |engine: &wz_capi_port::PortEngine, links: LinkRestriction| -> Told {
+        let told = Told::default();
+        let into = told.clone();
+        engine
+            .declare_entity_on_link_set(
+                KEY,
+                WireKey::literal(),
+                links,
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        into.lock().push(sample.kind);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber on its set");
+        told
+    };
+    let taken = |told: &Told| core::mem::take(&mut *told.lock());
+    each_seed(|seed| {
+        for (first, second) in [
+            (Dialled(0), Dialled(1)),
+            (Dialled(0), Taken(0)),
+            (Taken(0), Dialled(0)),
+            (Taken(0), Taken(0)),
+            (Taken(0), Taken(1)),
+        ] {
+            for together in [false, true] {
+                let what = format!("seed {seed:#x}: {first:?}, {second:?}, together {together}");
+                let sim = Sim::new(seed);
+                let mut dialled = [
+                    Some(sim.stand_in_as(STAND_IN_AT, 0xc4, CatchAll::None)),
+                    Some(sim.stand_in_as(second_at, 0xc5, CatchAll::None)),
+                ];
+                let engine = sim.open_ip_under(
+                    sim.config()
+                        .with(|config| crate::CoopConfig {
+                            dial_set: crate::DialSet::Every,
+                            whatami: WhatAmI::Peer,
+                            redial_ms: core::num::NonZeroU64::new(50),
+                            open_timeout_ms: 300,
+                            ..config
+                        })
+                        .dial(vec![
+                            format!("udp/{STAND_IN_AT}"),
+                            format!("udp/{second_at}"),
+                        ])
+                        .listen(vec![format!("tcp/{}", port(0)), format!("tcp/{}", port(1))]),
+                    sets_policy(),
+                );
+                let mut up = 2;
+                sim.steps_until(&engine, 0, "both endpoints' faces", || {
+                    engine.faces_up() == up
+                });
+                let mut node = |behind: Behind, last: u8| -> StandIn {
+                    match behind {
+                        Dialled(row) => dialled[row].take().expect("one node a row"),
+                        Taken(row) => {
+                            let to = port(u16::try_from(row).unwrap());
+                            let node =
+                                sim.tcp_stand_in_dialling(host(last), to, last, WhatAmI::Peer);
+                            up += 1;
+                            sim.steps_until(&engine, 0, "the taken link's face", || {
+                                engine.faces_up() == up
+                            });
+                            node
+                        }
+                    }
+                };
+                let nodes = [node(first, 0x21), node(second, 0x22)];
+                sim.rest(&engine);
+                assert_eq!(engine.faces_up(), up, "CONTROL: {what}: a face a link");
+                let (one, other) = (slot_of(first), slot_of(second));
+                let every = hearing(&*engine, LinkRestriction::Any);
+                let both = hearing(&*engine, LinkRestriction::only([one, other]).unwrap());
+                let ones = hearing(&*engine, slots([one]));
+                sim.rest(&engine);
+                let apart = one != other;
+                for (nth, node) in nodes.iter().enumerate() {
+                    node.send(super::Command::DeclareToken(4, KEY));
+                    sim.rest(&engine);
+                    let heard = if nth == 1 && apart { vec![] } else { vec![Put] };
+                    assert_eq!(taken(&every), [Put], "CONTROL: {what}: token {nth}");
+                    assert_eq!(taken(&both), [Put], "CONTROL: {what}: token {nth}");
+                    assert_eq!(taken(&ones), heard, "CONTROL: {what}: token {nth}");
+                }
+                let [first_node, second_node] = &nodes;
+                first_node.send(super::Command::Close);
+                if !together {
+                    sim.steps_until(&engine, 0, "the first link's end", || {
+                        engine.faces_up() == up - 1
+                    });
+                    sim.rest(&engine);
+                    assert_eq!(taken(&every), [], "{what}: the second node says it");
+                    assert_eq!(taken(&both), [], "{what}: the second node says it");
+                    let gone = if apart { vec![Delete] } else { vec![] };
+                    assert_eq!(taken(&ones), gone, "{what}: by its own links");
+                }
+                second_node.send(super::Command::Close);
+                sim.steps_until(&engine, 0, "both links' end", || {
+                    engine.faces_up() == up - 2
+                });
+                sim.rest(&engine);
+                assert_eq!(taken(&every), [Delete], "{what}: no link says it");
+                assert_eq!(taken(&both), [Delete], "{what}: no link says it");
+                let gone = if apart && !together {
+                    vec![]
+                } else {
+                    vec![Delete]
+                };
+                assert_eq!(taken(&ones), gone, "{what}: by its own links, the last");
+            }
+        }
+    });
+}
+
+/// A token one node says over two links to it, one the session dialled and one it took off its
+/// port, is told alive once and gone once to each liveliness subscriber that hears either link,
+/// whichever link brings the word first: a second link's word of it tells a subscriber of that link
+/// alone, a history reads it once, the node's word that takes it back tells every subscriber of
+/// either link at once, and what the other link brings of it then, its own word or its end, tells
+/// none. A link that ends with the token said over the other tells the subscriber of that link
+/// alone. The CONTROLs are the two faces up, a token under the same id on another key, told for
+/// itself, and the token told again as the node declares it anew. Turned red by a word of one link
+/// told with no look at the node's other link (`said_by_node`), a word that takes it back told to the
+/// rows of its own link alone (`PinnedFanOut::along`), the row of the other link told gone as it goes
+/// (`RowSaid::TAKEN_BACK`), or a history that reads each link's row (`read_before`). Run under each
+/// seed of `SEEDS`, the clock standing still.
+#[cfg(all(feature = "link-sets", feature = "liveliness", feature = "listen"))]
+#[test]
+fn a_token_a_node_says_over_two_links_is_told_alive_once_and_gone_once() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::Command::{Close, DeclareToken, UndeclareToken};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::declare::liveliness_sample::{
+        LivelinessSample,
+        LivelinessSampleKind::{self, Delete, Put},
+    };
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/links/twice";
+    const OTHER: &str = "demo/links/other";
+    const NODE: u8 = 0x31;
+    type Told = std::sync::Arc<wz_host_sync::Mutex<Vec<(LivelinessSampleKind, String)>>>;
+    let port = SocketAddr::new(SESSION_HOST, 7450);
+    let slot = |slot: Option<LinkSlot>| slot.expect("a row of the build").get();
+    let of_link = [slot(LinkSlot::dial(0)), slot(LinkSlot::listener(0))];
+    let hearing = |engine: &wz_capi_port::PortEngine, links: LinkRestriction, history| -> Told {
+        let told = Told::default();
+        let into = told.clone();
+        engine
+            .declare_entity_on_link_set(
+                "demo/links/*",
+                WireKey::literal(),
+                links,
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    history,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        into.lock().push((sample.kind, sample.keyexpr.to_owned()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber on its set");
+        told
+    };
+    let taken = |told: &Told| -> Vec<LivelinessSampleKind> {
+        core::mem::take(&mut *told.lock())
+            .into_iter()
+            .map(|(kind, key)| {
+                assert_eq!(key, KEY);
+                kind
+            })
+            .collect()
+    };
+    each_seed(|seed| {
+        for first in [0, 1] {
+            for closes in [false, true] {
+                let what = format!("seed {seed:#x}: link {first} first, closes {closes}");
+                let sim = Sim::new(seed);
+                let dialled = sim.stand_in_as(STAND_IN_AT, NODE, CatchAll::None);
+                let engine = sim.open_ip_under(
+                    sim.config()
+                        .with(|config| crate::CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            redial_ms: core::num::NonZeroU64::new(50),
+                            open_timeout_ms: 300,
+                            ..config
+                        })
+                        .listen(vec![format!("tcp/{port}")]),
+                    sets_policy(),
+                );
+                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+                let taken_off = sim.tcp_stand_in_dialling(host, port, NODE, WhatAmI::Router);
+                sim.steps_until(&engine, 0, "CONTROL: a face for each link", || {
+                    engine.faces_up() == 2
+                });
+                let links = [dialled, taken_off];
+                let (one, other) = (&links[first], &links[1 - first]);
+                let every = hearing(&*engine, LinkRestriction::Any, false);
+                let both = hearing(&*engine, slots(of_link), false);
+                let ones = hearing(&*engine, slots([of_link[first]]), false);
+                let others = hearing(&*engine, slots([of_link[1 - first]]), false);
+                sim.rest(&engine);
+                let heard = |of: [&[LivelinessSampleKind]; 4], step: &str| {
+                    for (at, (told, of)) in
+                        [&every, &both, &ones, &others].iter().zip(of).enumerate()
+                    {
+                        assert_eq!(taken(told), of, "{what}: {step}: subscriber {at}");
+                    }
+                };
+
+                one.send(DeclareToken(4, KEY));
+                sim.rest(&engine);
+                heard([&[Put], &[Put], &[Put], &[]], "the first word");
+                other.send(DeclareToken(4, KEY));
+                sim.rest(&engine);
+                heard([&[], &[], &[], &[Put]], "the word over the other link");
+                let late = hearing(&*engine, LinkRestriction::Any, true);
+                let lates = hearing(&*engine, slots([of_link[1 - first]]), true);
+                sim.rest(&engine);
+                assert_eq!(taken(&late), [Put], "{what}: a history reads it once");
+                assert_eq!(taken(&lates), [Put], "{what}: by the link it hears");
+
+                if closes {
+                    one.send(Close);
+                    sim.steps_until(&engine, 0, "the first link's end", || {
+                        engine.faces_up() == 1
+                    });
+                    sim.rest(&engine);
+                    heard([&[], &[], &[Delete], &[]], "a link's end");
+                    other.send(UndeclareToken(4));
+                    sim.rest(&engine);
+                    heard(
+                        [&[Delete], &[Delete], &[], &[Delete]],
+                        "taken back over the last",
+                    );
+                    continue;
+                }
+                one.send(UndeclareToken(4));
+                sim.rest(&engine);
+                let gone: &[LivelinessSampleKind] = &[Delete];
+                heard([gone; 4], "taken back");
+                assert_eq!(taken(&late), gone, "{what}: taken back");
+                assert_eq!(taken(&lates), gone, "{what}: taken back");
+                let after = hearing(&*engine, LinkRestriction::Any, true);
+                sim.rest(&engine);
+                assert_eq!(taken(&after), [], "{what}: no history of one taken back");
+                one.send(DeclareToken(5, OTHER));
+                sim.rest(&engine);
+                for told in [&every, &both, &ones] {
+                    let told = core::mem::take(&mut *told.lock());
+                    assert_eq!(told, [(Put, OTHER.to_owned())], "CONTROL: {what}");
+                }
+                one.send(DeclareToken(4, KEY));
+                sim.rest(&engine);
+                heard([&[Put], &[Put], &[Put], &[]], "CONTROL: declared anew");
+                other.send(UndeclareToken(4));
+                sim.rest(&engine);
+                heard([&[]; 4], "the other link's word of what was told");
+                one.send(UndeclareToken(4));
+                sim.rest(&engine);
+                heard([gone, gone, gone, &[]], "taken back anew");
+            }
+        }
+    });
+}
+
+/// A link that ends with a token its node took back over another link of it tells no subscriber: the
+/// token was told gone as it was taken back. The CONTROL is the other token of the link, which goes
+/// with it. Turned red by the end of a link that retracts a row its node took back
+/// (`unbind_lowest`). Run under each seed of `SEEDS`, the clock standing still.
+#[cfg(all(feature = "link-sets", feature = "liveliness", feature = "listen"))]
+#[test]
+fn a_link_that_ends_tells_nothing_of_a_token_its_node_took_back_over_another() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::Command::{Close, DeclareToken, UndeclareToken};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::declare::liveliness_sample::{
+        LivelinessSample,
+        LivelinessSampleKind::{self, Delete, Put},
+    };
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/links/back";
+    const OWN: &str = "demo/links/own";
+    const NODE: u8 = 0x32;
+    let port = SocketAddr::new(SESSION_HOST, 7450);
+    each_seed(|seed| {
+        for first in [0, 1] {
+            let what = format!("seed {seed:#x}: link {first} first");
+            let sim = Sim::new(seed);
+            let dialled = sim.stand_in_as(STAND_IN_AT, NODE, CatchAll::None);
+            let engine = sim.open_ip_under(
+                sim.config()
+                    .with(|config| crate::CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        redial_ms: core::num::NonZeroU64::new(50),
+                        open_timeout_ms: 300,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{port}")]),
+                sets_policy(),
+            );
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let taken_off = sim.tcp_stand_in_dialling(host, port, NODE, WhatAmI::Router);
+            sim.steps_until(&engine, 0, "CONTROL: a face for each link", || {
+                engine.faces_up() == 2
+            });
+            let links = [dialled, taken_off];
+            let (one, other) = (&links[first], &links[1 - first]);
+            let told = std::sync::Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+            let into = told.clone();
+            engine
+                .declare_entity_on_link_set(
+                    "demo/links/*",
+                    WireKey::literal(),
+                    LinkRestriction::Any,
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        wz_capi_port::LivelinessSink::shared(
+                            move |sample: LivelinessSample<'_>| {
+                                into.lock().push((sample.kind, sample.keyexpr.to_owned()));
+                            },
+                        ),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let taken =
+                || -> Vec<(LivelinessSampleKind, String)> { core::mem::take(&mut *told.lock()) };
+            sim.rest(&engine);
+            other.send(DeclareToken(4, KEY));
+            other.send(DeclareToken(5, OWN));
+            one.send(DeclareToken(4, KEY));
+            sim.rest(&engine);
+            let alive = [(Put, KEY.to_owned()), (Put, OWN.to_owned())];
+            let mut heard = taken();
+            heard.sort_by(|(_, a), (_, b)| a.cmp(b));
+            assert_eq!(heard, alive, "CONTROL: {what}: each once");
+            one.send(UndeclareToken(4));
+            sim.rest(&engine);
+            assert_eq!(taken(), [(Delete, KEY.to_owned())], "{what}: taken back");
+            other.send(Close);
+            sim.steps_until(&engine, 0, "the other link's end", || {
+                engine.faces_up() == 1
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                taken(),
+                [(Delete, OWN.to_owned())],
+                "CONTROL: {what}: its own alone"
+            );
+        }
+    });
+}
+
+/// A liveliness subscriber limited to a peer's own slot is told that peer's key gone however the
+/// peer goes: by its word, and with its link, dialled by the session or taken off its port; and one
+/// limited to the slots of two peers that say one key is told it gone once, as both links end in
+/// one step. The CONTROLs are the token of each peer as it is said, told to the subscribers of
+/// its slot alone. Turned red by a peer's name taken off its link before the tokens the link lost
+/// are told gone (`lose_face_link`). Run under each seed of `SEEDS`, the clock standing still.
+#[cfg(all(feature = "link-sets", feature = "liveliness", feature = "listen"))]
+#[test]
+fn a_subscriber_on_a_peers_slot_is_told_the_peers_key_gone_with_its_link() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::declare::liveliness_sample::{
+        LivelinessSample,
+        LivelinessSampleKind::{self, Delete, Put},
+    };
+    use wz_session_core::link_restriction::{PeerSlotRow, LINK_SLOTS};
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/peers/node";
+    const DIALLED_PEER: u8 = 0x21;
+    const TAKEN_PEER: u8 = 0x22;
+    const SLOT_OF_DIALLED: u8 = LINK_SLOTS - 1;
+    const SLOT_OF_TAKEN: u8 = LINK_SLOTS - 2;
+    type Told = std::sync::Arc<wz_host_sync::Mutex<Vec<LivelinessSampleKind>>>;
+    let named = |byte: u8, slot: u8| {
+        let mut row = PeerSlotRow {
+            zid_len: 4,
+            slot,
+            ..PeerSlotRow::default()
+        };
+        row.zid[..4].copy_from_slice(&[byte; 4]);
+        row
+    };
+    let rows: &'static [PeerSlotRow] = Box::leak(Box::new([
+        named(DIALLED_PEER, SLOT_OF_DIALLED),
+        named(TAKEN_PEER, SLOT_OF_TAKEN),
+    ]));
+    let port = SocketAddr::new(SESSION_HOST, 7450);
+    let taken = |told: &Told| core::mem::take(&mut *told.lock());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dialled = sim.stand_in_as(STAND_IN_AT, DIALLED_PEER, CatchAll::None);
+        let engine = sim.open_ip_under(
+            sim.config()
+                .with(|config| crate::CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    peer_slots: Some(crate::SessionPeerSlots(rows)),
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..config
+                })
+                .dial(vec![format!("udp/{STAND_IN_AT}")])
+                .listen(vec![format!("tcp/{port}")]),
+            sets_policy(),
+        );
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+        let accepted = sim.tcp_stand_in_dialling(host, port, TAKEN_PEER, WhatAmI::Peer);
+        sim.steps_until(&engine, 0, "both peers' faces", || engine.faces_up() == 2);
+        sim.rest(&engine);
+        let hearing = |links: LinkRestriction| -> Told {
+            let told = Told::default();
+            let into = told.clone();
+            engine
+                .declare_entity_on_link_set(
+                    KEY,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        wz_capi_port::LivelinessSink::shared(
+                            move |sample: LivelinessSample<'_>| {
+                                into.lock().push(sample.kind);
+                            },
+                        ),
+                    ),
+                )
+                .expect("the session declares the subscriber on its set");
+            told
+        };
+        let of_dialled = hearing(slots([SLOT_OF_DIALLED]));
+        let of_taken = hearing(slots([SLOT_OF_TAKEN]));
+        let of_both = hearing(slots([SLOT_OF_DIALLED, SLOT_OF_TAKEN]));
+        sim.rest(&engine);
+        let heard = |what: &str, dialled: &[_], taken_off: &[_], both: &[_]| {
+            assert_eq!(taken(&of_dialled), dialled, "seed {seed:#x}: {what}");
+            assert_eq!(taken(&of_taken), taken_off, "seed {seed:#x}: {what}");
+            assert_eq!(taken(&of_both), both, "seed {seed:#x}: {what}");
+        };
+        dialled.send(super::Command::DeclareToken(4, KEY));
+        sim.rest(&engine);
+        heard("CONTROL: the dialled peer's token", &[Put], &[], &[Put]);
+        dialled.send(super::Command::UndeclareToken(4));
+        sim.rest(&engine);
+        heard("the dialled peer's word", &[Delete], &[], &[Delete]);
+        dialled.send(super::Command::DeclareToken(5, KEY));
+        sim.rest(&engine);
+        heard("CONTROL: the token again", &[Put], &[], &[Put]);
+        accepted.send(super::Command::DeclareToken(4, KEY));
+        sim.rest(&engine);
+        heard("CONTROL: the taken peer's token", &[], &[Put], &[Put]);
+        dialled.send(super::Command::Close);
+        accepted.send(super::Command::Close);
+        sim.steps_until(&engine, 0, "both links' end", || engine.faces_up() == 0);
+        sim.rest(&engine);
+        heard("both links ended", &[Delete], &[Delete], &[Delete]);
+    });
+}
+
 /// A liveliness get on a set asks the dial role's face only when the set names slot 0. The CONTROL
 /// is the get on slot 0 and the one on every link, each asked of the router. Turned red by a walk
 /// of the faces that reads no set (`FaceWires::up_wires_on`), or an order whose set is dropped.
@@ -2430,10 +2946,7 @@ fn a_liveliness_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_name
                     ..wz_capi_port::GetOrder::plain(
                         "demo/sets/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(
-                            0,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
-                        ),
+                        wz_capi_port::GetOf::tokens(0),
                     )
                 },
                 None,
@@ -2518,10 +3031,7 @@ fn a_limited_liveliness_get_is_refused_by_name() {
                     ..wz_capi_port::GetOrder::plain(
                         "demo/links/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(
-                            0,
-                            wz_session_core::reply_sink::DeadlineTold::Reply
-                        ),
+                        wz_capi_port::GetOf::tokens(0),
                     )
                 },
                 None,

@@ -86,7 +86,9 @@ in `wz-land-steps.jsonl` of the clone's common git directory (`--records` names 
 end). Per window, as `flow` cuts them (`--since`, `--until`, `--split`; a commit stands for the
 time its first landing took effect), each step's seconds are given as count, p50, p90 and max, then
 the time a run spent on this machine (every step but `wait`, `land.sh --wait`'s time on the queue)
-and the runs a step refused. A run belongs to the window its first step ended in. A line that is
+and the runs a step refused, with how many of them each name refused (`by`: a gate, or the judgment of
+the preflight). Where the steps say the load of the machine as they ended (`load`), that time and the
+preflight's are given again by it, the runs in four equal groups. A run belongs to the window its first step ended in. A line that is
 not a step of this form is counted and passed over (docs/design/land-submit-side.md, 6).
 
 Usage:
@@ -107,10 +109,12 @@ import json
 import math
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -815,11 +819,32 @@ def submit_runs(steps: list[dict]) -> dict[str, dict]:
     that ended non-zero)."""
     runs: dict[str, dict] = {}
     for row in steps:
-        run = runs.setdefault(row["run"], {"at": row["at"], "steps": {}, "refused": False})
+        run = runs.setdefault(row["run"], {"at": row["at"], "steps": {}, "refused": False, "by": [], "loads": []})
         run["at"] = min(run["at"], row["at"])
         run["steps"].setdefault(row["step"], []).append(float(row["secs"]))
         run["refused"] = run["refused"] or row["rc"] != 0
+        by, load = row.get("by"), row.get("load")
+        run["by"] += [name for name in by if isinstance(name, str)] if isinstance(by, list) else []
+        run["loads"] += [float(load)] if isinstance(load, (int, float)) and not isinstance(load, bool) else []
     return runs
+
+
+def here_secs(run: dict) -> float:
+    """What the run took on the machine it was called on."""
+    return sum(s for step, held in run["steps"].items() if step not in QUEUE_WAITS for s in held)
+
+
+def by_load(held: list[dict]) -> list[str]:
+    """The seconds of the runs that say the machine's load, in four equal groups of the median of what each says."""
+    said = sorted((run for run in held if run["loads"]), key=lambda run: statistics.median(run["loads"]))
+    out: list[str] = []
+    for no in range(4):
+        group = said[no * len(said) // 4:(no + 1) * len(said) // 4]
+        if group:
+            low, high = (statistics.median(run["loads"]) for run in (group[0], group[-1]))
+            out.append(f"    load {f'{low:.0f}-{high:.0f}':<13} {summary([here_secs(run) for run in group], secs_said)}; preflight "
+                       f"{summary([s for run in group for s in run['steps'].get('preflight', [])], secs_said)}")
+    return out
 
 
 def secs_said(secs: float) -> str:
@@ -845,8 +870,10 @@ def render_submit(runs: dict[str, dict], start: int, end: int, cuts: list[int], 
         for name in names:
             values = [s for r in held for s in r["steps"].get(name, [])]
             out.append(f"    {name:<18} {summary(values, secs_said)}")
-        here = [sum(s for k, v in r["steps"].items() if k not in QUEUE_WAITS for s in v) for r in held]
-        out.append(f"    {'on this machine':<18} {summary(here, secs_said)}")
+        out.append(f"    {'on this machine':<18} {summary([here_secs(r) for r in held], secs_said)}")
+        out += by_load(held)
+        refusers = Counter(name for r in held for name in r["by"])
+        out += [f"    refused by {name}: {count}" for name, count in sorted(refusers.items(), key=lambda one: (-one[1], one[0]))]
     if bad:
         out.append(f"  {bad} line(s) of the file are no step of this form and were passed over")
     return out
@@ -1364,6 +1391,18 @@ def selftest() -> int:
            [ln.split()[0] for ln in said[2:9]],
            ["descriptor", "preflight", "wait", "cleanup", "on", "window", "descriptor"])
     expect("the lines passed over are said", said[-1].strip().startswith("4 line(s)"), True)
+    # Red when a run is put by another load than its own, or a refusal is counted for a window it is not of.
+    lines = [json.dumps({"v": 1, "run": f"r{no}", "head": "h", "step": step, "secs": secs, "rc": len(by), "at": 1000 + no, "load": load,
+                         **({"by": by} if by else {})})
+             for no, load in enumerate((80.5, 3.0, 40.0, 9.0, 20.0)) for step, secs, by in (
+                 ("round", 1.0, []), ("preflight", load / 2, ["gate:2", "size-register"][:no] if no < 2 or no == 4 else []))]
+    loaded = render_submit(submit_runs(parse_steps("\n".join(lines))[0]), 1000, 1005, [1003], "f", 0)
+    expect("the runs are given by the load they said, and what refused them by its name",
+           [" ".join(ln.split()) for ln in loaded if ln.startswith(("    load", "    refused"))],
+           ["load 3-3 1: 2.5s/2.5s/2.5s; preflight 1: 1.5s/1.5s/1.5s", "load 40-40 1: 21s/21s/21s; preflight 1: 20s/20s/20s",
+            "load 80-80 1: 41s/41s/41s; preflight 1: 40s/40s/40s", "refused by gate:2: 1",
+            "load 9-9 1: 5.5s/5.5s/5.5s; preflight 1: 4.5s/4.5s/4.5s", "load 20-20 1: 11s/11s/11s; preflight 1: 10s/10s/10s",
+            "refused by gate:2: 1", "refused by size-register: 1"])
 
     failed = arms.count(False)
     print(f"land-flow-stats selftest: {len(arms) - failed}/{len(arms)} arm(s) pass")

@@ -1,0 +1,15 @@
+title = "a key's declaration has an entry of its own"
+design = "docs/size/steps/decl-receive.md"
+section = "52"
+status = "branch"
+branch = "drx-key-door-1227"
+change = "I189e6880c98299da068f8c72fa4182cd613b26e3"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-58"]
+# A step for instructions and lines: one body more, for the kind that reads least.
+estimate = [-128, 448]
+deletes = ["the key's arm of SlotObserverOf::dispatch_declare_record"]
+# Of DRX-55 to DRX-59 as they landed, at 400fc1c579b against c9f8848a74: owed at the replacement's finish.
+measured = ["nostd=+96", "pdef=+608", "api=+704", "ship=+672"]

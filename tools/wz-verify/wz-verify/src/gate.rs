@@ -44,7 +44,7 @@ pub type Docstring = &'static str;
 
 /// What a run of a gate reads beside the sources of the binary, as its port declares it in
 /// `const READS` (returned by [`Gate::reads`]), so a plan keeps what a captured run printed by
-/// the digest of what it reads. `scripts/lib/lane_digest.py` and `wz-plan` read the declaration
+/// the digest of what it reads. `scripts/lib/lane_digest.py` reads the declaration
 /// from the port's file, in the form rustfmt writes and with the fields in this order; the
 /// binary's sources are what `scripts/wz-verify.sh` builds, which no port lists. Every run of a
 /// gate that declares it is held to it ([`held_main`]): what the run read and the declaration

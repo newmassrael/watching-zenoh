@@ -70,6 +70,10 @@ where
         self.0.verified_peer_zid()
     }
 
+    fn request_id_bits(&self) -> wz_session_core::wire_id::RequestIdBits {
+        self.0.request_id_bits()
+    }
+
     fn peer_remote_bound(&self) -> Option<Bound> {
         self.0.peer_remote_bound()
     }
@@ -129,6 +133,14 @@ where
     ) -> Result<(), UnsentShared> {
         self.0
             .try_send_encoded_push_qos(push, reliable, express, priority)
+    }
+
+    fn hold_replies(&self) -> bool {
+        self.0.hold_replies()
+    }
+
+    fn release_replies(&self) {
+        self.0.release_replies(true);
     }
 
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {

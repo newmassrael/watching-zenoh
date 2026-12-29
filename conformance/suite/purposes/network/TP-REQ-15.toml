@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REQ-2", words = ["a Request without the target extension is best matching"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends the Requests 1 to 20 on a/b, each once the UT is indicated the query of the one before, and the UT then replies to the 20 queries and ends them, one after the other."
+then = "The UT indicates a query of each Request, and of each the LT reads one Response and then one ResponseFinal, and nothing of a Request before its query is answered or after it is ended."

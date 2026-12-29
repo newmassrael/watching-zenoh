@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUT-1 (purposes/network.toml): an attachment is written and read
+  TP-PUT-1 (purposes/network): an attachment is written and read
   beside the payload of a Put.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

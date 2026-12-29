@@ -1,0 +1,12 @@
+title = "a listener's kind is stated beside its callback"
+design = "docs/size/steps/decl-receive.md"
+section = "59"
+status = "branch"
+branch = "drx-declare-side-1228"
+change = "I3a99b66f70c61db1366c537bbbda781f06faea42"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-71", "ALLOC-one-ask"]
+estimate = [-120, 0]
+deletes = ["two of the three readings of a listener's callback for its kind as its row is written"]

@@ -53,7 +53,7 @@ use std::time::Duration;
 
 use wz_integration_tests::common::{
     ask_once, assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_core_example_binary,
+    spawn_on_ephemeral_port, start_once, wz_ap_demo_binary, zenoh_core_example_binary, Door,
 };
 
 /// The keyexpr both queryables cover and the querier asks INSIDE of. The
@@ -136,61 +136,34 @@ fn spawn_wz_router() -> (
     (guard, reader, format!("tcp/127.0.0.1:{port}"))
 }
 
-/// Spawn a real zenoh `z_queryable` as a CLIENT of `endpoint`, returning once it
-/// has opened its session and declared. Same retry-on-transient-open-failure
-/// shape as the pico spawn helpers, for the same reason: a session that fails to
-/// open is a flake, not a finding.
+/// Start a real zenoh `z_queryable` as a client of `endpoint`, returned once it is at its
+/// declaration.
 fn spawn_declared_zenoh_queryable(
     z_queryable: &std::path::Path,
     payload: &str,
     complete: bool,
     endpoint: &str,
 ) -> (wz_integration_tests::common::ChildGuard, std::fs::File) {
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_queryable stdout");
-        let out_writer = out.try_clone().expect("dup z_queryable stdout handle");
-        let mut out_reader = out;
-        let mut cmd = Command::new("stdbuf");
-        cmd.args(["-oL", "-eL"]).arg(z_queryable).args([
-            "-k",
-            QABL_KEY,
-            "-p",
-            payload,
-            "-m",
-            "client",
-            "-e",
-            endpoint,
-            "--no-multicast-scouting",
-        ]);
-        if complete {
-            cmd.arg("--complete");
-        }
-        let mut child = wz_integration_tests::common::ChildGuard::wrap(
-            "z_queryable (zenoh)",
-            cmd.stderr(Stdio::from(
-                out_writer.try_clone().expect("dup stderr handle"),
-            ))
-            .stdout(Stdio::from(out_writer))
-            .spawn()
-            .expect("spawn z_queryable via stdbuf"),
-        );
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let cap = read_captured(&mut out_reader);
-            if cap.contains(QABL_READY) {
-                return (child, out_reader);
-            }
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.child_mut().kill();
-        let _ = child.child_mut().wait();
-        eprintln!("z_queryable open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-    }
-    panic!("zenoh z_queryable failed to declare against the wz --router after {ATTEMPTS} attempts");
+    let mut args = vec![
+        "-k",
+        QABL_KEY,
+        "-p",
+        payload,
+        "-m",
+        "client",
+        "-e",
+        endpoint,
+        "--no-multicast-scouting",
+    ];
+    args.extend(complete.then_some("--complete"));
+    start_once(
+        "z_queryable (zenoh)",
+        z_queryable,
+        &args,
+        Door::Dials(endpoint),
+        QABL_READY,
+        tempfile::tempfile().expect("tempfile for z_queryable stdout"),
+    )
 }
 
 /// Run one `z_get` leg to completion and return its stdout. `target` is `None`

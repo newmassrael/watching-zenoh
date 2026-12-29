@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-CLOSE-3", words = ["A node that closes ... reason generic", "and nothing after it."] },
+    { of = "B-CLOSE-1", words = ["Close: header flags", "and Z, bit 6 reserved. Then one reason byte"] },
+    { of = "B-CLOSE-2", words = ["The Close reasons: generic 0x00"] },
+    { of = "B-ENC-7", words = ["Close 0x03"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SESSION-CLOSE"]
+with = "A session of one link is established."
+when = "The UT closes the session."
+then = "The LT reads a Close of reason generic (0x00) whose bit 6 is clear, with S set or clear, and nothing after it on the link."

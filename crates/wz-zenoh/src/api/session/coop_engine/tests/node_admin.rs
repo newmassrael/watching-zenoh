@@ -81,6 +81,29 @@ fn a_router_lists_its_sessions_publisher_and_querier_while_they_are_declared() {
     assert!(listed("querier").is_empty());
 }
 
+/// A router whose admin space may be read answers a get of its resource snapshot, one document at
+/// `zext/@/<zid>/snapshot`, and one that may not be read answers it with nothing. Turned red by a
+/// node that declares no queryable on the key, or answers past the permission.
+#[cfg(feature = "resource-snapshot")]
+#[test]
+fn a_router_answers_its_resource_snapshot_where_its_admin_space_may_be_read() {
+    let world = World::new();
+    let router = router(&world, &format!("{:?}", World::locator(0)), "");
+    let key = format!("zext/@/{}/snapshot", router.zid());
+    assert_eq!(answered_on(&world, &router, key.clone()), vec![key]);
+
+    let unread = world.opened(
+        &format!(
+            r#"{{ mode: "router", listen: {{ endpoints: [{:?}] }},
+                  adminspace: {{ enabled: true, permissions: {{ read: false, write: false }} }} }}"#,
+            World::locator(1)
+        ),
+        "a router whose space may not be read opens",
+    );
+    let key = format!("zext/@/{}/snapshot", unread.zid());
+    assert!(answered_on(&world, &unread, key).is_empty());
+}
+
 /// A router tells its subscriber of the transport and of the link another router's dial makes, one
 /// sample each, the link with the priorities and the reliability its dialled address stated.
 /// Turned red by a transport or a link told to no subscriber or twice, or a row that does not say

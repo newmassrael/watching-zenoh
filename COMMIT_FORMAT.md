@@ -66,6 +66,11 @@ Change-Id: I<40 hex digits>
 - Work taken from another branch is taken with `git cherry-pick`, which keeps
   its Change-Id. Work written again in a commit of its own names what it
   replaces: `Supersedes: <that commit's Change-Id>`.
+- A commit that takes back what landed says so the same way, one line for each
+  commit it takes back. Without it, a commit on main that writes main's older
+  text back is refused, by the `commit-msg` hook and before a landing
+  (`scripts/lib/stale_base_gate.py`): that is what `git reset --soft
+  origin/main` makes once main has moved.
 - A commit that repays a unit red on main (a row of `deploy/red-lanes.json`)
   says so with `Repays: <unit>` in the same paragraph, one line per unit
   (`C1co`, a part `C1cs:shard-0-of-2`, a hosted job `job:pico-dll-windows`,

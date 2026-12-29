@@ -71,7 +71,9 @@
 //! zenoh `propagate_forget_simple_subscription/_queryable`) is a SEPARATE unit
 //! (R311y151). It reaches every face `told` names, whether or not an interest of the face is
 //! still live: ending an interest keeps what was declared to the face (see
-//! [`remove_interest`](FutureInterestStore::remove_interest)).
+//! [`remove_interest`](FutureInterestStore::remove_interest)), but for a face of a peer hat, which
+//! is told no more of what no interest of it asks for
+//! ([`end_interest`](FutureInterestStore::end_interest)).
 //!
 //! ## Persistent, and written only where it changes
 //!
@@ -189,7 +191,9 @@ impl InterestOrigin {
 /// What a face is to the store beside its interests and what it was told.
 #[derive(Debug, Clone, Copy)]
 struct AskingFace {
-    /// Whether the push paths may reach this face — see [`InterestOrigin`].
+    /// Whether the push paths may reach this face — see [`InterestOrigin`]. The role its interests
+    /// are held under; a face told all with nothing asked holds none, and is pushed to under the
+    /// role it is told by ([`FutureInterestStore::pushes_for_new_in`]).
     origin: InterestOrigin,
     /// Per-face monotonic decl-id source. Ids start at 1 (0 is a NON-future
     /// current-dump reply id and pico's declarations-propagation sentinel, so any
@@ -278,26 +282,31 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
             .origin
     }
 
-    /// The replies the interests want for a newly-learned `new_ke`: each face, the reply keyexpr,
-    /// and whether it aggregates, in order. A key that one interest of a face aggregates and
-    /// another asks for as a resource is the aggregate, so that it is folded once.
+    /// The replies the faces the push paths may reach are owed for a newly-learned `new_ke`: each
+    /// face, the reply keyexpr, whether it aggregates, and the role the face is reached under, in
+    /// order. One of `told_all` is owed the key itself, whatever it asked for. A key that one
+    /// interest of a face aggregates and another asks for as a resource is the aggregate, so that
+    /// it is folded once.
     fn replies_for<'a>(
         &'a self,
         keys: &'a KeyTree,
         new_ke: &'a str,
-    ) -> Vec<(FaceId, &'a str, bool)> {
+        told_all: impl Iterator<Item = (FaceId, InterestOrigin)>,
+    ) -> Vec<(FaceId, &'a str, bool, InterestOrigin)> {
+        let mut replies: Vec<_> = told_all
+            .map(|(face, role)| (face, new_ke, false, role))
+            .collect();
         // Every declaration asks, and most nodes hold no future interest.
-        if self.interests.is_empty() {
-            return Vec::new();
+        if !self.interests.is_empty() {
+            for (target, holders) in self.interests.on(keys).keys_intersecting(new_ke) {
+                replies.extend(holders.declarations().filter_map(|(face, asked)| {
+                    let role = self.pushed_to(face)?;
+                    let reply_ke = if asked.aggregate { target } else { new_ke };
+                    Some((face, reply_ke, asked.aggregate, role))
+                }));
+            }
         }
-        let mut replies = Vec::new();
-        for (target, holders) in self.interests.on(keys).keys_intersecting(new_ke) {
-            replies.extend(holders.declarations().map(|(face, asked)| {
-                let reply_ke = if asked.aggregate { target } else { new_ke };
-                (face, reply_ke, asked.aggregate)
-            }));
-        }
-        replies.sort_unstable();
+        replies.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         replies.dedup_by(|again, kept| {
             let same = (again.0, again.1) == (kept.0, kept.1);
             if same {
@@ -350,7 +359,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     }
 
     /// Whether `face` was told `reply_ke` with `value` already: interning it pushes nothing.
-    fn told_as(&self, keys: &KeyTree, face: FaceId, reply_ke: &str, value: V) -> bool {
+    pub(crate) fn told_as(&self, keys: &KeyTree, face: FaceId, reply_ke: &str, value: V) -> bool {
         self.told
             .on(keys)
             .only(face, reply_ke)
@@ -404,8 +413,13 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         self.faces.get_mut_or_insert_with(face, || AskingFace::NEW)
     }
 
-    /// Drop the entry of a face left with no interest and nothing told.
+    /// Drop the entry of a face left with no interest and nothing told. A face of a peer hat keeps
+    /// its own until it goes: it may still hold what this store forgot in silence
+    /// ([`end_interest`](Self::end_interest)), so none of its ids is given again.
     fn drop_if_idle(&mut self, face: FaceId) {
+        if self.faces.get(&face).map(|entry| entry.origin) == Some(InterestOrigin::PeerHat) {
+            return;
+        }
         if !self.interests.declares(face) && !self.told.declares(face) {
             self.faces.remove(&face);
         }
@@ -572,6 +586,9 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// region a face is in, so that a declaration made in a region served by the peer hat is
     /// not pushed to another face of it, and which faces a derived declaration of one region
     /// is meant for.
+    ///
+    /// `told_all` are the faces told every declaration with nothing asked, each once and with the
+    /// role it is told by, which the router's table of its faces says and this store does not.
     pub fn pushes_for_new_in<
         R: Fn(FaceId, InterestOrigin) -> bool,
         F: Fn(&KeyTree, &str, FaceId, bool) -> V,
@@ -580,19 +597,17 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         keys: &mut KeyTree,
         new_ke: &str,
         origin: Option<FaceId>,
+        told_all: impl Iterator<Item = (FaceId, InterestOrigin)>,
         reaches: R,
         value_of: F,
     ) -> Vec<(FaceId, String, u64, V)> {
         // Read: the reply kes each asking face wants and the value each would carry, kept only
         // where interning would push (a new reply ke or a changed value).
         let mut to_push: Vec<(FaceId, String, V)> = Vec::new();
-        for (face, reply_ke, aggregate) in self.replies_for(keys, new_ke) {
+        for (face, reply_ke, aggregate, role) in self.replies_for(keys, new_ke, told_all) {
             if origin == Some(face) {
                 continue; // never echo a declaration back to the face that sourced it
             }
-            let Some(role) = self.pushed_to(face) else {
-                continue;
-            };
             if !reaches(face, role) {
                 continue;
             }
@@ -638,6 +653,52 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         removed
     }
 
+    /// End `face`'s FUTURE interest `interest_id` in subscribers or queryables: an inbound
+    /// `Interest(Final)`. Returns `true` if the face held one.
+    ///
+    /// A client's is [`remove_interest`](Self::remove_interest). A face of a peer hat is besides
+    /// told nothing more of what no interest it still holds asks for: that is forgotten here and
+    /// not retracted, and its withdrawal reaches the face no more, as upstream's peer hat forgets it
+    /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `.remove_simple_resource_interest(msg.id);`). Upstream's record of the tokens it declared
+    /// outlives the interest under either hat, so the end of an interest in tokens is
+    /// `remove_interest` for both.
+    pub fn end_interest(&mut self, keys: &mut KeyTree, face: FaceId, interest_id: u64) -> bool {
+        let Some(ended) = self.interests.remove_id(keys, face, interest_id) else {
+            return false;
+        };
+        if self.origin_of(face) == InterestOrigin::PeerHat {
+            let told = self.told.on(keys);
+            let unasked: Vec<String> = told
+                .keys_intersecting(&ended)
+                .into_iter()
+                .map(|(reply_ke, _)| reply_ke)
+                .filter(|reply_ke| told.only(face, reply_ke).is_some())
+                .filter(|reply_ke| !self.asks_for(keys, face, reply_ke))
+                .map(ToOwned::to_owned)
+                .collect();
+            for reply_ke in unasked {
+                self.told.remove_only(keys, face, &reply_ke);
+            }
+        }
+        self.drop_if_idle(face);
+        true
+    }
+
+    /// Whether an interest `face` holds asks for the reply `reply_ke`: an aggregate one for its
+    /// target alone, any other for every key it meets.
+    fn asks_for(&self, keys: &KeyTree, face: FaceId, reply_ke: &str) -> bool {
+        self.interests
+            .on(keys)
+            .keys_intersecting(reply_ke)
+            .into_iter()
+            .any(|(target, holders)| {
+                holders
+                    .declarations()
+                    .any(|(at, asked)| at == face && (!asked.aggregate || target == reply_ke))
+            })
+    }
+
     /// A declaration for `withdrawn_ke` was WITHDRAWN (R311y151 undeclare-push) —
     /// return the `(face, reply keyexpr, decl id)` UNDECLARE pushes to emit and
     /// REMOVE their now-stale `told` entries: one per pushed reply ke that
@@ -657,12 +718,13 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// [`re_pushes_for_withdrawn`](Self::re_pushes_for_withdrawn), R311y153 — NOT
     /// touched here, since this method is value-agnostic).
     ///
-    /// `still_backed(reply_ke, aggregate)` is told whether the reply ke was declared for, or
+    /// `still_backed(reply_ke, face, aggregate)` is told the face, since what a face declares
+    /// itself backs nothing it was told, and whether the reply ke was declared for, or
     /// is now the target of, an aggregate interest of the face: only such a reply stands for
     /// everything its target meets, so it alone stays backed by a declaration that merely
     /// intersects it. A reply for a resource is backed while something is declared on that
     /// very key.
-    pub fn forgets_for_withdrawn<B: Fn(&KeyTree, &str, bool) -> bool>(
+    pub fn forgets_for_withdrawn<B: Fn(&KeyTree, &str, FaceId, bool) -> bool>(
         &mut self,
         keys: &mut KeyTree,
         withdrawn_ke: &str,
@@ -675,7 +737,10 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// the retraction of what self advertised into one region, which the faces of that region
     /// alone were told, and which is backed by what the OTHER regions hold, so the caller's
     /// `still_backed` is that region's.
-    pub fn forgets_for_withdrawn_in<R: Fn(FaceId) -> bool, B: Fn(&KeyTree, &str, bool) -> bool>(
+    pub fn forgets_for_withdrawn_in<
+        R: Fn(FaceId) -> bool,
+        B: Fn(&KeyTree, &str, FaceId, bool) -> bool,
+    >(
         &mut self,
         keys: &mut KeyTree,
         withdrawn_ke: &str,
@@ -686,7 +751,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         // intersects the reply ke) that are now unbacked, by face.
         let mut to_forget: Vec<(FaceId, String)> = Vec::new();
         for (face, reply_ke, _, aggregate) in self.told_about(keys, withdrawn_ke) {
-            if reaches(face) && !still_backed(keys, reply_ke, aggregate) {
+            if reaches(face) && !still_backed(keys, reply_ke, face, aggregate) {
                 to_forget.push((face, reply_ke.to_owned()));
             }
         }
@@ -873,15 +938,18 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         self.faces.len()
     }
 
-    /// Test-only: require the faces with an entry to be those with an interest or something told.
+    /// Test-only: require the faces with an entry to be those with an interest or something told, and
+    /// those of a peer hat that had one.
     #[cfg(test)]
     fn assert_faces(&self) {
         for face in self.interests.faces().chain(self.told.faces()) {
             assert!(self.faces.get(&face).is_some(), "{face:?} holds no entry");
         }
-        for (face, _) in self.faces.iter() {
+        for (face, entry) in self.faces.iter() {
             assert!(
-                self.interests.declares(*face) || self.told.declares(*face),
+                self.interests.declares(*face)
+                    || self.told.declares(*face)
+                    || entry.origin == InterestOrigin::PeerHat,
                 "{face:?} holds nothing beside its entry"
             );
         }
@@ -928,7 +996,8 @@ mod tests {
             origin: Option<FaceId>,
             value_of: F,
         ) -> Vec<(FaceId, String, u64, V)> {
-            self.pushes_for_new_in(keys, new_ke, origin, |_, _| true, value_of)
+            let told_all = core::iter::empty();
+            self.pushes_for_new_in(keys, new_ke, origin, told_all, |_, _| true, value_of)
         }
     }
 
@@ -945,6 +1014,50 @@ mod tests {
         assert!(keys.find("demo/a").is_some(), "what was told");
         assert!(store.purge_face(&mut keys, face(1)));
         assert!(keys.is_empty());
+    }
+
+    /// A face told all with nothing asked is pushed each key once, holds nothing here before the
+    /// first and nothing once the last is withdrawn, and one that asked is pushed what it asked for
+    /// beside it. Turned red by a store that reads its interests alone, or that takes each face it
+    /// holds for one told all (`replies_for`).
+    #[test]
+    fn a_face_that_asks_for_everything_is_pushed_every_key() {
+        let mut keys = KeyTree::new(keys());
+        let mut store = FutureSubStore::new(&mut keys);
+        store.store_interest(&mut keys, face(3), 7, "demo/*".to_owned(), false);
+        let pushed = |store: &mut FutureSubStore, keys: &mut KeyTree, key: &str| {
+            let told_all = [
+                (face(2), InterestOrigin::PeerHat),
+                (face(1), InterestOrigin::Client),
+            ];
+            let from = Some(face(2));
+            let any = |_, _| true;
+            let all = told_all.into_iter();
+            let pushes = store.pushes_for_new_in(keys, key, from, all, any, |_, _, _, _| ());
+            let to: Vec<_> = pushes.into_iter().map(|(to, ..)| to).collect();
+            to
+        };
+        assert_eq!(store.face_count(), 1, "the face that asked alone");
+        for (key, to) in [
+            ("demo/a", &[face(1), face(3)][..]),
+            ("other/b", &[face(1)][..]),
+        ] {
+            assert_eq!(
+                pushed(&mut store, &mut keys, key),
+                to,
+                "all but the declarer"
+            );
+            assert!(pushed(&mut store, &mut keys, key).is_empty(), "told once");
+        }
+        for key in ["demo/a", "other/b"] {
+            store.forgets_for_withdrawn(&mut keys, key, |_, _, _, _| false);
+        }
+        assert_eq!(
+            store.face_count(),
+            1,
+            "nothing is kept of a face told nothing"
+        );
+        store.assert_faces();
     }
 
     /// The rows the store holds are its interests, one per face and id whatever the role it is
@@ -984,7 +1097,7 @@ mod tests {
             .pushes_for_new(&mut keys, "demo/a", None, info)
             .is_empty());
         assert!(store
-            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
             .is_empty());
         store.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
         let pushed = store.pushes_for_new(&mut keys, "demo/a", None, info);
@@ -993,14 +1106,14 @@ mod tests {
         assert!(store
             .pushes_for_new(&mut keys, "demo/b", None, info)
             .is_empty());
-        let forgets = store.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false);
+        let forgets = store.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false);
         assert_eq!(
             forgets,
             [(face(1), "demo/a".to_owned(), pushed[0].2)],
             "what was declared is retracted after the interest ended"
         );
         assert!(store
-            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
             .is_empty());
         assert_eq!(store.face_count(), 0, "a face holding nothing is gone");
         store.assert_faces();
@@ -1257,7 +1370,7 @@ mod tests {
         assert_eq!(pushed, [(face(1), "demo/key".to_owned(), 1_u64, ())]);
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert_eq!(s.interest_count(&keys, face(1)), 0);
-        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/key", |_, _, _| false);
+        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/key", |_, _, _, _| false);
         assert_eq!(
             forgets,
             [(face(1), "demo/key".to_owned(), 1_u64)],
@@ -1282,10 +1395,75 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].2, 2, "id 1 is still the face's row for demo/a");
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false),
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false),
             [(face(1), "demo/a".to_owned(), 1_u64)],
             "the earlier row keeps its own id"
         );
+        s.assert_faces();
+    }
+
+    /// The end of an interest of a peer hat's face forgets what it alone asked for: that is
+    /// retracted no more, is told again to an interest that comes, and its id is given to nothing
+    /// else, while what another interest of the face asks for stays. A client's ends without any of
+    /// it (the CONTROL). Turned red by an `end_interest` that forgets for no face, for every one, or
+    /// whatever else the face asks for, or by an entry dropped with its ids (`drop_if_idle`).
+    #[test]
+    fn an_ended_interest_of_a_peer_hats_face_forgets_what_it_alone_asked_for() {
+        for peer in [true, false] {
+            let mut keys = KeyTree::new(keys());
+            let mut s = FutureSubStore::new(&mut keys);
+            let ask = |s: &mut FutureSubStore, keys: &mut KeyTree, id, target: &str| {
+                if peer {
+                    s.store_peer_hat_interest(keys, face(1), id, target.to_owned(), false);
+                } else {
+                    s.store_interest(keys, face(1), id, target.to_owned(), false);
+                }
+            };
+            let push = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<u64> {
+                s.pushes_for_new(keys, key, Some(face(9)), |_, _, _, _| ())
+                    .into_iter()
+                    .map(|(_, _, id, ())| id)
+                    .collect()
+            };
+            let forget = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<u64> {
+                s.forgets_for_withdrawn(keys, key, |_, _, _, _| false)
+                    .into_iter()
+                    .map(|(_, _, id)| id)
+                    .collect()
+            };
+            ask(&mut s, &mut keys, 7, "demo/**");
+            ask(&mut s, &mut keys, 8, "demo/b");
+            assert_eq!(push(&mut s, &mut keys, "demo/a"), [1]);
+            assert_eq!(push(&mut s, &mut keys, "demo/b"), [2]);
+            assert!(!s.end_interest(&mut keys, face(1), 5), "never asked");
+            assert!(s.end_interest(&mut keys, face(1), 7));
+            let retracted = forget(&mut s, &mut keys, "demo/a");
+            assert_eq!(retracted, if peer { vec![] } else { vec![1] });
+            assert_eq!(forget(&mut s, &mut keys, "demo/b"), [2], "still asked for");
+            assert!(s.end_interest(&mut keys, face(1), 8));
+            s.assert_faces();
+            ask(&mut s, &mut keys, 9, "demo/a");
+            let next = push(&mut s, &mut keys, "demo/a");
+            assert_eq!(next, if peer { [3] } else { [1] }, "peer: {peer}");
+        }
+    }
+
+    /// An aggregate interest asks for its own target alone, so what a peer hat's face was told of a
+    /// key the target meets goes with the interest that asked for the key, and the target's own
+    /// answer stays until the aggregate one ends. Turned red by an `asks_for` that reads an aggregate
+    /// interest as any other.
+    #[test]
+    fn an_aggregate_interest_left_keeps_its_own_target_alone() {
+        let mut keys = KeyTree::new(keys());
+        let mut s = FutureSubStore::new(&mut keys);
+        s.store_peer_hat_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_peer_hat_interest(&mut keys, face(1), 8, "demo/a".to_owned(), false);
+        let told = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
+        assert_eq!(told.len(), 2, "each interest its own: {told:?}");
+        assert!(s.end_interest(&mut keys, face(1), 8));
+        let left = s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false);
+        let left: Vec<_> = left.into_iter().map(|(_, key, _)| key).collect();
+        assert_eq!(left, ["demo/**"]);
         s.assert_faces();
     }
 
@@ -1307,7 +1485,7 @@ mod tests {
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert_eq!(s.face_count(), 1, "a face holding a row is kept");
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
                 .len(),
             1
         );
@@ -1326,7 +1504,7 @@ mod tests {
         assert!(s.purge_face(&mut keys, face(1)));
         assert_eq!(s.face_count(), 0);
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
                 .is_empty(),
             "a purged face is told nothing"
         );
@@ -1342,8 +1520,9 @@ mod tests {
     fn a_reply_declared_for_an_aggregate_interest_stays_one_after_the_interest_ends() {
         // The forwarder's backing rule, with `demo/b` still declared: an aggregate reply is
         // backed by anything under it, a reply for a resource only by its own key.
-        let backed =
-            |_: &KeyTree, reply_ke: &str, aggregate: bool| aggregate || reply_ke == "demo/b";
+        let backed = |_: &KeyTree, reply_ke: &str, _: FaceId, aggregate: bool| {
+            aggregate || reply_ke == "demo/b"
+        };
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
@@ -1355,7 +1534,7 @@ mod tests {
             "the aggregate is still backed by demo/b"
         );
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/b", |_, _, _| false),
+            s.forgets_for_withdrawn(&mut keys, "demo/b", |_, _, _, _| false),
             [(face(1), "demo/**".to_owned(), 1_u64)],
             "and is retracted with its last backer"
         );
@@ -1372,7 +1551,7 @@ mod tests {
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert!(s.remove_interest(&mut keys, face(1), 8));
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "demo/x", |_, _, aggregate| aggregate)
+            s.forgets_for_withdrawn(&mut keys, "demo/x", |_, _, _, aggregate| aggregate)
                 .is_empty(),
             "the reply was recorded as an aggregate when the aggregate interest was answered"
         );
@@ -1510,7 +1689,7 @@ mod tests {
         let pushed = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(pushed.len(), 1);
         let pushed_id = pushed[0].2;
-        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _| false);
+        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _, _| false);
         assert_eq!(forgets.len(), 1, "the unbacked reply ke is undeclared");
         assert_eq!(forgets[0].0, face(1));
         assert_eq!(
@@ -1537,7 +1716,7 @@ mod tests {
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
         let _ = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| true)
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| true)
                 .is_empty(),
             "a reply ke still backed by another sub is not undeclared",
         );
@@ -1558,7 +1737,7 @@ mod tests {
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _, _| false)
                 .len(),
             1
         );
@@ -1578,7 +1757,7 @@ mod tests {
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "other/key", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "other/key", |_, _, _, _| false)
                 .is_empty(),
             "a withdrawal outside the pushed reply ke does not undeclare",
         );
@@ -1596,7 +1775,7 @@ mod tests {
             info(true)
         });
         assert_eq!(pushed.len(), 1);
-        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/svc", |_, _, _| false);
+        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/svc", |_, _, _, _| false);
         assert_eq!(forgets.len(), 1);
         assert_eq!(
             forgets[0].2, pushed[0].2,
@@ -1830,7 +2009,7 @@ mod tests {
                         let withdrawn = draw.keyexpr();
                         let want = forgets_by_scan(&s, &keys, &withdrawn);
                         let got: Vec<(FaceId, String)> = s
-                            .forgets_for_withdrawn(&mut keys, &withdrawn, |_, reply_ke, _| {
+                            .forgets_for_withdrawn(&mut keys, &withdrawn, |_, reply_ke, _, _| {
                                 backed(reply_ke)
                             })
                             .into_iter()
@@ -1839,7 +2018,11 @@ mod tests {
                         assert_eq!(got, want, "seed {seed} step {step}: withdraw {withdrawn}");
                     }
                     7 => {
-                        s.remove_interest(&mut keys, f, draw.below(4));
+                        if draw.below(2) == 0 {
+                            s.remove_interest(&mut keys, f, draw.below(4));
+                        } else {
+                            s.end_interest(&mut keys, f, draw.below(4));
+                        }
                     }
                     _ => {
                         if draw.below(4) == 0 {

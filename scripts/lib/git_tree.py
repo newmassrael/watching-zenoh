@@ -1406,6 +1406,8 @@ _SCOPE_SELF = "scripts/lib/git_tree.py"
 SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
     (".githooks/pre-commit", "", "write-tree"):
         "the tree of the index being committed: the commit records the same tree",
+    (".githooks/commit-msg", "", "write-tree"):
+        "the tree of the index being committed: the commit records the same tree",
     ("scripts/lib/change-gates.sh", "_wz_change_asked", "write-tree"):
         "the selftest's own repository (git init in a temporary directory)",
     ("scripts/lib/derive_inputs.py", "write", SCOPE_HASH_WRITE):

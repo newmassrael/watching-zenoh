@@ -229,8 +229,6 @@ both.
   `rerun-if-env-changed=CC` of an unset `CC` is no read of a value here, and a machine where it is set
   builds otherwise under the same key. Holding every such name would make most keys machine-local;
   bx RFC 0084 records the environment the run saw, which is the check this needs.
-- **The Rust port's parity** (`wz-plan parity`) now has `named_reach` on both sides; it runs as its
-  own lane, not here.
 
 ## 12. One lane, one item
 

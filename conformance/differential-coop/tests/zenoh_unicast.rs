@@ -38,9 +38,6 @@ fn serial() -> MutexGuard<'static, ()> {
 /// which no outcome is judged.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// How long a liveliness get is left to answer before the asker's own query ends it.
-const LIVELINESS_GET: Duration = Duration::from_secs(1);
-
 /// A session of one of the two crates, as the scenarios drive it.
 trait Peer {
     /// The session's own id, as the crate writes it.
@@ -65,8 +62,9 @@ trait Peer {
     fn declare_token(&mut self, key: &str);
     /// Undeclare the token `declare_token` declared.
     fn undeclare_token(&mut self);
-    /// The keys of the tokens a liveliness get on `key` finds, sorted, or `None` when the get
-    /// did not end within three of its timeouts.
+    /// The keys of the tokens a liveliness get on `key` is handed up to its final, sorted, or
+    /// `None` when the get never ended. The get is asked with [`WAIT`], the guard against a hang:
+    /// one it ends was never sent its final, and is told by the error reply it ends with.
     fn liveliness_get(&self, key: &str) -> Option<Vec<String>>;
     /// Close the session.
     fn close(self: Box<Self>);
@@ -234,12 +232,12 @@ macro_rules! peer {
                         .session
                         .liveliness()
                         .get(key)
-                        .timeout(super::LIVELINESS_GET)
+                        .timeout(super::WAIT)
                         .wait()
                         .expect("asks");
                     let mut found = Vec::new();
                     loop {
-                        match replies.recv_timeout(super::LIVELINESS_GET * 3) {
+                        match replies.recv_timeout(super::WAIT * 3) {
                             Ok(Some(reply)) => found.push(match reply.result() {
                                 Ok(sample) => sample.key_expr().to_string(),
                                 Err(_) => "an error reply".to_owned(),

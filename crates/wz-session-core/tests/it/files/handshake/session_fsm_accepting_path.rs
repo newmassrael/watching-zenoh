@@ -172,8 +172,8 @@ fn r78_accepting_path_handshake_terminates_at_established() {
             trace.send_open_ack, 1,
             "the OpenSyn's transition must dispatch send_open_ack"
         );
-        // Established.onentry side effects (matches
-        // session_fsm_coverage.rs::r61 listener-path assertions).
+        // Established.onentry side effects, as `session_fsm_coverage` reads them of the
+        // machine's events alone.
         assert_eq!(
             trace.enable_rx_tx_regions, 1,
             "Established.onentry must enable rx/tx regions"
@@ -1220,11 +1220,11 @@ fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
     );
 }
 
-/// An acceptor refuses the InitSyn of a node of its own zid and answers it with no InitAck: a
-/// session of a node with itself holds no peer
+/// An acceptor refuses the InitSyn of a node of its own zid and answers it with no InitAck, its
+/// Close saying the link is to itself: a session of a node with itself holds no peer
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `Attempt to establish transport to itself`).
 /// The CONTROL is the same encoder's InitSyn of another zid, answered. Turned red by an Init
-/// admitted without its zid read against the session's.
+/// admitted without its zid read against the session's, or refused as one that does not read.
 #[test]
 fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
     use wz_session_core::driver_loop::DriverLoopOutcome as Outcome;
@@ -1265,6 +1265,11 @@ fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
             actions.trace_snapshot().send_init_ack_with_cookie,
             u32::from(!itself),
             "{zid:02x?}: an InitAck answers another node alone"
+        );
+        assert_eq!(
+            actions.close_reason(),
+            itself.then_some(wz_session_core::close_reason::CloseReason::ConnectionToSelf),
+            "{zid:02x?}"
         );
     }
 }

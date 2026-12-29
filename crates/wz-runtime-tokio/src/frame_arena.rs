@@ -9,12 +9,7 @@
 //! byte-stream link reads through. Until this module it also CHOSE its own
 //! destination: the moment a length prefix completed it ran
 //! `vec![0u8; w + payload_len]`, so a frame's storage was, by construction, a
-//! fresh heap allocation and nothing else. That single expression is what made
-//! `runtime-tokio-uring`'s first residual true rather than merely unbuilt —
-//! `IORING_OP_READ_FIXED` writes into a REGISTERED buffer, and a `Vec` conjured
-//! inside the loop can never be one, so there was no way to express the
-//! production wiring at all. The residual read as "nobody has wired it yet"; it
-//! was "the signature forbids it".
+//! fresh heap allocation and nothing else.
 //!
 //! ## Upstream's answer, read rather than invented
 //!
@@ -66,26 +61,7 @@
 //!
 //! ## What is NOT here, stated so a later round does not misread it
 //!
-//! The REGISTERED-SLOT arm, and R2746 moved HALF of it in. `crate::uring`'s
-//! `read_fixed_into` writes into a pool slot the kernel has pinned, and since
-//! R2746 that slot is one of `crate::link_rx_arena`'s: the ring registers that
-//! table and the read takes a `LinkRxFrame`, so the adapter and this module's
-//! production arm now share a destination type rather than aiming at different
-//! pools.
-//!
-//! (Plain backticks rather than an intra-doc link, deliberately: that module is
-//! `runtime-zero-copy`-gated and this one is only `transport-link-tcp`-gated,
-//! so a link would dangle in a tcp-without-zero-copy build.)
-//!
-//! What is STILL not here is the JOIN: `poll_framed` does not select the
-//! registered-slot arm. It brings the registration lifetime with it (buffers
-//! must outlive the ring) and upstream does NOT run its uring reads through the
-//! same framing loop — `rx_task_uring` is a separate task fed by ring
-//! completions. Deciding wz's shape for that is its own round, and it is
-//! `runtime-tokio-uring`'s first residual; this module is what makes either
-//! shape expressible.
-//!
-//! Upstream's RX BUFFER-SIZE KEY is likewise still on `crate::zenoh_config`'s
+//! Upstream's RX BUFFER-SIZE KEY is still on `crate::zenoh_config`'s
 //! upstream-inert list: the arena below takes the count as an argument, but its
 //! production callers pass the upstream DEFAULT rather than a parsed value, so
 //! the row asserting wz cannot act on that key remains true. Honouring it is now
@@ -538,24 +514,6 @@ impl RecycledBuf {
             Store::OneShot(bytes) => bytes,
         }
     }
-
-    /// The slot index this buffer occupies in its arena, if any.
-    ///
-    /// `None` for every buffer this module hands out: its ring is registered with no
-    /// kernel, so no read names one of its slots by an index. It exists so the
-    /// REGISTERED-SLOT arena described in the module docs can be added without
-    /// changing this type's shape — `IORING_OP_READ_FIXED` names its
-    /// destination by `buf_index`, so an arm that cannot answer this question
-    /// cannot be the uring one.
-    pub fn slot_idx(&self) -> Option<usize> {
-        None
-    }
-
-    /// The width of the storage behind the frame.
-    #[cfg(test)]
-    fn width(&self) -> usize {
-        self.storage().len()
-    }
 }
 
 impl AsRef<[u8]> for RecycledBuf {
@@ -653,20 +611,12 @@ pub(crate) fn link_arena(_rx_buffer_size: usize) -> LinkArena {
     crate::link_rx_arena::LinkRxArena::node()
 }
 
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The heap arm hands out exactly the width it was asked for.
-    #[test]
-    fn the_heap_arena_sizes_a_buffer_to_the_frame() {
-        let mut arena = HeapArena;
-        // Annotated because `Vec<u8>` carries several `AsRef` impls and the
-        // inference is genuinely ambiguous without it; naming the associated
-        // type is also the assertion that this arm's buffer IS a plain `Vec`.
-        let buf: <HeapArena as FrameArena>::Buf = arena.take(7);
-        assert_eq!(buf.len(), 7);
-    }
 
     /// A buffer taken from the population is GONE from it, and the SAME
     /// storage comes back once the frame that held it is done.
@@ -709,48 +659,6 @@ mod tests {
             third.as_ref()[0],
             0x5A,
             "the pooled buffer returns to the arena and is handed out again"
-        );
-    }
-
-    /// R2971 — THE COMPLETED FRAME IS THE POOLED BUFFER, in the default build's
-    /// arm: the frame a framing read hands up holds the buffer it was read into,
-    /// and the buffer goes home when the frame drops rather than when the read
-    /// completes.
-    ///
-    /// The population is the witness, as the mark is in the test above and for
-    /// the reason given there — an address could be a recycled allocation. A
-    /// frame that were a COPY would leave the buffer home the moment the read
-    /// returned, so "the population is empty while the frame is alive" is
-    /// exactly the claim, and it reds under the `to_vec` this replaced.
-    #[cfg(feature = "transport-link-tcp")]
-    #[tokio::test]
-    async fn a_completed_frame_holds_its_pooled_buffer_until_it_drops() {
-        let mut arena = RecyclingArena::new(1, MAX_FRAME);
-        let mut state: crate::ReadState<RecycledBuf> = crate::ReadState::Idle;
-        let payload = b"recycled, not copied";
-        let mut wire = (payload.len() as u16).to_le_bytes().to_vec();
-        wire.extend_from_slice(payload);
-        let mut src = &wire[..];
-
-        let event = crate::poll_framed(&mut state, &mut src, false, &mut arena).await;
-        let crate::LinkEvent::Rx(frame) = event else {
-            panic!("a complete frame is an Rx");
-        };
-        assert_eq!(frame.bytes, payload);
-        assert!(
-            frame.bytes.is_shared(),
-            "the frame is a range of lent storage"
-        );
-        assert_eq!(
-            arena.free_buffers(),
-            0,
-            "the frame holds the pooled buffer it was read into"
-        );
-        drop(frame);
-        assert_eq!(
-            arena.free_buffers(),
-            1,
-            "the buffer goes home when the frame drops"
         );
     }
 
@@ -826,168 +734,5 @@ mod tests {
         assert_eq!(arena.free_buffers(), 1);
         drop((second, third));
         assert_eq!(arena.free_buffers(), 2);
-    }
-
-    /// An overflow allocation is ONE-SHOT: it never joins the population, so a
-    /// burst cannot grow the pool past the size it was built with.
-    #[test]
-    fn an_overflow_buffer_never_joins_the_population() {
-        let mut arena = RecyclingArena::new(1, MAX_FRAME);
-        let held = arena.take(16);
-        // Three overflow buffers, taken and dropped while the pool is dry.
-        for _ in 0..3 {
-            drop(arena.take(16));
-        }
-        drop(held);
-        assert_eq!(
-            arena.free_buffers(),
-            1,
-            "only the buffer that came from the free list goes back to it"
-        );
-    }
-
-    /// A frame read while the pool is dry gets a whole batch of storage with no home, as
-    /// upstream's `alloc()` builds an object of the pool's own width: the frame is as long as
-    /// it is, and the box behind it is the stride.
-    #[test]
-    fn a_dry_pool_hands_out_a_batch_wide_buffer() {
-        const BATCH: usize = 16_000;
-        let mut arena = RecyclingArena::for_link(BATCH, BATCH);
-        let held = arena.take(16);
-        assert_eq!(arena.free_buffers(), 0, "the one pooled buffer is held");
-        let overflow = arena.take(1100);
-        assert_eq!(overflow.as_ref().len(), 1100, "the frame is its own length");
-        assert_eq!(
-            overflow.width(),
-            BATCH + MAX_PREFIX,
-            "the box behind a dry pool's frame is a batch and its prefix"
-        );
-        assert_eq!(
-            held.width(),
-            BATCH + MAX_PREFIX,
-            "CONTROL: the pooled buffer has the same stride"
-        );
-        drop(overflow);
-        drop(held);
-        assert_eq!(arena.free_buffers(), 1, "and only the pooled one goes home");
-    }
-
-    /// An arena wired before its handshake pools nothing and reads each frame into a fresh
-    /// buffer, as upstream's `recv` reads a handshake; settling it with the link's batch makes
-    /// the population, and the first settlement stands.
-    #[test]
-    fn an_arena_waits_for_the_links_batch_and_the_first_settlement_stands() {
-        let mut arena = RecyclingArena::awaiting_batch(131_070);
-        assert_eq!(arena.stride(), None);
-        let handshake = arena.take(100);
-        assert_eq!(handshake.as_ref().len(), 100);
-        assert_eq!(
-            handshake.width(),
-            MAX_FRAME,
-            "a handshake frame is read into a buffer any frame fits"
-        );
-        drop(handshake);
-        assert_eq!(arena.free_buffers(), 0, "a handshake buffer has no home");
-
-        let settler = arena.settler();
-        settler.settle(16_000);
-        assert_eq!(arena.stride(), Some(16_000 + MAX_PREFIX));
-        assert_eq!(arena.free_buffers(), 8);
-        settler.settle(u16::MAX as usize);
-        assert_eq!(
-            arena.free_buffers(),
-            8,
-            "a second settlement changes nothing"
-        );
-
-        // A settler whose arena is gone settles nothing and does not fail.
-        drop(arena);
-        settler.settle(16_000);
-    }
-
-    /// A frame wider than the population's stride is served rather than
-    /// refused — `take` is infallible, and the width it returns is the width
-    /// that was asked for.
-    #[test]
-    fn a_frame_wider_than_the_stride_is_still_served() {
-        let mut arena = RecyclingArena::new(1, 32);
-        let buf = arena.take(4096);
-        assert_eq!(buf.as_ref().len(), 4096);
-    }
-
-    /// Upstream's own arithmetic, at upstream's own defaults: `buffer_size` and
-    /// `mtu` are both `u16::MAX` in the pin's own defaults, so a link's RX
-    /// arena is ONE buffer. Pinned here because the number reads like a
-    /// placeholder and is not one.
-    #[test]
-    fn a_links_arena_is_one_buffer_at_the_pinned_defaults() {
-        let arena = RecyclingArena::for_link(u16::MAX as usize, u16::MAX as usize);
-        assert_eq!(arena.free_buffers(), 1);
-    }
-
-    /// `transport/link/rx/buffer_size` sizes a stream link's pool by the link's batch:
-    /// four widest batches of storage pool four buffers, a size below one batch still pools
-    /// one, as upstream's RX task floors it, and the arena a link is wired with
-    /// pools what the value asks for once the session settles its batch.
-    #[test]
-    fn the_rx_buffer_size_sizes_a_links_pool() {
-        const WIDEST: usize = u16::MAX as usize;
-        assert_eq!(
-            RecyclingArena::for_link(4 * WIDEST, WIDEST).free_buffers(),
-            4
-        );
-        assert_eq!(
-            RecyclingArena::for_link(4 * WIDEST - 1, WIDEST).free_buffers(),
-            3
-        );
-        assert_eq!(RecyclingArena::for_link(1, WIDEST).free_buffers(), 1);
-        #[cfg(not(feature = "runtime-zero-copy"))]
-        {
-            use wz_session_core::session_init_params::RX_BUFFER_SIZE;
-            let wired = link_arena(8 * RX_BUFFER_SIZE);
-            assert_eq!(
-                wired.free_buffers(),
-                0,
-                "nothing is pooled before the batch"
-            );
-            link_arena_settler(&wired).settle(WIDEST);
-            assert_eq!(wired.free_buffers(), 8);
-        }
-    }
-
-    /// The divisor is the link's batch and not the widest one: two widest batches of storage
-    /// on a link that settled a batch of 16000 pool eight buffers of that batch, as upstream's
-    /// `rx_buffer_size / mtu` does with the link's `batch.mtu`.
-    #[test]
-    fn a_narrower_batch_pools_more_buffers_of_its_own_width() {
-        let arena = RecyclingArena::for_link(131_070, 16_000);
-        assert_eq!(arena.free_buffers(), 8);
-        assert_eq!(arena.stride(), Some(16_000 + MAX_PREFIX));
-    }
-
-    /// A pooled buffer that a frame still holds is off the free list, and the
-    /// pool hands the next frame storage of its own rather than waiting: the
-    /// size bounds what is reused, never what is read.
-    #[test]
-    fn a_pool_whose_buffers_are_held_still_serves_the_next_frame() {
-        const WIDEST: usize = u16::MAX as usize;
-        let mut arena = RecyclingArena::for_link(2 * WIDEST, WIDEST);
-        let first = arena.take(100);
-        let second = arena.take(100);
-        assert_eq!(arena.free_buffers(), 0);
-        let third = arena.take(100);
-        assert_eq!(third.as_ref().len(), 100);
-        drop((first, second, third));
-        assert_eq!(arena.free_buffers(), 2, "the two pooled buffers go home");
-    }
-
-    /// A buffer's whole declared width is writable and reads back — the arena
-    /// may not hand out a window shorter than it claims.
-    #[test]
-    fn the_whole_declared_width_is_writable() {
-        let mut arena = RecyclingArena::new(1, MAX_FRAME);
-        let mut buf = arena.take(MAX_FRAME);
-        buf.as_mut()[MAX_FRAME - 1] = 0xAB;
-        assert_eq!(buf.as_ref()[MAX_FRAME - 1], 0xAB);
     }
 }

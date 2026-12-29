@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-RESP-4", words = ["A Response or a ResponseFinal is of the query whose Request had its id"] },
+]
+configuration = "CF-UC-TWO-DIAL"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "The UT has opened a peer session that listens, and lt1 and lt2 have each established a session with it and declared a queryable on a/*."
+when = "The UT gets a/* and each link brings a Request of it; lt1 answers its own with a Reply on a/b and a ResponseFinal, and once the implementation has read them lt2 answers its own with a Reply on a/c and a ResponseFinal."
+then = "The UT indicates the reply on a/b, then that on a/c, and then the end of the get."

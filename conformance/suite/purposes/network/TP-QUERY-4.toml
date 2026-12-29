@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-QUERY-1", words = ["body id 0x3 byte sequence", "each with M = 0."] },
+    { of = "B-QUERY-2", words = ["The body extension of a Query holds an encoding (B-ZENC-1) and then the payload, which ends with the extension."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE and N-QUERY"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "GET"]
+with = "A session is established, and the UT has declared a queryable on c/d."
+when = "The LT sends a Request on c/d whose Query has a body of the encoding id 0 and a payload. The UT then gets a/b with a body, and the LT sends the bytes of the body it reads in a Request on c/d."
+then = "The UT indicates the first query with the payload of the LT and the second one with the body it gave its get."

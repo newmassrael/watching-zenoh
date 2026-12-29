@@ -1,10 +1,10 @@
 # The codec catalog on the cooperative engine
 
-Status: in progress, 2026-12-13.
+Status: in progress, 2026-12-26.
 
 Where the codec catalog's switches (Layer F) land once the tokio engine goes. Subject B (section 3)
-is taken; steps 1 to 3 of section 4 are built (the facade's `runtime-coop-host` and the query,
-liveliness and scouting forwards), steps 4 to 6 are open. `crates/wz/Cargo.toml` owns the forwards.
+is taken; steps 1 to 4 of section 4 are built (the facade's `runtime-coop-host`, the query,
+liveliness and scouting forwards, and the engine's `push` and `declare`), steps 5 and 6 are open. `crates/wz/Cargo.toml` owns the forwards.
 
 ## 1. What is asked
 
@@ -92,7 +92,20 @@ claiming that a host build can leave out its pub/sub or declaration codecs.
    `?/scout`, `scouting-responder` to `?/scout-answer`. `scouting-autoconnect` stays a label on
    both engines.
 4. The members the engine fixes, one feature each, named by every crate that builds the engine
-   today; each such commit checks the engine with the feature off.
+   today; each such commit checks the engine with the feature off. Built as two:
+   - `push`: `codec-push`, `pubsub-put`, `pubsub-delete`.
+   - `declare`: `codec-declare`, `declare-final`, `declare-keyexpr`, `declare-subscriber`,
+     `declare-undeclare`, `declare-interest`. One feature, as the engine's record of what it told
+     each peer is one table whatever kinds a build declares. `query`, `queryable`, `liveliness`,
+     `group`, `gossip`, `interest-answer` and the features that say how a declaration is told or
+     heard name it. A build without it refuses a declared key, an entity, a write filter and a
+     matching listener as not built and drops a peer's Declare unread
+     (`crates/wz-capi-coop/tests/no_declare.rs`).
+
+   The rest is the floor, in every build of a session. `codec-frame`, `codec-init-body`,
+   `codec-open-body` and `codec-close` are the handshake and the envelope of every message.
+   `codec-fragment` is `Z_FEATURE_FRAGMENTATION` of `deploy/wz-config.toml`, class `always`: no
+   preset turns it off, and Layer F's lane without it measures 0.
 5. `session-reconnect`, `keyexpr-canon` and the links, to the engine's retry schedule, its key
    canon and its link kinds.
 6. The probe on the engine's surface, `preset-ap-client` without `runtime-tokio`, Layer F's
@@ -112,4 +125,6 @@ it; C removes a claim the catalog makes today.
 
 - The counts of section 2 are the manifests' `[features]` read at `origin/main` on 2026-12-12,
   before steps 1 to 3.
-- That the engine compiles with each fixed member off. Step 4 finds out, one member at a time.
+- That a facade build that accepts links can leave the Declare out: `session-unicast-accept` names
+  the engine's `interest-answer`, and an Interest is answered with declarations. Layer F's lane
+  without `codec-declare` removes bytes only from a build that dials.

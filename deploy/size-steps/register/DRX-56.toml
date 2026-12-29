@@ -1,0 +1,13 @@
+title = "every run of a table's rows is counted from its first"
+design = "docs/size/steps/decl-receive.md"
+section = "49"
+status = "branch"
+branch = "drx-runs-1227"
+change = "I3766467b7c60b583f122b2451a65829dbfe1784d"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-55"]
+# A step for instructions: one loop in place of a find in two bodies.
+estimate = [-128, 96]
+deletes = ["the walk of the rows past a table's first run"]

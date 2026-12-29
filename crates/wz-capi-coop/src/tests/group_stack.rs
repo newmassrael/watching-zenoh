@@ -40,6 +40,11 @@ pub(super) struct Network {
     pub(super) joined: Mutex<Vec<Joined>>,
     /// The members whose stacks join no group, each from its [`Network::cut_off`].
     pub(super) cut_off: Mutex<Vec<u8>>,
+    /// The pairs of members of which the second takes nothing the first sends, while both stay
+    /// joined: a stretch of lost datagrams, longer than a lease where a test holds it so.
+    pub(super) unheard: Mutex<Vec<(u8, u8)>>,
+    /// The members whose stacks have no room for the next JOIN they send, each once per JOIN.
+    pub(super) no_room: Mutex<Vec<u8>>,
     /// How many of the joins the stacks are asked next they refuse.
     pub(super) refusals: AtomicUsize,
     /// How many times a member's stack was told to leave the group.
@@ -69,6 +74,26 @@ impl Network {
             .iter()
             .filter(|sent| **sent == member)
             .count()
+    }
+
+    /// Have `member`'s stack say its group's link takes datagrams again.
+    #[cfg(feature = "threads")]
+    pub(super) fn writable(&self, member: u8) {
+        let held: Vec<_> = self
+            .joined
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|joined| joined.member == member)
+            // SAFETY: as in `MemberStack`'s send.
+            .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
+            .collect();
+        for (link, transport) in held {
+            let _ = transport.event(
+                link,
+                wz_session_core::app_link_table::ProgramEvent::Writable,
+            );
+        }
     }
 
     /// How many times `member`'s stack was asked to join the group.
@@ -185,6 +210,11 @@ impl AppPort for MemberStack {
             .first()
             .is_some_and(|header| header & 0x1f == T_MID_JOIN)
         {
+            let mut no_room = self.network.no_room.lock().unwrap();
+            if let Some(at) = no_room.iter().position(|member| *member == self.member) {
+                no_room.remove(at);
+                return ProgramSend::WouldBlock;
+            }
             self.network.beacons.lock().unwrap().push(self.member);
         }
         self.network
@@ -198,13 +228,16 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
+        let unheard = self.network.unheard.lock().unwrap().clone();
         let others: Vec<(LinkHandle, TransportHold)> = self
             .network
             .joined
             .lock()
             .unwrap()
             .iter()
-            .filter(|joined| joined.member != self.member)
+            .filter(|joined| {
+                joined.member != self.member && !unheard.contains(&(self.member, joined.member))
+            })
             // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
             // is held before the lock that keeps the row is let go.
             .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
@@ -244,6 +277,25 @@ pub(super) fn profile() -> GroupProfile {
 
 /// A peer's config that dials nothing and joins `endpoint`.
 pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated {
+    joining(member, endpoint, profile())
+}
+
+/// [`member_config`], whose group states `max_sessions` as the members it holds at most.
+#[cfg(all(feature = "host-pages", feature = "threads", feature = "push"))]
+pub(super) fn capped_config(
+    member: u8,
+    endpoint: &str,
+    max_sessions: Option<usize>,
+) -> crate::tests::Stated {
+    let profile = GroupProfile {
+        max_sessions,
+        ..profile()
+    };
+    joining(member, endpoint, profile)
+}
+
+/// A peer's config that dials nothing and joins `endpoint` under `profile`.
+fn joining(member: u8, endpoint: &str, profile: GroupProfile) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -252,7 +304,7 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated 
         })
         .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
-            profile: profile(),
+            profile,
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
@@ -297,7 +349,10 @@ fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
             member,
             transport: Arc::clone(&own),
         },
-        None,
+        // As every ABI with threads gives one: with none, a call into the stack by a member's read
+        // task is taken as the calling thread's own, and a put beside it is refused
+        // (`AppTransport::calls_program_for`).
+        Some(crate::calling_thread),
     );
     *own.lock().unwrap() = Some(TransportHold::loose(&transport));
     app_links(SessionTransport::new(transport, &config.limits))
@@ -344,7 +399,7 @@ pub(super) fn open_in_world(
     feature = "listen",
     feature = "threads"
 ))]
-const TURN_MS: u64 = 5;
+pub(super) const TURN_MS: u64 = 5;
 
 /// The turns a wait of [`Turns`] takes before it names the run stalled: a guard against a hang,
 /// never a verdict, past the members' lease ([`profile`]).
@@ -477,7 +532,21 @@ impl Turns {
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
-        let links = member_links(network, member, &config);
+        self.open_links_under(member_links(network, member, &config), config, policy)
+    }
+
+    /// Open a session of `config` over `links` under `policy`, stepped by each turn from here.
+    #[cfg(any(
+        feature = "access-acl-multicast",
+        feature = "listen",
+        feature = "threads"
+    ))]
+    pub(super) fn open_links_under(
+        &self,
+        links: AppLinks<super::sim::SeededEntropy>,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
         let engine = WorldMember::open_stated_under(
             links,
             self.sim.clock(),
@@ -487,6 +556,56 @@ impl Turns {
         )?;
         self.members.borrow_mut().push(engine.clone());
         Ok(engine)
+    }
+
+    /// [`Self::open`], the session's arena taken of `memory`.
+    #[cfg(all(
+        feature = "host-pages",
+        feature = "threads",
+        feature = "push",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(super) fn open_over(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+        memory: crate::arena::AnyMemory,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = WorldMember::open_made_in(
+            member_links(network, member, &config),
+            self.sim.clock(),
+            self.sim.entropy(),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
+    /// The world's clock, which a callback that takes its time moves.
+    #[cfg(all(wz_keeps_between, feature = "threads", feature = "app-transport"))]
+    pub(super) fn clock(&self) -> super::sim::SetClock {
+        self.sim.clock()
+    }
+
+    /// The world's clock: what an open that waited for nothing leaves where it was, and what a
+    /// group's silence is measured by.
+    #[cfg(any(
+        all(feature = "multicast-beside-unicast", feature = "threads"),
+        all(
+            feature = "keep-alive-after-send",
+            any(feature = "listen", feature = "threads")
+        )
+    ))]
+    pub(super) fn now_us(&self) -> u64 {
+        wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }
 
     /// Step every member once, a closed one not at all, and move the clock on.

@@ -359,6 +359,40 @@ fn a_namespaced_get_asks_under_its_namespace_and_reads_its_reply_bare() {
     });
 }
 
+/// A node that ends a namespaced session's query with an error of no key, as one does whose
+/// queryable never answered, has the get told that error and then its end: the error is about the
+/// query and no key of the namespace. Turned red by an ingress that drops it for the key it does
+/// not name: the get ends with nothing told.
+#[cfg(feature = "query")]
+#[test]
+fn a_namespaced_get_is_told_an_error_that_names_no_key() {
+    use wz_session_core::reply_sink::ReplyKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(namespaced(&sim));
+        super::get::settle(&sim, &router, &engine, Command::Silence);
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &super::get::remote_get(), None);
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        router.send(Command::TellTimeout(rid));
+        router.send(Command::EndReplies(rid));
+        sim.reads_until(&engine, "the leg to end", || leg.lock().unwrap().ended);
+        let told: Vec<(ReplyKind, Vec<u8>)> = leg
+            .lock()
+            .unwrap()
+            .replies
+            .iter()
+            .map(|(kind, _, payload)| (*kind, payload.clone()))
+            .collect();
+        assert_eq!(told, [(ReplyKind::Err, b"Timeout".to_vec())]);
+    });
+}
+
 /// A namespaced session's queryable is asked a query the peer names under the namespace with the
 /// namespace taken off, and its reply goes out under the namespace. Turned red by a reply sent
 /// undecorated, or an ingress that hands the queryable the key as the wire names it.

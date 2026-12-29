@@ -66,6 +66,16 @@ impl<W: WordCell> TimerEntry<W> {
             }
         }
     }
+
+    /// Take the due at `at_us` the caller read, leaving the entry due at no time: whether the entry
+    /// held it still. A cause that lowered the entry since is kept, and the caller answers for that
+    /// one as for any due it did not read.
+    #[inline(always)]
+    pub fn take(&self, at_us: u64) -> bool {
+        self.0
+            .compare_exchange(at_us, NEVER, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
 }
 
 /// The entries of a row of a table of faces: when the face's life is next to be looked at (the
@@ -140,6 +150,27 @@ mod tests {
         lowering_keeps_the_earlier::<Cell<u64>>();
         #[cfg(target_has_atomic = "64")]
         lowering_keeps_the_earlier::<core::sync::atomic::AtomicU64>();
+    }
+
+    /// The due a reader read is taken once, and one lowered since it was read is left standing. The
+    /// CONTROL is the due taken as it was read. Turned red by a take that clears the entry whatever
+    /// it holds.
+    fn a_take_leaves_a_later_lowering<W: WordCell>() {
+        let entry = TimerEntry::<W>::never();
+        entry.set(700);
+        assert!(entry.take(700), "CONTROL: the due read");
+        assert_eq!(entry.at_us(), NEVER, "taken, the entry is due at no time");
+        entry.set(700);
+        entry.lower(0);
+        assert!(!entry.take(700), "a due lowered since it was read");
+        assert_eq!(entry.at_us(), 0, "the lowering stands");
+    }
+
+    #[test]
+    fn a_due_taken_leaves_one_lowered_since() {
+        a_take_leaves_a_later_lowering::<Cell<u64>>();
+        #[cfg(target_has_atomic = "64")]
+        a_take_leaves_a_later_lowering::<core::sync::atomic::AtomicU64>();
     }
 
     /// Lowerings made from two threads at once leave the earliest of them, in every schedule and

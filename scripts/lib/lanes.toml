@@ -652,14 +652,6 @@ tier = "presubmit"
 cadence = "change"
 
 [[lane]]
-id = "C1br"
-fn = "layer_c1br_uring_fixed_buffers"
-class = "E"
-tier = "presubmit"
-cadence = "change"
-reason = "it runs sudo, which the machine provides and the key does not hold"
-
-[[lane]]
 id = "C1bs"
 fn = "layer_c1bs_live_capture"
 class = "E"
@@ -1448,13 +1440,6 @@ reason = "its hosted job (interop) provisions what it runs against on the machin
 [[lane]]
 id = "E6c"
 fn = "layer_e6c_peer_multilink"
-class = "D"
-tier = "presubmit"
-cadence = "change"
-
-[[lane]]
-id = "E6d"
-fn = "layer_e6d_peer_multilink_qos"
 class = "D"
 tier = "presubmit"
 cadence = "change"

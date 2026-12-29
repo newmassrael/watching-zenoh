@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-KA-1", words = ["KeepAlive: ... when Z is set."] },
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
+    { of = "B-ENC-6", words = ["On every transport message ... fixed fields."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a KeepAlive, one with Z set and an extension of an id the base does not define, M clear, and then a Frame of the next sequence number with a Push on a/b."
+then = "The UT indicates the sample: the implementation read both KeepAlives, and neither took a sequence number."

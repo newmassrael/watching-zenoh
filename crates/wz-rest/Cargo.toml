@@ -28,6 +28,9 @@ description = "REST -> zenoh HTTP/1.1 bridge (zenoh-plugin-rest superset; hand-r
 name = "wz_rest"
 path = "src/lib.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 # The session the bridge drives: wz's Rust API, the crate named `zenoh` in this workspace, as
 # upstream's REST plugin drives a session of upstream's. The bridge is handed a session and opens

@@ -95,6 +95,18 @@ impl PskMaterial {
         Self(Some(psk))
     }
 
+    /// Whether a key is stated.
+    fn is_stated(&self) -> bool {
+        #[cfg(feature = "tls-psk")]
+        {
+            self.0.is_some()
+        }
+        #[cfg(not(feature = "tls-psk"))]
+        {
+            false
+        }
+    }
+
     /// The key stated, if one is.
     #[cfg(feature = "tls-psk")]
     pub fn get(&self) -> Option<&TlsPsk> {
@@ -218,6 +230,22 @@ pub struct EndpointTls {
     pub handshake_timeout_ms: Option<u64>,
 }
 
+/// Whether a dial is made of the session's own material, and what becomes of the session where
+/// that material makes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionDial {
+    /// A dial of an endpoint the session is told to dial may be made of it: material that makes
+    /// none refuses the session.
+    #[default]
+    Stated,
+    /// Only a node the session finds, or is told of, is dialled with it: material that makes no
+    /// dial refuses that dial as it is made, and the session stands.
+    Found,
+    /// As [`Self::Found`], and the edge could not read the material: the dial is refused as it is
+    /// made, never made of other material in its place.
+    Unread,
+}
+
 /// The TLS material of a session's links: the session's own, and that of each endpoint whose
 /// locator states keys of its own.
 ///
@@ -231,6 +259,8 @@ pub struct SessionTls {
     /// The material the session's keys state: what a link of an endpoint without keys of its own
     /// is made of, and every link of an endpoint the session found rather than was told.
     pub session: CapiTlsConfig,
+    /// Whether a dial is made of [`Self::session`].
+    pub dial: SessionDial,
     /// The endpoints whose locator states keys of its own, each with its merged material.
     pub endpoints: Vec<EndpointTls>,
 }
@@ -245,6 +275,13 @@ impl SessionTls {
             .iter()
             .find(|own| own.role == role && own.endpoint == endpoint)
             .map_or(&self.session, |own| &own.tls)
+    }
+
+    /// Whether anything here may be refused when a channel is made of it: material the session
+    /// states, or an endpoint that states keys of its own. Without it, an engine whose links take no
+    /// channel has none to make.
+    pub fn states_material(&self) -> bool {
+        self.session.states_material() || !self.endpoints.is_empty()
     }
 
     /// State whether the dials of this material refuse roots that hold no certificate
@@ -262,12 +299,35 @@ impl From<CapiTlsConfig> for SessionTls {
     fn from(session: CapiTlsConfig) -> Self {
         Self {
             session,
-            endpoints: Vec::new(),
+            ..Self::default()
         }
     }
 }
 
 impl CapiTlsConfig {
+    /// Whether any certificate, private key or pre-shared key is stated, whichever end it is for.
+    // Every field is named, so one added is judged here.
+    fn states_material(&self) -> bool {
+        let Self {
+            root_ca_pem,
+            verify_name_on_connect: _,
+            connect_cert_pem,
+            connect_key_pem,
+            listen_cert_pem,
+            listen_key_pem,
+            require_client_auth: _,
+            refuse_empty_roots: _,
+            close_link_on_expiration: _,
+            psk,
+        } = self;
+        root_ca_pem.is_some()
+            || connect_cert_pem.is_some()
+            || connect_key_pem.is_some()
+            || listen_cert_pem.is_some()
+            || listen_key_pem.is_some()
+            || psk.is_stated()
+    }
+
     /// The mTLS client-auth pair (certificate chain, private key), `Some` only when BOTH halves
     /// are present.
     ///
@@ -320,6 +380,73 @@ mod tests {
         assert!(shown.contains("wz-node"), "{shown}");
     }
 
+    /// Each certificate and key counts as material alone, for either end, and so does an endpoint
+    /// that states keys of its own; the switches over them do not. Turned red by a member left out
+    /// of `CapiTlsConfig::states_material`, or by `SessionTls::states_material` reading the
+    /// session's alone.
+    #[test]
+    fn any_certificate_or_key_is_material_and_a_switch_is_not() {
+        let switches = CapiTlsConfig {
+            verify_name_on_connect: true,
+            require_client_auth: true,
+            refuse_empty_roots: true,
+            close_link_on_expiration: true,
+            ..CapiTlsConfig::default()
+        };
+        assert!(!SessionTls::from(switches.clone()).states_material());
+        let pem = || Some(b"pem".to_vec());
+        let key = || Some(SecretBytes::from(b"key".to_vec()));
+        let one_each = [
+            CapiTlsConfig {
+                root_ca_pem: pem(),
+                ..CapiTlsConfig::default()
+            },
+            CapiTlsConfig {
+                connect_cert_pem: pem(),
+                ..CapiTlsConfig::default()
+            },
+            CapiTlsConfig {
+                connect_key_pem: key(),
+                ..CapiTlsConfig::default()
+            },
+            CapiTlsConfig {
+                listen_cert_pem: pem(),
+                ..CapiTlsConfig::default()
+            },
+            CapiTlsConfig {
+                listen_key_pem: key(),
+                ..CapiTlsConfig::default()
+            },
+            #[cfg(feature = "tls-psk")]
+            CapiTlsConfig {
+                psk: PskMaterial::of(TlsPsk {
+                    key: b"0123456789abcdef".to_vec().into(),
+                    identity: b"wz-node".to_vec(),
+                }),
+                ..CapiTlsConfig::default()
+            },
+        ];
+        for stated in one_each {
+            assert!(
+                SessionTls::from(stated.clone()).states_material(),
+                "{stated:?}"
+            );
+        }
+        let own = SessionTls {
+            session: switches,
+            endpoints: alloc::vec![EndpointTls {
+                endpoint: "tls/127.0.0.1:7447".into(),
+                row: 0,
+                role: TlsRole::Dial,
+                tls: CapiTlsConfig::default(),
+                dials: true,
+                handshake_timeout_ms: None,
+            }],
+            ..SessionTls::default()
+        };
+        assert!(own.states_material(), "an endpoint with keys of its own");
+    }
+
     #[test]
     fn the_client_auth_pair_needs_both_halves() {
         let both = CapiTlsConfig {
@@ -361,6 +488,7 @@ mod tests {
                 dials: true,
                 handshake_timeout_ms: None,
             }],
+            ..SessionTls::default()
         };
         let roots = |role, endpoint| tls.for_link(role, endpoint).root_ca_pem.as_deref().unwrap();
         assert_eq!(roots(TlsRole::Dial, "tls/127.0.0.1:7447"), b"own");
@@ -392,6 +520,7 @@ mod tests {
                 dials: true,
                 handshake_timeout_ms: None,
             }],
+            ..SessionTls::default()
         };
         let refused = |tls: &SessionTls| {
             [

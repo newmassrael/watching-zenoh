@@ -52,6 +52,16 @@ const fn app_lines<Abi: EngineCallbacks>() -> RegionLines<APP_LINE_ROOM> {
 /// The room the application's half's description has for its lines ([`app_lines`]).
 const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
+/// The rows of each of the application's tables an open under `limits` commits, a guarantee of every
+/// row being all of them.
+#[cfg(feature = "commit-rows")]
+pub(in crate::engine) const fn rows_kept(limits: &SessionLimits) -> usize {
+    match limits.open_committed_rows().most() {
+        Some(kept) => kept,
+        None => usize::MAX,
+    }
+}
+
 /// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
 /// description ([`app_lines`]): what the session's image lays out for them after its arena
 /// (`crate::image::take_with_arena`), so each set's rows are its own size. A constant of the set's
@@ -212,7 +222,7 @@ unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> Zer
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
-    const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
+    pub(in crate::engine) const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
         let folded = LaidLines::of(app_lines::<Abi>().seq_lines(), ROWS_BESIDE);
         assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
         match folded {
@@ -258,7 +268,20 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// The most rows of a table of the half that waits for its pages (`commit-rows`): an open that
     /// guarantees so many leaves none of them waiting.
     #[cfg(feature = "commit-rows")]
-    pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
+    const LATE_ROOM: usize = late_room(Self::APP_LAID);
+
+    /// Whether an open under `limits` leaves rows of a table of the half to commit later: none
+    /// without `commit-rows`, whose guarantee alone leaves one.
+    #[cfg(feature = "commit-rows")]
+    pub(in crate::engine) const fn app_rows_wait(limits: &SessionLimits) -> bool {
+        rows_kept(limits) < Self::LATE_ROOM
+    }
+
+    /// See the form of a build with `commit-rows`.
+    #[cfg(all(wz_rows_late, not(feature = "commit-rows")))]
+    pub(in crate::engine) const fn app_rows_wait(_: &SessionLimits) -> bool {
+        false
+    }
 
     /// Commit the rows the open lent the half of the placed registry region at `at`
     /// ([`Self::open`]): of each table every row, or with `commit-rows` its first `kept`, and what
@@ -524,7 +547,10 @@ mod tests {
             into + first.over <= After::PAGE,
             "the reply's row ends past it"
         );
-        assert!(After::MEET >= first.beside, "and the first declaration's");
+        // A difference: in a build whose tables lie apart the place is 0, which every length is at
+        // or past.
+        let left = After::MEET.checked_sub(first.beside);
+        assert!(left.is_some(), "and the first declaration's");
     }
 
     /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a
@@ -923,7 +949,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The region's placed registry with its application's half bound, the sets of its places,
     /// the key arena they keep their keys in and the dial role's row, which an engine keeps beside
     /// the region: what a test makes a face's set from.
@@ -938,7 +964,7 @@ mod tests {
         _block: Block,
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     impl Placed {
         fn new(limits: SessionLimits) -> Self {
             let mut block = Block::zeroed();
@@ -984,7 +1010,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The dial role's set, made by the region's source as its face is, holds its peer's tables to
     /// the session's limits and keeps what its peer declares in the rows the region keeps for the
     /// place, its key in the region's key arena. Turned red by a set whose tables are not placed
@@ -1027,7 +1053,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face that goes leaves its place's set to the next face's: the set made again at the place
     /// holds nothing the face before declared, and keeps a declaration of its own. Turned red by a
     /// build that writes the set over what the last face left (its subscriber is still held).
@@ -1054,7 +1080,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face's tables keep every key through their set's one handle and give each back through it
     /// as the face goes: the region's key arena holds no key of the face after. Turned red by a
     /// table that keeps a key past its set (a block stays used).

@@ -116,7 +116,7 @@ the held due compared, marked and held 121; the handshake's event stepped 29; `c
 the keep-alive's judge 192 (`Transmitted::end_tick` with the KeepAlive's send inlined 123), the
 lease's judge 100 (`lease_lost` 56), the application layer's wake 16, the events told 49 and its
 own comparisons 182; the rest of `read_due` 110. `lease_deadlines`: the stamps read while armed
-47, the adopted lease 21, `LeaseExpiry::lost_at` 73. `keepalive_deadlines`: the stamps read
+47, the adopted lease 21, the lease's rule 73. `keepalive_deadlines`: the stamps read
 while armed 48, `keepalive_interval_ms` 92, the stamp's word 22.
 
 So the lease and keep-alive's own work in wz, `read_due` without the handshake's tracker and with
@@ -179,15 +179,15 @@ words, so that chart deletes the judges above them and writes no word again:
 | `LinkTx::keep_alive_owed` | the judge, when the link had no room | the `dropped` answer of the chart's `send_keep_alive` |
 | `SessionLinkActions::send_keep_alive` (`LO-1`) | | the chart's `send_keep_alive` duty |
 
-The lease's rule (`LeaseExpiry`) and the keep-alive's pace (`KeepAlivePace`) are the session's
-policy in both: which rule a preset's chart reads is the chart's design, and this replacement
-keeps both as they are.
+The keep-alive's pace (`KeepAlivePace`) is the session's policy in both: which pace a preset's
+chart reads is the chart's design, and this replacement keeps it as it is. The lease has one rule,
+a lease after the last receipt.
 
 What is promised does not move:
 
 | promise | zenoh-pico | wz, before and after |
 |---|---|---|
-| a peer lost | at the first lease task turn that finds `_received` clear, turns a lease apart from the open | `once-a-lease` in the zenoh-pico preset: lost a lease after the first judgment at or after its last receipt, judgments a lease apart from the establishment (`LeaseExpiry::OnceALease`); `after-last-receipt` in the zenoh preset |
+| a peer lost | at the first lease task turn that finds `_received` clear, turns a lease apart from the open | lost a lease after its last receipt in every preset, sooner than zenoh-pico's turns find it (`z_open 0 scene-dead-peer` in `deploy/capi-pico-differential/cells.toml`) |
 | a KeepAlive sent | at the end of each keep-alive turn the line was silent in, turns `lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR` apart, the first at the open | under `tick`: at the end of each silent tick, ticks `keepalive_interval_ms` apart, the first ending at the establishment; `after-last-send` in the zenoh preset |
 | the Close of a lost client | `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED)`, reason byte 0x05 | `failing_event` raises `LinkFailing` under `lease-expiry-close` and `loss-close`, the Close carrying `CloseReason::Expired`, byte 5 |
 
@@ -303,6 +303,6 @@ a table.
 | `LO-4` | `the_earliest_due_passes_over_a_running_job` | jobs due at 10 and 30 read 10; with the first running, 30; all running, `None`; none, `None`; one put back, its next due | a scan that takes `u64::MAX` as a due |
 
 The existing tests of the lease rule (`policy.rs`, `lost_at`), of the keep-alive's judge
-(`drive.rs`, `session_actions/bundle_tests.rs`) and of the arming (`wz-runtime-tokio`'s
-`session_fsm_coverage`, `session_fsm_lease_deadline`, `session_glue_dispatch`; `wz-router-core`'s `shed_tests`) stay, reading `lease_armed()` and
+(`drive.rs`, `session_actions/bundle_tests.rs`) and of the arming (the core's
+`files::handshake` modules `session_fsm_coverage`, `session_fsm_lease_deadline`, `action_messages`; `wz-router-core`'s `shed_tests`) stay, reading `lease_armed()` and
 `keepalive_armed()` as reads of the phase and of the word, and are run with each step.

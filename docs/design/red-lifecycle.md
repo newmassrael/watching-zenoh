@@ -325,7 +325,7 @@ test leg records, byte for byte (test_legs.py: the target as cargo prints it, `d
 separator, and the name is taken from a leg's listing or run, never built again. The form is not in
 the id. The key and the filter
 that runs one test file (`scripts/lib/test_target.sh`, `wz_test_args`) are the testenv lane's
-(`lane_digest`, `lane_graph`, `runci_plan`, `wz-plan`). This lane reads them and owns nothing of
+(`lane_digest`, `lane_graph`, `runci_plan`). This lane reads them and owns nothing of
 them. On that key:
 
 - an observation per test, read from the failed job's log: a leg prints one row per test it
@@ -393,7 +393,7 @@ lane's test key (section 10).
 
 ## 12. Boundaries
 
-- **testenv lane** (`lane_digest`, `wz-plan`): the keys, including a test target's. This lane only
+- **testenv lane** (`lane_digest`): the keys, including a test target's. This lane only
   reads them.
 - **The lanes of `dll_lanes.py`** (`--reds/--pick`): they read the clone's receipts, never a hosted
   verdict, and a flaky unit is red there.

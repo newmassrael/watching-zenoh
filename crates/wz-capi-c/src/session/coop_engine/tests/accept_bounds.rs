@@ -41,6 +41,39 @@ fn a_silent_link_is_closed_when_its_accept_timeout_has_passed() {
     }
 }
 
+/// A link whose first batch is no opening is told so and closed soon after, though its peer never hangs
+/// up, and leaves its place to the next: with one link allowed in its handshake at once, a second
+/// is taken once the first went. CONTROL: the refused link stands while its peer has the time to
+/// read the Close, and none of the ten seconds a silent one has is waited. Turned red by a refused
+/// link that waits for its peer, or whose end no step is told of.
+#[test]
+fn a_refused_link_is_closed_without_its_peer_and_leaves_its_place() {
+    const KEEP_ALIVE: u8 = 0x04;
+    // A Close of the session for an invalid message, in a batch of its own.
+    const REFUSED: [u8; 4] = [2, 0, 0x03, 0x02];
+    for batch in [&[KEEP_ALIVE][..], &[]] {
+        let (world, session) = listening(&[("transport/unicast/accept_pending", "1")]);
+        let refused = world.stranger_dials(0);
+        world.says(refused, batch);
+        world.turns_to_rest();
+        assert_eq!(world.heard(refused), REFUSED, "{batch:?}");
+        assert!(
+            world.is_up(refused),
+            "its peer may read the Close: {batch:?}"
+        );
+        let at = world.now_ms();
+        world.turns_until("the refused link closes", || !world.is_up(refused));
+        let took = world.now_ms() - at;
+        assert!(took <= 200, "closed after {took} ms: {batch:?}");
+        // The step that closed the link leaves its place to the one after.
+        world.turns_to_rest();
+        let next = world.stranger_dials(0);
+        world.turns_to_rest();
+        assert!(world.is_up(next), "the place is the next link's: {batch:?}");
+        world.end([session]);
+    }
+}
+
 /// A link that arrives while as many as the config allows are in their handshake is closed at once,
 /// and those before it go on. Turned red by a bound that is not read, or one that closes the link
 /// already accepted.

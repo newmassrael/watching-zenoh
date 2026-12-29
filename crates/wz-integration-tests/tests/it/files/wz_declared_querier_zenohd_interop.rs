@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use wz_host_test_support::free_port;
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, rest_plugin, wait_for_substring, zenoh_core_example_binary,
-    zenohd_binary, ChildGuard,
+    graceful_terminate, read_captured, rest_plugin, start_once, wait_for_substring,
+    zenoh_core_example_binary, zenohd_binary, ChildGuard, Door,
 };
 
 // The node is a deploy crate, which the barrier gate does not read as a producer: the lines it
@@ -173,41 +173,29 @@ fn start_router(rest_port: u16) -> (ChildGuard, std::fs::File) {
     (router, out)
 }
 
-/// The stock responder, a client of the router, answering `payload` under the key the node asks.
-/// Returns once it has declared; it is retried on a transient open failure, which is a flake and
-/// not a finding.
+/// The stock responder, a client of the router, answering `payload` under the key the node asks,
+/// once it is at its declaration.
 fn start_responder(payload: &[u8]) -> ChildGuard {
-    let binary = zenoh_core_example_binary("z_queryable");
-    for attempt in 1..=6 {
-        let out = tempfile::tempfile().expect("a capture for the responder");
-        let mut reader = out.try_clone().expect("dup capture");
-        let mut responder = ChildGuard::wrap(
-            "z_queryable (stock zenoh)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(&binary)
-                .args(["-k", KEY, "-p"])
-                .arg(String::from_utf8_lossy(payload).into_owned())
-                .args(["-m", "client", "-e"])
-                .arg(format!("tcp/127.0.0.1:{ROUTER_PORT}"))
-                .arg("--no-multicast-scouting")
-                .stdout(Stdio::from(out.try_clone().expect("dup capture")))
-                .stderr(Stdio::from(out))
-                .spawn()
-                .expect("spawn z_queryable"),
-        );
-        let until = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < until {
-            if read_captured(&mut reader).contains(RESPONDER_READY) {
-                return responder;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = responder.child_mut().kill();
-        let _ = responder.child_mut().wait();
-        eprintln!("z_queryable open attempt {attempt}/6 did not declare; retrying");
-    }
-    panic!("the stock responder never declared its queryable");
+    let router = format!("tcp/127.0.0.1:{ROUTER_PORT}");
+    let (responder, _) = start_once(
+        "z_queryable (stock zenoh)",
+        &zenoh_core_example_binary("z_queryable"),
+        &[
+            "-k",
+            KEY,
+            "-p",
+            &String::from_utf8_lossy(payload),
+            "-m",
+            "client",
+            "-e",
+            &router,
+            "--no-multicast-scouting",
+        ],
+        Door::Dials(&router),
+        RESPONDER_READY,
+        tempfile::tempfile().expect("a capture for the responder"),
+    );
+    responder
 }
 
 /// The node and a router, with the node's output captured.

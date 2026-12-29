@@ -45,7 +45,8 @@ pub(crate) fn runtime_facts(
         feature = "transfer-receiver",
         all(
             feature = "transfer-endpoint",
-            feature = "publication-options",
+            feature = "publication-fallback",
+            feature = "face-send-places",
             feature = "link-peer",
             feature = "connectivity"
         )
@@ -64,7 +65,8 @@ pub(crate) type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
         feature = "transfer-receiver",
         all(
             feature = "transfer-endpoint",
-            feature = "publication-options",
+            feature = "publication-fallback",
+            feature = "face-send-places",
             feature = "link-peer",
             feature = "connectivity"
         )
@@ -81,7 +83,8 @@ pub(crate) type TimeBaseLoan = *const core::ffi::c_void;
         feature = "transfer-receiver",
         all(
             feature = "transfer-endpoint",
-            feature = "publication-options",
+            feature = "publication-fallback",
+            feature = "face-send-places",
             feature = "link-peer",
             feature = "connectivity"
         )
@@ -99,7 +102,8 @@ pub(crate) struct HeldTimeBase(crate::time_base::zext_owned_time_base_t);
         feature = "transfer-receiver",
         all(
             feature = "transfer-endpoint",
-            feature = "publication-options",
+            feature = "publication-fallback",
+            feature = "face-send-places",
             feature = "link-peer",
             feature = "connectivity"
         )
@@ -115,7 +119,8 @@ unsafe impl Send for HeldTimeBase {}
         feature = "transfer-receiver",
         all(
             feature = "transfer-endpoint",
-            feature = "publication-options",
+            feature = "publication-fallback",
+            feature = "face-send-places",
             feature = "link-peer",
             feature = "connectivity"
         )
@@ -139,7 +144,8 @@ impl Drop for HeldTimeBase {
     feature = "transfer-receiver",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )
@@ -156,7 +162,8 @@ pub(crate) enum Clock {
     feature = "transfer-receiver",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )
@@ -220,7 +227,8 @@ impl Clock {
     #[cfg(all(
         any(not(wz_additional_apart), wz_additional_library),
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     ))]

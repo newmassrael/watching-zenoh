@@ -219,6 +219,61 @@ pub const ROW_FACES: usize = {
     }
 };
 
+/// The bit of place `at` in the byte of a set of the faces that holds it: a shift of a byte counts the
+/// places of one, the rest of `at` past them having named the byte.
+const fn place_bit(at: usize) -> u8 {
+    1u8.wrapping_shl(at as u32)
+}
+
+/// A set of the places of the engine's face table, a bit for each, handed on by value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceMarks([u8; ROW_FACES.div_ceil(u8::BITS as usize)]);
+
+impl FaceMarks {
+    /// No face.
+    pub const NONE: Self = Self([0; ROW_FACES.div_ceil(u8::BITS as usize)]);
+
+    /// Whether the set holds the face at `at`.
+    pub fn has(&self, at: usize) -> bool {
+        self.0
+            .get(at / 8)
+            .is_some_and(|byte| byte & place_bit(at) != 0)
+    }
+
+    /// This set with the face at `at` in it where `held`, and without it otherwise. A place past the
+    /// set's is in none.
+    pub(super) fn marked(mut self, at: usize, held: bool) -> Self {
+        if let Some(byte) = self.0.get_mut(at / 8) {
+            *byte = if held {
+                *byte | place_bit(at)
+            } else {
+                *byte & !place_bit(at)
+            };
+        }
+        self
+    }
+
+    /// The faces of either set.
+    #[cfg(all(feature = "declaration-aggregation", feature = "keyexpr-includes"))]
+    pub(super) fn joined(mut self, other: Self) -> Self {
+        for (byte, more) in self.0.iter_mut().zip(other.0) {
+            *byte |= more;
+        }
+        self
+    }
+}
+
+/// What says that a face's peer told all it holds of what a write filter counts
+/// ([`SessionTables::told_all`]): until then what the peer did not declare is not known to be absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToldAll {
+    /// The end of the peer's answer to the Interest the filter is told by, heard over the faces named,
+    /// or of its initial declarations.
+    Answered(FaceMarks),
+    /// The end of the peer's initial declarations: the filter asks it nothing.
+    Initial,
+}
+
 /// The bytes a row counts its going in, before those of its faces.
 const GOING_BYTES: usize = u32::BITS.div_ceil(u8::BITS) as usize;
 
@@ -260,11 +315,10 @@ impl RowTold {
         self.0.get(GOING_BYTES..).unwrap_or(&[])
     }
 
-    /// The byte and the bit of place `at`: a shift of a byte counts the places of one, the rest of
-    /// `at` past them having named the byte.
+    /// The byte and the bit of place `at`.
     fn bit(&self, at: usize) -> Option<(&Cell<u8>, u8)> {
         let byte = self.faces().get(at / 8)?;
-        Some((byte, 1u8.wrapping_shl(at as u32)))
+        Some((byte, place_bit(at)))
     }
 
     /// Whether the face at `at` was told the row.
@@ -375,8 +429,8 @@ pub struct MadeRows<const ROWS: usize> {
     /// ([`SessionTables::peers_meet`]).
     pub met: OfMatch,
     /// Whether the write filter's key is one no face lacks once these rows are told
-    /// ([`own_key::Made::named`](super::own_key::Made::named)), so its Interest names it by its id
-    /// with no row asked.
+    /// ([`Made::in_part`](super::own_key::Made::in_part) says one may), so its Interest names it by its
+    /// id with no row asked.
     pub named: OfMatch,
     /// What the rows it declares are told as, where its declaration answered it, while they stand:
     /// a row it says nothing of is read ([`SessionTables::say_owed`]).
@@ -428,7 +482,7 @@ impl<const ROWS: usize> MadeRows<ROWS> {
     }
 }
 
-/// What the rows one declaration made or found are told as ([`super::own_key::Made::says`]), kept
+/// What the rows one declaration made or found are told as ([`SessionTables::declare`]), kept
 /// apart from the tables: what their one reader ([`SessionTables::declared_as`]) says of them told as
 /// they are made ([`Telling::AsMade`]) and the links it says it on ([`SessionTables::told_on`]), for as
 /// long as they stand, so whoever tells them looks for no row again. It holds no text: the key it
@@ -602,12 +656,21 @@ pub struct Gone<'t> {
     pub table: DeclaredTable,
     /// The id its retraction names.
     pub id: EntityId,
-    /// The declaration and the rest of the key an entity's retraction names beside its id, as the
-    /// row's going named it; `None` for one retracted by its id alone, a key expression's and an
-    /// Interest's end.
-    pub names: Option<(ExprId, &'t str)>,
+    /// The declaration and the rest of the key an entity's key was named by as its row went; `None`
+    /// for a key expression's and an Interest's end.
+    pub wire: Option<(ExprId, &'t str)>,
+    /// Whether an entity's retraction names its key beside its id.
+    pub by_key: bool,
     /// An entity's key, whole.
     pub key: Option<&'t str>,
+}
+
+impl<'t> Gone<'t> {
+    /// The declaration and the rest of the key an entity's retraction names beside its id; `None`
+    /// for one retracted by its id alone, a key expression's and an Interest's end.
+    pub fn names(&self) -> Option<(ExprId, &'t str)> {
+        self.wire.filter(|_| self.by_key)
+    }
 }
 
 /// What the tables keep over every row of what each face's peer was told ([`FaceBits`]) and of the
@@ -801,8 +864,8 @@ unsafe impl ToldState for Untold {
     }
 }
 
-/// The bound a row of the tables counts under beside its table's own rows, read off the row whether it
-/// stands or went and waits on its retraction: a kind's rows are held to their kind's bound either way.
+/// The bound a row that stands counts under beside its table's own rows, read off the row. One that went
+/// and waits on its retraction counts under none.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quota {
@@ -1451,7 +1514,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let gone = Gone {
                     table: DeclaredTable::Keyexprs,
                     id: EntityId::from(id),
-                    names: None,
+                    wire: None,
+                    by_key: false,
                     key: None,
                 };
                 (row.faces.went() != 0).then_some((handle.to_bits(), gone))
@@ -1461,7 +1525,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let gone = Gone {
                     table: DeclaredTable::of_listener(row.callback.kind()),
                     id: row.id,
-                    names: row.key.went_named(),
+                    wire: Some(row.key.went_named()),
+                    by_key: row.key.retraction() != super::Retraction::ById,
                     key: Some(super::text(&row.key.key)),
                 };
                 (row.told.went() != 0).then_some((handle.to_bits(), gone))
@@ -1471,7 +1536,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let gone = Gone {
                     table: DeclaredTable::Interests,
                     id: row.named.spent().unwrap_or(0),
-                    names: None,
+                    wire: None,
+                    by_key: false,
                     key: None,
                 };
                 (row.told.went() != 0).then_some((handle.to_bits(), gone))
@@ -1707,14 +1773,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !Self::TOLD_KEPT {
             return None;
         }
-        if *from == 0 && self.told.retracts() {
-            if let Some(row) = self.first_retraction(at, said) {
+        if *from == 0 {
+            if let Some(row) = self.next_retraction(at, said) {
                 return Some(Owed::Retraction(row));
             }
         }
         *from = self.told.owed_from(*from)?;
         self.next_untold(at, face, telling, from, said)
             .map(Owed::Declared)
+    }
+
+    /// Whether any face may be owed a retraction ([`Self::next_retraction`]): one word's read.
+    #[inline]
+    pub fn owes_retractions(&self) -> bool {
+        Self::TOLD_KEPT && self.told.retracts()
+    }
+
+    /// The retraction the face at `at` is owed first, and no declaration ([`Self::next_owed`]): what
+    /// it says written into `said`, left as the caller hands it where the face is owed none.
+    #[inline]
+    pub fn next_retraction<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        said: &mut Option<X>,
+    ) -> Option<DeclaredRow> {
+        if !self.owes_retractions() {
+            return None;
+        }
+        self.first_retraction(at, said)
     }
 
     /// The retraction the face at `at` is owed first ([`Self::next_owed`]), what it says written
@@ -2027,12 +2113,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row: &'t Subscriber<F, P>,
     ) -> Option<X> {
         let key = super::text(&row.key.key);
-        let (_, names) = super::retraction_names::<P>(self.keyexprs(), &row.key);
+        let (wire, names) = super::retraction_names::<P>(self.keyexprs(), &row.key);
         Some(X::entity_gone(
             declared_kind(table)?,
             row.id,
             names.map(|names| names.names(key)),
             Some(key),
+            Some(names.unwrap_or(wire).names(key)),
         ))
     }
 
@@ -2063,7 +2150,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             table => {
                 if let Some(kind) = declared_kind(table) {
-                    *said = Some(X::entity_gone(kind, gone.id, gone.names, gone.key));
+                    *said = Some(X::entity_gone(
+                        kind,
+                        gone.id,
+                        gone.names(),
+                        gone.key,
+                        gone.wire,
+                    ));
                 }
             }
         }
@@ -2220,35 +2313,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// How many rows of `table` that went and wait on their retractions count under `quota`, each
-    /// until every face it was told to took its retraction.
-    pub(super) fn kept_under(&self, table: ToldTable, quota: Quota) -> usize {
-        if !Self::TOLD_KEPT {
-            return 0;
-        }
-        self.told
-            .gone()
-            .places_of(table)
-            .filter(|place| self.quota_at(table, *place) == Some(quota))
-            .count()
-    }
-
-    /// The bound the row the slot at `place` of `table` holds counts under beside its table's rows:
-    /// `None` for a key expression's, which counts under none.
-    fn quota_at(&self, table: ToldTable, place: usize) -> Option<Quota> {
-        match table {
-            ToldTable::Keyexprs => None,
-            ToldTable::Entities => {
-                let (_, row, _) = self.subscribers().held_at(place)?;
-                Some(Quota::of_entity(row.callback.kind(), row.stated.history))
-            }
-            ToldTable::Filters => {
-                let (_, row, _) = self.kept_write_filters()?.held_at(place)?;
-                Some(Quota::of_filter(row.plane, row.owner))
-            }
-        }
-    }
-
     /// Whether a row finds room in `table`, which is `full` or not: a full table whose slots
     /// are held for retractions owed refuses it as waiting on them, one whose rows all stand as
     /// full.
@@ -2381,12 +2445,14 @@ pub trait OwedAs<'t>: Sized {
     fn keyexpr_gone(id: ExprId) -> Self;
 
     /// An entity is retracted, with the declaration and the rest of the key its retraction names,
-    /// and its key whole, where its row handed it.
+    /// its key whole, where its row handed it, and the declaration and the rest of the key it is
+    /// named by to a peer whose retractions always name one, as a group's do.
     fn entity_gone(
         kind: DeclaredKind,
         id: EntityId,
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
+        wire: Option<(ExprId, &'t str)>,
     ) -> Self;
 
     /// The Interest of `id` ends: a write filter's or a liveliness subscriber's.

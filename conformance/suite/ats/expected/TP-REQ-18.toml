@@ -1,0 +1,30 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh-pico does not know the node id extension of a Request, whose M bit is 1, and so refuses the
+message and ends the session. The base defines the extension, and its value 0 says no more than
+leaving it out does.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/protocol/codec/network.c` @ `return _z_msg_ext_unknown_error(extension, 0x16);`',
+]
+
+[faults]
+RefusesNodeId = "fail"
+DropsExtended = "fail"
+GivesNothing = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

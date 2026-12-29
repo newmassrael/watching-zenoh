@@ -189,13 +189,6 @@ pub fn zenohd_interop_session_init_params() -> SessionInitParams {
 /// tests assert the FSM drove the link through open → sends → close in
 /// the right order, which the no-op-open/close `RecordingLinkDriver`
 /// cannot observe.
-///
-/// SSOT home for the `RecordingDriver { opens, closes, sends }` shape
-/// that was copy-pasted byte-identically across
-/// `tests/session_fsm_engine_drive.rs`, `tests/session_fsm_full_path.rs`,
-/// and `tests/session_glue_dispatch.rs` (plus a send-count-only variant
-/// in `tests/session_fsm_coverage.rs`). Consolidating it here removes
-/// the four duplicates.
 #[derive(Default)]
 pub struct LifecycleRecordingDriver {
     inner: Mutex<LifecycleState>,

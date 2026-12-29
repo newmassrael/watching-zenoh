@@ -240,6 +240,10 @@ pub enum PlanNotOpened {
     /// (`crate::endpoint_tails::uncarried_key`). A link made without what its endpoint asked for
     /// would drop it, and nothing would say so.
     EndpointKey(&'static str),
+    /// An endpoint to dial or to listen on over a sealed link states a key that no link reads,
+    /// which may be a check of its peer misspelled; the log names it
+    /// (`crate::endpoint_tails::admits_keys`).
+    EndpointKeyUnread,
 }
 
 /// What a session of `plan` counts beside its links' counters ([`crate::SessionStats`]): the keys
@@ -279,6 +283,14 @@ impl PlannedOpen {
             .find_map(|endpoint| crate::endpoint_tails::uncarried_key(endpoint))
         {
             return Err(PlanNotOpened::EndpointKey(key));
+        }
+        if !plan
+            .connect
+            .iter()
+            .chain(&plan.listen)
+            .all(|endpoint| crate::endpoint_tails::admits_keys(endpoint))
+        {
+            return Err(PlanNotOpened::EndpointKeyUnread);
         }
         let dial_from = dial_from(&plan)?;
         // A session that looked its node up dials it no more after a loss, as zenoh's client
@@ -354,7 +366,7 @@ impl PlannedOpen {
         }
         #[cfg(feature = "router")]
         let (node, node_at_south) = {
-            let is_node = plan.node_role(plan.role).is_some();
+            let is_node = plan.node_role(plan.role).is_some() || opens_as_node(&plan);
             if let Some(ask) = is_node.then(|| uncarried_on_node(&plan)).flatten() {
                 return Err(PlanNotOpened::NotOnNode(ask));
             }
@@ -617,24 +629,50 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
 }
 
 /// Whether the session `plan` opens as no node becomes one with its first link to a remote south of
-/// it (`CoopConfig::node_at_south`): a peer's, which upstream routes for its clients by its role
-/// alone. Not one whose links do what a node's leave to its router (its namespace,
-/// `CoopConfig::link_namespace`; its traffic policy, `CoopConfig::link_traffic_policy`), as
+/// it (`CoopConfig::node_at_south`): a peer's that can route for its clients
+/// ([`routes_for_clients`]). Not one whose links do a node's part ([`links_do_a_nodes_part`]), as
 /// those links stand by then, nor one that joins a group, whose members were told by then what the
-/// session declared, nor one of a policy whose value the router does not do
-/// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
-/// would answer.
+/// session declared: one that listens is a node from its open ([`opens_as_node`]), and no client
+/// comes to one that does not.
 #[cfg(feature = "router")]
 fn becomes_node(plan: &OpenPlan) -> bool {
-    #[cfg(feature = "interceptors")]
-    if !plan.policy.interceptor_config().is_inert() {
-        return false;
-    }
+    routes_for_clients(plan) && !links_do_a_nodes_part(plan) && plan.groups.is_empty()
+}
+
+/// Whether the session `plan` opens is a node from its open though it keeps no south apart: a
+/// peer's that listens, so that a client may come to it, and whose links would do a node's part
+/// until one did ([`links_do_a_nodes_part`]), which its router does from the open instead, or that
+/// joins a group, which its router holds from the open. A peer in more groups than a router holds
+/// ([`uncarried_on_node`]) opens as it did, a plain session that joins them all.
+#[cfg(feature = "router")]
+fn opens_as_node(plan: &OpenPlan) -> bool {
+    routes_for_clients(plan)
+        && !plan.listen.is_empty()
+        && (links_do_a_nodes_part(plan) || !plan.groups.is_empty())
+        && uncarried_on_node(plan).is_none()
+}
+
+/// Whether `plan` opens a peer that can route for its clients, as upstream's does by its role
+/// alone. Not one of a policy whose value the router does not do
+/// (`SessionPolicy::kept_from_node`): one whose entities name the links they are told on, say,
+/// which the router would tell every node of.
+#[cfg(feature = "router")]
+fn routes_for_clients(plan: &OpenPlan) -> bool {
     plan.role == WhatAmI::Peer
         && plan.carries.router_node
-        && plan.groups.is_empty()
-        && plan.namespace.is_none()
         && plan.session_policy.kept_from_node().is_none()
+}
+
+/// Whether the links of a session `plan` opens as no node do what a node's leave to its router:
+/// the keys of its namespace (`CoopConfig::link_namespace`) or the rules of its traffic policy
+/// (`CoopConfig::link_traffic_policy`).
+#[cfg(feature = "router")]
+fn links_do_a_nodes_part(plan: &OpenPlan) -> bool {
+    #[cfg(feature = "interceptors")]
+    if !plan.policy.interceptor_config().is_inert() {
+        return true;
+    }
+    plan.namespace.is_some()
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -835,7 +873,7 @@ pub(crate) fn dials_behind(plan: &OpenPlan) -> bool {
 }
 
 /// `plan` with the endpoints its open tries once before those it connects behind it
-/// ([`dialled_behind`]), each in the order stated: the engine dials one endpoint at a time until a
+/// (`dialled_behind`), each in the order stated: the engine dials one endpoint at a time until a
 /// link is up, and zenoh's open tries the first whatever becomes of the others, which it connects on
 /// tasks of their own (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `self.spawn_peer_connector(endpoint.clone()).await`). The material an endpoint states goes with
@@ -956,7 +994,7 @@ fn millis(duration: std::time::Duration) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use wz_open_plan::open_plan::{dial_role, StatedEndpoints};
     use wz_session_core::policy::Original;
@@ -1053,7 +1091,8 @@ mod tests {
         );
     }
 
-    fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
+    /// The open of the plan of `document` ([`plan`]), both of which this engine takes.
+    pub(crate) fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
         let plan = plan(document, mode, connect).expect("a document this engine reads");
         PlannedOpen::of(plan, choices()).expect("a plan this engine opens")
     }
@@ -1103,9 +1142,9 @@ mod tests {
     /// remote south of it, as the document states it; a router's, which is a node from its open, and
     /// a client's, which is none, hand it none. Nor does a peer's whose links do for themselves what
     /// a node's leave to its router, or that states a value the router does not do: one whose
-    /// entities name their links, or that answers no peer's Interest, which no peer does in a build
-    /// without the answer. Turned red by a factory that leaves `CoopConfig::node_at_south` unset for
-    /// a peer, or by a rule that reads its role alone (`becomes_node`).
+    /// entities name their links. One that answers no peer's Interest becomes one, as the router
+    /// answers none either. Turned red by a factory that leaves `CoopConfig::node_at_south` unset
+    /// for a peer, or by a rule that reads its role alone (`becomes_node`).
     #[cfg(feature = "router")]
     #[test]
     fn a_peers_plan_hands_it_the_node_it_becomes() {
@@ -1123,7 +1162,7 @@ mod tests {
                 open.config.node_at_south.is_some()
             })
         };
-        assert_ne!(
+        assert_eq!(
             of(&|policy| {
                 let off = wz_session_core::policy::InterestAnswer::Off;
                 policy.select_interest_answer(off).is_ok()
@@ -1139,11 +1178,6 @@ mod tests {
             Some(true),
             "a peer whose entities name their links"
         );
-        if !wz_session_core::policy::SessionPolicy::of_original(Original::ZenohC).interest_answer()
-        {
-            assert!(at_south.is_none(), "no session of this build answers one");
-            return;
-        }
         let at_south = at_south.expect("and becomes one");
         assert_eq!(
             at_south.south,
@@ -1157,6 +1191,35 @@ mod tests {
             becomes("peer", r#"namespace: "apart""#),
             (false, None)
         ));
+    }
+
+    /// A peer that listens opens as a node where its document gives its links a node's part, a
+    /// namespace to key what they carry or rules to judge it by, for a client may come to it and
+    /// those links hand neither to a router made later; the same peer listening on nothing opens as
+    /// none, and one that states neither becomes one later (the CONTROLs). Turned red by a factory
+    /// that leaves such a peer to become a node (`opens_as_node`), which it never would.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "interceptors",
+        feature = "routing-namespace"
+    ))]
+    #[test]
+    fn a_listening_peer_whose_links_do_a_nodes_part_opens_as_one() {
+        let opens = |listens: &str, extra: &str| {
+            let document = alone("peer", extra).replacen("[]", listens, 1);
+            let config = opened(&document, Some("peer"), &[]).config;
+            (config.node.is_some(), config.node_at_south.is_some())
+        };
+        const PORT: &str = r#"["tcp/127.0.0.1:0"]"#;
+        assert_eq!(opens(PORT, ""), (false, true), "CONTROL: neither stated");
+        for stated in [
+            r#"access_control: { enabled: true, default_permission: "deny" }"#,
+            r#"namespace: "apart""#,
+        ] {
+            assert_eq!(opens(PORT, stated), (true, false), "{stated}");
+            assert_eq!(opens("[]", stated), (false, false), "CONTROL: {stated}");
+        }
     }
 
     /// `body`, the rows of `routing/router/linkstate/transport_weights`, as a document's member.
@@ -1407,6 +1470,42 @@ mod tests {
         );
     }
 
+    /// A peer that listens and joins a group opens as a node, whose router holds the group, for a
+    /// client may come to it and the group's members would be told of the session twice by a router
+    /// made later. The CONTROLs are the peer of the group alone, which no client comes to, and the
+    /// one that joins a second group, which no router holds beside the first: each opens as none,
+    /// and becomes none. Turned red by a group that keeps the peer from routing for its clients
+    /// (`opens_as_node`), or by a second one that refuses its open.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
+    #[test]
+    fn a_listening_peer_in_a_group_opens_as_a_node() {
+        const PORT: &str = r#""tcp/127.0.0.1:0""#;
+        const ONE: &str = r#""udp/224.0.0.224:7446#iface=lo""#;
+        const OTHER: &str = r#""udp/224.0.0.225:7447#iface=lo""#;
+        let opens = |listens: &[&str]| {
+            let document =
+                alone("peer", "").replacen("[]", &format!("[{}]", listens.join(", ")), 1);
+            let config = opened(&document, Some("peer"), &[]).config;
+            assert!(
+                config.node_at_south.is_none(),
+                "{listens:?} becomes one later"
+            );
+            (config.node.is_some(), config.groups)
+        };
+        assert_eq!(opens(&[PORT, ONE]), (true, 1));
+        assert_eq!(opens(&[ONE]), (false, 1), "CONTROL: it listens on nothing");
+        assert_eq!(
+            opens(&[PORT, ONE, OTHER]),
+            (false, 2),
+            "CONTROL: two groups"
+        );
+    }
+
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
     /// endpoint whose tail makes its failure fatal makes the connect required over the peer's
     /// default. The CONTROL is the same endpoint without the tail. Turned red by a factory that
@@ -1584,9 +1683,9 @@ mod tests {
 
     /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
     /// before it with the buffers its reader reads (the CONTROL is a config of keys the engine acts
-    /// on), and a key its links drop refuses the open, where one its links read is handed to them.
-    /// Turned red by a key the open reads handed to the engine, or a listen endpoint's keys left
-    /// unread.
+    /// on), and a key its links drop refuses the open, where one its links read is handed to them. A
+    /// key no link reads refuses a sealed endpoint's and is left out of any other's. Turned red by a
+    /// key the open reads handed to the engine, or a listen endpoint's keys left unread.
     #[cfg(feature = "listen")]
     #[test]
     fn a_listen_endpoints_config_is_read_as_a_dialled_ones() {
@@ -1614,6 +1713,16 @@ mod tests {
             listened(sized),
             dropped_unless(cfg!(feature = "quic"), "initial_mtu")
                 .map_or_else(|| Ok(vec![String::from(sized)]), Err)
+        );
+        // A build with no TLS link has nothing that acts on the key it reads first.
+        let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
+        assert_eq!(
+            listened("tls/127.0.0.1:0#none=lo;enable_mtls=true"),
+            Err(dropped_unless(tls, "enable_mtls").unwrap_or(PlanNotOpened::EndpointKeyUnread))
+        );
+        assert_eq!(
+            listened("tcp/127.0.0.1:0#none=lo;so_sndbuf=4096"),
+            Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")])
         );
         assert_eq!(
             listened("quic/127.0.0.1:0#close_link_on_expiration=true"),
@@ -1665,7 +1774,7 @@ mod tests {
     fn the_abis_choice_of_the_keep_alives_reaches_the_config() {
         let left = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
         assert_eq!(left.config.lease_beside_read, None);
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
                 .expect("a document this engine reads");

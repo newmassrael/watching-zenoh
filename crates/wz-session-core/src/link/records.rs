@@ -562,18 +562,31 @@ impl<F: CellFlag> TxRegion<F> {
         self.ring.take_records_part(write)
     }
 
-    /// Drop every published record unwritten: the link has ended.
+    /// Drop every published record unwritten, the link having ended: what they held.
     #[cold]
     #[inline(never)]
-    pub fn discard(&self) {
-        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        if let RegionBytes::Lanes(lanes) = &self.bytes {
-            lanes.discard();
-            return;
+    pub fn discard(&self) -> Unwritten {
+        let mut unwritten = Unwritten::default();
+        loop {
+            // A record that does not lie in the ring is let go as it is reached, as every other is.
+            let bytes = match self.write_first(<[u8]>::len) {
+                Ok(0) => return unwritten,
+                Ok(bytes) => bytes,
+                Err(RingBroken) => 0,
+            };
+            unwritten.frames = unwritten.frames.saturating_add(1);
+            unwritten.bytes = unwritten.bytes.saturating_add(bytes);
         }
-        // A record that does not lie in the ring is let go as it is reached, as every other is.
-        while self.ring.take_record_part(<[u8]>::len) != Ok(0) {}
     }
+}
+
+/// What a link's end let go of that its stream never took ([`TxRegion::discard`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unwritten {
+    /// The frames, one the stream took in part among them.
+    pub frames: usize,
+    /// The bytes left of them.
+    pub bytes: usize,
 }
 
 impl<F: CellFlag> RegionBytes<F> {
@@ -890,7 +903,7 @@ impl<F: CellFlag> RxRegion<F> {
     #[cfg(feature = "session-unicast-accept")]
     pub fn starved(&self) -> bool {
         match &self.bytes {
-            RxBytes::Pool { pool, starved, .. } => *starved && pool.in_use() >= pool.capacity(),
+            RxBytes::Pool { pool, starved, .. } => *starved && pool.is_dry(),
             _ => false,
         }
     }
@@ -1046,6 +1059,18 @@ impl<F: CellFlag> LinkTables<F> {
     /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
     pub const fn rx(&self) -> CountedByteCells<F> {
         self.rx
+    }
+
+    /// Have the receive pool commit the memory of a buffer as one is first claimed, where `late` says it
+    /// is not committed yet. Said before a link is lent the tables.
+    ///
+    /// # Safety
+    /// `late` was made for the column the pool's cells are, of the block they lie in, and stands as long
+    /// as any copy of the tables.
+    #[cfg(wz_rows_late)]
+    pub unsafe fn leave_rx(&mut self, late: wz_heap::late_commit::SharedRef) {
+        // SAFETY: the caller's.
+        unsafe { self.rx.leave(late) };
     }
 
     /// How many links hold buffers of these tables now.
@@ -1270,6 +1295,33 @@ mod tests {
         assert_eq!(written(&region).as_deref(), Some(&b">open"[..]));
         assert_eq!(written(&region).as_deref(), Some(&b">kk"[..]));
         assert!(!region.owes());
+    }
+
+    /// What a link's end drops is told: each frame published, with what is left of one its stream
+    /// took in part, and none once they are gone. Turned red by a count that leaves out the frame
+    /// taken in part, or counts the bytes that left of it (`TxRegion::discard`).
+    #[cfg(not(wz_ring_of_batches))]
+    #[test]
+    fn a_discard_tells_the_frames_and_the_bytes_that_never_left() {
+        let buffers = table(32, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
+        assert_eq!(region.discard(), Unwritten::default(), "CONTROL");
+        let whole = |_: &mut [u8], at: usize, end: usize, _: bool| Some((at, end));
+        for len in [6, 4] {
+            let lent = region.lend(len, 0).expect("a frame");
+            // SAFETY: the frame's memory was lent to this test alone, `len` bytes from `base`.
+            unsafe { lent.base.write_bytes(b'x', len) };
+            assert!(region
+                .publish(lent.grant.slot, 0, len, 0, whole, |_| 0)
+                .is_some());
+        }
+        assert_eq!(region.write_first(|_| 2), Ok(2), "the first taken in part");
+        let left = Unwritten {
+            frames: 2,
+            bytes: 8,
+        };
+        assert_eq!(region.discard(), left);
+        assert_eq!(region.discard(), Unwritten::default());
     }
 
     /// A record whose rest a write posted from where it lies holds stays the ring's first: nothing

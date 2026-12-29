@@ -4,12 +4,13 @@
 //! Which test case asks each sentence of the requirements, and why the others are asked by none.
 //!
 //! A purpose quotes the words of the requirements its test case judges, so what is asked is read
-//! from the purposes that have one. What is not is said in `unasked.toml`: a requirement no test
-//! case asks, or the words of one, each with why. [`Coverage`] joins the two and refuses what does
-//! not come out even: every word of a requirement is asked by a test case or has its row, and has
-//! both only where the row names the test cases and says what of the words they do not ask. So a
-//! test case that leaves a part of a requirement out leaves words nobody accounts for, and one
-//! that takes a part up meets the row that says none does.
+//! from the purposes that have one. What is not is said in `unasked/<requirement>.toml`: the whole
+//! requirement, or words of it, with why. [`Coverage`] joins the two and refuses what does not come
+//! out even: every word of a requirement is asked by a test case or has its row. So a test case that
+//! leaves a part of a requirement out leaves words nobody accounts for. One that takes a part up
+//! takes the words from their row, whose file it does not touch, so that two test cases never meet
+//! there; a row that no word is left of is refused. Words that a test case asks and a row keeps are
+//! those of a row that names the test case and says what of them it does not ask.
 //!
 //! What it cannot see is whether the verdict of a test case rests on the words its purpose quotes:
 //! that is read in the case.
@@ -24,12 +25,16 @@ use crate::structure::{Purpose, Structure};
 use crate::words::{find, overlap, plain};
 use crate::{Requirement, Strength, Suite};
 
-/// The format name and the one version of `unasked.toml` this module reads.
+/// The format name and the one version of `unasked.toml` and the files of the rows this module reads.
 pub const UNASKED_FORMAT: &str = "wz-conformance-unasked";
-pub const UNASKED_FORMAT_VERSION: u32 = 1;
+pub const UNASKED_FORMAT_VERSION: u32 = 2;
 
 /// The committed `conformance/suite/unasked.toml`.
 pub const UNASKED: &str = include_str!("../../../conformance/suite/unasked.toml");
+
+/// The committed rows, by the path of their file under `conformance/suite/`, one of each requirement
+/// that has one.
+pub const UNASKED_FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/unasked.rs"));
 
 /// What of the requirements no test case asks.
 #[derive(Debug, Clone, Deserialize)]
@@ -37,14 +42,24 @@ pub const UNASKED: &str = include_str!("../../../conformance/suite/unasked.toml"
 pub struct UnaskedFile {
     pub format: String,
     pub format_version: u32,
-    #[serde(rename = "unasked")]
+    /// The rows of every requirement's file.
+    #[serde(skip)]
     pub rows: Vec<Unasked>,
+}
+
+/// The rows of one requirement, `unasked/<requirement>.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowsFile {
+    unasked: Vec<Unasked>,
 }
 
 /// One requirement, or some words of one, that no test case asks.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unasked {
+    /// The name of its file.
+    #[serde(skip)]
     pub requirement: String,
     /// The words that are not asked, quoted as a purpose quotes those it asks, within one sentence
     /// of the requirement; absent, no test case asks any of it.
@@ -71,14 +86,27 @@ pub enum Because {
 }
 
 impl UnaskedFile {
-    /// Reads the file from its text.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|e| format!("unasked.toml: {e}"))
+    /// Reads the file from its text, and the rows from the texts of theirs, each after its path.
+    pub fn parse(text: &str, rows: &[(&str, &str)]) -> Result<Self, String> {
+        let mut file: Self = toml::from_str(text).map_err(|e| format!("unasked.toml: {e}"))?;
+        for (path, text) in rows {
+            let name = path.strip_prefix("unasked/");
+            let Some(requirement) = name.and_then(|name| name.strip_suffix(".toml")) else {
+                return Err(format!("{path}: is not unasked/<requirement>.toml"));
+            };
+            let of_it: RowsFile = toml::from_str(text).map_err(|e| format!("{path}: {e}"))?;
+            file.rows
+                .extend(of_it.unasked.into_iter().map(|row| Unasked {
+                    requirement: requirement.to_string(),
+                    ..row
+                }));
+        }
+        Ok(file)
     }
 
-    /// The file as committed.
+    /// The files as committed.
     pub fn committed() -> Result<Self, String> {
-        Self::parse(UNASKED)
+        Self::parse(UNASKED, UNASKED_FILES)
     }
 }
 
@@ -137,11 +165,10 @@ impl Coverage {
             )]);
         }
         let requirements: Vec<&Requirement> = suite.all_requirements().collect();
-        let mut purposes = Vec::new();
-        for (_, of) in &structure.purposes {
-            let has_case = |purpose: &Purpose| ats.realises(&of.part, &purpose.id);
-            purposes.extend(of.purposes.iter().map(|one| (one, has_case(one))));
-        }
+        let purposes = structure.purposes.iter();
+        let purposes: Vec<(&Purpose, bool)> = purposes
+            .map(|purpose| (purpose, ats.realises(&purpose.id)))
+            .collect();
         join(&requirements, &purposes, &file.rows).map(|rows| Self { rows })
     }
 
@@ -241,13 +268,14 @@ fn rows_of(
         let to = if *has_case { &mut asked } else { &mut waiting };
         to.extend(parts.into_iter().map(|part| (purpose.id.as_str(), part)));
     }
-    let mut unasked: Vec<(&Unasked, Range<usize>)> = Vec::new();
+    let mut held: Vec<Range<usize>> = Vec::new();
+    let mut unasked: Vec<(Unasked, Range<usize>)> = Vec::new();
     for row in rows.iter().filter(|row| row.requirement == *id) {
         match place(row, &text, &sentences) {
             Err(why) => violations.push(format!("{id}: {why}: {:?}", row.text)),
             Ok(part) => {
                 let has = |of: &(&str, Range<usize>)| overlap(&of.1, &part);
-                if unasked.iter().any(|(_, held)| overlap(held, &part)) {
+                if held.iter().any(|held| overlap(held, &part)) {
                     violations.push(format!(
                         "{id}: two rows have the same words: {:?}",
                         row.text
@@ -255,10 +283,14 @@ fn rows_of(
                 }
                 let of = &text[part.clone()];
                 let known = |case: &str| row.beside.iter().any(|one| one == case);
-                for (case, _) in asked.iter().filter(|of| has(of) && !known(of.0)) {
-                    violations.push(format!(
-                        "{id}: {case} asks what a row says none does: {of:?}"
-                    ));
+                let taken: Vec<&(&str, Range<usize>)> =
+                    asked.iter().filter(|of| has(of) && !known(of.0)).collect();
+                if !row.beside.is_empty() {
+                    for (case, _) in &taken {
+                        violations.push(format!(
+                            "{id}: {case} asks what a row says none does: {of:?}"
+                        ));
+                    }
                 }
                 for case in &row.beside {
                     if !asked.iter().any(|of| of.0 == case && has(of)) {
@@ -275,7 +307,32 @@ fn rows_of(
                         row.text
                     ));
                 }
-                unasked.push((row, part));
+                held.push(part.clone());
+                if taken.is_empty() {
+                    unasked.push((row.clone(), part));
+                    continue;
+                }
+                let is_taken = |word: &Range<usize>| taken.iter().any(|(_, of)| overlap(of, word));
+                let left = words(&text);
+                let left: Vec<Range<usize>> = left
+                    .into_iter()
+                    .filter(|word| overlap(word, &part))
+                    .collect();
+                let left = left.chunk_by(|a, b| is_taken(a) == is_taken(b));
+                let left: Vec<&[Range<usize>]> = left.filter(|run| !is_taken(&run[0])).collect();
+                if left.is_empty() {
+                    violations.push(format!(
+                        "{id}: test cases ask every word of a row, which is to be taken away: {of:?}"
+                    ));
+                }
+                for run in left {
+                    let words = run[0].start..run[run.len() - 1].end;
+                    let row = Unasked {
+                        text: Some(text[words.clone()].to_owned()),
+                        ..row.clone()
+                    };
+                    unasked.push((row, words));
+                }
             }
         }
     }
@@ -305,7 +362,7 @@ fn rows_of(
             requirement: id.clone(),
             strength: requirement.strength,
             cases,
-            unasked: not.map(|(row, _)| (*row).clone()).collect(),
+            unasked: not.map(|(row, _)| row.clone()).collect(),
             sentence: text[sentence].to_owned(),
         }
     };
@@ -408,7 +465,7 @@ impl fmt::Display for Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structure::PurposeFile;
+    use crate::structure::{ASP, CONFIGURATIONS, PURPOSES, TMP};
     use crate::RequirementFile;
 
     const REQUIREMENTS: &str = r#"
@@ -440,22 +497,18 @@ text = "A node waits."
 sources = []
 "#;
 
-    const PURPOSES: &str = r#"
-format = "wz-conformance-purposes"
-format_version = 2
-part = "transport"
-
-[[purpose]]
-id = "TP-A-1"
+    /// The file of the purpose TP-A-1.
+    const FIRST: &str = r#"
 asks = [{ of = "B-A-1", words = ["A node ... then two.", "It reads three"] }]
 configuration = "CF"
 primitives = []
 with = "a"
 when = "b"
 then = "c"
+"#;
 
-[[purpose]]
-id = "TP-B-1"
+    /// The file of the purpose TP-B-1.
+    const SECOND: &str = r#"
 asks = [{ of = "B-B-1", words = ["A node waits."] }]
 configuration = "CF"
 primitives = []
@@ -464,43 +517,54 @@ when = "b"
 then = "c"
 "#;
 
-    /// What fits the two above, with a test case of TP-A-1 alone.
-    const ROWS: &str = r#"
-format = "wz-conformance-unasked"
-format_version = 1
+    const HEAD: &str = "format = \"wz-conformance-unasked\"\nformat_version = 2\n";
 
+    /// What fits the two above, with a test case of TP-A-1 alone: the rows of B-A-1.
+    const ROWS: &str = r#"
 [[unasked]]
-requirement = "B-A-1"
 text = "or four"
 because = "unwritten"
 why = "It is not written."
+"#;
 
+    /// And that of B-B-1.
+    const WAITS: &str = r#"
 [[unasked]]
-requirement = "B-B-1"
 because = "waits"
 purpose = "TP-B-1"
 why = "It waits."
 "#;
 
-    /// The rows of `file` joined, with a test case of the purposes `cases`.
-    fn joined(file: &str, cases: &[&str]) -> Result<Vec<Row>, Vec<String>> {
-        joined_with(PURPOSES, file, cases)
+    /// The rows `rows` of B-A-1 joined, with a test case of the purposes `cases`.
+    fn joined(rows: &str, cases: &[&str]) -> Result<Vec<Row>, Vec<String>> {
+        joined_with(FIRST, &[("unasked/B-A-1.toml", rows)], cases)
     }
 
-    fn joined_with(purposes: &str, file: &str, cases: &[&str]) -> Result<Vec<Row>, Vec<String>> {
+    /// The same of the files `rows` and of TP-A-1 as `first`. The row of B-B-1 is there where
+    /// `rows` has no file of it.
+    fn joined_with(
+        first: &str,
+        rows: &[(&str, &str)],
+        cases: &[&str],
+    ) -> Result<Vec<Row>, Vec<String>> {
         let requirements: RequirementFile = toml::from_str(REQUIREMENTS).unwrap();
         let requirements: Vec<&Requirement> = requirements.requirements.iter().collect();
-        let purposes: PurposeFile = toml::from_str(purposes).unwrap();
-        let purposes: Vec<(&Purpose, bool)> = purposes
+        let files = [
+            ("purposes/transport/TP-A-1.toml", first),
+            ("purposes/transport/TP-B-1.toml", SECOND),
+        ];
+        let structure = Structure::parse(CONFIGURATIONS, PURPOSES, &files, ASP, TMP).unwrap();
+        let purposes: Vec<(&Purpose, bool)> = structure
             .purposes
             .iter()
             .map(|purpose| (purpose, cases.contains(&purpose.id.as_str())))
             .collect();
-        join(
-            &requirements,
-            &purposes,
-            &UnaskedFile::parse(file).unwrap().rows,
-        )
+        let mut rows = rows.to_vec();
+        if rows.iter().all(|(path, _)| *path != "unasked/B-B-1.toml") {
+            rows.push(("unasked/B-B-1.toml", WAITS));
+        }
+        let unasked = UnaskedFile::parse(HEAD, &rows).unwrap();
+        join(&requirements, &purposes, &unasked.rows)
     }
 
     #[test]
@@ -532,8 +596,9 @@ why = "It waits."
                 ("A node waits.", Asked::No, 0),
             ]
         );
-        let first = PURPOSES.replace(", \"It reads three\"", "");
+        let first = FIRST.replace(", \"It reads three\"", "");
         let sentence = ROWS.replace("\"or four\"", "\"It reads ... four.\"");
+        let sentence = [("unasked/B-A-1.toml", sentence.as_str())];
         let rows = joined_with(&first, &sentence, &["TP-A-1"]).unwrap();
         assert_eq!(rows[0].cases, ["TP-A-1"]);
         assert!(rows[1].cases.is_empty());
@@ -543,8 +608,9 @@ why = "It waits."
     #[test]
     fn words_no_case_asks_and_no_row_has_are_refused() {
         let refused = |asked: &str, why: &str| {
-            let purposes = PURPOSES.replace("A node ... then two.", asked);
-            let found = joined_with(&purposes, ROWS, &["TP-A-1"]).unwrap_err();
+            let first = FIRST.replace("A node ... then two.", asked);
+            let rows = [("unasked/B-A-1.toml", ROWS)];
+            let found = joined_with(&first, &rows, &["TP-A-1"]).unwrap_err();
             let said = format!("B-A-1: no test case asks, and no row says why: {why:?}");
             assert_eq!(found, [said]);
         };
@@ -554,15 +620,16 @@ why = "It waits."
 
     #[test]
     fn a_case_that_asks_twice_of_a_sentence_is_one_of_it() {
-        let twice = PURPOSES.replace("\"A node ... then two.\"", "\"A node\", \"sends ... two.\"");
-        let rows = joined_with(&twice, ROWS, &["TP-A-1"]).unwrap();
+        let twice = FIRST.replace("\"A node ... then two.\"", "\"A node\", \"sends ... two.\"");
+        let rows = [("unasked/B-A-1.toml", ROWS)];
+        let rows = joined_with(&twice, &rows, &["TP-A-1"]).unwrap();
         assert_eq!(rows[0].cases, ["TP-A-1"]);
     }
 
     #[test]
     fn a_row_beside_the_case_that_asks_its_words_leaves_them_asked_in_part() {
         let beside = "text = \"two.\"\nbeside = [\"TP-A-1\"]\nbecause = \"unwritten\"";
-        let row = format!("[[unasked]]\nrequirement = \"B-A-1\"\n{beside}\nwhy = \"Of one.\"\n");
+        let row = format!("[[unasked]]\n{beside}\nwhy = \"Of one.\"\n");
         let rows = joined(&format!("{ROWS}\n{row}"), &["TP-A-1"]).unwrap();
         assert_eq!(rows[0].asked(), Asked::InPart);
         assert_eq!(rows[0].cases, ["TP-A-1"]);
@@ -570,10 +637,41 @@ why = "It waits."
         assert_eq!(said, "\"two.\": unwritten beside TP-A-1. Of one.");
     }
 
+    /// Turned red by a row that keeps the words a test case took, or that loses its others.
+    #[test]
+    fn a_case_takes_its_words_from_their_row() {
+        let wide = |text: &str| {
+            let row = ROWS.replace("\"or four\"", text);
+            joined(&row, &["TP-A-1"])
+        };
+        let rows = wide("\"three or four.\"").unwrap();
+        assert_eq!(rows[1].cases, ["TP-A-1"]);
+        let left: Vec<Option<&str>> = rows[1].unasked.iter().map(|r| r.text.as_deref()).collect();
+        assert_eq!(left, [Some("or four.")]);
+
+        let first = FIRST.replace("\"It reads three\"", "\"three or\"");
+        let whole = ROWS.replace("\"or four\"", "\"It reads ... four.\"");
+        let whole = [("unasked/B-A-1.toml", whole.as_str())];
+        let rows = joined_with(&first, &whole, &["TP-A-1"]).unwrap();
+        let left: Vec<Option<&str>> = rows[1].unasked.iter().map(|r| r.text.as_deref()).collect();
+        assert_eq!(left, [Some("It reads"), Some("four.")]);
+        assert!(rows[1]
+            .unasked
+            .iter()
+            .all(|row| row.why == "It is not written."));
+
+        let none_left = format!("{ROWS}{}", ROWS.replace("\"or four\"", "\"reads three\""));
+        let found = joined(&none_left, &["TP-A-1"]).unwrap_err();
+        let why =
+            "B-A-1: test cases ask every word of a row, which is to be taken away: \"reads three\"";
+        assert_eq!(found, [why]);
+    }
+
     #[test]
     fn a_quote_of_words_the_requirement_does_not_have_is_refused() {
-        let other = PURPOSES.replace("It reads three", "It reads two");
-        let found = joined_with(&other, ROWS, &["TP-A-1"]).unwrap_err();
+        let other = FIRST.replace("It reads three", "It reads two");
+        let rows = [("unasked/B-A-1.toml", ROWS)];
+        let found = joined_with(&other, &rows, &["TP-A-1"]).unwrap_err();
         let why = "TP-A-1: of B-A-1, the requirement does not have the words: \"It reads two\"";
         assert!(found.iter().any(|of| of == why), "{found:?}");
     }
@@ -597,77 +695,95 @@ why = "It waits."
 
     #[test]
     fn a_file_that_does_not_fit_the_purposes_is_refused() {
-        let more = |row: &str| format!("{ROWS}\n[[unasked]]\nbecause = \"waits\"\n{row}\n");
-        let a = "requirement = \"B-A-1\"\nwhy = \"w\"";
-        for (file, cases, why) in [
-            (ROWS.to_owned(), vec![], "B-A-1: no test case asks, and"),
+        let more =
+            |row: &str| format!("{ROWS}\n[[unasked]]\nbecause = \"waits\"\nwhy = \"w\"\n{row}\n");
+        let (a, b) = ("unasked/B-A-1.toml", "unasked/B-B-1.toml");
+        let one = vec!["TP-A-1"];
+        for (path, file, cases, why) in [
+            (a, ROWS.to_owned(), vec![], "B-A-1: no test case asks, and"),
             (
-                ROWS.to_owned(),
+                b,
+                WAITS.to_owned(),
                 vec!["TP-A-1", "TP-B-1"],
-                "B-B-1: TP-B-1 asks what a row says none does",
+                "B-B-1: test cases ask every word of a row, which is to be taken away",
             ),
             (
-                ROWS.to_owned(),
+                b,
+                WAITS.to_owned(),
                 vec!["TP-A-1", "TP-B-1"],
                 "B-B-1: TP-B-1 has its test case",
             ),
             (
-                ROWS.replace("purpose = \"TP-B-1\"", ""),
-                vec!["TP-A-1"],
+                b,
+                WAITS.replace("purpose = \"TP-B-1\"", ""),
+                one.clone(),
                 "TP-B-1: has no test case, and no row says why",
             ),
             (
-                ROWS.replace("purpose = \"TP-B-1\"", "purpose = \"TP-C-1\""),
-                vec!["TP-A-1"],
+                b,
+                WAITS.replace("purpose = \"TP-B-1\"", "purpose = \"TP-C-1\""),
+                one.clone(),
                 "B-B-1: TP-C-1 is no purpose",
             ),
             (
+                a,
                 ROWS.replace(
                     "because = \"unwritten\"",
                     "because = \"waits\"\npurpose = \"TP-B-1\"",
                 ),
-                vec!["TP-A-1"],
+                one.clone(),
                 "B-A-1: a row's purpose does not ask it",
             ),
             (
-                more("requirement = \"B-C-1\"\nwhy = \"w\""),
-                vec!["TP-A-1"],
+                "unasked/B-C-1.toml",
+                WAITS.to_owned(),
+                one.clone(),
                 "B-C-1: is no requirement",
             ),
             (
-                ROWS.replace("It waits.", " "),
-                vec!["TP-A-1"],
+                b,
+                WAITS.replace("It waits.", " "),
+                one.clone(),
                 "B-B-1: a row does not say why",
             ),
-            (more(a), vec!["TP-A-1"], "two rows have the same words"),
-            (more(a), vec!["TP-A-1"], "B-A-1: TP-A-1 asks what a row"),
+            (a, more(""), one.clone(), "two rows have the same words"),
             (
-                more(&format!("{a}\ntext = \"five\"")),
-                vec!["TP-A-1"],
+                a,
+                more("text = \"five\""),
+                one.clone(),
                 "B-A-1: the requirement does not have the words",
             ),
             (
-                more(&format!("{a}\ntext = \"two. It\"")),
-                vec!["TP-A-1"],
+                a,
+                more("text = \"two. It\""),
+                one.clone(),
                 "a row's words are of more than one sentence",
             ),
             (
-                more(&format!("{a}\ntext = \"then two.\"\nbeside = [\"TP-B-1\"]")),
-                vec!["TP-A-1"],
+                a,
+                more("text = \"then two.\"\nbeside = [\"TP-B-1\"]"),
+                one.clone(),
                 "B-A-1: TP-B-1 does not ask what a row says it does",
             ),
             (
-                more(&format!("{a}\ntext = \"then two.\"\nbeside = [\"TP-B-1\"]")),
-                vec!["TP-A-1"],
+                a,
+                more("text = \"then two.\"\nbeside = [\"TP-B-1\"]"),
+                one.clone(),
                 "B-A-1: TP-A-1 asks what a row says none does",
             ),
             (
-                more(&format!("{a}\ntext = \"three or\"")),
-                vec!["TP-A-1"],
+                a,
+                more("text = \"three or\""),
+                one.clone(),
                 "two rows have the same words",
             ),
         ] {
-            let found = joined(&file, &cases).err().unwrap_or_default();
+            let mut rows = vec![(path, file.as_str())];
+            if path != a {
+                rows.push((a, ROWS));
+            }
+            let found = joined_with(FIRST, &rows, &cases);
+            let found = found.err().unwrap_or_default();
             assert!(found.iter().any(|of| of.contains(why)), "{why}: {found:?}");
         }
     }
@@ -684,9 +800,19 @@ why = "It waits."
         };
         let mut file = UnaskedFile::committed().unwrap();
         assert!(new(&file).is_ok());
-        file.format_version = 2;
+        file.format_version = 1;
         let refused = new(&file).unwrap_err();
-        assert!(refused[0].contains("version 2, not wz-conformance-unasked"));
-        assert!(UnaskedFile::parse("format = 1").is_err());
+        assert!(refused[0].contains("version 1, not wz-conformance-unasked"));
+        let read = |head: &str, path: &str, rows: &str| {
+            UnaskedFile::parse(head, &[(path, rows)]).unwrap_err()
+        };
+        let path = "unasked/B-A-1.toml";
+        assert!(read("format = 1", path, ROWS).starts_with("unasked.toml: "));
+        let elsewhere = read(HEAD, "B-A-1.toml", ROWS);
+        assert_eq!(elsewhere, "B-A-1.toml: is not unasked/<requirement>.toml");
+        let stated = format!("{ROWS}requirement = \"B-A-1\"\n");
+        let refused = read(HEAD, path, &stated);
+        assert!(refused.starts_with(path), "{refused}");
+        assert!(refused.contains("unknown field `requirement`"), "{refused}");
     }
 }

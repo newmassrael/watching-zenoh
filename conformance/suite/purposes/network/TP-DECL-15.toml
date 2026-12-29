@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-DECL-1", words = ["(QoS 0x1, timestamp 0x2, node id 0x3)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under the expression id 7, in a Declare that has the extensions QoS, timestamp and node id, the last of the value 0; then it sends a Push whose key scope is 7, M set, and whose suffix is /b, and one on a/b written whole."
+then = "The UT indicates the sample of the first Push, then that of the second."

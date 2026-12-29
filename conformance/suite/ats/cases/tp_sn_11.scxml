@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-SN-11 (purposes/transport): the reserved bits of the QoS extension of a Frame
+  change nothing of its priority.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_sn_11"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_sn_11_configuration.scxml"
+              as="Configuration"/>
+</scxml>

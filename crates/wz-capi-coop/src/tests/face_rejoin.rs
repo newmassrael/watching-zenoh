@@ -526,6 +526,8 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
     let first = FaceFragment {
         reliable: true,
         follows: true,
+        sn: 1,
+        after: 0,
         more: true,
         priority: Priority::DEFAULT,
         markers: None,

@@ -55,12 +55,28 @@ pub const fn lease_left_us(
         crate::policy::KeepAlivePace::AfterLastSend => interval_ms,
     };
     let left_ms = lease_ms.saturating_sub(silent_ms);
-    let left_ms = if left_ms < interval_ms {
+    // The larger of the two, asked as a difference: a comparison has an equal case, where either
+    // answer is the same number and no test tells one operator from the other.
+    let left_ms = if left_ms.checked_sub(interval_ms).is_none() {
         interval_ms
     } else {
         left_ms
     };
     left_ms.saturating_mul(1_000)
+}
+
+/// Whether a line that sends `per_lease` keepalives in a lease under `pace` is heard within that
+/// lease while it is alive. Under `tick` it is silent for up to two intervals ([`lease_left_us`]),
+/// which two keepalives or fewer make the whole lease of, so the peer may let go of a line that
+/// lives. Under `after-last-send` it is silent for one interval, and every count keeps it, one
+/// too, which zenoh's configuration admits. Judged by the count and not by a lease in
+/// milliseconds: the lease divided is the smaller of the two the ends said, which no end knows
+/// before its peer speaks. Every open refuses a count this answers `false` for.
+pub const fn pace_keeps_lease(per_lease: u32, pace: crate::policy::KeepAlivePace) -> bool {
+    match crate::policy_binding::in_build(pace) {
+        crate::policy::KeepAlivePace::Tick => per_lease > 2,
+        crate::policy::KeepAlivePace::AfterLastSend => true,
+    }
 }
 
 /// R311ku — encode-side lease wire-unit projection, the one home for the
@@ -170,7 +186,7 @@ pub enum KeepAliveCheckOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{lease_from_wire, lease_left_us, lease_to_wire};
+    use super::{lease_from_wire, lease_left_us, lease_to_wire, pace_keeps_lease};
 
     /// A lease leaves a blocking message what its keep-alive's pace may not leave the line silent
     /// for, and one interval at least. Turned red by a pace not read, by a lease the pace fills
@@ -197,6 +213,24 @@ mod tests {
             );
         }
         assert_eq!(lease_left_us(u64::MAX, 1, Tick), u64::MAX, "no wrap");
+    }
+
+    /// A tick needs three keepalives in a lease to be heard within it, and a pace after the last
+    /// send one. Turned red by a count of two admitted under a tick, by one of three refused, and
+    /// by the pace not read. A build that holds one pace reads every pace as that one.
+    #[test]
+    fn a_tick_keeps_a_lease_of_three_keepalives_or_more() {
+        use crate::policy::KeepAlivePace::{AfterLastSend, Tick};
+        use crate::policy_binding::PolicyValue;
+        for (per_lease, under_tick) in [(0, false), (1, false), (2, false), (3, true), (4, true)] {
+            for pace in [Tick, AfterLastSend] {
+                assert_eq!(
+                    pace_keeps_lease(per_lease, pace),
+                    under_tick || pace.in_build() == AfterLastSend,
+                    "{per_lease} in a lease, asked {pace:?}"
+                );
+            }
+        }
     }
 
     /// pico `make_*` parity: whole-second leases ride the seconds form

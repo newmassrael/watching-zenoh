@@ -558,11 +558,10 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_switches(data)
     out += validate_limit_presets(data)
     out += validate_limit_zenoh_presets(data)
-    out += validate_limit_no_os(data)
+    out += validate_limit_target_defaults(data)
     out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
     out += validate_limit_default_from(data)
-    out += validate_limit_growths(data)
     out += validate_limit_openings(data)
     out += validate_limit_layers(data)
     out += validate_open_counts(data)
@@ -573,6 +572,8 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
         symbols += policy_symbols(pol)
     if any("capability" in pol for pol in data.get("policy", [])):
         symbols.append(POLICY_RUN_TIME_SELECTION)
+    if any(OWNER_DEFAULT_KEY in pol for pol in data.get("policy", [])):
+        symbols.append(POLICY_PRESET_SWITCH)
     symbols += [a["kconfig"] for a in data.get("axis", [])]
     symbols += [o["kconfig"] for o in data.get("axis_option", [])]
     if len(symbols) != len(set(symbols)):
@@ -1634,13 +1635,16 @@ def upstream_default_findings(data: dict) -> list[str]:
 def kconfig_policy_findings(data: dict) -> list[str]:
     """Each policy, of a declaration whose policies are well formed, that a Kconfig build that
     names nothing runs at another value than the Kconfig's original's own build
-    (`kconfig_original`): its capabilities at their Kconfig default (`kconfig_default_on`), as
+    (`kconfig_original`), or than its `default` where the owner ruled that apart
+    (`OWNER_DEFAULT_KEY`): its capabilities at their Kconfig default (`kconfig_default_on`), as
     `kconfig_policy_default` resolves the policy."""
     out: list[str] = []
     original = kconfig_original()
     caps_on = {cap["id"] for cap in data["capability"] if kconfig_default_on(cap)}
     for pol in data.get("policy", []):
         have, own = kconfig_policy_default(pol, caps_on), own_build_policy_value(pol, original, caps_on)
+        if OWNER_DEFAULT_KEY in pol:
+            own = built_default(pol, "capability" not in pol or pol["capability"] in caps_on)
         if have != own:
             out.append(f"policy {pol['id']}: a Kconfig build that names nothing runs it {have}, and "
                        f"{original}'s own build runs it {own}: every default of the Kconfig is the "
@@ -1968,15 +1972,15 @@ DRIVERS = ("local", "remote")
 # refuses nothing), size storage by it as the fixed profile does, or refuse past it without
 # sizing anything.
 LIMIT_ON_HEAP = ("advisory", "capacity", "quota")
-# The most a parameter's range may reach: a limit is a `usize`, which is 32 bits on the targets
-# with the narrowest word wz builds for.
+# The most a parameter's range may reach: a snapshot keeps a limit in 32 bits on every target
+# (crates/wz-session-core/src/limit_binding.rs, LimitWord).
 LIMIT_RANGE_MOST = 4294967295
 LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from", "layers_owed", "capability", "grows_with", "basis"}
+              "derived", "opening", "no_os", "narrow", "default_from", "layers_owed", "capability", "basis"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2064,8 +2068,20 @@ LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
 # under `LIMIT_NO_OS_SWITCH`, which no host configuration can turn on and the Zephyr images'
 # Kconfig does (deploy/zephyr-common/Kconfig.wz). A statement of a build for a platform other than
 # the host states it as such a build compiles it (`statement_platform`, as for a policy's domain).
-LIMIT_NO_OS_KEYS = {"value", "reason"}
+LIMIT_TARGET_DEFAULT_KEYS = {"value", "reason"}
 LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
+# A build whose addresses are 32 bits wide defaults a limit to `[limit.narrow]`'s `value` in place of
+# `default`, where the default reserves more addresses for each session than such a process has to
+# spare: `value`, under the default, and `reason`, which says what it holds. The Rust build reads its
+# own target (`narrow_or`); a header, a statement and a build script read the width under
+# `TARGET_WIDTH_STATED_BY`, the name Cargo gives a build script for it. A configuration is of no
+# width, so its symbol keeps the one default and its help states this one. A target with no
+# operating system takes its own default first, whatever its width.
+TARGET_WIDTH_STATED_BY = "CARGO_CFG_TARGET_POINTER_WIDTH"
+TARGET_WIDTHS = ("16", "32", "64")
+WIDE_ADDRESSES = "64"
+# The defaults a limit may state for some targets alone, each with the words that name the target.
+LIMIT_TARGET_DEFAULTS = {"no_os": "no operating system", "narrow": "32-bit addresses"}
 # A limit whose least value follows from others (`[limit.derived]`), in one of two forms: `max_of`,
 # the parameters whose widest it holds, or `per`, one limit each unit of which takes `each` of
 # this one (the threads of a process, so many for each session it holds); then `plus`, what it
@@ -2075,14 +2091,6 @@ LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # for a build whose environment no resolver wrote (`rust_raised`, `rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
 # (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
-# A limit a build sizes by the value of a zenoh-pico value switch as well as by counts of its own
-# (`[limit.grows_with]`): `per`, the limit the switch anchors to, each unit of which takes `each`
-# more of this one, and `reason`. It is no floor and no default: a build states the number, whose
-# counts of its own differ from build to build, and nothing computes it. It says how two builds that
-# are one another but for the numbers of zenoh-pico's value switches state it apart: by exactly
-# `each` times their difference of `per` (`grown_apart`), so a number one of them changes alone
-# is a finding where the two are held together (pico_windows_package.py's layout arms).
-LIMIT_GROWS_WITH_KEYS = {"per", "each", "reason"}
 # A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
 # symbol defaults to the other's, so a configuration that states the other and not this one gets
 # the same number, and the generated Rust of a build whose environment states nothing of it takes
@@ -2223,7 +2231,7 @@ def validate_limit_default_from(data: dict) -> list[str]:
     symbol and the constant it follows already hold."""
     out: list[str] = []
     by_id = {lim.get("id"): lim for lim in data["limit"]}
-    rules = ("pico_preset", "zenoh_preset", "no_os", "derived", "opening")
+    rules = ("pico_preset", "zenoh_preset", *LIMIT_TARGET_DEFAULTS, "derived", "opening")
     for lim in data["limit"]:
         if "default_from" not in lim:
             continue
@@ -2259,75 +2267,6 @@ def validate_limit_default_from(data: dict) -> list[str]:
         if not least <= source_least <= source_most <= most:
             out.append(f"{where}: its default is taken from `{source}`, whose values "
                        f"{source_least}..={source_most} are not all within its own {least}..={most}")
-    return out
-
-
-def validate_limit_growths(data: dict) -> list[str]:
-    """A limit that grows with a value switch (`[limit.grows_with]`) names, as `per`, a declared
-    limit other than itself that a zenoh-pico value switch anchors to and that grows with none, with
-    a positive `each` and a reason; and no derivation or taken default beside it, each of which
-    already says how it follows another."""
-    out: list[str] = []
-    by_id = {lim.get("id"): lim for lim in data["limit"]}
-    anchored = pico_anchored_limits(data.get("upstream_switch", []))
-    for lim in data["limit"]:
-        if "grows_with" not in lim:
-            continue
-        lid = lim.get("id", "?")
-        where = f"limit `{lid}`"
-        rule = lim["grows_with"]
-        if not isinstance(rule, dict):
-            out.append(f"{where}: `grows_with` is a table of `per`, `each` and `reason`")
-            continue
-        for key in sorted(set(rule) - LIMIT_GROWS_WITH_KEYS):
-            out.append(f"{where}: `grows_with.{key}` is not a key a growth has")
-        source = rule.get("per")
-        other = by_id.get(source) if isinstance(source, str) else None
-        if source == lid:
-            out.append(f"{where}: it grows with itself")
-        elif other is None:
-            out.append(f"{where}: it grows with `{source}`, which is no declared limit")
-        elif source not in anchored:
-            out.append(f"{where}: it grows with `{source}`, which no value switch of zenoh-pico's "
-                       f"anchors to")
-        elif "grows_with" in other:
-            out.append(f"{where}: it grows with `{source}`, which grows with another itself")
-        each = rule.get("each")
-        if not isinstance(each, int) or isinstance(each, bool) or each < 1:
-            out.append(f"{where}: `grows_with.each` is not a positive integer")
-        reason = rule.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            out.append(f"{where}: its growth states no reason")
-        for beside in ("derived", "default_from"):
-            if beside in lim:
-                out.append(f"{where}: it grows with `{source}` and `{beside}` makes it follow "
-                           f"another")
-    return out
-
-
-def grown_apart(decl: dict, env: dict[str, str], other: dict[str, str]) -> dict[str, str | None]:
-    """Each limit that grows with a value switch (`[limit.grows_with]`) whose number or whose
-    `per` the build environments `env` and `other` state apart, by its Kconfig symbol: `None`
-    where the two state it apart by exactly its `each` times their difference of `per`, and
-    otherwise the finding that says by how much each is apart. A limit an environment states
-    nothing of is at its declared default there."""
-    by_id = {lim["id"]: lim for lim in decl["limits"]}
-
-    def value(of: dict[str, str], lim: dict) -> int:
-        return int(of.get(lim["kconfig"], lim["default"]))
-
-    out: dict[str, str | None] = {}
-    for lim in decl["limits"]:
-        rule = lim.get("grows_with")
-        if rule is None:
-            continue
-        source = by_id[rule["per"]]
-        apart, source_apart = value(env, lim) - value(other, lim), value(env, source) - value(other, source)
-        if apart == 0 and source_apart == 0:
-            continue
-        out[lim["kconfig"]] = None if apart == rule["each"] * source_apart else (
-            f"{lim['id']} is {apart} apart where {rule['each']} for each unit of {source['id']}, "
-            f"{source_apart} apart, makes {rule['each'] * source_apart}")
     return out
 
 
@@ -2529,7 +2468,8 @@ def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> li
     for what, own, theirs in (
             ("default", lim.get("default"), base),
             ("zenoh preset", value(lim, "zenoh_preset"), value(source, "zenoh_preset")),
-            ("default for no operating system", value(lim, "no_os"), value(source, "no_os"))):
+            *((f"default for {target}", value(lim, key), value(source, key))
+              for key, target in LIMIT_TARGET_DEFAULTS.items())):
         if not isinstance(theirs, int) and not isinstance(own, int):
             continue
         theirs = theirs if isinstance(theirs, int) else base
@@ -2647,7 +2587,7 @@ def limit_pico_preset_beside(lim: dict) -> list[str]:
     """What `lim` states that gives it another default than the declared one, or leaves it without a
     value in some build, so that a pico preset beside it would have no one place: a build takes
     one value of a limit it states nothing of (`built_limit_values`)."""
-    beside = [key for key in ("crate", "zenoh_preset", "no_os", "default_from", "read_by", "read_by_feature")
+    beside = [key for key in ("crate", "zenoh_preset", *LIMIT_TARGET_DEFAULTS, "default_from", "read_by", "read_by_feature")
               if key in lim]
     if isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]:
         beside.append("upstream.zenoh_build")
@@ -2694,64 +2634,86 @@ def validate_limit_zenoh_presets(data: dict) -> list[str]:
     return out
 
 
-def validate_limit_no_os(data: dict) -> list[str]:
-    """A limit's default for a target with no operating system (`[limit.no_os]`) is a table of
-    `value` and `reason`, the value a positive integer under the default and inside the limit's
-    `range` or `most`. Only the session core's own module and Kconfig read it, so a limit that
-    states it has no zenoh value, pico preset, derivation, reader or crate of its own: each of those
-    is a default generated elsewhere, which would not take it."""
+def validate_limit_target_defaults(data: dict) -> list[str]:
+    """A limit's default for some targets alone (`LIMIT_TARGET_DEFAULTS`: `[limit.no_os]`,
+    `[limit.narrow]`) is a table of `value` and `reason`, the value a positive integer under the
+    default and inside the limit's `range` or `most`. Only the session core's own module and Kconfig
+    read it, so a limit that states it has no zenoh value, pico preset, derivation, reader or crate of
+    its own: each of those is a default generated elsewhere, which would not take it."""
     out: list[str] = []
     for lim in data["limit"]:
-        if "no_os" not in lim:
-            continue
-        where = f"limit `{lim.get('id', '?')}`"
-        bare = lim["no_os"]
-        if not isinstance(bare, dict):
-            out.append(f"{where}: `no_os` is a table of `value` and `reason`")
-            continue
-        for key in sorted(set(bare) - LIMIT_NO_OS_KEYS):
-            out.append(f"{where}: `no_os.{key}` is not a key a default for no operating system has")
-        value = bare.get("value")
-        default = lim.get("default")
-        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-            out.append(f"{where}: `no_os.value` is not a positive integer")
-        elif isinstance(default, int) and value >= default:
-            out.append(f"{where}: its default for no operating system {value} is not under its "
-                       f"default {default}; it only lowers what the default sizes")
-        elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
-                and not lim["range"][0] <= value <= lim["range"][-1]:
-            out.append(f"{where}: its default for no operating system {value} is outside its "
-                       f"`range` {lim['range']}")
-        reason = bare.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            out.append(f"{where}: its default for no operating system states no reason")
-        up = lim.get("upstream")
-        others = [key for key in ("zenoh_preset", "pico_preset", "derived", "read_by",
-                                  "read_by_feature", "crate") if key in lim]
-        if isinstance(up, dict) and "zenoh_build" in up:
-            others.append("upstream.zenoh_build")
-        if others:
-            named = ", ".join(f"`{key}`" for key in others)
-            out.append(f"{where}: it states a default for no operating system beside {named}, "
-                       "which would not take it")
+        for table, target in LIMIT_TARGET_DEFAULTS.items():
+            if table in lim:
+                out += limit_target_default_findings(lim, table, target)
     return out
+
+
+def limit_target_default_findings(lim: dict, table: str, target: str) -> list[str]:
+    """What `validate_limit_target_defaults` refuses of the default `lim` states in `table`, the one
+    for `target`."""
+    out: list[str] = []
+    where = f"limit `{lim.get('id', '?')}`"
+    bare = lim[table]
+    if not isinstance(bare, dict):
+        return [f"{where}: `{table}` is a table of `value` and `reason`"]
+    for key in sorted(set(bare) - LIMIT_TARGET_DEFAULT_KEYS):
+        out.append(f"{where}: `{table}.{key}` is not a key a default for {target} has")
+    value = bare.get("value")
+    default = lim.get("default")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        out.append(f"{where}: `{table}.value` is not a positive integer")
+    elif isinstance(default, int) and value >= default:
+        out.append(f"{where}: its default for {target} {value} is not under its "
+                   f"default {default}; it only lowers what the default sizes")
+    elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
+            and not lim["range"][0] <= value <= lim["range"][-1]:
+        out.append(f"{where}: its default for {target} {value} is outside its "
+                   f"`range` {lim['range']}")
+    reason = bare.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        out.append(f"{where}: its default for {target} states no reason")
+    up = lim.get("upstream")
+    others = [key for key in ("zenoh_preset", "pico_preset", "derived", "read_by",
+                              "read_by_feature", "crate") if key in lim]
+    if isinstance(up, dict) and "zenoh_build" in up:
+        others.append("upstream.zenoh_build")
+    if others:
+        named = ", ".join(f"`{key}`" for key in others)
+        out.append(f"{where}: it states a default for {target} beside {named}, "
+                   "which would not take it")
+    return out
+
+
+def target_defaults(limits: list[dict], table: str) -> dict[str, int]:
+    """Each limit with a default of its own in `table` (`LIMIT_TARGET_DEFAULTS`), to that value, in
+    the order the limits are declared."""
+    return {lim["id"]: lim[table]["value"] for lim in limits
+            if isinstance(lim.get(table), dict) and "value" in lim[table]}
 
 
 def no_os_defaults(limits: list[dict]) -> dict[str, int]:
     """Each limit with a default for a target with no operating system (`[limit.no_os]`), to that
     value, in the order the limits are declared."""
-    return {lim["id"]: lim["no_os"]["value"] for lim in limits
-            if isinstance(lim.get("no_os"), dict) and "value" in lim["no_os"]}
+    return target_defaults(limits, "no_os")
+
+
+def narrow_defaults(limits: list[dict]) -> dict[str, int]:
+    """Each limit with a default for a target of 32-bit addresses (`[limit.narrow]`), to that
+    value, in the order the limits are declared."""
+    return target_defaults(limits, "narrow")
 
 
 def built_limit_values(limits: list[dict], stated: dict[str, int], *, pico: bool = False,
-                       zenoh: bool = False, no_os: bool = False) -> dict[str, int]:
+                       zenoh: bool = False, no_os: bool = False, narrow: bool = False) -> dict[str, int]:
     """Each limit's value in a build that states `stated` (limit id to value): that value, else the
     one `caps_generated.rs` compiles where the environment states none. That is zenoh's own in a
     core built for a zenoh preset (`zenoh`), the pico preset's in one that serves the pico ABI
-    alone (`pico`), the one for no operating system on such a target (`no_os`), and otherwise the
-    declared default, a derived limit's raised to the floor the build's own values make."""
+    alone (`pico`), the one for no operating system on such a target (`no_os`), the one for 32-bit
+    addresses on another target that has them (`narrow`), and otherwise the declared default, a
+    derived limit's raised to the floor the build's own values make."""
     own: dict[str, int] = {}
+    if narrow:
+        own |= narrow_defaults(limits)
     if no_os:
         own |= no_os_defaults(limits)
     if pico:
@@ -3342,7 +3304,7 @@ ON_NODE_KEY = "on_node"
 ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
+               "original_default", "defect", "owner_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
                ON_NODE_KEY}
 
 # The crates whose sources are the router: a policy one of them reads is the router's
@@ -3507,6 +3469,18 @@ ORIGINAL_DEFAULT_KEY = "original_default"
 # table is read (`capi_pico_differential.py --check`), so a row moves no build's inputs.
 DEFECT_KEY = "defect"
 _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
+# The owner's ruling that gives a policy a `default` apart from zenoh-pico's own value where no cell
+# judges that value a defect: the ruling's date and one line of why. zenoh-pico's value stays in
+# `ORIGINAL_DEFAULT_KEY` and in what is built or opened as zenoh-pico itself: its defconfig, the
+# drop-in of its header, a library that holds its own values and the profile named by it. A
+# ruling covers the policies it names, and no other states its date.
+OWNER_DEFAULT_KEY = "owner_default"
+_OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
+OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace")}
+# The Kconfig symbol under which each policy so ruled defaults to zenoh-pico's own value: that
+# original's defconfig turns it on, so a preset based on it that turns on the capability a policy
+# is carried by keeps zenoh-pico's behaviour until it states another.
+POLICY_PRESET_SWITCH = "WZ_POLICIES_ZENOH_PICO"
 
 
 # The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
@@ -3535,10 +3509,19 @@ def original_own_value(pol: dict, original: str) -> str:
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
 
 
-def original_policy_default(pol: dict, original: str) -> str:
-    """The value a build that stands in for `original` gives `pol`: that original's own
+def original_built_value(pol: dict, original: str) -> str:
+    """The value what is built or opened as `original` itself gives `pol`: that original's own
     (`original_own_value`), but where zenoh-pico's own is a defect (`DEFECT_KEY`) the `default`."""
     return pol["default"] if DEFECT_KEY in pol and original == "zenoh-pico" else original_own_value(pol, original)
+
+
+def original_policy_default(pol: dict, original: str) -> str:
+    """The value a build that stands in for `original`, and states none, gives `pol`:
+    `original_built_value`, but the `default` where the owner ruled it apart from zenoh-pico's
+    (`OWNER_DEFAULT_KEY`)."""
+    if OWNER_DEFAULT_KEY in pol and original == "zenoh-pico":
+        return pol["default"]
+    return original_built_value(pol, original)
 
 
 def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
@@ -3575,7 +3558,7 @@ def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
 
 def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
     """The value a build of `original`'s own, whose capabilities on are `caps_on`, runs `pol` at:
-    its own value (`original_policy_default`), except a policy carried by a capability the build
+    its own value (`original_built_value`), except a policy carried by a capability the build
     lacks, which has only the value that runs none of its code there (`built_default`), and one
     a capability of the build brings
     (`brought_by`), which the original's switch of that capability turns on in every session. zenoh-pico refuses empty TLS roots, and its default
@@ -3585,7 +3568,7 @@ def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
         return built_default(pol, False)
     if caps_on & set(pol.get("brought_by", ())):
         return "on"
-    return original_policy_default(pol, original)
+    return original_built_value(pol, original)
 
 
 def header_policy_value(pol: dict, features: list[str]) -> str:
@@ -3594,7 +3577,7 @@ def header_policy_value(pol: dict, features: list[str]) -> str:
     capability on and nothing in the build selects the policies after it
     (`POLICY_SELECTION_CAPS`), as zenoh-pico built with that switch behaves and as the Kconfig
     resolves the same choices (`policy_kconfig`); every other policy is zenoh-pico's own
-    (`original_policy_default`), except a carried one whose capability the header leaves off,
+    (`original_built_value`), except a carried one whose capability the header leaves off,
     which a build without its code runs at its default (`own_build_policy_value`)."""
     cap = pol.get("capability")
     if cap is not None and cap in features and not set(POLICY_SELECTION_CAPS) & set(features):
@@ -3951,7 +3934,8 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`); and zenoh's or zenoh-c's not the `default`; a value of a carried
+    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`) or the
+    owner ruled the default apart from it (`owner_default_problems`); and zenoh's or zenoh-c's not the `default`; a value of a carried
     policy other than its first, which a build without the capability runs (`built_default`),
     only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
@@ -3960,8 +3944,9 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     if DEFECT_KEY in pol and (not isinstance(defect, str) or not _DEFECT_CELL.fullmatch(defect)):
         return [f"{where}: `{DEFECT_KEY}` is {defect!r}, not the key of a cell that judges zenoh-pico "
                 "the defective side (deploy/capi-pico-differential)"]
-    if ORIGINAL_DEFAULT_KEY not in pol:
-        return []
+    ruled = owner_default_problems(pid, pol)
+    if ruled or ORIGINAL_DEFAULT_KEY not in pol:
+        return ruled
     first = "off" if pol.get("kind") == "bool" else (pol.get("choices") or [None])[0]
     if DEFECT_KEY in pol and "capability" in pol and first != pol.get("default"):
         return [f"{where}: a build without capability {pol['capability']!r} has its first value {first!r} alone, "
@@ -3984,16 +3969,52 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
         elif value == pol.get("default") and DEFECT_KEY in pol and original == "zenoh-pico":
             out.append(f"{where}: its `default` is zenoh-pico's own value {value!r}, which the cell of "
                        f"its `{DEFECT_KEY}` judges a defect; the default is what upstream runs")
-        elif value != pol.get("default") and DEFECT_KEY not in pol and original == "zenoh-pico":
+        elif (value != pol.get("default") and original == "zenoh-pico"
+              and DEFECT_KEY not in pol and OWNER_DEFAULT_KEY not in pol):
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
                        "original that runs another states it here; where a cell judges zenoh-pico's "
-                       f"value a defect, the policy names it in `{DEFECT_KEY}`")
+                       f"value a defect, the policy names it in `{DEFECT_KEY}`, and where the owner "
+                       f"ruled another default, the ruling in `{OWNER_DEFAULT_KEY}`")
         elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
             out.append(f"{where}: {original}'s value is {value}, and capability "
                        f"{pol['capability']!r} does not reach its ABI ({BASE_ABI[original]})")
     return out
+
+
+def owner_default_problems(pid: str, pol: dict) -> list[str]:
+    """What is wrong with a policy's `OWNER_DEFAULT_KEY`: it is the date of a ruling that names the
+    policy (`OWNER_DEFAULT_RULINGS`) and one line of why; the policy names no `DEFECT_KEY`, whose
+    default is ruled already; its `default` is not zenoh-pico's own value, which the table states;
+    and a build of zenoh-pico's own without the capability the policy turns on, which has the
+    first value alone, has zenoh-pico's."""
+    if OWNER_DEFAULT_KEY not in pol:
+        return []
+    where = f"policy `{pid}`"
+    said = pol[OWNER_DEFAULT_KEY]
+    ruling = _OWNER_DEFAULT.fullmatch(said) if isinstance(said, str) else None
+    if ruling is None:
+        return [f"{where}: `{OWNER_DEFAULT_KEY}` is {said!r}, not the date of the owner's ruling, a colon "
+                "and one line of why"]
+    if pid not in OWNER_DEFAULT_RULINGS.get(ruling.group(1), ()):
+        return [f"{where}: no ruling of {ruling.group(1)} gives it a default of its own "
+                "(`OWNER_DEFAULT_RULINGS`)"]
+    if DEFECT_KEY in pol:
+        return [f"{where}: it names both `{DEFECT_KEY}` and `{OWNER_DEFAULT_KEY}`: a judged defect gives the "
+                "default without a ruling of its own"]
+    own = pol.get(ORIGINAL_DEFAULT_KEY)
+    pico = own.get("zenoh-pico") if isinstance(own, dict) else None
+    if pico is None:
+        return [f"{where}: `{OWNER_DEFAULT_KEY}` is stated beside zenoh-pico's own value in "
+                f"`[policy.{ORIGINAL_DEFAULT_KEY}]`, which zenoh-pico's own build keeps"]
+    if pico == pol.get("default"):
+        return [f"{where}: its `default` is zenoh-pico's own value {pico!r}, so there is no default "
+                f"for `{OWNER_DEFAULT_KEY}` to state"]
+    if "capability" in pol and policy_values(pol)[0] != pico:
+        return [f"{where}: zenoh-pico's own build without capability {pol['capability']!r} has the first value "
+                f"{policy_values(pol)[0]!r} alone, and zenoh-pico's is {pico!r}"]
+    return []
 
 
 # A code span of a policy's `upstream` note, and an original named in the note's prose. A name is
@@ -4050,7 +4071,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
 
 
 PROFILE_KEYS = {"id", "help", "policies", "basis"}
-# The profile that states every policy at its `default`, zenoh-pico's own value.
+# The profile that states every policy at its `default`.
 STANDARD_PROFILE = "standard"
 # The version of the document's format the readers read, and the values of `zext/transport`, the
 # first the one a document that states none opens on: `DOCUMENT_VERSION` and `DocumentTransport`
@@ -4116,8 +4137,8 @@ def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
             for pid, value in stated.items():
                 pol = by_id.get(pid)
                 if pol is not None and value != pol.get("default"):
-                    out.append(f"{where}: states `{pid}` = {value!r}, and its default, "
-                               f"zenoh-pico's own value, is {pol.get('default')!r}")
+                    out.append(f"{where}: states `{pid}` = {value!r}, and its default "
+                               f"is {pol.get('default')!r}")
     return out
 
 
@@ -5319,14 +5340,16 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
     its own is 0 on every platform (`header_unstated`: the tls/ link's, whose stream wz has not).
     The capability such a switch names is stated by its own `ZEXT_FEATURE_*` macro
     (`wz_own_header_features`), so the header still reads back as the build (`read_config`).
-    Every limit's value in the build is stated beside them (`with_wz_limits`).
+    Every limit's value in the build is stated beside them (`with_wz_limits`), as a library for
+    `platform` has it (`platform_width_env`).
     With no platform the switches are the declaration's, less those no wz header states."""
     import upstream_switch_map as usm
 
     template = (source / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
     defaults = usm.cmake_defaults(usm.pico_cmake_text(source))
     rendered = render_pico_config(template, pico_config_values(decl, enabled, defaults, env, platform))
-    return with_wz_limits(decl, env, with_wz_features(decl, enabled, rendered, platform))
+    return with_wz_limits(decl, {**env, **platform_width_env(decl, platform)},
+                          with_wz_features(decl, enabled, rendered, platform))
 
 
 #: The CMake options of zenoh-pico's header arms, one set an arm (scripts/build-zenoh-pico-cli.sh
@@ -5674,19 +5697,23 @@ def pico_arm_lib_features(decl: dict, text: str, channel: str | None) -> str:
 #: lane builds the pico ABI crate itself in, by cargo and not by the packager.
 PROFILE_FORMS = "pico-profiles"
 LANE_PROFILES = ("host-peer-all",)
+#: The set of `LANE_FORMS_DERIVED` of the profiles the packages for a host are built from
+#: (`pico_windows_package.RELEASE_PROFILES`): what a landing compiles the library with before main takes it
+#: (`land_compiles.py`).
+SHIPPED_FORMS = "pico-shipped"
 
 
-def lane_profile_features(decl: dict, profile: str, standing: str, *, interpreter: bool | None = None,
-                          required: bool | None = None) -> str:
+def lane_profile_features(decl: dict, profile: str, standing: str, *, held_in: str = PROFILE_FORMS,
+                          interpreter: bool | None = None, required: bool | None = None) -> str:
     """The feature list of the pico ABI crate built in `profile`, resolved as an image's is
     (`image_form_features`, which reads `interpreter` and `required`); `standing` is
-    `LANE_FORMS_DERIVED` as it stands, whose row stands where no interpreter is there to resolve
-    the profile and no job requires one."""
+    `LANE_FORMS_DERIVED` as it stands, whose row in the set `held_in` stands where no interpreter is
+    there to resolve the profile and no job requires one."""
     import pico_windows_package
     import row_table
 
     rows = row_table.parse(standing).rows if standing else ()
-    row = {r.key: r.value for r in rows}.get(f"forms {PROFILE_FORMS} {profile}")
+    row = {r.key: r.value for r in rows}.get(f"forms {held_in} {profile}")
     held = {} if row is None else {profile: {"profile": profile, "features": row.split(",")}}
     form = ImageForm(profile, pico_windows_package.CRATE, "", profile=profile)
     return ",".join(image_form_features(decl, form, held, interpreter=interpreter, required=required) or ())
@@ -5698,6 +5725,7 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
     """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
     a set that would hold no form is not one. `standing` is the file as it stands, None to read it
     (`lane_profile_features`)."""
+    import pico_windows_package
     import z8_upstream_suite
 
     if standing is None:
@@ -5720,6 +5748,12 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
              "# row."),
             "the pico ABI crate in each profile a lane builds it in",
             {profile: lane_profile_features(decl, profile, standing) for profile in LANE_PROFILES}),
+        SHIPPED_FORMS: (
+            ("# The library of each package for a host: the features of the pico ABI crate in the profile it is",
+             "# built from, which a landing is compiled with before main takes it (land_compiles.py)."),
+            "the pico ABI crate in each profile a package for a host is built from",
+            {profile: lane_profile_features(decl, profile, standing, held_in=SHIPPED_FORMS)
+             for profile in pico_windows_package.RELEASE_PROFILES}),
         "wz-domain-bundles": (
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
@@ -5933,10 +5967,30 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
     return inside_guard(rendered, block)
 
 
+def narrow_addresses(env: dict[str, str]) -> bool:
+    """Whether the target `env` states (`TARGET_WIDTH_STATED_BY`) has narrower addresses than 64
+    bits; an environment that states no width is a 64-bit target's. A width no target has is a
+    `ValueError`."""
+    width = env.get(TARGET_WIDTH_STATED_BY, WIDE_ADDRESSES)
+    if width not in TARGET_WIDTHS:
+        raise ValueError(f"{TARGET_WIDTH_STATED_BY} is not the width of a target's addresses ({width})")
+    return width != WIDE_ADDRESSES
+
+
+def platform_width_env(decl: dict, platform: str | None) -> dict[str, str]:
+    """What `narrow_addresses` reads of `platform` (a declared platform's id): the width its
+    triple's architecture names, 64 bits where the name says so; nothing with no platform."""
+    triple = next((row["triple"] for row in decl["platforms"] if row["id"] == platform), None)
+    if triple is None:
+        return {}
+    return {TARGET_WIDTH_STATED_BY: WIDE_ADDRESSES if WIDE_ADDRESSES in triple.split("-")[0] else "32"}
+
+
 def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
     """Each limit's value in a cargo build of the pico ABI run in `env`, as the build reads it
     (`caps_generated.rs`): the `WZ_LIMIT_<ID>` the environment states, else what that build takes
-    with none stated (`built_limit_values`).
+    with none stated (`built_limit_values`) on the target whose width it states
+    (`narrow_addresses`).
     A stated value that is not decimal digits, or that 64 bits do not hold, is a `ValueError`, as
     the build refuses it when it compiles: a header states no number its library was not built
     with."""
@@ -5950,7 +6004,7 @@ def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
         else:
             raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number "
                              f"({lim['kconfig']}={text})")
-    return built_limit_values(decl["limits"], values, pico=True)
+    return built_limit_values(decl["limits"], values, pico=True, narrow=narrow_addresses(env))
 
 
 def with_wz_limits(decl: dict, env: dict[str, str], rendered: str) -> str:
@@ -6135,6 +6189,7 @@ def emit_kconfig_limits(decl: dict) -> str:
             "",
         ]
     bare = no_os_defaults(decl["limits"])
+    narrow = narrow_defaults(decl["limits"])
     if bare:
         out += [
             f"config {LIMIT_NO_OS_SWITCH}",
@@ -6176,6 +6231,9 @@ def emit_kconfig_limits(decl: dict) -> str:
             out += ["\t"] + [f"\t  {line}" for line in derived_help(lim)]
         if source:
             out += ["\t", f"\t  Its default is the value {source['id']} takes."]
+        if lim["id"] in narrow:
+            out += ["\t", f"\t  A library whose addresses are 32 bits wide takes {narrow[lim['id']]} where its",
+                    "\t  configuration states no value."]
         out.append("")
     out.append("endmenu")
     return "\n".join(out) + "\n"
@@ -6452,6 +6510,23 @@ def rust_no_os_or() -> list[str]:
     ]
 
 
+def rust_narrow_or() -> list[str]:
+    """The default a limit with `[limit.narrow]` is compiled with: that value on a target whose
+    addresses are narrower than 64 bits, else the declared default."""
+    return [
+        "/// The default of a limit in a build for a target of 32-bit addresses (`narrow`), whose process",
+        "/// has few to spare for what a session reserves; else the declared `own`.",
+        "const fn narrow_or(narrow: usize, own: usize) -> usize {",
+        f'    if cfg!(target_pointer_width = "{WIDE_ADDRESSES}") {{',
+        "        own",
+        "    } else {",
+        "        narrow",
+        "    }",
+        "}",
+        "",
+    ]
+
+
 def rust_zenoh_build_note(lim: dict) -> list[str]:
     """What a limit that states `zenoh_build` holds, beside its const: the feature, the key whose
     value it takes, and what Cargo's unification of the core's features does to a graph that holds
@@ -6510,6 +6585,7 @@ def emit_rust_limits(decl: dict) -> str:
         "",
     ] + rust_retired_limit_refusals(decl)
     bare = no_os_defaults(decl["limits"])
+    narrow = narrow_defaults(decl["limits"])
     presets = limit_presets(decl["limits"])
     # The helper each limit's default is made with: a zenoh preset's value first, then the one for
     # no operating system, then the pico preset. A helper only limits of capabilities read is
@@ -6529,19 +6605,23 @@ def emit_rust_limits(decl: dict) -> str:
         out += gate_items(rust_pico_or(), users_cfg(users("pico")))
     if bare:
         out += gate_items(rust_no_os_or(), users_cfg(users("no_os")))
+    if narrow:
+        out += gate_items(rust_narrow_or(), users_cfg([lim for lim in decl["limits"] if lim["id"] in narrow]))
     derived = [lim for lim in decl["limits"] if "derived" in lim]
     if derived:
         out += gate_items(rust_raised_fn(), users_cfg(derived))
     for lim in decl["limits"]:
         default: object = lim["default"]
         lines: list[str] = []
+        if lim["id"] in narrow:
+            default = f"narrow_or({narrow[lim['id']]}, {lim['default']})"
         if lim["id"] in zenoh:
             lines += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
                 else rust_zenoh_build_note(lim)
             helper = "zenoh_most_or" if preset_raises_the_most(lim) else "zenoh_or"
             default = f"{helper}({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
-            default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
+            default = f"no_os_or({bare[lim['id']]}, {default})"
         elif lim["id"] in presets:
             default = f"pico_or({presets[lim['id']]}, {lim['default']})"
         elif "default_from" in lim:
@@ -6824,11 +6904,11 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
                    "its field, never from the build. Each value lies inside the build's domain of "
                    "its limit, and a limit whose domain is one value reads as that value whatever "
                    "was selected ([`Limited::get`]).", "")
-    out += ["///"] + rust_doc("The values lie in one array of words, a word for each limit whose "
+    out += ["///"] + rust_doc("The values lie in one array of words, a word of 32 bits for each limit whose "
                               "domain is more than one value ([`LimitField::WORD`]) and none for "
                               "the rest, so two snapshots compare as one slice.", "")
     out += ["#[derive(Clone, Copy, PartialEq, Eq)]", "#[non_exhaustive]", "#[repr(transparent)]",
-            f"pub struct {snapshot} {{", f"    words: [usize; {words}],", "}", ""]
+            f"pub struct {snapshot} {{", f"    words: [u32; {words}],", "}", ""]
     # The word each limit keeps its value in: after the words of the limit before it, which for a
     # limit that belongs to a capability are where the build has it, and nowhere where it does not.
     word_of: dict[str, str] = {}
@@ -7571,8 +7651,18 @@ def emit_rust_conformance_items(decl: dict) -> str:
                             for lid, value in no_os_defaults(decl["limits"]).items()])
     out += [
         "",
+        "/// The name Cargo states the width of the target's addresses by, in bits.",
+        f"pub const TARGET_WIDTH_STATED_BY: &str = {rust_word(TARGET_WIDTH_STATED_BY)};",
+        "/// Each limit whose default is its own in a build for a target of narrower addresses than 64",
+        "/// bits, as the session core compiles it there: its environment name and that value.",
+    ]
+    out += rust_const_rows("pub const NARROW_LIMITS: &[(&str, u64)] =",
+                           [[rust_word(by_id[lid]["kconfig"]), str(value)]
+                            for lid, value in narrow_defaults(decl["limits"]).items()])
+    out += [
+        "",
         "/// Each policy, the environment name a build states it by, the values it may take (`off`",
-        "/// and `on` for a bool), and its declared default, zenoh-pico's own value.",
+        "/// and `on` for a bool), and its declared default.",
         "pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[",
     ]
     out += rust_tuple_rows([
@@ -7701,7 +7791,13 @@ def statement_vectors(decl: dict) -> list[dict]:
     # holds what its sources make it hold.
     add("a session core that serves another original's ABI beside the pico one", "pico", ["os-host"],
         {PICO_LIMITS_STATED_BY: "0"})
+    # A target of 32-bit addresses, as the ABI crate's build script reads it of Cargo; a limit
+    # stated there keeps what is stated.
     by_id = {lim["id"]: lim for lim in decl["limits"]}
+    add("a target of 32-bit addresses", "pico", ["os-host"], {TARGET_WIDTH_STATED_BY: "32"})
+    for lid in narrow_defaults(decl["limits"]):
+        add(f"{lid} stated at its default on a target of 32-bit addresses", "pico", ["os-host"],
+            {TARGET_WIDTH_STATED_BY: "32", by_id[lid]["kconfig"]: str(by_id[lid]["default"])})
     for lim in decl["limits"]:
         if "derived" in lim:
             source = by_id[derivation_sources(lim)[-1]]
@@ -7796,7 +7892,7 @@ def emit_statement_vectors(decl: dict) -> str:
 
 
 def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None = None,
-                   brought: tuple[str, ...] = ()) -> list[str]:
+                   brought: tuple[str, ...] = (), preset: str | None = None) -> list[str]:
     """One policy as Kconfig, followed by a blank line. A bool policy is a `bool` symbol and a
     choice a Kconfig `choice` with one option per value, each defaulting to the value of the
     original the Kconfig is the default build of (`kconfig_original`), as every capability's
@@ -7809,7 +7905,9 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
     configuration that selects the capability is the one decision, and elsewhere a document or a
     door turns the behaviour on. Before that, it defaults to `y` wherever a capability that
     brings it (`brought`, their symbols) is on: that capability states the switch of zenoh-pico
-    that turns the behaviour on in every session."""
+    that turns the behaviour on in every session. A policy whose default the owner ruled apart
+    from zenoh-pico's (`OWNER_DEFAULT_KEY`) defaults as if it were not ruled under `preset`
+    (`POLICY_PRESET_SWITCH`), where the tree has that symbol."""
     help_text = pol["help"].strip().splitlines() + wrap_prose(
         f"Upstream: {pol['upstream'].strip()}", 78)
     depends = [f"\tdepends on {requires}"] if requires else []
@@ -7817,15 +7915,22 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
         depends.append(f"\tdepends on {carrier}")
     if pol["kind"] == "bool":
         own = original_policy_default(pol, kconfig_original())
+        ruled: list[str] = []
+        if preset is not None and OWNER_DEFAULT_KEY in pol:
+            ruled, own = [f"\tdefault y if {'!' if own == 'on' else ''}{preset}"], "off"
         if carrier is not None and own != "on":
             default = [f"\tdefault y if {symbol}" for symbol in brought]
             default.append(f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}")
         else:
             default = [f"\tdefault {'y' if own == 'on' else 'n'}"]
+        default = ruled + default
         out = [f"config {pol['kconfig']}", f'\tbool "{pol["id"]}"', *default] + depends + ["\thelp"]
         return out + help_lines("\n".join(help_text)) + [""]
-    default = f"{pol['kconfig']}_{snake(original_policy_default(pol, kconfig_original())).upper()}"
-    out = [f"choice {pol['kconfig']}", f'\tprompt "{pol["id"]}"', f"\tdefault {default}"] + depends + ["\thelp"]
+    default = [f"\tdefault {pol['kconfig']}_{snake(original_policy_default(pol, kconfig_original())).upper()}"]
+    if preset is not None and OWNER_DEFAULT_KEY in pol:
+        own = original_built_value(pol, kconfig_original())
+        default.insert(0, f"\tdefault {pol['kconfig']}_{snake(own).upper()} if {preset}")
+    out = [f"choice {pol['kconfig']}", f'\tprompt "{pol["id"]}"', *default] + depends + ["\thelp"]
     out += help_lines("\n".join(help_text))
     for value in pol["choices"]:
         out += ["", f"config {pol['kconfig']}_{snake(value).upper()}", f'\tbool "{value}"']
@@ -7887,12 +7992,18 @@ def emit_kconfig_policies(decl: dict) -> str:
         'comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico\'s own."',
         "",
     ]
+    ruled = [pol["id"] for pol in decl["policies"] if OWNER_DEFAULT_KEY in pol]
+    if ruled:
+        out[-2] = (f'comment "Each policy is behaviour beyond upstream; its default is zenoh-pico\'s own, but for '
+                   f'those {POLICY_PRESET_SWITCH} names."')
+        out += policy_preset_kconfig(ruled)
     if any("capability" in pol for pol in decl["policies"]):
         out += policy_selection_kconfig(decl)
     for pol in decl["policies"]:
         carrier = policy_carrier_symbol(decl, pol)
         brought = tuple(decl["caps"][cid]["kconfig"] for cid in pol.get("brought_by", ()))
-        out += policy_kconfig(pol, carrier=carrier, brought=brought) + policy_domain_kconfig(pol, carrier)
+        out += policy_kconfig(pol, carrier=carrier, brought=brought, preset=POLICY_PRESET_SWITCH)
+        out += policy_domain_kconfig(pol, carrier)
     out.append("endmenu")
     return "\n".join(out) + "\n"
 
@@ -7901,6 +8012,19 @@ def policy_carrier_symbol(decl: dict, pol: dict) -> str | None:
     """The Kconfig symbol of the capability whose code `pol` turns on, or None."""
     cid = pol.get("capability")
     return decl["caps"][cid]["kconfig"] if cid is not None else None
+
+
+def policy_preset_kconfig(ruled: list[str]) -> list[str]:
+    """`POLICY_PRESET_SWITCH`, followed by a blank line: whether the policies `ruled`, whose default
+    the owner ruled apart from zenoh-pico's own value, default to that value."""
+    return [f"config {POLICY_PRESET_SWITCH}",
+            '\tbool "Every policy at zenoh-pico\'s own value"',
+            "\thelp",
+            *help_lines("\n".join(wrap_prose(
+                f"The default of {' and '.join(ruled)} is not zenoh-pico's own value. With this on it is, as that "
+                "of every other policy is either way. The zenoh-pico defconfig turns it on, so a build based on "
+                "it behaves as zenoh-pico until it states another value.", 78))),
+            ""]
 
 
 def policy_selection_kconfig(decl: dict) -> list[str]:
@@ -7986,9 +8110,8 @@ def emit_rust_policies(decl: dict) -> str:
         "",
         "//! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the",
         "//! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are",
-        "//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,",
-        "//! zenoh-pico's own value, where it states none, and a test names another value with the",
-        "//! field's `select_*`.",
+        "//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default",
+        "//! where it states none, and a test names another value with the field's `select_*`.",
         "//!",
         "//! A reader that names a policy by its id, as the open-stage document does, dispatches on the",
         "//! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document",
@@ -8090,9 +8213,14 @@ def emit_rust_policies(decl: dict) -> str:
         out += ["",
                 "    const fn stated() -> Option<Self> {",
                 f'        let stated = option_env!("{pol["kconfig"]}");']
-        out += rust_tail_call("policy_choice",
-                              ["stated", "&Self::CHOICES", "&Self::ALL", f"Self::{camel(pol['default'])}"],
-                              "        ")
+        unstated = f"Self::{camel(pol['default'])}"
+        carrier = carrier_feature(pol)
+        if carrier is not None and built_default(pol, False) != pol["default"]:
+            # As `built_default`: a build without the code has the first value alone.
+            out += [f"        let unstated = if cfg!(feature = {rust_word(carrier)}) {{", f"            {unstated}",
+                    "        } else {", f"            Self::{camel(built_default(pol, False))}", "        };"]
+            unstated = "unstated"
+        out += rust_tail_call("policy_choice", ["stated", "&Self::CHOICES", "&Self::ALL", unstated], "        ")
         out += ["    }", "}", "",
                 f"impl Default for {name} {{", BUILD_DEFAULT_DOC, "    fn default() -> Self {",
                 "        Self::DEFAULT", "    }", "}", ""]
@@ -8332,8 +8460,16 @@ def rust_original_value_select(field: str, name: str) -> list[str]:
 def policy_of_original_rust(pol: dict) -> list[str]:
     """The `of_original` of a policy an original's own build gives another value than its
     declared default: that value where the build's domain holds it and the build's environment
-    states none, else the build default; followed by a blank line. Nothing for another policy."""
+    states none, else the build default; followed by a blank line. Of a policy whose default the
+    owner ruled (`OWNER_DEFAULT_KEY`), whether the environment states it alone; nothing for
+    another policy."""
     own = own_defaults(pol)
+    if not own and OWNER_DEFAULT_KEY in pol:
+        return [f"impl {camel(pol['id'])} {{",
+                f"    /// Whether the build's environment states `{pol['id']}` (`{pol['kconfig']}`), which",
+                "    /// then holds over the declared default.",
+                f"    pub const STATED: bool = option_env!({rust_word(pol['kconfig'])}).is_some();",
+                "}", ""]
     if not own:
         return []
     name, index = camel(pol["id"]), rust_value_index(pol)
@@ -8707,7 +8843,7 @@ def build_place_rust(pol: dict) -> str:
 
 def original_profiles_rust(pols: list[dict]) -> list[str]:
     """The profile of each original (`BASE_ABI`), named by its id, which states every policy a
-    document may state at that original's own value (`original_policy_default`); and every policy's
+    document may state at that original's own value (`original_built_value`); and every policy's
     value in each original's own build beside the build's default of it (`OWN_*`), which the build
     compiles into whether it holds each profile, and why not where it does not
     (`ORIGINAL_PROFILES`, `departure`); each preceded by a blank line. Only a held profile
@@ -8715,7 +8851,7 @@ def original_profiles_rust(pols: list[dict]) -> list[str]:
     out: list[str] = []
     stated = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     for original in BASE_ABI:
-        own = [(pol, original_policy_default(pol, original)) for pol in pols]
+        own = [(pol, original_built_value(pol, original)) for pol in pols]
         out += ["", *rust_doc(f"The value `{original}`'s own build gives each policy, and the place "
                               f"of this build's default among the policy's values.", "")]
         head = f"const {own_values_const(original)}: [OwnValue; {len(own)}] ="
@@ -9312,8 +9448,12 @@ def emit_defconfig(decl: dict, original: str) -> str:
         ]
     caps_on = {cid for cid, cap in decl["caps"].items()
                if values.get(cid, kconfig_default_on(cap))}
+    preset = original == "zenoh-pico" and any(OWNER_DEFAULT_KEY in pol for pol in decl.get("policies", []))
+    if preset:
+        out += ["# The policies whose default is not zenoh-pico's own value, at that value.",
+                f"CONFIG_{POLICY_PRESET_SWITCH}=y"]
     own = [pol for pol in decl.get("policies", [])
-           if own_build_policy_value(pol, original, caps_on) != kconfig_policy_default(pol, caps_on)]
+           if own_build_policy_value(pol, original, caps_on) != kconfig_policy_default(pol, caps_on, preset)]
     if own:
         out.append(f"# The policies whose behaviour in {original}'s own build is not the value the")
         out.append("# Kconfig gives them with nothing assigned.")
@@ -9322,19 +9462,23 @@ def emit_defconfig(decl: dict, original: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
+def kconfig_policy_default(pol: dict, caps_on: set[str], preset: bool = False) -> str:
     """The value the Kconfig gives `pol` when nothing assigns it, in a configuration whose
-    capabilities on are `caps_on` (`policy_kconfig`): a bool carried by a capability is off where
-    that capability is not, and on where it is and the Kconfig's original's own value is on, or
-    either a capability that brings it (`brought_by`) is too or nothing selects a policy after
+    capabilities on are `caps_on` (`policy_kconfig`) and whose `POLICY_PRESET_SWITCH` is `preset`:
+    a policy carried by a capability is at its first value where that capability is not on, as
+    `resolved_policy` reads it, and a bool on where it is and the Kconfig's original's own value is
+    on, or either a capability that brings it (`brought_by`) is too or nothing selects a policy after
     the build (`POLICY_SELECTION_CAPS`); off elsewhere; any other policy is the Kconfig's original's own (`kconfig_original`). A defconfig states a policy exactly where its
     original's own value differs from this, so the value a capability turns on follows the
     capability, and a capability its original's ABI does not reach still has that original's value
     of the policy it carries."""
     cap = pol.get("capability")
+    if cap is not None and cap not in caps_on:
+        return built_default(pol, False)
+    own = (original_built_value if preset else original_policy_default)(pol, kconfig_original())
     if pol["kind"] != "bool" or cap is None:
-        return original_policy_default(pol, kconfig_original())
-    if cap in caps_on and original_policy_default(pol, kconfig_original()) == "on":
+        return own
+    if cap in caps_on and own == "on":
         return "on"
     if cap in caps_on and caps_on & set(pol.get("brought_by", ())):
         return "on"
@@ -10383,13 +10527,16 @@ def resolved_limit_env(decl: dict, kconf) -> list[str]:
     """`WZ_LIMIT_<NAME>=<value>` for every limit the configuration sets off its default, and for
     every limit with a pico preset, whose default is not one in every build the configuration
     names (`built_limit_values`); a limit whose symbol the configuration gives no value states
-    nothing."""
+    nothing. A limit with a default of its own on a target of 32-bit addresses
+    (`[limit.narrow]`) is stated wherever the configuration assigns it, at its default too: a build
+    told nothing takes that target's."""
     out: list[str] = []
     for lim in decl["limits"]:
         if not kconf.syms[lim["kconfig"]].str_value:
             continue
         value = resolved_limit(kconf, lim)
-        if value != lim["default"] or "pico_preset" in lim:
+        if value != lim["default"] or "pico_preset" in lim \
+                or ("narrow" in lim and kconf.syms[lim["kconfig"]].user_value is not None):
             out.append(f"{lim['kconfig']}={value}")
     return out
 
@@ -10981,7 +11128,7 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     # states no limit or policy of the build itself: a session takes a profile's values only when it
     # names the profile at its open.
     unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys()
-                     - {SESSION_PROFILES_SYMBOL})
+                     - {SESSION_PROFILES_SYMBOL, TARGET_WIDTH_STATED_BY})
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
     for name, text in env.items():
@@ -11009,7 +11156,8 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
                             if lim["kconfig"] in env},
                            pico=core[PICO_LIMITS_STATED_BY] == "1",
                            zenoh=core[ZENOH_LIMITS_STATED_BY] == "1",
-                           no_os=statement_platform(abi, set(features)) != "host"),
+                           no_os=statement_platform(abi, set(features)) != "host",
+                           narrow=narrow_addresses(env)),
         {pol["id"]: (env[pol["kconfig"]] if pol["kconfig"] in env
                      else unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
@@ -12630,7 +12778,7 @@ def cmd_selftest() -> int:
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
                set(row_table.grouped(emitted, "forms"))
-               == {"pico-header-arms", PROFILE_FORMS, "wz-domain-bundles", "zenoh-examples"})
+               == {"pico-header-arms", PROFILE_FORMS, SHIPPED_FORMS, "wz-domain-bundles", "zenoh-examples"})
         # Red if a profile's row names other features than the resolver gives the profile, or stands
         # where a job requires the interpreter, or is made up where none stands.
         profile = LANE_PROFILES[0]
@@ -12643,6 +12791,17 @@ def cmd_selftest() -> int:
                and refusal_text(lambda: lane_profile_features(decl, profile, "", interpreter=False, required=False))
                and refusal_text(lambda: lane_profile_features(decl, profile, standing, interpreter=False,
                                                               required=True)))
+        # Red if a landing is compiled with the features of other profiles than the packages', or with a
+        # row that stands under another set.
+        shipped = row_table.forms(emitted, SHIPPED_FORMS)
+        expect("a landing's library is built with the features the resolver gives each package's profile",
+               [(name, features.split(",")) for name, features in shipped]
+               == [(name, resolved_features(decl, "pico", resolve([PROFILES / f"{name}.conf"])))
+                   for name in sorted(importlib.import_module("pico_windows_package").RELEASE_PROFILES)]
+               and lane_profile_features(decl, shipped[0][0], standing, held_in=SHIPPED_FORMS, interpreter=False,
+                                         required=False) == shipped[0][1]
+               and refusal_text(lambda: lane_profile_features(decl, shipped[0][0], standing, interpreter=False,
+                                                              required=False)))
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
@@ -12901,7 +13060,8 @@ def cmd_selftest() -> int:
     # the capability selects the policy.
     carried_twins = [(v["abi"], v["case"], f"{pol['capability']} alone")
                      for pol in carried_pols
-                     for value in policy_values(pol) if value != pol["default"]
+                     for value in policy_values(pol)
+                     if value != pol["default"] or value != policy_values(pol)[0]
                      for v in vectors if v["case"] == f"{pol['id']} {value} with {pol['capability']}"
                      and unstated_policy_value(pol, v["abi"], [pol["capability"]], {}) == value]
     twin_cases = set(same_as) | {case for _, case, _ in carried_twins}
@@ -13207,6 +13367,7 @@ def cmd_selftest() -> int:
            all(any(f"beside `{key}`" in p for p in validate_limit_presets(
                {"limit": [{**batch_a, **other}], "upstream_switch": []}))
                for key, other in (("no_os", {"no_os": {"value": 2, "reason": "r"}}),
+                                  ("narrow", {"narrow": {"value": 2, "reason": "r"}}),
                                   ("read_by", {"read_by": "query"}),
                                   ("upstream.zenoh_build", {"upstream": {"zenoh_build": "default"}}))))
     expect("a derived limit under any of what it is derived from plus its plus does not compile",
@@ -13333,55 +13494,6 @@ def cmd_selftest() -> int:
     expect("a default taken from another limit beside a derivation per a limit is refused",
            any("`derived` gives it another" in p for p in validate_limit_default_from({"limit": [
                batch_b, held, {**record, "derived": pool["derived"]}]})))
-    # A limit that grows with a value switch: twenty of ARENA for each unit of BATCH_B, which a
-    # zenoh-pico value switch anchors to.
-    arena = {**base_limit, "id": "ARENA", "kconfig": "WZ_LIMIT_ARENA", "default": 300,
-             "grows_with": {"per": "BATCH_B", "each": 20, "reason": "twenty of the largest"}}
-    batch_switch = [{"original": "zenoh-pico", "class": "maps", "anchor": f"{LIMIT_ANCHOR}BATCH_B"}]
-
-    def growth_problems(*lims: dict, switches: list[dict] = batch_switch, **rule: object) -> list[str]:
-        grows = {**arena, "grows_with": {**arena["grows_with"], **rule}}
-        return validate_limit_growths({"limit": [batch_b, grows, *lims], "upstream_switch": switches})
-
-    expect("a limit that grows with a declared limit a zenoh-pico value switch anchors to is held",
-           growth_problems() == [])
-    for words, lims, switches, rule in (
-            ("grows with itself", (), batch_switch, {"per": "ARENA"}),
-            ("which is no declared limit", (), batch_switch, {"per": "NO_SUCH"}),
-            ("which no value switch of zenoh-pico's anchors to", (), [], {}),
-            ("not a positive integer", (), batch_switch, {"each": 0}),
-            ("not a positive integer", (), batch_switch, {"each": True}),
-            ("states no reason", (), batch_switch, {"reason": " "}),
-            ("not a key a growth has", (), batch_switch, {"plus": 2})):
-        expect(f"a growth is refused where it {words}",
-               any(words in p for p in growth_problems(*lims, switches=switches, **rule)))
-    expect("a growth with a limit that grows itself is refused",
-           any("grows with another itself" in p for p in validate_limit_growths({
-               "limit": [{**batch_b, "grows_with": {"per": "BATCH_A", "each": 1, "reason": "r"}},
-                         batch_a, arena],
-               "upstream_switch": batch_switch
-               + [{"original": "zenoh-pico", "class": "maps", "anchor": f"{LIMIT_ANCHOR}BATCH_A"}]})))
-    for beside, value in (("derived", pool["derived"]), ("default_from", "BATCH_B")):
-        expect(f"a growth beside `{beside}` is refused",
-               any(f"`{beside}` makes it follow" in p for p in validate_limit_growths({
-                   "limit": [batch_b, {**arena, beside: value}], "upstream_switch": batch_switch})))
-    expect("`grows_with` is a key a limit has", "grows_with" in LIMIT_KEYS)
-    grown_decl = {"limits": [batch_b, arena]}
-    at = {"WZ_LIMIT_BATCH_B": "10", "WZ_LIMIT_ARENA": "300"}
-    expect("two builds that state the limit and its switch alike leave nothing grown apart",
-           grown_apart(grown_decl, at, at) == {} and grown_apart(grown_decl, {}, at) == {})
-    expect("two builds apart by the declared share of their switch's difference are no finding, and "
-           "a build that states nothing of the two is at their defaults",
-           grown_apart(grown_decl, {"WZ_LIMIT_BATCH_B": "13", "WZ_LIMIT_ARENA": "360"}, at)
-           == {"WZ_LIMIT_ARENA": None}
-           and grown_apart(grown_decl, {"WZ_LIMIT_BATCH_B": "12", "WZ_LIMIT_ARENA": "340"}, {})
-           == {"WZ_LIMIT_ARENA": None})
-    for words, env in (("the number alone", {**at, "WZ_LIMIT_ARENA": "316"}),
-                       ("the switch alone", {**at, "WZ_LIMIT_BATCH_B": "11"}),
-                       ("both, off the share", {"WZ_LIMIT_BATCH_B": "11", "WZ_LIMIT_ARENA": "321"})):
-        found = grown_apart(grown_decl, env, at).get("WZ_LIMIT_ARENA")
-        expect(f"two builds apart by {words} are a finding naming the limit ({found})",
-               isinstance(found, str) and found.startswith("ARENA is "))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
              "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
     expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "
@@ -13840,6 +13952,85 @@ Close early.
            and own_build_policy_value(flawed_pol, "zenoh-pico", set()) == "on"
            and own_defaults(flawed_pol) == {}
            and kconfig_policy_default(flawed_pol, set()) == "on")
+    # A default the owner ruled apart from zenoh-pico's own value (`OWNER_DEFAULT_KEY`).
+    ruled_day, ruled_pid = "2026-12-29", "held-publish-drop"
+    ruled_pol = {"id": ruled_pid, "kind": "choice", "choices": ["every-face", "held-faces"], "default": "held-faces",
+                 "binding": "open", "kconfig": "WZ_POLICY_HELD_PUBLISH_DROP",
+                 ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "every-face"}, OWNER_DEFAULT_KEY: f"{ruled_day}: why"}
+
+    def ruled_refused(words: str, pid: str = ruled_pid, **change: object) -> bool:
+        pol = {k: v for k, v in {**ruled_pol, **change}.items() if v is not None}
+        return any(words in p for p in original_default_problems(pid, pol, {"a": ["pico"]}))
+
+    expect("a policy whose default the owner ruled apart from zenoh-pico's own value is accepted, and refused "
+           "without the ruling",
+           original_default_problems(ruled_pid, ruled_pol, {}) == []
+           and ruled_refused("the default is zenoh-pico's own value", **{OWNER_DEFAULT_KEY: None}))
+    expect("a ruling is a date, a colon and one line of why",
+           all(ruled_refused("not the date of the owner's ruling", **{OWNER_DEFAULT_KEY: said})
+               for said in ("", 3, ruled_day, f"{ruled_day}: ", "why", f"{ruled_day}: why\nand how")))
+    expect("a ruling gives a default to the policies it names alone, and a date of none gives none",
+           ruled_refused(f"no ruling of {ruled_day}", pid="wire-mode")
+           and ruled_refused("no ruling of 2026-12-30", **{OWNER_DEFAULT_KEY: "2026-12-30: why"}))
+    expect("a ruled default that is zenoh-pico's own value, or stated beside none of zenoh-pico's or beside a "
+           "judged defect, is refused",
+           ruled_refused("there is no default", default="every-face")
+           and ruled_refused("beside zenoh-pico's own value", **{ORIGINAL_DEFAULT_KEY: None})
+           and ruled_refused("beside zenoh-pico's own value", **{ORIGINAL_DEFAULT_KEY: {"zenoh": "every-face"}})
+           and ruled_refused("names both", **{DEFECT_KEY: judged}))
+    expect("a ruled policy a capability carries has zenoh-pico's own value first, which a build without the "
+           "capability has alone",
+           original_default_problems(ruled_pid, {**ruled_pol, "capability": "a"}, {"a": ["pico"]}) == []
+           and ruled_refused("has the first value 'held-faces' alone", capability="a",
+                             choices=["held-faces", "every-face"]))
+    expect("a build that states none runs the ruled default, and what is built or opened as zenoh-pico itself "
+           "runs zenoh-pico's own value",
+           original_policy_default(ruled_pol, "zenoh-pico") == "held-faces"
+           and kconfig_policy_default(ruled_pol, set()) == "held-faces"
+           and own_defaults(ruled_pol) == {}
+           and '    pub const STATED: bool = option_env!("WZ_POLICY_HELD_PUBLISH_DROP").is_some();'
+           in policy_of_original_rust(ruled_pol)
+           and original_built_value(ruled_pol, "zenoh-pico") == "every-face"
+           and own_build_policy_value(ruled_pol, "zenoh-pico", set()) == "every-face"
+           and header_policy_value(ruled_pol, []) == "every-face"
+           and [f"CONFIG_{POLICY_PRESET_SWITCH}=y" in emit_defconfig({**declared, "policies": pols}, o)
+                for pols, o in (([ruled_pol], "zenoh-pico"), ([ruled_pol], "zenoh"), ([], "zenoh-pico"))]
+           == [True, False, False]
+           and [kconfig_policy_default(ruled_pol, set(), preset) for preset in (False, True)]
+           == ["held-faces", "every-face"]
+           and any('"every-face"' in line for line in original_profiles_rust([ruled_pol])))
+    ruled_text = {**ruled_pol, "help": "h", "upstream": "u"}
+    ruled_bool = {**ruled_text, "kind": "bool", "default": "on", "kconfig": "WZ_POLICY_K", "id": "k"}
+    expect("a ruled policy defaults to zenoh-pico's own value under the preset's switch, which a tree without "
+           "one, and a declaration with none, does not name",
+           "\n".join(policy_kconfig(ruled_text, preset=POLICY_PRESET_SWITCH)).count(
+               f"\tdefault WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE if {POLICY_PRESET_SWITCH}\n"
+               "\tdefault WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES\n") == 1
+           and [line for line in policy_kconfig(ruled_bool, preset=POLICY_PRESET_SWITCH) if "default" in line]
+           == [f"\tdefault y if !{POLICY_PRESET_SWITCH}", "\tdefault n"]
+           and [line for line in policy_kconfig(ruled_bool, carrier="WZ_CAP_A", preset=POLICY_PRESET_SWITCH)
+                if "default" in line]
+           == [f"\tdefault y if !{POLICY_PRESET_SWITCH}", f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}"]
+           and [line for line in policy_kconfig({**ruled_bool, "default": "off"}, preset=POLICY_PRESET_SWITCH)
+                if "default" in line] == [f"\tdefault y if {POLICY_PRESET_SWITCH}", "\tdefault n"]
+           and POLICY_PRESET_SWITCH not in "\n".join(policy_kconfig(ruled_text))
+           and POLICY_PRESET_SWITCH not in emit_kconfig_policies({**declared, "policies": []}))
+    ruled_carried = {**ruled_pol, "capability": "a"}
+    folded = '        let unstated = if cfg!(feature = "carries-a") {\n            Self::HeldFaces\n        } else {\n' \
+        "            Self::EveryFace\n        };\n        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)\n"
+    expect("a choice whose default runs a capability's code folds to its first value in a build without it, and no "
+           "other reads the capability for its default",
+           [folded in emit_rust_policies({**cpdecl, "policies": [{**ruled_text, "capability": "a", "scope": "session",
+                                                                  "mutability": "fixed", "wire": "none", "since": 1,
+                                                                  "on_node": "session", **own}]})
+            for own in ({}, {"default": "every-face", OWNER_DEFAULT_KEY: f"{ruled_day}: why"})] == [True, False])
+    expect("a ruled default whose capability the build lacks folds to zenoh-pico's own value, for the Kconfig as "
+           "for zenoh-pico's own build",
+           [kconfig_policy_default(ruled_carried, on) for on in (set(), {"a"})] == ["every-face", "held-faces"]
+           and [own_build_policy_value(ruled_carried, "zenoh-pico", on) for on in (set(), {"a"})]
+           == ["every-face", "every-face"])
+    expect("a Kconfig build that names nothing runs a ruled default, or what is left of it without its capability",
+           kconfig_policy_findings({"capability": [], "policy": [ruled_pol, ruled_carried]}) == [])
     expect("a note says zenoh-pico runs its own value of a policy, a defect too",
            note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says nothing: `off`."}) == []
            and note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says so: `on`."}) != [])
@@ -14476,8 +14667,8 @@ Close early.
                            "leaves out wire-mode"))
     expect("the standard profile that states a policy off its default is refused",
            profile_refused('wire-mode = "os-default"', 'wire-mode = "on"',
-                           "profile `standard`: states `wire-mode` = 'on', and its default, "
-                           "zenoh-pico's own value, is 'os-default'"))
+                           "profile `standard`: states `wire-mode` = 'on', and its default "
+                           "is 'os-default'"))
     expect("the standard profile leaves out a policy only the build decides, and validates",
            validate_decl(read_decl_toml(with_profile.replace(
                'binding = "open"\nmutability = "fixed"\n', 'binding = "build"\nmutability = "fixed"\n')
@@ -15067,10 +15258,9 @@ Close early.
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
     expect("the declaration's zenoh preset opens upstream's own batch and waits upstream's own "
-           "interest timeout, each read from its configuration, and lets a session state more gets",
+           "interest timeout, each read from its configuration",
            zenoh_build_defaults(load_decl()["limits"])
-           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535,
-               "MAX_PENDING_QUERIES": 1024})
+           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535})
     # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
     raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
                             'reason = "Nine hold what upstream holds."\n')
@@ -15107,6 +15297,13 @@ Close early.
                                         f"{lease_cite}\n"
                                         '\n[limit.zenoh_preset]\nvalue = 9\nreason = "r"\n'),
                          "and its upstream is not 'none'"))
+    def refused_width(call) -> bool:
+        try:
+            call()
+        except ValueError:
+            return True
+        return False
+
     # A build for a target with no operating system takes a lower default of its own.
     bare = SAMPLE.replace(none_block, none_block + '\n[limit.no_os]\nvalue = 2\n'
                           'reason = "Two hold what a microcontroller image holds."\n')
@@ -15142,8 +15339,55 @@ Close early.
     expect("a default for no operating system beside a zenoh preset is refused",
            limit_refused(bare.replace('image holds."\n', 'image holds."\n\n[limit.zenoh_preset]\n'
                                       'value = 9\nreason = "r"\n'), "beside `zenoh_preset`"))
-    expect("the declaration's locators default to a microcontroller's length on such a target",
-           no_os_defaults(load_decl()["limits"]).get("MAX_LOCATOR_LEN") == 64)
+    # A build for a target of 32-bit addresses takes a lower default of its own, under one for no
+    # operating system.
+    both = SAMPLE.replace(none_block, none_block + '\n[limit.no_os]\nvalue = 2\nreason = "r"\n'
+                          '\n[limit.narrow]\nvalue = 3\nreason = "Three hold what such a process has to spare."\n')
+    ndecl = decl_of(read_decl_toml(both))
+    expect("a default for 32-bit addresses under the default validates and is that build's, and no "
+           "operating system's comes before it",
+           validate_decl(read_decl_toml(both)) == []
+           and [built_limit_values(ndecl["limits"], stated, no_os=no_os, narrow=narrow)["MAX_A"]
+                for stated, no_os, narrow in (({}, False, True), ({}, False, False), ({}, True, True),
+                                              ({"MAX_A": 4}, False, True))] == [3, 4, 2, 4])
+    expect("it is compiled at its value on a target of narrower addresses than 64 bits, else the default",
+           'limit(option_env!("WZ_LIMIT_MAX_A"), no_os_or(2, narrow_or(3, 4)))' in emit_rust_limits(ndecl)
+           and f'    if cfg!(target_pointer_width = "{WIDE_ADDRESSES}") {{\n        own\n' in emit_rust_limits(ndecl)
+           and "narrow_or" not in emit_rust_limits(bdecl))
+    expect("Kconfig's help states it and the symbol keeps the one default",
+           "\tdefault 2 if WZ_LIMITS_NO_OS\n\tdefault 4\n" in emit_kconfig_limits(ndecl)
+           and "takes 3 where its\n\t  configuration states no value.\n" in emit_kconfig_limits(ndecl)
+           and "32 bits wide" not in emit_kconfig_limits(bdecl))
+    expect("the build script's questions name it and what states the target's width",
+           'pub const NARROW_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_A", 3)];'
+           in emit_rust_conformance_items(ndecl)
+           and f'pub const TARGET_WIDTH_STATED_BY: &str = "{TARGET_WIDTH_STATED_BY}";'
+           in emit_rust_conformance_items(ndecl)
+           and "pub const NARROW_LIMITS: &[(&str, u64)] = &[];" in emit_rust_conformance_items(bdecl))
+    narrow_env = {TARGET_WIDTH_STATED_BY: "32"}
+    expect("a statement and a header's limits of a build for 32-bit addresses take it, a 64-bit target's "
+           "and one of no stated width the default, and a width no target has is refused",
+           [next(x["value"] for x in env_statement(ndecl, "pico", [], env, {})["limits"] if x["id"] == "MAX_A")
+            for env in (narrow_env, {TARGET_WIDTH_STATED_BY: "64"}, {})] == [3, 4, 4]
+           and [limit_build_values(ndecl, env)["MAX_A"]
+                for env in (narrow_env, {}, {**narrow_env, "WZ_LIMIT_MAX_A": "4"})] == [3, 4, 4]
+           and refused_width(lambda: narrow_addresses({TARGET_WIDTH_STATED_BY: "33"})))
+    expect("a declared platform's width is its triple's",
+           {row["id"]: platform_width_env({"platforms": platforms}, row["id"]).get(TARGET_WIDTH_STATED_BY)
+            for platforms in [[{"id": "a", "triple": "x86_64-pc-windows-msvc"},
+                               {"id": "b", "triple": "i686-pc-windows-msvc"},
+                               {"id": "c", "triple": "aarch64-unknown-linux-gnu"}]] for row in platforms}
+           == {"a": "64", "b": "32", "c": "64"}
+           and platform_width_env({"platforms": []}, None) == {})
+    expect("a default for 32-bit addresses not under the default, or with no reason, is refused",
+           limit_refused(both.replace("value = 3", "value = 4"), "its default for 32-bit addresses 4 is not under")
+           and limit_refused(both.replace('reason = "Three hold what such a process has to spare."\n', ""),
+                             "its default for 32-bit addresses states no reason"))
+    declared = load_decl()["limits"]
+    expect("the declaration's advanced entities default to fewer on a target of 32-bit addresses",
+           narrow_defaults(declared) == {"MAX_ADVANCED_PUBLISHERS": 32, "MAX_ADVANCED_SUBSCRIBERS": 32})
+    expect("the declaration's locators default to a microcontroller's length on a target with no "
+           "operating system", no_os_defaults(declared).get("MAX_LOCATOR_LEN") == 64)
     # A limit a crate below the session core sizes storage by: generated into that crate too.
     held = limit_text(storage='"capacity"')
     expect("CONTROL: the sample limit as a capacity validates", validate_decl(read_decl_toml(held)) == [])
@@ -15386,10 +15630,10 @@ Close early.
     # (a slice compare), not one per limit; its Debug names the limits from its table instead.
     expect("a snapshot keeps its values in one array of words and compares them as one slice",
            "#[derive(Clone, Copy, PartialEq, Eq)]\n#[non_exhaustive]\n#[repr(transparent)]\n"
-           "pub struct SessionLimits {\n    words: [usize; SESSION_LIMIT_WORDS],\n}\n" in bsnap
+           "pub struct SessionLimits {\n    words: [u32; SESSION_LIMIT_WORDS],\n}\n" in bsnap
            and "const SESSION_LIMIT_WORDS: usize = word_after::<MaxA, SessionLimits>();\n" in bsnap
            and "const RUNTIME_LIMIT_WORDS: usize = 0;\n" in bsnap
-           and "pub struct RuntimeLimits {\n    words: [usize; RUNTIME_LIMIT_WORDS],\n}\n" in bsnap
+           and "pub struct RuntimeLimits {\n    words: [u32; RUNTIME_LIMIT_WORDS],\n}\n" in bsnap
            and "MaxAHeld,\n" not in bsnap and "offset_of!" not in bsnap
            and "        LimitEntry::fmt_snapshot(&SESSION_LIMITS, \"SessionLimits\", self, f)\n" in bsnap
            and "        limits.keep(&MaxAHeld::build_default());\n" in bsnap
@@ -15751,6 +15995,16 @@ Close early.
            and resolved_limit_env(by_decl, Resolved("")) == []
            and resolved_limit(Resolved("6"), by_limit) == 6
            and resolved_limit_env(by_decl, Resolved("6")) == ["WZ_LIMIT_MAX_A=6"])
+    narrow_decl = {"limits": [{**by_limit, "narrow": {"value": 2, "reason": "r"}}]}
+
+    def assigned(text: str, by_user: str | None) -> list[str]:
+        resolved = Resolved(text)
+        resolved.syms["WZ_LIMIT_MAX_A"].user_value = by_user
+        return resolved_limit_env(narrow_decl, resolved)
+
+    expect("a limit with a default for 32-bit addresses is stated where a configuration assigns it, at "
+           "the declared default too, and is not where nothing does",
+           assigned("4", "4") == ["WZ_LIMIT_MAX_A=4"] and assigned("4", None) == [])
     preset_decl = {"limits": [{**by_limit, "pico_preset": {"value": 2, "reason": "r"}}]}
     expect("a limit with a pico preset whose symbol a configuration gives no value states nothing to "
            "the build's environment, which has no such limit or does not read it, and one with a "
@@ -16787,6 +17041,14 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and all(f"{policy_allows_symbol(q, own)}=off" in release_env
                            and not any(line.startswith(f"{q['kconfig']}=") for line in release_env)
                            for q, own in built_only))
+            paced = {base: resolved_policy(resolve([preset(
+                d, f"paced-{base}.conf", "CONFIG_WZ_CAP_KEEP_ALIVE_AFTER_SEND=y\n",
+                head.replace("# base: zenoh-c\n", f"# base: {base}\n"))]),
+                next(q for q in decl["policies"] if q["id"] == "keep-alive-pace"))
+                for base in ("zenoh-pico", "zenoh")}
+            expect("a preset based on zenoh-pico that turns a ruled policy's capability on keeps zenoh-pico's own "
+                   "value, and one based on another original runs the default",
+                   paced == {"zenoh-pico": "tick", "zenoh": "after-last-send"})
             unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n",
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=n\n"), "")

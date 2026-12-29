@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+    { of = "B-NET-2", words = ["set, the sender's"] },
+    { of = "B-DECL-7", words = ["An undeclaration ends the declaration of its id"] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on **, and lt1 and lt2 have each established a session with it."
+when = "lt1 declares the key expression a under the expression id 7 and lt2 declares c under the same id, and each sends a Push of the scope 7, M set, and the suffix /b; lt1 then undeclares its id and closes its session, and once its link has ended lt2 sends such a Push again."
+then = "The UT indicates a sample on a/b, then two on c/b."

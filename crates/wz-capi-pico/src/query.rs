@@ -174,14 +174,13 @@ fn door_answer<'a, R>(
     ),
     hand: impl FnOnce(&QueryAnswer<'_>) -> R,
 ) -> R {
-    let encoding = parts.encoding();
     let (error, mut answer);
     let answer = if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
         // `ErrParts::new` takes the content-type prefix and packs it itself, so the packed word
         // would be shifted twice and put a different content type on the wire. The zenoh-c ABI's
         // Err arm does the same projection.
-        let (id, schema) = match encoding {
+        let (id, schema) = match parts.encoding() {
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
@@ -191,7 +190,7 @@ fn door_answer<'a, R>(
         // A Del's body declares no encoding. The fields are laid over the answer where it lies, so
         // a Put and a Del are made by one write of each.
         answer = if kind == ReplyKind::Put {
-            AnswerParts::keyed_encoded(keyexpr, payload, encoding)
+            AnswerParts::keyed_encoded(keyexpr, payload, parts.encoding())
         } else {
             AnswerParts::keyed_del(keyexpr)
         };
@@ -378,6 +377,21 @@ struct Kept {
 }
 
 impl QueryMarshal {
+    /// The word a kept query holds another by while both wait in a line of their one owner's, who hands
+    /// neither to anybody: the declared row of its key, which a query that came by a link names none of
+    /// ([`z_loaned_keyexpr_t::borrowed`]). It is null again before the query is read.
+    ///
+    /// # Safety
+    /// `handle` is a kept query's.
+    // Of the doors compiled into this library alone: one beside it reads no field of a kept query.
+    #[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+    pub(crate) unsafe fn next_in_line(
+        handle: *mut c_void,
+    ) -> *mut Option<core::ptr::NonNull<c_void>> {
+        // SAFETY: the caller's; the two options are of pointers to sized types, laid out alike.
+        unsafe { core::ptr::addr_of_mut!((*handle.cast::<Self>()).loaned_keyexpr._handle).cast() }
+    }
+
     /// The marshal showing `view`, its bytes read where the view holds them, answered as `answered`
     /// says.
     /// Its encoding's view is UNBOUND: [`Self::bind`] runs once the value lies at its final address,
@@ -436,14 +450,23 @@ impl QueryMarshal {
     }
 
     /// [`Self::write_at`] of the marshal `query` is shown by for a callback's call, answered by
-    /// `call`.
+    /// `row` on `session`.
     ///
     /// # Safety
     /// [`Self::write_at`]'s, what `query` borrows outliving the marshal.
-    // Out of line: the query's record lies in this frame, which is given back before the program's
-    // callback is called.
+    // Out of line: the query's record and the route its replies take lie in this frame, which is
+    // given back before the program's callback is called.
     #[inline(never)]
-    unsafe fn write_for_call(at: *mut Self, query: &impl ShownQuery, call: Route) {
+    unsafe fn write_for_call(
+        at: *mut Self,
+        query: &impl ShownQuery,
+        session: &EngineHandle,
+        row: QueryRow,
+    ) {
+        let call = Route {
+            session: *session,
+            row,
+        };
         // SAFETY: the caller's.
         unsafe { Self::write_at(at, &query.shown(), Answered::Call(call)) }
     }
@@ -741,14 +764,10 @@ pub(crate) unsafe fn marshal_query(
 ) {
     // Never dropped: every part of a borrowed marshal is lent, so its drop would let go of nothing.
     let mut marshal = core::mem::MaybeUninit::<QueryMarshal>::uninit();
-    let route = Route {
-        session: *session,
-        row,
-    };
     // SAFETY: the place is this frame's and holds none; the marshal is read no later than this
     // call's end, inside the borrow of `query`.
     unsafe {
-        QueryMarshal::write_for_call(marshal.as_mut_ptr(), query, route);
+        QueryMarshal::write_for_call(marshal.as_mut_ptr(), query, session, row);
     }
     let mut cell = crate::abi::Cell::lending(marshal.as_ptr());
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed query is valid only
@@ -908,6 +927,7 @@ crate::abi::impl_boxed_element!(
     free_query_marshal,
     keep_query,
     query_holding,
+    crate::handlers::ChannelElement::Query,
     z_internal_query_null,
     z_internal_query_check,
     z_query_loan,
@@ -1576,10 +1596,13 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 ///
 /// Inside the callback, on the thread that reads the session's links, a reply its link has no
 /// room for is held for that link, the query's Final after it, and the queries the link sends
-/// until it left are read and kept, each handed once the link owes nothing. The session holds at most `MAX_PENDING_REPLIES` such replies, together the
-/// bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
-/// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
-/// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
+/// until it left are read and kept, each handed once the link owes nothing. The session holds at
+/// most eight such replies, or `MAX_PENDING_REPLIES` where that is fewer, together the bytes of
+/// one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them waits in this call for as long as the peer
+/// takes what it is sent, and is answered `_Z_ERR_TRANSPORT_TX_FAILED`, not sent, once it took
+/// nothing for the time a send waits before it closes. Where the wait would leave another link of the
+/// session with no thread to read it, it is answered so at once: to answer more there, keep the query
+/// (`z_query_clone`) and reply outside the callback.
 ///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
 /// `source_info` are all honoured now. `congestion_control` / `priority` are
@@ -1737,6 +1760,9 @@ unsafe fn send_reply(
 /// more of the same object, and its Final leaves when the last clone is dropped. A count at the most
 /// it holds refuses the clone with `Z_ERR_OVERFLOW`.
 ///
+/// A query is a handle and no value of its own, so a loan of none is refused with `Z_EINVAL`: zenoh-pico
+/// refuses it too, by the code of a memory it was not short of.
+///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
 /// query.
@@ -1745,12 +1771,17 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
+    let code = crate::abi::element_copy_into(
         dst.cast(),
         this_.cast(),
         <z_owned_query_t>::facts(),
         <z_owned_query_t>::KEEP_COPY,
-    )
+    );
+    // SAFETY: a copy answered `Z_OK` wrote the block at `dst`.
+    if code == Z_OK && !unsafe { z_internal_query_check(dst) } {
+        return Z_EINVAL;
+    }
+    code
 }
 
 #[cfg(test)]
@@ -3684,12 +3715,13 @@ mod kept_query_tests {
     }
 
     /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
-    /// holds its Final, hands the one reply it held and then ends, told of its deadline by no reply:
-    /// zenoh-pico lets go of what it held unread. The CONTROL is a get of the same kind ended by
-    /// its Final, which hands its reply, and the reply of the timed-out get sent while it stood.
+    /// holds its Final, hands the one reply it held, then says its deadline by one error reply, and
+    /// ends: zenoh-pico lets go of what it held unread and says nothing. The CONTROL is a get of the
+    /// same kind ended by its Final, which hands its reply, and the reply of the timed-out get sent
+    /// while it stood.
     /// Turned red by an engine that lets go of what a get held at its deadline
-    /// (`SessionTables::take_get`), one that ends the get before it handed that, or by one that
-    /// keeps no reply of a get its Final ends.
+    /// (`SessionTables::take_get`), one that ends the get before it handed that, one that ends it with
+    /// no word of the deadline, or by one that keeps no reply of a get its Final ends.
     #[test]
     fn a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends() {
         let seen = Seen::default();
@@ -3830,8 +3862,8 @@ mod kept_query_tests {
             let heard = [&asked[get].replies, &asked[get].errors, &asked[get].late];
             assert_eq!(
                 heard.map(|count| count.load(Ordering::SeqCst)),
-                [1, 0, 0],
-                "the reply it held before its end, no error, and nothing after its end"
+                [1, 1, 0],
+                "the reply it held, the one error that says its deadline, and nothing after its end"
             );
             z_query_drop(z_query_move(&mut timed));
 

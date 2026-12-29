@@ -2156,3 +2156,436 @@ rules a call without a lock rests on: a place that is read takes no event, and a
 engine keeps the watches' rows alone.
 
 A row is smaller by its lock and its count. The step itself is not measured.
+
+## 46. A row is taken out by the body that finds it: DRX-54
+
+A peer's retraction takes a row out of its table by its id. The reference library's is one walk of a list and one unlink. Here it
+was five bodies, measured in the retraction of a token on the session that hears it, two rows of two tables:
+
+| body | da8726c649a, threads | fdf4ea7724de, one thread |
+|---|---:|---:|
+| `take_lent_id` | 114 | 144 |
+| `place_of_id` | 78 | 79 |
+| `detach` | 90 | 123 |
+| `walk_on` | 59 | 76 |
+| `ChainSlots::release` | 54 | 58 |
+| instructions | 395 | 480 |
+
+What is kept is `take_lent_id`, with the find and the unlink written into it:
+
+- the first row, its run and the table's count are read once for both;
+- the item is read where it lay. The slot's link lies apart from the row, so giving the slot back writes nothing of the item, and
+  no slot is taken between that and the read, which are one call apart under the session's lock. It was copied out by its bytes
+  before the unlink, and moved again to the caller;
+- the unlink is one text (`unlink`), which `detach`, the body of a walk that lets go of rows, is written with too. The part for a
+  table whose rows hang in a tree is one cold body (`unhang`);
+- a pool whose last row goes is made anew with nothing put on its free list: the list was written and then thrown away.
+
+One declaration does not become one row. A token whose key goes as an id is two declarations on the wire, each with a retraction
+of its own that names its own id, and a peer may use the key's id for other messages. zenoh-pico keeps two tables for them too.
+
+The estimate is 90 to 125 instructions for the two rows and 3 to 4 lines. The step itself is not measured.
+
+## 47. A bind reads the first row once: DRX-51
+
+The bind of a row runs `RemoteDeclPeer::bind` and `bind_lent_place`, 6 and 10 lines in the single-thread build (fdf4ea7724de,
+measured). The table's first row was read to find the id and read again, after the slot was taken, to tell whether the new row
+makes the run one longer. That is told before the take now, from what the find read. The row hung in a tree and the key the rows
+cannot keep are bodies of their own, which no declaration of the scenes runs.
+
+This is the first part of the step. The key's search and its block's are left to the step that gives the key arena its index. The
+estimate of this part is 2 to 3 lines and 10 to 20 instructions; it is not measured.
+
+## 48. The arms no declaration runs lie apart: DRX-55
+
+Measured in the single-thread build (fdf4ea7724de, a token declared on a session with no liveliness subscriber, one order of the
+sections): the bytes of the two bodies that ran, and the code lines they touched.
+
+| body | bytes | ran | lines touched | lines, were the bytes that ran together |
+|---|---:|---:|---:|---:|
+| `DirectSink::declare` | 3,636 | 940 | 24 | 15 |
+| `lend_token` | 1,580 | 536 | 13 | 9 |
+
+Four lines of the first are touched for 2 to 7 bytes and six for 16 to 22. What lay between is taken out of the way:
+
+- marked cold: the peer named to a declaration watch, a Final that ends a snapshot, a token that answers a get, the history told to
+  a standing liveliness subscriber, a face the table does not hold, the refusals of a key and of a row, a peer first seen to answer
+  Interests, a key declared under another, and a group's member's rows;
+- a body of its own: the news of a token some row stands to hear (`TokenNews::hold`), one copy for each reading of a token before;
+  and what a frame's end does where the frame put an answer off, whose two questions alone are asked at every end;
+- a key declared by a link's one peer asks for no row of the alias table, as only a group's member is held to a bound of its own.
+
+The most this can give is 13 lines. Of the arms moved out before, about three tenths showed in the measure, so the estimate is 4
+lines. No instruction is taken away but the call at a frame's end. The step itself is not measured.
+
+## 49. Every run of a table's rows is counted: DRX-56
+
+A peer's ids count up and a pool hands its slots out in order, so a table's rows were found by counting, but only from its first
+row. A peer that keeps one declaration and makes and ends others counts its ids on: the rows after the one that stays were a run
+nothing noted, and each bind and each take walked them one by one. Measured in the threads build (fdf4ea7724de, one order of the
+sections, one operation):
+
+| case | `walk_on`, instructions | calls | lines |
+|---|---:|---:|---:|
+| a token declared by its key's id | 145 | 2 | 4 |
+| a token's retraction | 76 | 1 | 4 |
+| a filter's declaration on a key of its own | 69 | 1 | 4 |
+
+The case beside the last whose table is one run calls no walk, which is most of what lies between the two.
+
+The word a run is noted in lies in every slot, so the first row of each run notes it now and nothing is added to a slot, a table
+or a pool. A find is one loop with a step for each run (`RawRows::locate`); the walk of the rows (`walk_on`, `walk_past`,
+`place_of_id`) is gone, and the way down a tree is a cold body (`down`). A row taken out of a run leaves two.
+
+The estimate is one step of about 16 to 20 instructions in place of each walk: 49 to 53 in the last case, 105 to 113 in the
+first, 56 to 60 in the retraction. The step itself is not measured.
+
+## 50. A token lends our own key space where it names it: DRX-57
+
+The other planes of a declaration ask whether the record names its key by an id of our space before they lend it. A token's
+reading lent it always. In the same measure the two bodies that lend it
+(`SlotMap::lend_ref` 26 and `SpanCols::place` 20, two calls each) ran in the token's two cases and in no other. A build that
+shares key ids was still lent the rows with the dictionary beside them, whatever the key named, so this step takes nothing away
+there: that is the next section's.
+
+## 51. A declaration reads only the spaces it names: DRX-58
+
+The two bodies of a token's and a key's declaration ran 1,476 bytes for the pair of them (fdf4ea7724de, one thread, one order of
+the sections). Read line by line, part of that is one answer asked again:
+
+| work | bytes that ran | instructions |
+|---|---:|---:|
+| our rows lent to the planes that read none, and to a token that names its peer's space | about 103 | 20, and 46 in the bodies called |
+| the pair of spaces made before a key declared whole is found to need none | 48 | 5 |
+| whether the key is under an id, asked by the host and by the resolver | 24 | 7 |
+| whether the record is a token, asked again by the entry its caller took it for | 13 to 25 | 4 to 6 |
+
+Our rows are lent now for a key named by an id of ours alone, and the dictionary of shared ids beside any key
+(`SubscriberPeer::mapping_spaces_of`). A key declared whole is bound off its wireexpr (`spelt_out`). A token its caller took goes
+to the other planes by an entry of its own (`dispatch_taken_token`), and a requester side that holds no pending get asks for no
+pair.
+
+The estimate is 36 to 38 instructions in the two bodies and the 46 of the bodies called; it is not measured. A retraction by id
+is asked nothing here and gains the lend alone.
+
+## 52. A key's declaration has an entry of its own: DRX-59
+
+A key declared or undeclared binds or unbinds one alias of its peer. It ran through the entry of every other declaration, which
+also tells the declaration watches whose frame is read, counts the write a filter would read, looks for the end of a snapshot's
+leg and of the peer's first declarations, and asks whether the rows refused it. None of those reads a key's record: no plane is
+handed one, and no watch is told of one.
+
+The reading of a key declaration, body by body (fdf4ea7724de, one thread, one order of the sections, 66 lines in all), puts 19
+lines and 144 instructions in the shared entry. The key's own entry (`ControlParts::dispatch_key_declare`,
+`SlotObserverOf::dispatch_key_declare`) finds the face, binds the alias and learns whether the peer answers Interests. The
+shared entry no longer asks whether the record is a key's.
+
+The estimate is 9 to 12 lines and 40 to 55 instructions for a key's declaration; it is not measured. The body is new beside the
+shared one, so an image that reads declarations grows by what of it the shared entry does not give back.
+
+## 53. A text no block may keep is walked for in none: DRX-60
+
+The arena keeps a text once, so a key declared is looked for among the blocks held before a block is made for it. A peer that
+declares names a key it has not named before, and the walk reads every block to find none. zenoh-pico looks for no text and keeps
+one copy for each declaration; the one block a text has here is what an alias, a row and our own keys share.
+
+The reading of a key declaration (fdf4ea7724de, one thread, one order of the sections) puts 8 lines and 153 instructions in the
+walk and its compares.
+
+Each text a block is made of now leaves one of 31 marks, made of its length and last four bytes, and a text whose mark is not
+set is in no block. A mark set is walked for as before. The marks lie in the word that held the far area's flag alone, so no
+session grows by them; a build whose arenas are of near blocks alone has no such word and walks as before. A block given back
+leaves its mark, so a walk that found nothing makes the marks of a small arena again.
+
+The estimate is 6 to 7 lines and 110 to 135 instructions for a key no block keeps, and 10 more instructions for one a block
+keeps; it is not measured.
+
+## 54. A table given back unlinks no row: DRX-61
+
+A table was given back by the walk that keeps some of its rows and lets go of the rest, asked to keep none. Each row was
+unlinked from those after it, its run cut in two and its tree mended, for a table that is empty a moment later. In the images
+that hold a peer's declarations that walk had no other user: the bodies `RawRows::retain` (233 bytes), `RawRows::detach` (423)
+and the jump to them (5) stood for it alone.
+
+A table is now of no row from the start, and each row is given back once the next is known; a table whose rows hang in a tree
+gives back the last under each first, so nothing it goes on from was given back. The walk that keeps some rows stays in the
+source for the tables whose owners filter them, and leaves the images whose owners do not.
+
+A walk that finds a text in no near block asks nothing of the far blocks where none was laid.
+
+The estimate is 490 to 530 bytes in the images of a peer's tables and none in the image without them, against the 160 to 352
+bytes the doors and the named finds of sections 48 to 52 added; it is not measured.
+
+## 55. A new block's rare arms lie past its run: DRX-62
+
+The run list of 6223d1bba190 (one thread, defaults, a peer's second declaration of a key) has `KeySpace::block` run 85
+instructions once, 286 bytes of its 542, over eight lines of code. Between the pieces that ran lay the arms that did not:
+
+| arm | bytes stepped over |
+|---|--:|
+| no bytes to keep, and a length no block holds | 78 |
+| the walk of the freed blocks | 66 |
+| no room, and the far blocks | 28 |
+
+None of these is taken by a declaration of a new text in a session whose freed blocks were none. They are marked as the rare
+side, so the run lies together. Nothing else of the body moves: `ChainSlots::take` steps over 74 bytes, but its two arms are
+the first slot of a place and a used one, and a session takes both.
+
+The estimate is 2 to 3 lines and no instruction; it is not measured.
+
+## 56. A passed Interest is read by a body of its own: DRX-63
+
+A session that answers no peer's Interest reads one and drops it. The run list of the same tree has the read of an Interest
+run 117 instructions, 536 bytes over 14 lines, of a body made for one that is handed on:
+
+| part of the run | instructions | bytes |
+|---|--:|--:|
+| whether the consumer passes it | 11 | 44 |
+| the view's fields moved to where it is lent from, twice | 21 | 159 |
+| the frame begun and ended, its error's arm stepped over | 17 | 90 |
+| the read itself | 48 | 180 |
+| the frame of the body | 20 | 63 |
+
+The question is asked where the record's kind is, and a passed one is read by a body that makes no view to lend. It is one
+body for every consumer. The error a frame is refused with is named by the body that names it for the other reads
+(`ChainAdmission::admitted`), out of both reads' run.
+
+One body for a Declare's and an Interest's read was weighed too: the two share the frame of the body, its begin and its end,
+3 to 4 lines, and would share one stack frame that holds the larger view for either. It is not taken.
+
+The estimate is 4 to 8 lines and 25 to 40 instructions where a passed Interest arrives. An image whose session answers
+Interests and may pass them holds one more body, 200 to 420 bytes; one that passes them all holds a shorter body than before.
+None of it is measured.
+
+## 57. A plain way is made with no level read: DRX-64
+
+A session's own declaration is a cell of its own, and its largest body is `SessionTables::write_row`, the one write of every
+row. The run of a publisher and its matching listener (744085ba613, threads, the named profile) ran 2,442 bytes of it:
+
+| part | bytes |
+|---|--:|
+| the rows written, a filter's 276 and a listener's 326 | 602 |
+| the body's own lines | 464 |
+| admission, the slot and the bounds | 330 |
+| options and results told apart | 290 |
+| the filter's plain way | 226 |
+| the kind of the listener, told three times | 126 |
+
+The plain way was asked of the levels its word holds: the word was unpacked to levels, the levels packed to a word again, and
+the facts of a Put made of it, to learn whether any come of it. A build that sends plain Puts sends one of every levels word,
+and a build that sends none sends none, so the answer is the build's. It is written so, and a test reads every word.
+
+The estimate is 4 lines and 25 to 35 instructions of each declaration of a publisher or a querier, and 200 bytes less in an
+image with an allocator; it is not measured.
+
+## 58. What the last steps left in the images, and the first of it paid: DRX-71
+
+The steps from 48 to 52 were measured as they landed, at 400fc1c579b against c9f8848a74f: 96 bytes in the client's image, 608
+and 704 in the two with a peer's tables, 672 in the shared library, and no RAM. It is owed at the replacement's finish. By the
+symbols of the image of 375,942 bytes (`pdef`):
+
+| body | bytes | why it is there |
+|---|--:|---|
+| `RawRows::take_lent_id` | +489 | a row found and taken in one body, the unlink written into it |
+| `RawRows::detach` | -512 | the same unlink, whose find went |
+| `RawRows::unhang` | +456 | the tree's half of the unlink, called from both, once written into one |
+| `RawRows::row_past` | +189 | the runs counted by the one loop a bind and a take are written with |
+
+The step of section 54 took `retain` and `detach` out of that image, 652 bytes, since a table given back was all that called
+them there. What took their place, `RawRows::clear`, is 739 bytes: the head was written back after each row, so that the count
+of the rows left was read from it, and emptied again before the next drop. The rows left are now counted beside the head, which
+names no row from the start to the end, so a drop that panics finds the table empty and leaks the rows after it, as before.
+
+The estimate is 150 to 350 bytes less in an image with a peer's tables; none of it is measured.
+
+## 59. A listener's kind is stated, and a door's rare arms lie behind it: DRX-65, DRX-67
+
+The run of section 57 told the kind of a listener three times in `SessionTables::write_row`, 126 bytes: once for its bound, once
+for the row and its counts, and once behind `DeclaredTable::of_listener`. The declaration knows the kind before it asks, as its
+order holds it beside the callback, so the row is handed it (DRX-65) and the callback is asked for nothing but its id.
+
+The door ran 32 lines for 1,374 bytes, which would lie in 22. What lay among them unrun, by the same run:
+
+| what lay unrun | bytes |
+|---|--:|
+| the background door's hold of its session, and the end of a door with no block | 103 |
+| a declaration that writes its own handle | 55 |
+| a publisher's stated room and listeners | 82 |
+| the refusals of the set, the node, the session and the key | 124 |
+| the second weak hold of the session, for the other kind of block | 32 |
+
+They are marked rare (DRX-67), and the weak hold is taken once, before the two kinds of block part. The handle is written by
+one body of the door and of an entity declared into a session its open prepared, whose three refusals are marked too. That is
+what is left of the plan for that body: the engine's half already lies in it since its ask is one.
+
+The estimate is 1 line of `write_row` and 2 to 4 of the door, 15 to 30 instructions, and 1 to 2 lines of each entity an open
+declares; no bytes, or 100 less. None of it is measured.
+
+## 60. A row of the tree is stood in for by a link: DRX-72
+
+A row taken out of a tree of rows was replaced by the last row under it: its item was moved into the place, its own row given
+back. The move swapped the two rows' bytes whatever the kind's size, and every caller was told which of the two rows had gone.
+The last row under one that goes is now linked in its place, and the row that goes is the one given back. No item moves, so a
+value lies where it was put for as long as its table holds it, in a tree as in a run. A test reads the place of each of 40
+values as the others go in forty orders.
+
+`RawRows::unhang` was 456 bytes and `RawRows::take_lent_id` 734 (section 58). The estimate is 120 to 420 bytes less in an
+image with a peer's tables; none of it is measured.
+
+## 61. A key that comes and goes is walked for in no block: DRX-73, DRX-74 and DRX-75
+
+At a6d260ba69e a received key's declaration ran 72 instructions more than before DRX-60 (one thread, the default settings). By
+the bodies:
+
+| body | instructions | lines |
+|---|--:|--:|
+| `KeySpace::kept` | 15 | 2 |
+| `KeySpace::walked` | 136 | 7 |
+| `KeySpace::mark_again` | 125 | 4 |
+| `KeySpace::block` | 96 | 8 |
+
+The arena marked the texts its blocks may keep, one bit for each class of them, and no bit was taken back as a key went. A
+walk that found none made every mark again, by a second walk. Where a peer declares one key, takes it back and declares it
+again, each declaration found the mark of the last, walked, and made the marks again for a next that never read them.
+
+The bits are now counts, ten of three bits in the same word: a block of a text counts one more of its class as it is made, one
+fewer as it goes. A class of none is walked for in no block, at once after its last key went. A count of seven says seven or
+more from then on and is counted off by none, which costs that class the walk and nothing else. `mark_again` is gone, and
+with it the bound on the arena it was made in. An arena with no far block makes no call for one.
+
+`KeySpace::block` tried the free blocks, the bump area and the far blocks in one body, 11 lines of which 8 ran. A block at the
+bump area of an arena with no free one, which is nearly each a session's peer declares, is now one run of code, and the rest
+is a body of its own. So are the questions asked of a Push in the walk of records of other kinds, and the arms of a slot's
+taking that add a slot or refuse.
+
+The estimate, of lines and instructions of a received declaration:
+
+| cell | form | at a6d260ba69e | the walks and marks | the block | left (E) | the reference |
+|---|---|--:|--:|--:|--:|--:|
+| a key, session 2, instructions | threads, default | 3,967 | -245 | -15 | 3,707 | 3,787 |
+| a key, session 2, instructions | one thread, default | 3,629 | -245 | -15 | 3,369 | 4,420 |
+| a key, session 2, lines | one thread, default | 296 | -11 | -3 | 282 | 274 |
+| a key, session 2, lines | threads, default | 323 | -11 | -3 | 309 | 302 |
+| a token, session 2, lines | one thread, the named profile | 317 | -11 | -3 | 303 | 294 |
+| a token, session 2, lines | threads, the named profile | 336 | -11 | -1 | 324 | 305 |
+
+The instructions win in every form by it. Four cells of lines are 7 to 19 short, and DRX-65 and DRX-67 do not pay for them:
+they act on a session's own declarations. None of the last three columns is measured.
+
+## 62. A declaration that moved nothing lets the session go as a read: DRX-76
+
+A received declaration ends its hold of the session by asking what the hold may have left owing. The questions are of what
+another record moves. Per one received declaration, at 13f79710afe:
+
+| what the end asks | lines | instructions, one thread | the reference |
+|---|--:|--:|---|
+| the ended gets, called as a body (`end_held`) | 2 | 12 | none |
+| the queue of the ended gets (`take_ended_gets`) | 2 | 14 | none |
+| the due and the verdicts, as the lock is let go of | 5 | 37 | an unlock |
+| the matching listeners (`tell_matching`) | 2 | 17 | none |
+| the sum | 11 | 80 | |
+
+Both columns are counted in the run lists of that commit. With threads the default settings run 9 lines and 61 instructions of
+it.
+
+Each dispatch of a Declare now answers one `DeclareCame`, whether it moved what the end reads and whether the rows refused it.
+A subscriber or a queryable moves it, as do a token that reaches a get, a DeclFinal that ends one, and a gateway heard of. A
+key declared or taken back moves nothing but for the first word that the peer answers Interests. A hold under which nothing
+moved is let go of as a read's is. A take of many declarations under one hold is quiet only while each of them was, and
+anything else done under the hold ends that.
+
+The estimate, of lines, before the 0.7 a merge is discounted by: -10 to -11 with one thread, -7 to -9 with threads. The answer
+handed back costs 1 to 2 of them, which is within the range. None of it is measured.
+
+## 63. A publisher reserves its room at its own door: DRX-77
+
+DRX-65 took the arm that reserves a publisher's metadata and listeners out of the body every declaration shares, and by it a
+publisher's declaration of the default settings grew by 31 instructions with one thread, by the bodies:
+
+| body | instructions |
+|---|--:|
+| the arm apart (`door::declare_entity::{closure#2}`) | +124 |
+| `publisher_record::Record::reserve` | +17 |
+| `door::declare_stated` | -99 |
+| `SessionTables::write_row` | -10 |
+| `declare_matching` | -1 |
+
+The arm is no seldom one to a publisher that states a room, and no other declaration has one. So the door that states it,
+`zext_declare_publisher`, now reserves it once the declaration stands: `PublisherStated` is gone, the shared body asks nothing
+of a room, and a build with no such door keeps no byte of it. A room the session has not left takes the publisher back as it
+came, with the code it answered before and the block null.
+
+The estimate is -20 to -31 instructions of a publisher's declaration, and at most -6 of a subscriber's or a queryable's, which
+no longer test for the arm. None of it is measured.
+
+## 64. What no steady declaration runs lies behind what each one does: DRX-78
+
+The bodies that receive a Declare lay their seldom arms between the ones each declaration runs, so the lines it touches hold
+bytes it never executes. Counted in the run lists of 9e288b18afa, a token of session 2 with threads and the named profile
+runs 313 lines of code. That count is of one placement and is not the one a cell is judged by, which is the lines missed over
+twenty link orders. By that one, at 873473b2c006, a received declaration loses in these cells (M):
+
+| cell, session 2 | lines behind |
+|---|--:|
+| `decl/tkl`, one thread, named profile | 11.7 |
+| `decl/wtl`, default, threads and one thread | 27.0, 33.7 |
+| `decl/wat`, default, threads and one thread | 35.6, 41.1 |
+| `undecl/tkl`, default, threads and one thread | 14.7, 33.6 |
+
+The arms are marked cold where they stand, and no body is made for them: a declaration that ends an answer
+(`end_declare`), a watch that owes its verdict, a named Interest's token, the finals of a Declare that ends a get, a walk
+that lends nothing, the takes of a stopped, a lone and a group's sender, and the forgetting of the names a Push alone keeps.
+A Declare is asked whether it is a DeclFinal before its interest is read, as most are none.
+
+The estimate is -3 to -6 lines of a received declaration and no instruction. Not measured: asked for.
+
+## 65. A step lays its refusals off its line: DRX-79
+
+A program's step passes one door (`zext_session_step`, the engine's step and the read it makes), and every cell of a build
+with threads passes it twice an operation: once with nothing to read, which ends at the door, and once that reads. The second
+passes nearly every line of the first, so a line saved at the door is saved once and an instruction twice.
+
+| body, a token of session 2 with threads and the named profile, at 9e288b18afa | lines | instructions | bytes run |
+|---|--:|--:|--:|
+| `zext_session_step` | 14 | 276 | 582 |
+| `delivers_here` | 2 | 14 | 37 |
+| `read_direct` | 4 | 50 | 168 |
+| `ReaderSeat::sit` | 1 | 17 | 47 |
+
+- The refusals of a step, and the calls another thread left due on the program's transport, are marked cold.
+- A read asks whether its thread delivers by the word it read for the transmit hold, and calls no body for it. The walk of
+  those who deliver beside the owner, their places and their list, is one body out of line.
+
+The estimate is -2 to -4 lines and -8 instructions of an operation that reads, in a build with threads. Not measured: asked
+for.
+
+The two steps together, against the main they stand on (8f1bb059b0, measured): ship -96, nostd 0, pdef -112 and api -112
+bytes of code, and no RAM.
+
+## 66. A step reads its thread's word once: DRX-80
+
+With threads, a step that reads asked the platform for its thread's word at the door that refuses another thread, at the hold
+of the links, and at the seat it sits in. It is one word for all of the call.
+
+- The door hands the word it refused no one by to the engine's step (`step_reported_by`), and the read sits by it
+  (`ReaderSeat::sit_as`). Any other caller hands none, and the read asks for it as before.
+- The end of a pass flushes the log's sink only where this library installed one (`diag::install`): most processes have none,
+  and each pass called the facade's empty logger. A logger the program gives the facade itself is flushed by the program.
+
+The estimate is -16 to -24 instructions and -1 to -1.5 lines of an operation that reads, in a build with threads. Not
+measured: asked for.
+
+## 67. A declaration asks what a match needs in one place: DRX-82
+
+`SessionTables::declare` grew by 36 to 66 bytes run and 2.25 to 3.00 lines from 13f79710afe to da9076a520e (M, `decl/wtl`
+session 1). It asked whether the session holds keys back for a peer's match at four places, and looked at the caller's row as
+a second row where it is the entity's own.
+
+- What a match needs of the rows is asked behind one question, past the row's write.
+- The caller's row is read only where it is a row beside the entity's, so no step below compares the two again.
+
+The estimate is -1.3 to -2.4 lines by the bytes no longer run, and to -3 more by the arms that lay between those that are. Not
+measured: asked for.
+
+Steps 80 and 82 together, over the two steps before them (measured): ship -172, nostd -128, pdef -160 and api -128 bytes of
+code, and no RAM.

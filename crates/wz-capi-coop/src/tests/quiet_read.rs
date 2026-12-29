@@ -445,7 +445,7 @@ type GetsRun = (Vec<(bool, usize)>, Option<Arc<Mutex<Leg>>>, [usize; 2]);
 /// quiet read and turn the face once a get. Each get is asked inside a wait of the read at rest,
 /// and its end is read at the next. The CONTROL is the gets, each asked of the client and answered
 /// by the rest after it. Turned red by a leg held as a write of the face's tables
-/// (`registry::leg_place`).
+/// (`registry::GetColumn`).
 #[test]
 fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     each_seed(|seed| {
@@ -753,9 +753,8 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// No quiet wait of `ends` ([`quiet_ends`]) was spent on a link's due word only to read it, and
 /// none was bounded at nothing: a word to be read anew is read where it lies (`LinkRecord::due_ms`)
-/// as the wait is bounded (`DirectFace::held_word_due_us`); the deadlines a link's establishment moved,
-/// its opening keep-alive tick ending at it, are served in the walk that took the establishing
-/// unit; and a pass whose rows brought the second face up binds its read anew where they end it,
+/// as the wait is bounded (`DirectFace::held_word_due_us`); the deadlines a link's establishment
+/// moved are served in the walk that took the establishing unit; and a pass whose rows brought the second face up binds its read anew where they end it,
 /// so no step after a wait finds a word to be read anew and no wait is a poll. Turned red by a
 /// wait that leaves an unread word to the pass after it, by an establishing walk that leaves its
 /// deadlines to the face's wait, which finds them reached, and by any other wait bounded at
@@ -917,6 +916,130 @@ fn sorted_behind_the_walk(
     marks.take()
 }
 
+/// The units a walk's run takes at most (`RUN_UNITS` of `wz_session_core::face_read::walk`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+const WALK_UNITS: usize = 32;
+
+/// Two peers of a listener on a `udp/` port, a pass held as [`sorted_behind_the_walk`] holds it: the
+/// second's face, whose read takes all that waits off the socket, sorts behind the first's turn a
+/// put whose callback outlasts the lease, and leaves its own last put for a turn of its own behind
+/// that callback, in the pass that began before it. How many of the other puts were heard, the links
+/// up at the rest after, and whether the walk was held.
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+fn heard_behind_a_long_call(
+    seed: u64,
+    policy: fn(&CoopConfig) -> SessionPolicy,
+    prepare: fn(&IpEngine),
+) -> (usize, usize, bool) {
+    /// The key whose value is taken for longer than the lease the peers state.
+    const CALL: &str = "demo/call/x";
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = world_listener_under(
+        &sim,
+        SESSION_HOST,
+        |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            config.max_faces = 2;
+            config.idle_wait_ms = 10_000;
+        },
+        policy,
+    );
+    let at = endpoint
+        .strip_prefix("udp/")
+        .and_then(|at| at.parse().ok())
+        .expect("a udp/ address");
+    let heard = counting(&listener, "demo/quiet/**");
+    let clock = sim.clock();
+    listener
+        .declare_entity_on_wire(
+            CALL,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(
+                    move |_: &wz_session_core::sink::SampleRef<'_>| {
+                        clock.advance_ms(super::ROUTER_LEASE_MS * 3 / 2);
+                    },
+                ),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    let peers = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
+        let peer = sim.udp_stand_in_dialling(host(last), at, zid, WhatAmI::Client);
+        sim.reads_until(&listener, "the peer's link", || peer.established());
+        Rc::new(peer)
+    });
+    sim.reads_until(&listener, "both links", || listener.faces_up() == 2);
+    sim.rest(&listener);
+    prepare(&listener);
+    sim.spend_idle_waits();
+    read_until_quiet(&listener, 2);
+    for peer in &peers {
+        peer.freeze();
+    }
+    let marks: Rc<RefCell<(usize, usize, bool)>> = Rc::default();
+    let (read, record) = (listener.clone(), marks.clone());
+    sim.read_task_at_each_rest(&listener, move |rest| {
+        fn says(peer: &StandIn, key: &'static str) {
+            peer.thaw();
+            peer.push(key, b"q");
+            peer.turn_alone();
+            peer.freeze();
+        }
+        let takes = &read.takes;
+        if rest == 0 {
+            takes.ports_kept_out.store(true, Ordering::SeqCst);
+            let [first, second] = peers.clone();
+            says(&second, KEY);
+            crate::engine::hold_walk_with(move || {
+                says(&first, CALL);
+                // So the first is heard behind the call as well.
+                says(&first, KEY);
+                for _ in 0..WALK_UNITS {
+                    says(&second, KEY);
+                }
+            });
+            return true;
+        }
+        takes.ports_kept_out.store(false, Ordering::SeqCst);
+        *record.borrow_mut() = (
+            heard.load(Ordering::SeqCst),
+            read.faces_up(),
+            takes.walk_held.load(Ordering::SeqCst),
+        );
+        false
+    });
+    marks.take()
+}
+
+/// What a face is turned for behind the pass's walk is stamped as it is read, though the pass began
+/// before a callback that outlasted the lease ([`heard_behind_a_long_call`]): its link stands at the
+/// next look, by the read in the seat and by one that leads. Turned red by the rows turned behind a
+/// walk at the pass's own reading (`Session::turn_sorted`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_face_turned_behind_a_long_callback_is_heard_when_it_is_read() {
+    let all = WALK_UNITS + 2;
+    each_seed(|seed| {
+        assert_eq!(
+            heard_behind_a_long_call(seed, crate::engine::resolve_policy, |_| {}),
+            (all, 2, true),
+            "seed {seed:#x}: the puts heard and the links up"
+        );
+    });
+    #[cfg(wz_leaders)]
+    each_seed(|seed| {
+        assert_eq!(
+            heard_behind_a_long_call(seed, reading_concurrently, |listener| {
+                listener.takes.owes_every_face.store(true, Ordering::SeqCst);
+            }),
+            (all, 2, true),
+            "seed {seed:#x}: the puts heard and the links up, by a read that leads"
+        );
+    });
+}
+
 /// The verdict of a run of [`sorted_behind_the_walk`]: both puts heard by the rest after them, the
 /// walk held, a sort landed behind it, and no quiet wait bounded at nothing after it.
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
@@ -956,6 +1079,16 @@ fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
     });
 }
 
+/// The policies of a session whose reads lead and follow each other.
+#[cfg(all(wz_leaders, feature = "udp-listen", not(wz_owners)))]
+fn reading_concurrently(_: &CoopConfig) -> SessionPolicy {
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    policy
+}
+
 /// [`a_datagram_sorted_behind_the_walk_is_read_in_its_pass`] where reads lead and follow each
 /// other and the pass claims its faces, stepped once the read stood up from the seat
 /// (`Session::step_lent`): the datagram the second face's step sorts for the first, which that
@@ -965,13 +1098,6 @@ fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
 #[cfg(all(wz_leaders, feature = "udp-listen", not(wz_owners)))]
 #[test]
 fn a_datagram_sorted_behind_a_claimed_step_is_read_before_the_next_wait() {
-    fn reading_concurrently(_: &CoopConfig) -> SessionPolicy {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
-            .expect("a build carrying concurrent-reads admits it on");
-        policy
-    }
     each_seed(|seed| {
         assert_read_in_its_pass(
             seed,

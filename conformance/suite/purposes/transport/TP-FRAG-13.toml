@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-SN-2", words = ["or a Fragment", "where b comes after a", "modulo that many."] },
+    { of = "B-SN-1", words = ["or a Fragment", "and 0 after the largest."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states the frame sequence number resolution of the PICS (T-FSN-RES) and whose OpenAck states the largest number of it, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in two Fragments of the reliable channel, of the largest sequence number and of 0, then a Frame of the sequence number 1 with another Push."
+then = "The UT indicates the sample of the first Push, whole, and then that of the Frame."

@@ -1,0 +1,15 @@
+title = "a reply is read where its answer lies"
+design = "docs/size/steps/session2-stack.md"
+section = "9.33"
+status = "branch"
+branch = "s2k9-1227"
+change = "I0bd0bd4aa2372aaeb6d6b0fe07399c0efb92a50b"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+deletes = [
+    "the answer's five fields stated again in the reply's parts",
+    "ResponseWriter::naming, and the writer's place it took the reply's writer from",
+]
+adds = ["PartsKind::timestamp", "SessionLinkActions::reply_writer"]
+after = ["S2K-7"]

@@ -196,8 +196,10 @@ default = [
 os-zephyr = [
     "dep:wz-capi-coop",
     "dep:wz-runtime-zephyr",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -218,8 +220,10 @@ os-lwip = [
     "dep:freertos-sys",
     "wz-link-lwip/coop",
     "wz-link-lwip/alloc",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -255,8 +259,10 @@ os-host = [
     # gives back (`wz-host-sync`'s `spawn_fn`).
     "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/host-sys",
@@ -538,7 +544,7 @@ resource-snapshot = [
 session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
 # `commit-rows`: a host's library commits the memory its sessions' tables and its process pools
 # reserve in two steps: every guaranteed row at the reservation (`OPEN_COMMITTED_ROWS`,
-# `HELD_COMMITTED_SLOTS`, every row by default), the rest of each table and pool a chunk at a time
+# `HELD_COMMITTED_SLOTS`), the rest of each table and pool a chunk at a time
 # as its rows are first used, a chunk the system refuses being the refusal of the call that asked for
 # the row. wz's own, which zenoh-pico has not, so off as the reference build is. The session's is the
 # engine's (`wz-capi-coop/commit-rows`), where its tables are placed at the open; memory a program
@@ -562,6 +568,7 @@ panic-report-formatted = ["wz-cdylib-runtime?/panic-report-formatted"]
 # a build with none). A put is the publisher's, so it selects nothing of the engine.
 segment-sender = [
     "unstable-api",
+    "publication-options",
     "dep:wz-app-frame",
 ]
 # `key-wire-forms`: a key-wire form other than `declared`, for the session or one endpoint, and
@@ -624,8 +631,8 @@ static-key-ids = [
 # `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
 # has not, so off as the reference build is, and part of the unstable surface: it implies
-# `unstable-api`. The engine opens each link and group with its statement. A `tcp/` and a `tls/`
-# endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
+# `unstable-api`. The engine opens each link and group with its statement. A `tcp/`, a `tls/` and a
+# `udp/` endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
 # engine sizes the socket by (`wz-capi-coop`'s and `wz-runtime-posix`'s `stream-socket-buffers`).
 link-settings = [
     "unstable-api",
@@ -825,6 +832,7 @@ transfer-receiver = [
 transfer-sender = [
     "unstable-api",
     "e2e-sender",
+    "publication-options",
 ]
 # `transfer-endpoint`: a node that sends and receives messages larger than a sample by a transfer
 # protocol the program describes (`zext_transfer_endpoint_*`): offers answered, pieces cut and
@@ -855,10 +863,13 @@ replay-cache = [
     "get-to-peer",
     "remote-declaration-watch",
     "e2e-receiver",
+    "publication-options",
     "wz-app-frame/replay",
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
     "wz-capi-coop?/replay-cache",
+    # An advanced publisher's cache goes on with a long answer by the same runs.
+    "wz-ext-pubsub?/owed-answers",
 ]
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.
@@ -1159,7 +1170,8 @@ lease-expiry-close = [
     "wz-session-core/lease-expiry-close",
 ]
 # `close-tells-peers`: the Close a session's close tells the peer of a link with, kept where the
-# link's stream took part of a frame and written behind it (the engine's feature of the same name).
+# link's ring is full of frames its stream has yet to take, and written behind them (the engine's
+# feature of the same name).
 # Off, a link in that state ends with no Close. Every other link is told the close whatever the
 # build, unless the session's policy of the same name is off (`src/session.rs`,
 # `pico_link_policy`).
@@ -1177,10 +1189,10 @@ close-tells-peers = [
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
-# (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
-# held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
-# refused. On in a build that names nothing and off in the zenoh-pico preset. Off, a chain is read
-# as zenoh-pico's reader reads it and those messages are admitted.
+# (contract switch C33): a timestamp stack read, a zid held to an id, an undeclaration's suffix to
+# UTF-8, and the bytes a body's fields leave over refused. On in a build that names nothing and off
+# in the zenoh-pico preset. Off, a chain is read as zenoh-pico's reader reads it and those messages
+# are admitted.
 # The session core's feature of the same name, through the cooperative engine's.
 ext-body-rules = [
     "wz-capi-coop?/ext-body-rules",
@@ -1520,12 +1532,6 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
-# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
-# own legs, the last ending the get, and a reply or a Final is taken only of a face that owes one
-# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing, as zenoh-pico's
-# pending query counts the Finals it is owed (`_remaining_finals`) and nothing of a lost peer
-# reaches it: a get whose peer went before its Final ends at its deadline.
-get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -1599,6 +1605,17 @@ concurrent-reads = [
     "multi-thread",
     "wz-capi-coop?/concurrent-reads",
     "wz-session-core/carries-concurrent-reads",
+]
+# `lease-beside-read`: a session whose policy of the same name is on has a lease task of its own,
+# one thread that sends the keep-alives of its links apart from its read, started with the read
+# task and stopped by `zp_stop_lease_task`, by the read task's stop and by `z_close`; the session
+# task doors count it. Off, as zenoh-pico's read, lease and keep-alive run on one executor, the read
+# sends them, and a callback that runs past the peers' lease has them end their links. Only the
+# multi-threaded library starts threads, so it implies `multi-thread`.
+lease-beside-read = [
+    "multi-thread",
+    "wz-capi-coop?/lease-beside-read",
+    "wz-session-core/carries-lease-beside-read",
 ]
 # `thread-names`: each thread the library starts (the read task, a team's owners, a stream's
 # supervision) names itself by its role and how many of the role's threads were started before it
@@ -2006,7 +2023,7 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 # without the other, a key that is not hex of 16 to 32 bytes, an identity of no bytes or past 128,
 # or either beside mutual TLS or a certificate or key of its own, is refused at `z_open` with
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
-# it the two keys are keys the link does not know, which end its reading as pico's does.
+# it the two keys are keys the link does not know, for which its open is refused.
 link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
 # A `tls/` endpoint's pre-shared key spoken on TLS 1.2 and its one suite,
 # TLS_PSK_WITH_AES_128_GCM_SHA256, in place of TLS 1.3's exchange, for a peer that speaks no other:
@@ -2179,6 +2196,7 @@ pinning-lock = [
     "rx-key-plans",
     "push-runs",
     "concurrent-reads",
+    "lease-beside-read",
     "thread-names",
     "reassembly-router",
     "config-document",
@@ -2190,7 +2208,6 @@ pinning-lock = [
     "config-drive",
     "redeclare",
     "get-to-peer",
-    "get-legs-by-face",
     "callbacks-refused",
     "get-options",
     "link-report",
@@ -2344,7 +2361,7 @@ required-features = ["memory-provider", "object-pool"]
 name = "memory_provider_tls_door"
 required-features = ["memory-provider", "tls-mbedtls"]
 
-# The same pools where the key is unread (no `config-limits`): an open asks the build's held values
+# The same pools where the key is unread (no `config-limits`): an open asks a full channel's values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is
 # empty in a build that reads the key.
 [[test]]
@@ -2352,6 +2369,21 @@ name = "object_pool_unread_limits"
 required-features = [
     "object-pool",
     "peer",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
+
+# What a program holds at once in the build's own pools: a process of its own, as they are the
+# process's and the share of `it` states others.
+[[test]]
+name = "held_at_once"
+required-features = [
+    "os-host",
+    "peer",
+    "query",
+    "queryable",
     "app-transport",
     "time-base",
     "session-step",
@@ -2526,7 +2558,8 @@ freertos-sys = { path = "../freertos-sys", optional = true }
 # `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
 # each policy the build states nothing of, a build that keeps only its defaults included.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "original-zenoh-pico"] }
-# The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
+# The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`, and
+# on Windows below).
 wz-heap = { path = "../wz-heap", default-features = false }
 # The ownership kernel's reach of a parent that counts nothing (`Under`), which what lies in a
 # session's own places reads the session's engine by: no `std`, nothing allocated.
@@ -2591,6 +2624,13 @@ wz-cdylib-runtime = { path = "../wz-cdylib-runtime", optional = true }
 # (`src/os/windows.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The process pools reserve more addresses than a program fills, and Windows charges a page to its
+# commit limit as it is committed (`build.rs`, `wz_pools_late`).
+[target.'cfg(windows)'.dependencies.wz-heap]
+path = "../wz-heap"
+default-features = false
+features = ["commit-rows"]
 
 # The Windows host layer (`src/os/windows.rs`). pico's own Windows backend types its
 # mutex as SRWLOCK, its condvar as CONDITION_VARIABLE, its clock as a performance

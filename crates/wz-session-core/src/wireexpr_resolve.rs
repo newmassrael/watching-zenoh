@@ -838,6 +838,21 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
+    /// This pair with `ids` as the dictionary beside it where it holds none
+    /// ([`Self::with_shared`]): the session's tables', beside a peer's side a host told its own.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    pub(crate) fn or_shared(mut self, ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        if self.0.half.shared.is_none() {
+            self.0.half.shared = ids;
+        }
+        self
+    }
+
     /// This pair with the build's key table read beside it where `reads`: for a link whose peer
     /// announced the same table (`crate::extkeytable`), an id neither declared space holds is read
     /// in the table. Without, the table is not read, whatever the build holds.
@@ -1143,6 +1158,9 @@ pub enum KeyexprOut<'k> {
     Buf(&'k mut KeyexprBuf),
     /// A row of the static policy.
     Row(&'k mut KeyexprRow),
+    /// The longer row of a key past that one ([`LongKeyexprRow`]).
+    #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+    Long(&'k mut LongKeyexprRow),
 }
 
 impl<'k> KeyexprOut<'k> {
@@ -1156,6 +1174,8 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.push_str(text),
             Self::Row(row) => row.push_str(text),
+            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+            Self::Long(row) => row.push_str(text),
         }
     }
 
@@ -1169,6 +1189,8 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => KeyexprOut::Buf(buf),
             Self::Row(row) => KeyexprOut::Row(row),
+            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+            Self::Long(row) => KeyexprOut::Long(row),
         }
     }
 
@@ -1182,6 +1204,8 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.clear(),
             Self::Row(row) => row.clear(),
+            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+            Self::Long(row) => row.clear(),
         }
     }
 
@@ -1195,6 +1219,8 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.as_str(),
             Self::Row(row) => row.as_str(),
+            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+            Self::Long(row) => row.as_str(),
         }
     }
 
@@ -1208,6 +1234,8 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.as_str(),
             Self::Row(row) => row.as_str(),
+            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+            Self::Long(row) => row.as_str(),
         }
     }
 }
@@ -1228,6 +1256,24 @@ impl<'k> From<&'k mut KeyexprRow> for KeyexprOut<'k> {
         Self::Row(row)
     }
 }
+
+#[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+impl<'k> From<&'k mut LongKeyexprRow> for KeyexprOut<'k> {
+    fn from(row: &'k mut LongKeyexprRow) -> Self {
+        Self::Long(row)
+    }
+}
+
+/// The row a peer's key past [`KeyexprRow`] is composed in, of
+/// [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES): made in the frame of the one call that
+/// needs it, which no shorter key enters ([`COMPOSES_LONG_KEYS`]).
+pub type LongKeyexprRow = BoundedString<{ caps::PEER_KEYEXPR_BYTES }, Static>;
+
+/// Whether a reader composes a peer's key past [`KeyexprRow`] in a [`LongKeyexprRow`]: in a build that
+/// keeps keys that long and has no owned projection to compose them in
+/// ([`OwedToProjection::BUILT`](crate::driver_loop::OwedToProjection::BUILT)).
+pub const COMPOSES_LONG_KEYS: bool =
+    caps::PEER_KEYS_RUN_LONGER && cfg!(any(not(feature = "alloc"), feature = "rx-lent-only"));
 
 /// A [`KeyexprBuf`] of the static policy whatever the build's profile: the row a session composes
 /// its peers' keys in where it holds one ([`ComposeInline`]), which refuses a key past
@@ -1537,6 +1583,27 @@ impl<'f> ViewedParts<'f> {
             out,
             KeyHome::Lent,
         )
+    }
+
+    /// The bytes of the key these parts name in `spaces`, composed nowhere: what a reader that found
+    /// the key past the row it composes in asks. `None` where the parts name no key, and for an id
+    /// of our own space where the pair holds a handle and not our table.
+    pub fn composed_len<P: Storage, O: Storage>(
+        &self,
+        spaces: &MappingSpaces<'_, P, O>,
+    ) -> Option<usize> {
+        let suffix = self.suffix.map_or(0, str::len);
+        if self.id == 0 {
+            return self.suffix.map(str::len);
+        }
+        let pair = &spaces.0;
+        let named = if self.senders {
+            pair.half.peer.literal(self.id)
+        } else {
+            pair.own.as_ref().and_then(|own| own.literal(self.id))
+        };
+        let base = named.or_else(|| pair.half.shared_literal(self.id))?;
+        Some(base.len().saturating_add(suffix))
     }
 
     /// Whether the key these parts name lies whole where its frame or the sender's table keeps it:
@@ -2145,6 +2212,10 @@ pub fn resolve_declared_keyexpr_view_over<
     out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
+    // A key declared under another: most name a key of their own whole.
+    if id != 0 {
+        core::hint::cold_path();
+    }
     resolve_parts(
         Space::Declared,
         id,
@@ -2171,6 +2242,31 @@ pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, 
         V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
     };
     resolve_declared_keyexpr_view_over(&body, spaces, own, out)
+}
+
+/// The key a wireexpr read as its view spells out whole, under the id `0` that names no space: its
+/// suffix, none where it has none, which is no key. `None` for one that names an id, which a space
+/// resolves ([`resolve_declared_keyexpr_viewed_over`]).
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "storage-profile",
+    wz_lent_records
+))]
+pub(crate) fn spelt_out<'f>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+) -> Option<Option<&'f str>> {
+    use wz_codecs::wireexpr::WireexprViewVariant as V;
+    let (id, suffix) = match body {
+        V::WireexprLocal(arm) => (
+            arm.id,
+            arm.suffix.as_option().map(|suffix| suffix.inner().as_str()),
+        ),
+        V::WireexprNonlocal(arm) => (
+            arm.id,
+            arm.suffix.as_option().map(|suffix| suffix.inner().as_str()),
+        ),
+    };
+    (id == 0).then_some(suffix)
 }
 
 /// Which space an arm names. Local to the resolver — the public surface says
@@ -2222,6 +2318,50 @@ pub fn absorb_keyexpr_into(table: &mut HashMap<u64, String>, declare: &DeclareOw
             table.remove(&crate::wire_id::declared_peer_key(u.id));
         }
         _ => {}
+    }
+}
+
+/// A key declared whole is read off its wireexpr with no space asked.
+#[cfg(all(
+    test,
+    feature = "codec-declare",
+    feature = "storage-profile",
+    wz_lent_records
+))]
+mod spelt_out_tests {
+    use super::spelt_out;
+    use wz_codecs::wireexpr::WireexprViewVariant;
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
+
+    /// Under the id `0` a wireexpr is its suffix, or no key where it has none; under any other id
+    /// it is for a space to resolve, whatever follows the id. Both arms read alike. Turned red by a
+    /// reading that asks the suffix alone, or one arm alone (`spelt_out`).
+    #[test]
+    fn a_key_is_spelt_out_under_the_id_that_names_no_space() {
+        let text = |key: &'static str| {
+            sce_forge_runtime::codec::Text::try_from(key).expect("a key of the wire's bound")
+        };
+        for (id, suffix, whole) in [
+            (0, Some("lab/a"), Some(Some("lab/a"))),
+            (0, None, Some(None)),
+            (7, None, None),
+            (7, Some("/a"), None),
+        ] {
+            let suffix_len = suffix.map(|suffix: &str| suffix.len() as u64);
+            let local = WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                id,
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
+            });
+            let nonlocal = WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                id,
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
+            });
+            assert_eq!(spelt_out(&local), whole, "id {id}, the sender's");
+            assert_eq!(spelt_out(&nonlocal), whole, "id {id}, ours");
+        }
     }
 }
 
@@ -2307,6 +2447,35 @@ mod bounded_space_tests {
             resolve_wireexpr_into(&receiver_mapped(7, Some("/in")), spaces, (&mut out).into()),
             Ok(Some("ours/space/temp/in"))
         );
+    }
+
+    /// The length of a key is that of the text its parts are resolved to, read with none composed:
+    /// a whole key's, an id's with what follows it, and none where an id names nothing. Turned red by
+    /// a length that leaves out either part, or that reads one for an id nobody declared.
+    #[cfg(any(
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-push"
+    ))]
+    #[test]
+    fn the_length_of_a_key_is_read_without_composing_it() {
+        let peer = table_of("peers/space/temp");
+        let spaces = MappingSpaces::from(&peer);
+        let of = |id, suffix, senders| {
+            ViewedParts {
+                id,
+                suffix,
+                senders,
+            }
+            .composed_len(&spaces)
+        };
+        for suffix in [None, Some("/in")] {
+            let named = "peers/space/temp".len() + suffix.map_or(0, str::len);
+            assert_eq!(of(7, suffix, true), Some(named));
+            assert_eq!(of(7, suffix, false), None, "no own space is held");
+            assert_eq!(of(8, suffix, true), None, "an id nobody declared");
+            assert_eq!(of(0, suffix, true), suffix.map(str::len));
+        }
     }
 
     /// An id of the build's table that neither space holds is read in the table where the pair

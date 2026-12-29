@@ -218,7 +218,7 @@ impl QueryPeer {
     /// (`Self::dispatch_messages`): a value that arrived in shared memory read and acknowledged
     /// first, the key resolved through `peer_keyexpr_table` and borrowed where it lies, and what
     /// the Request does not hold kept in `room`, an empty one, what a queryable is shown of the query
-    /// left in `asked`. The query so borrows the peer's
+    /// left in `asked`, both of which may outlive the peer's borrow. The query so borrows the peer's
     /// space: a caller that walks with the session's lock let go of keeps the peer's tables
     /// unwritten while it holds the query. `None`, with what the Request owes staged in
     /// `pending_final_rids` as its dispatch stages it, for a record that is no Query (a
@@ -226,15 +226,15 @@ impl QueryPeer {
     /// that cannot be read (owed nothing), one the table has no room to owe a Final for, one
     /// whose key does not resolve and one past the bounds the face holds queries to. The query
     /// handed back owes its Final once the walk is over, which stages nothing here.
-    pub fn pin_request<'q, PS: Storage, OS: Storage, F: RequestFinals>(
+    pub fn pin_request<'s, 'q: 's, PS: Storage, OS: Storage, F: RequestFinals>(
         &mut self,
         request: &'q RequestOwned,
-        peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'s, PS, OS>>,
         room: &'q mut QueryRoom,
         asked: &'q mut Option<AskedQuery<'q>>,
         pending_final_rids: &mut F,
-    ) -> Option<PinnedQuery<'q>> {
-        let spaces: MappingSpaces<'q, PS, OS> = peer_keyexpr_table.into();
+    ) -> Option<PinnedQuery<'s>> {
+        let spaces: MappingSpaces<'s, PS, OS> = peer_keyexpr_table.into();
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
             // A publication reaches no queryable: it owes its Final as its key reads, staged here.
             #[cfg(feature = "request-put-del")]

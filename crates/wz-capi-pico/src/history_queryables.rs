@@ -37,7 +37,9 @@ pub unsafe extern "C" fn zext_session_set_history_queryables(
             Ok(()) => Z_OK,
             Err(HistoryShareRefused::PastKept { reserved: 0 }) => ZEXT_ERR_UNSUPPORTED,
             Err(HistoryShareRefused::PastKept { .. }) => Z_EINVAL,
-            Err(HistoryShareRefused::Closed) => Z_ERR_SESSION_CLOSED,
+            Err(HistoryShareRefused::Closed) => {
+                crate::session::shut_or(handle.drive.engine_ref(), Z_ERR_SESSION_CLOSED)
+            }
         }
     })
 }

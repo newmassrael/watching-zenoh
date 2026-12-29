@@ -24,14 +24,12 @@
 //!      (a dial that failed, a handshake zenohd read as malformed) says something else.
 //!
 //! `#[ignore]` (binary-dep e2e): needs `target/zenohd/zenohd` (set `WZ_ZENOHD_BIN` or run
-//! `scripts/build-zenohd.sh`). Run via Layer Z / `--ignored`. The correct open retries zenohd's
-//! cold-start window, and the reject leg asserts only after the control proved the router warm.
+//! `scripts/build-zenohd.sh`). Run via Layer Z / `--ignored`. Each open is made once, the router's
+//! listener open before it.
 
 use std::fs::File;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::thread::sleep;
-use std::time::Duration;
 
 use tempfile::NamedTempFile;
 
@@ -97,20 +95,11 @@ fn open_with_creds(port: u16, user: &str, password: &str) -> zenoh::Result<Sessi
     zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads")).wait()
 }
 
-/// Open with the correct credentials, retrying through zenohd's cold-start window: its listener
-/// accepts before its handshake is ready. Panics if no open succeeds.
-fn authenticate_until_ready(port: u16) -> Session {
-    const ATTEMPTS: usize = 20;
-    for attempt in 1..=ATTEMPTS {
-        match open_with_creds(port, USER, PASSWORD) {
-            Ok(session) => return session,
-            Err(_) if attempt < ATTEMPTS => sleep(Duration::from_millis(100)),
-            Err(e) => {
-                panic!("wz never authenticated to the usrpwd zenohd with correct credentials: {e}")
-            }
-        }
-    }
-    unreachable!("the loop returns or panics")
+/// Open with the correct credentials.
+fn authenticate(port: u16) -> Session {
+    open_with_creds(port, USER, PASSWORD).unwrap_or_else(|why| {
+        panic!("wz did not authenticate to the usrpwd zenohd with correct credentials: {why}")
+    })
 }
 
 // wz-proves: access-extauth-usrpwd wz->zenohd
@@ -131,7 +120,7 @@ fn wz_authenticates_to_usrpwd_zenohd_with_correct_credentials() {
     drop(port_res);
 
     // An open against a router on which the method is mandatory is wz's method verified there.
-    let session = authenticate_until_ready(port);
+    let session = authenticate(port);
     let said = read_captured(&mut log);
     assert!(
         !said.contains(INVALID_PASSWORD),
@@ -154,7 +143,7 @@ fn wz_rejected_by_usrpwd_zenohd_with_wrong_credentials() {
 
     // The positive control: the correct credentials open, which also proves the router warm, so
     // the refusal below is not a cold start.
-    let control = authenticate_until_ready(port);
+    let control = authenticate(port);
     control.close().wait().expect("the control closes");
     let before = read_captured(&mut log);
     assert!(

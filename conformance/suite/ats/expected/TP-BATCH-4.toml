@@ -1,0 +1,35 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "pass"
+wz-pico = "pass"
+zenoh = "fail"
+wz-zenoh = "pass"
+zenoh-c = "fail"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh", "zenoh-c"]
+text = '''
+zenoh states a batch size of at most 8192 bytes in its Join, and takes a member of no other size,
+but fills the batches it sends on a group up to the largest datagram of its link, which over UDP on
+Linux is 65487 bytes: the put leaves in one Frame. zenoh-c is on the same transport. wz's libraries
+keep to the size.
+'''
+sources = [
+    '`io/zenoh-transport/src/multicast/establishment.rs` @ `mtu: link.get_mtu(),`',
+    '`io/zenoh-transport/src/multicast/transport.rs` @ `.min(batch_size::MULTICAST);`',
+]
+
+[faults]
+IgnoresSize = "fail"
+WidensFragments = "fail"
+EndsFragmentsEarly = "inconc"
+LeavesAttachment = "inconc"
+SendsNothing = "inconc"
+GivesNoSample = "inconc"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

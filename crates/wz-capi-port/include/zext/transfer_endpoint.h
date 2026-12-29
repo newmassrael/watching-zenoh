@@ -73,7 +73,9 @@ typedef uint8_t zext_transfer_event_kind_t;
 typedef uint8_t zext_transfer_end_t;
 /* it said it has the message */
 #define ZEXT_TRANSFER_END_RELEASED ((zext_transfer_end_t)0)
-/* every piece was sent, and the protocol has nothing it says to that */
+/* every piece was sent, and the protocol has nothing it says to that: the
+ * session took them for the links it has, a multicast group's among them,
+ * and what a group was given says nothing of who has it */
 #define ZEXT_TRANSFER_END_SENT ((zext_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define ZEXT_TRANSFER_END_UNCONFIRMED ((zext_transfer_end_t)2)
@@ -271,7 +273,17 @@ typedef struct zext_transfer_endpoint_options_t {
                             a failed one still named is not given away
                             again before then, the next told busy. So
                             since revision
-                            @abi-revision(transfer-endpoint-linger-names) */
+                            @abi-revision(transfer-endpoint-linger-names).
+                            A piece of a failed one still named is of no
+                            message: in "arrival" order, where none says
+                            its place, each from its node up to the one
+                            that says it is the last, where the protocol
+                            has one say so, and named for that long since
+                            it failed too. Its node is the one at the far
+                            end of the link a sample came over, where the
+                            program names it. That last one is told ZEXT_TRANSFER_EVENT_FAILED
+                            again, of 0 bytes: what it ended may have been
+                            the next message, sent again under the name */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
@@ -446,6 +458,10 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  * storage (NULL where the shape takes none), made as options says (NULL: the
  * defaults). this_ holds the null state on every error; refusal may be NULL.
  *
+ * Where no piece says its place in the message, or that it is the last, and
+ * none gives the message a name of its own, nothing tells the rest of a
+ * message that failed from the next one.
+ *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or protocol_json, or a NULL storage
  * where the shape takes some; Z_EINVAL for text that is not UTF-8, a
  * struct_size short of its struct, a shape zext_transfer_endpoint_storage_
@@ -472,7 +488,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
  * endpoint has room for is taken; one it has none for is answered busy, and
- * an endpoint of no places answers every one unsupported.
+ * an endpoint of no places answers every one unsupported. While the endpoint
+ * keeps as many such answers for its next puts as it has room for, one more is
+ * not answered, as if the network had lost it. A piece of a protocol whose
+ * order is arrival states no place in its message: a program that hands in its
+ * first sample while a message is under way is told the rest of it as whole.
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -664,11 +684,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_endpoint_check(
 
 /* An endpoint bound to a session, which carries its samples and keeps its
  * time: since revision @abi-revision(transfer-endpoint-binding).
- * Requires: transfer-endpoint, publication-options, link-peer,
- * Z_FEATURE_CONNECTIVITY. */
+ * Requires: transfer-endpoint, publication-fallback, face-send-places,
+ * link-peer, Z_FEATURE_CONNECTIVITY. */
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1 && \
-    defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
-    ZEXT_FEATURE_PUBLICATION_OPTIONS == 1 && \
+    defined(ZEXT_FEATURE_PUBLICATION_FALLBACK) && \
+    ZEXT_FEATURE_PUBLICATION_FALLBACK == 1 && \
+    defined(ZEXT_FEATURE_FACE_SEND_PLACES) && \
+    ZEXT_FEATURE_FACE_SEND_PLACES == 1 && \
     defined(ZEXT_FEATURE_LINK_PEER) && ZEXT_FEATURE_LINK_PEER == 1 && \
     defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
 /* The host's monotonic clock. */
@@ -681,8 +703,12 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * came over, a sample the session made itself left alone; a transport of
  * the session closed ends every transfer with its node; and
  * zext_transfer_endpoint_drive puts what it owes, to one node through
- * zext_put's destination where the protocol says so. Its times are kept by
- * the clock options names (NULL: the defaults); the functions that hand it
+ * zext_put's destination where the protocol says so. A sample that came over
+ * a multicast group, whose link names no node, is not received; a build with
+ * log-sink says so once, at a warning. A piece put to its key goes to the
+ * session's groups too, whose nodes bound as this one is receive none of it:
+ * each needs a unicast link to this node. Its times are kept by the clock
+ * options names (NULL: the defaults); the functions that hand it
  * samples, puts or a time to act on are refused on it from now on. The
  * binding lasts until the endpoint is dropped. session outlives the
  * endpoint. refusal may be NULL.
@@ -703,8 +729,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
     const zext_transfer_binding_options_t *options, z_owned_string_t *refusal);
 
 /* Drive a bound endpoint at its clock's now: what waited for it happens, and
- * every sample it owes is put; one the session drops for congestion is put
- * again at the next drive. next_ms (may be NULL) receives how many
+ * every sample it owes is put; one that finds no room on a link that is up is
+ * put again at the next drive, until the receiver has taken none for stall_ms
+ * (ZEXT_TRANSFER_END_STALLED), and a receiver no link reaches ends at once
+ * (ZEXT_TRANSFER_END_GONE). A receiver that is given up is told so by the
+ * first drive that finds room for it, whose message is over by then, before
+ * it is offered the next one. A piece the protocol puts to the key that one
+ * link had no room for is put again to the node there alone, and the pieces
+ * after it wait for that; a node that takes none for stall_ms is put no more
+ * of the message, the others are, and the receiver whose node it is ends
+ * ZEXT_TRANSFER_END_STALLED, as does each receiver no node was named for in a
+ * protocol that says nothing back. next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
  * waits. Drive it after the session's step, after a send or a cancel, and
  * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped

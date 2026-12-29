@@ -1,0 +1,13 @@
+title = "a text no block may keep is walked for in none"
+design = "docs/size/steps/decl-receive.md"
+section = "53"
+status = "branch"
+branch = "drx-text-mark-1227"
+change = "I54d74b8f0eeb88c7ced550e85d81537d5dc30fca"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-59"]
+# A step for instructions and lines: a search is spared, and the walk it guards stays.
+estimate = [96, 448]
+deletes = ["the walk of every block for a text none keeps, in KeySpace::kept"]

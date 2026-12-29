@@ -40,6 +40,10 @@ pub struct CaseEntry {
     /// The PIXIT items it reads, each of which the environment must answer. It also reads
     /// `X-TEST-LINK-INTERFACE`, the links' label to a tap, where the environment answers it.
     pub needs: Vec<String>,
+    /// The messages of `conformance/suite/ac.toml` it sends the lower tester's adapter, by name:
+    /// what the adapter has to do on a test link beside carrying its messages. The adapter of this
+    /// crate's runs carries out each of them.
+    pub asks_adapter: Vec<String>,
     /// Whether the PICS selects it.
     pub selected: Selected,
     /// What the verdict `fail` of it says of the implementation, by which a report counts it.
@@ -320,6 +324,7 @@ impl Catalog {
                 upper_tester: needs.upper_tester.is_some(),
                 links,
                 needs: pixit.into_iter().collect(),
+                asks_adapter: needs.asks_adapter,
                 selected: if unmet.is_empty() {
                     Selected::Yes
                 } else {
@@ -569,6 +574,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_case_is_listed_with_what_it_asks_of_the_adapter() {
+        let listed = cases(&pics("pico")).unwrap();
+        let asked = |id: &str| {
+            let case = listed.iter().find(|case| case.id == id).unwrap();
+            case.asks_adapter.join(" ")
+        };
+        assert_eq!(asked("TP-CLOSE-9"), "close-link");
+        // It hears of the end of its link, and asks for nothing.
+        assert_eq!(asked("TP-CLOSE-8"), "");
+    }
+
+    #[test]
     fn every_case_is_listed_with_what_it_needs() {
         let listed = cases(&pics("pico")).unwrap();
         let expected = expected::read(&data_dir("conformance/suite/ats/expected")).unwrap();
@@ -576,17 +593,17 @@ pub(crate) mod tests {
         let ids: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
         assert_eq!(ids, expected);
         let structure = Structure::committed().unwrap();
+        let suite = Suite::committed().unwrap();
         for case in &listed {
             let one: &[&str] = &["link"];
-            let mut purposes = structure.all_purposes();
-            let purpose = purposes.find(|purpose| purpose.id == case.id).unwrap();
+            let purpose = structure.purpose(&case.id).unwrap();
             assert_eq!(case.configuration, purpose.configuration);
             let (links, end) = match purpose.configuration.as_str() {
                 "CF-UC-IUT-DIALS" => (one, End::Accepts),
                 "CF-UC-IUT-DIALS-NARROW" => (one, End::AcceptsNarrow),
-                "CF-UC-LT-DIALS" => (one, End::Dials),
+                "CF-UC-LT-DIALS" | "CF-ROUTER-ONE" => (one, End::Dials),
                 "CF-MC-GROUP" => (one, End::Group),
-                "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-ROUTER-TWO" | "CF-ROUTER-PEER" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-ROUTER-THREE" => (&["lt1", "lt2", "lt3"][..], End::Dials),
                 "CF-UC-TWO-DIAL" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
@@ -599,17 +616,17 @@ pub(crate) mod tests {
                 Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
             };
             let expected: &[&str] = match purpose.configuration.as_str() {
-                "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
-                _ if case.id.starts_with("TP-INT-") => &["N-INTEREST"],
-                _ if purpose.selection.as_deref() == Some("T-QOS") => &["T-QOS"],
-                _ => &[],
+                "CF-ROUTER-ONE" | "CF-ROUTER-TWO" | "CF-ROUTER-THREE" | "CF-ROUTER-PEER" => {
+                    &["T-ROLE-ROUTER"]
+                }
+                _ => match purpose.selection.as_deref() {
+                    Some("N-INTEREST" | "N-INTEREST and N-TOKEN") => &["N-INTEREST"],
+                    Some("T-QOS") => &["T-QOS"],
+                    _ => &[],
+                },
             };
             assert_eq!(unmet, expected, "{case:?}");
-            let fail_says = match case.id.as_str() {
-                "TP-KA-1" | "TP-INT-7" => FailSays::RecommendationNotFollowed,
-                _ => FailSays::RequirementBroken,
-            };
-            assert_eq!(case.fail_says, fail_says, "{}", case.id);
+            assert_eq!(case.fail_says, purpose.fail_says(&suite), "{}", case.id);
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
             let links: Vec<LinkEntry> = links

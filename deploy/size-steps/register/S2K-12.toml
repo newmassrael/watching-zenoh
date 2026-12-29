@@ -1,0 +1,15 @@
+title = "each kind of change is written in a function of its own"
+design = "docs/size/steps/session2-stack.md"
+section = "9.35"
+status = "branch"
+branch = "s2k12-1228"
+change = "I6693cfe7252d2d3b61c8888ba4f296163a36373e"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+deletes = [
+    "the parts of a retraction, an interest and a transfer's end under an entity's declaration",
+    "the closure of Reach::send and the values it was lent",
+]
+adds = ["replay::send_told", "replay::send_with_key", "replay::write_entity", "replay::write_interest", "replay::end_transfer"]
+after = ["S2K-10"]

@@ -26,7 +26,8 @@ use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::tls_stream::ChannelError;
 use wz_runtime_coop::udp_link::{
-    bind_refused, dial_bind, DatagramLink, DatagramSocket, OnDatagram, Received, SERVICE_WAIT_MS,
+    bind_refused, dial_bind, DatagramLink, DatagramSocket, OnDatagram, ReceiveRoom, Received,
+    SERVICE_WAIT_MS,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{LinkKind, LostCause};
@@ -948,6 +949,12 @@ where
 
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         self.memory.below.socket.interfaces_of(address, each)
+    }
+
+    // What the socket below holds. A datagram opened is shorter than it came, so a peer is judged
+    // silent no sooner for it.
+    fn receive_room(&self) -> ReceiveRoom {
+        self.memory.below.socket.receive_room()
     }
 
     // A datagram to a peer the port holds no session with, or one whose handshake is under way,

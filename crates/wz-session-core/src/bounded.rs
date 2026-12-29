@@ -223,6 +223,13 @@ pub trait Storage: 'static {
     /// keeps its rows inline in the table, and the growable one's sequences move theirs as they grow.
     const ROWS_STAY_APART: bool;
 
+    /// Whether a table of what a peer writes keeps its rows in itself, a fixed count of them, so no
+    /// pool of the session's counts what all its peers hold: such tables are held to the session's
+    /// bound of a kind beside the peer's own (`PeerTables::limit_to`). The growable policy's rows
+    /// are as many as the allocator grants, and the lent one's lie in the session's pools with
+    /// `peer-row-pools`.
+    const PEER_ROWS_INLINE: bool;
+
     /// When a table of this policy takes the memory its rows lie in ([`Taken`]).
     const TAKEN: Taken;
 
@@ -343,6 +350,24 @@ pub trait Storage: 'static {
     /// ([`PeerIds::lend`](crate::id_map::PeerIds::lend)): the lent table is what answers
     /// [`IdMap`](crate::id_map::IdMap).
     type Ids<V, const N: usize>: crate::id_map::PeerIds<V, Self::Keys> + Default;
+
+    /// [`Self::Ids`] of the key expressions a peer declared ([`crate::id_map::PeerAliases`]): of at
+    /// most [`caps::MAX_PEER_KEYEXPR_ALIASES`](crate::caps::MAX_PEER_KEYEXPR_ALIASES), and no more
+    /// than a table lays out in itself
+    /// ([`caps::INLINE_KEY_ALIASES`](crate::caps::INLINE_KEY_ALIASES)) where its rows are inline.
+    type KeyIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
+
+    /// [`Self::Ids`] of what a peer declared of one kind ([`crate::id_map::PeerDeclarations`]): of
+    /// at most [`caps::MAX_REMOTE_DECLS`](crate::caps::MAX_REMOTE_DECLS), and no more than a table
+    /// lays out in itself ([`caps::INLINE_REMOTE_DECLS`](crate::caps::INLINE_REMOTE_DECLS)) where
+    /// its rows are inline.
+    type DeclIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
+
+    /// [`Self::Pooled`] of the subscriber interests a peer asked: at most
+    /// [`caps::MAX_INBOUND_SUB_INTERESTS`](crate::caps::MAX_INBOUND_SUB_INTERESTS), and no more than
+    /// a table lays out in itself
+    /// ([`caps::INLINE_SUB_INTERESTS`](crate::caps::INLINE_SUB_INTERESTS)) where its rows are inline.
+    type Interests<T>: crate::row_pool::PeerSeq<T, Self::Keys>;
 
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
@@ -762,7 +787,7 @@ unsafe impl<const N: usize> ZeroEmpty for heapless::String<N> {}
 
 // SAFETY: `wz_heap`'s `LateRows` is an `Option` of a `NonNull`, whose none is null, and two
 // `u32`s; all zero is `LateRows::WHOLE`, a column committed whole, which holds nothing to drop.
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_rows_late)]
 unsafe impl ZeroEmpty for wz_heap::late_commit::LateRows {}
 
 /// The counter of a table's changes; see [`Storage::Epoch`].
@@ -1020,11 +1045,41 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "filter-room")]
     fn room(&self, len: usize) -> Result<K::Bytes, KeyUnkept>;
 
+    /// `len` bytes that are no key's, unwritten, where the policy keeps its keys, until they are given
+    /// back ([`Self::give_apart`]): what a table keeps there that no row of its own holds. `None`
+    /// where there are none to spare, and on every policy whose keys lie in their rows.
+    #[cfg(feature = "storage-profile")]
+    fn apart(&self, _len: usize) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+
+    /// Give back bytes [`Self::apart`] handed out.
+    ///
+    /// # Safety
+    /// `_at` is what `apart` of the same keys handed out, given back once, and read no more.
+    #[cfg(feature = "storage-profile")]
+    unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
+
+    /// Whether a key of any length the policy keeps has room now, so that neither [`Self::key`] nor
+    /// [`Self::peer_key`] refuses one for want of it until another is made.
+    /// `false` may be said of a policy that has room still, as the room between its keys is not looked
+    /// through. Takes nothing and counts no refusal.
+    #[cfg(wz_owes_interest)]
+    fn holds_any(&self) -> bool {
+        true
+    }
+
     /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+
+    /// [`Self::key`] of a text a peer declared under an id: where the policy keeps a key at its own
+    /// length, one of up to [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES) is kept too.
+    fn peer_key(&self, text: &str) -> Result<K, KeyUnkept> {
+        self.key(text)
+    }
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.
@@ -1167,6 +1222,7 @@ impl Storage for Heap {
     const ENFORCES_CAPACITY: bool = false;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = false;
+    const PEER_ROWS_INLINE: bool = false;
     const TAKEN: Taken = Taken::AsItGrows;
     type Scratch = Heap;
     type Seq<T, const N: usize> = Vec<T>;
@@ -1193,6 +1249,9 @@ impl Storage for Heap {
     type PlanPresence = KeyPlans;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
+    type KeyIds<V> = crate::id_map::GrowableIdMap<V>;
+    type DeclIds<V> = crate::id_map::GrowableIdMap<V>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::MAX_INBOUND_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
     type Aliases =
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
@@ -1229,6 +1288,7 @@ impl Storage for Static {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = false;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtBuild;
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
@@ -1248,10 +1308,13 @@ impl Storage for Static {
     type PlanPresence = crate::session_tables::Absent;
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1292,6 +1355,7 @@ impl Storage for Lent {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = true;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = !cfg!(feature = "peer-row-pools");
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
@@ -1321,8 +1385,20 @@ impl Storage for Lent {
     type Offset = u32;
     #[cfg(feature = "peer-row-pools")]
     type Ids<V, const N: usize> = crate::id_map::PooledIdMap<V, N>;
+    #[cfg(feature = "peer-row-pools")]
+    type KeyIds<V> = Self::Ids<V, { crate::caps::MAX_PEER_KEYEXPR_ALIASES }>;
+    #[cfg(feature = "peer-row-pools")]
+    type DeclIds<V> = Self::Ids<V, { crate::caps::MAX_REMOTE_DECLS }>;
+    #[cfg(feature = "peer-row-pools")]
+    type Interests<T> = Self::Pooled<T, { crate::caps::MAX_INBOUND_SUB_INTERESTS }>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     #[cfg(feature = "peer-row-pools")]
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
@@ -1331,7 +1407,7 @@ impl Storage for Lent {
     type Aliases = crate::id_map::IdAliases;
     #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1364,6 +1440,7 @@ impl Storage for Region {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = true;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = NoRows<T>;
@@ -1385,10 +1462,13 @@ impl Storage for Region {
     type PlanPresence = KeyPlans;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1446,6 +1526,7 @@ impl Storage for OnUse {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtFirstUse;
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
@@ -1465,9 +1546,12 @@ impl Storage for OnUse {
     type PlanPresence = KeyPlans;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -3685,6 +3769,21 @@ impl<const BYTES: usize> LaidRows<BYTES> {
     /// The first byte of the rows at `at`, of `at`'s provenance.
     pub fn first(at: NonNull<Self>) -> NonNull<u8> {
         at.cast::<u8>()
+    }
+}
+
+/// A test's empty value in a block of its own, made where it lies: the rows of a host's bounds are
+/// more than a test thread's stack holds.
+#[cfg(test)]
+pub(crate) fn boxed_empty<T: ZeroEmpty>() -> std::boxed::Box<T> {
+    let layout = std::alloc::Layout::new::<T>();
+    assert_ne!(layout.size(), 0, "a value of some bytes");
+    // SAFETY: the layout is of some bytes; the zeroed block is a whole value of the type
+    // (`ZeroEmpty`), given back by the box as it was taken.
+    unsafe {
+        let block = std::alloc::alloc_zeroed(layout).cast::<T>();
+        assert!(!block.is_null(), "the test allocator answers");
+        std::boxed::Box::from_raw(block)
     }
 }
 

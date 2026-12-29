@@ -17,11 +17,15 @@
 //!
 //! [`MemberRow`]: crate::member_row::MemberRow
 //!
-//! The checks are zenoh-pico's, in its order, on a fragment its channel's gate admitted: one that
-//! does not follow the last `Frame` or `Fragment` that gate admitted clears a buffer holding
-//! bytes, so a message cut short is ended by the next message's first fragment, whatever frames
-//! came between the two (`_sn_rx_reliable`, which a `Frame` moves too); with the chain
-//! markers negotiated, a start marker restarts the buffer, a fragment with none on an empty buffer
+//! The checks are zenoh-pico's, in its order, on a fragment its channel's gate admitted, but one.
+//! A message is the bytes of consecutive fragments, so a `Frame` the gate admits on a channel ends
+//! the message under way there, and the fragment after it is read into an empty buffer. zenoh-pico
+//! judges a fragment against the last number of its channel (`_sn_rx_reliable`), which that
+//! `Frame` moved too, and joins the two parts; zenoh judges it against the last fragment
+//! (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`), as this does.
+//! The end is read at that next fragment, off the number each buffer keeps of its last one, so a
+//! `Frame` does nothing for it. Then: a fragment past a gap clears a buffer holding bytes; with the
+//! chain markers negotiated, a start marker restarts the buffer, a fragment with none on an empty buffer
 //! is dropped and a drop marker clears it; a first fragment claims the buffer, and one that finds
 //! none free asks for the link to end, as zenoh-pico drops a peer whose buffer it cannot allocate;
 //! a message past the bound is dropped at its last fragment, the link kept; the last fragment
@@ -34,9 +38,10 @@ use crate::chain_staging::ReclaimsChains;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::member_row::MemberColumn;
+use crate::network_message::{answers_overlong, Answered};
 use crate::qos::Priority;
 use crate::reassembly_dispatch::FirstAfterGap;
-use crate::sn::PEER_CHANNELS;
+use crate::sn::{Sn, PEER_CHANNELS};
 use core::borrow::BorrowMut;
 #[cfg(feature = "transport-qos")]
 use core::{borrow::Borrow, marker::PhantomData, mem::MaybeUninit, ptr::NonNull};
@@ -52,6 +57,11 @@ pub struct FaceFragment<'a> {
     /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
     /// `consecutive = _z_sn_consecutive(ztu->_common._sn_res, peer->_sn_rx_reliable, msg->_sn);`).
     pub follows: bool,
+    /// Its number on its channel's ring.
+    pub sn: Sn,
+    /// The number the gate admitted last on the channel before it, of a `Frame` or a `Fragment`,
+    /// on the same ring.
+    pub after: Sn,
     /// Whether more fragments of its message follow (the `M` bit).
     pub more: bool,
     /// Its priority, whose conduit's buffer it is read into where the build carries a conduit for
@@ -93,11 +103,20 @@ pub struct Rejoined {
     pub rejoin: Rejoin,
     /// The drop to report, where one was made.
     pub dropped: Option<ReassemblyDropReason>,
+    /// What a message dropped past the bound answered, where its first bytes say so: told before the
+    /// drop, for whoever asked ([`IterationEvent::AnswerOverlong`]).
+    ///
+    /// [`IterationEvent::AnswerOverlong`]: crate::driver_loop::IterationEvent::AnswerOverlong
+    pub overlong: Option<Answered>,
 }
 
 impl Rejoined {
     const fn of(rejoin: Rejoin, dropped: Option<ReassemblyDropReason>) -> Self {
-        Self { rejoin, dropped }
+        Self {
+            rejoin,
+            dropped,
+            overlong: None,
+        }
     }
 
     const fn dropped(why: ReassemblyDropReason) -> Self {
@@ -110,6 +129,8 @@ impl Rejoined {
 struct RejoinBuf<C> {
     /// The chain buffer held while a message is rejoined.
     chain: Option<C>,
+    /// The number of the last fragment of the message under way.
+    last: Sn,
     /// The message passed the bound: its last fragment drops it.
     overflow: bool,
     /// The priority of the message under way, where one conduit carries every priority's.
@@ -121,6 +142,7 @@ impl<C> RejoinBuf<C> {
     const fn empty() -> Self {
         Self {
             chain: None,
+            last: 0,
             overflow: false,
             #[cfg(not(feature = "transport-qos"))]
             priority: Priority::DEFAULT,
@@ -273,17 +295,25 @@ impl<C> PeerRejoin<C> {
         S: ChainStaging<SLOTS, CAP, Chain = C>,
     {
         let buf = self.channel_mut(frag.reliable, frag.priority);
-        let holds = buf
-            .chain
-            .as_ref()
-            .is_some_and(|chain| staging.staged_len(chain) > 0);
+        // One past the bound may have staged nothing.
+        let mut holds = buf.overflow
+            || buf
+                .chain
+                .as_ref()
+                .is_some_and(|chain| staging.staged_len(chain) > 0);
+        // A `Frame` came between: the message under way ended at it.
+        let cut = (holds && buf.last != frag.after).then_some(ReassemblyDropReason::OutOfOrder);
+        if cut.is_some() {
+            buf.clear(staging);
+            holds = false;
+        }
         let (first, dropped) = match frag.markers {
             Some(markers) => (markers.first, markers.dropped),
             None => (false, false),
         };
         if frag.markers.is_some() && !first && !holds {
             return FragmentRead::Answered(Rejoined::dropped(
-                ReassemblyDropReason::MissingStartMarker,
+                cut.unwrap_or(ReassemblyDropReason::MissingStartMarker),
             ));
         }
         // A start marker is read as the start it is, whatever the message under way, as zenoh reads
@@ -299,7 +329,8 @@ impl<C> PeerRejoin<C> {
         if dropped {
             return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::SenderDropped));
         }
-        let superseded = (first && holds).then_some(ReassemblyDropReason::Superseded);
+        let superseded = cut.or((first && holds).then_some(ReassemblyDropReason::Superseded));
+        buf.last = frag.sn;
         #[cfg(not(feature = "transport-qos"))]
         {
             buf.priority = frag.priority;
@@ -326,10 +357,12 @@ impl<C> PeerRejoin<C> {
             return FragmentRead::Answered(Rejoined::of(Rejoin::Dropped, superseded));
         };
         if overflow {
+            let overlong = answers_overlong(staging.bytes(&chain));
             staging.release(chain);
-            return FragmentRead::Answered(Rejoined::dropped(
-                ReassemblyDropReason::CapacityOverflow,
-            ));
+            return FragmentRead::Answered(Rejoined {
+                overlong,
+                ..Rejoined::dropped(ReassemblyDropReason::CapacityOverflow)
+            });
         }
         FragmentRead::Completed { chain, superseded }
     }
@@ -663,6 +696,8 @@ mod tests {
         FaceFragment {
             reliable,
             follows: true,
+            sn: 0,
+            after: 0,
             more,
             priority: Priority::DEFAULT,
             markers: None,
@@ -912,6 +947,124 @@ mod tests {
         );
     }
 
+    /// A `Frame` admitted on a message's channel between two of its fragments ends the message
+    /// there: the part before it is never joined with the part after it, though each number follows
+    /// the last on the channel. The fragment after it is read into an empty buffer: under the
+    /// markers it is dropped without a start marker and starts its message with one, under either
+    /// policy and past a gap too, and with no markers it starts a message. CONTROL: the same two
+    /// fragments with nothing between are one message, across the end of the ring too. Turned red
+    /// by a fragment judged against the last number of its channel alone (`frag.follows`), as
+    /// zenoh-pico judges it.
+    #[test]
+    fn a_frame_between_two_fragments_ends_the_message() {
+        const TOP: Sn = 0x7f;
+        let numbered = |sn: Sn, after: Sn, marker: Option<bool>, more: bool| FaceFragment {
+            sn,
+            after,
+            follows: sn == (after + 1) & TOP,
+            markers: marker.map(|first| FragmentMarkers {
+                first,
+                dropped: false,
+            }),
+            ..frag(true, more, if more { b"ab" } else { b"cd" })
+        };
+        let cut = Some(ReassemblyDropReason::OutOfOrder);
+        for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            let ruled = |f: FaceFragment<'static>| FaceFragment {
+                first_after_gap: policy,
+                ..f
+            };
+            let start = |sn: Sn, marked: bool| {
+                ruled(numbered(
+                    sn,
+                    sn.wrapping_sub(1) & TOP,
+                    marked.then_some(true),
+                    true,
+                ))
+            };
+            for marked in [false, true] {
+                let said = marked.then_some(false);
+                for (first, last) in [(5, 6), (TOP, 0)] {
+                    let mut table = Table::<3>::new();
+                    let cells = table.cells();
+                    let mut face = Face::new(LentStaging::over(&cells, 2));
+                    assert_eq!(read(&mut face, start(first, marked)), (STAGED, None));
+                    assert_eq!(
+                        read(&mut face, ruled(numbered(last, first, said, false))),
+                        (HANDED, Some(b"abcd".to_vec())),
+                        "CONTROL: {policy:?}, markers {marked}, {first} then {last}"
+                    );
+                }
+                let mut table = Table::<3>::new();
+                let cells = table.cells();
+                let mut face = Face::new(LentStaging::over(&cells, 2));
+                assert_eq!(read(&mut face, start(5, marked)), (STAGED, None));
+                assert_eq!(
+                    read(&mut face, ruled(numbered(7, 6, said, false))),
+                    if marked {
+                        (Rejoined::of(Rejoin::Dropped, cut), None)
+                    } else {
+                        (Rejoined::of(Rejoin::Handed, cut), Some(b"cd".to_vec()))
+                    },
+                    "{policy:?}, markers {marked}: the frame was 6"
+                );
+                assert_eq!(cells.in_use(), 0, "no buffer is kept");
+                for sn in [8, 9] {
+                    assert_eq!(read(&mut face, start(5, marked)), (STAGED, None));
+                    assert_eq!(
+                        read(
+                            &mut face,
+                            ruled(numbered(sn, 7, marked.then_some(true), true))
+                        ),
+                        (Rejoined::of(Rejoin::Staged, cut), None),
+                        "{policy:?}, markers {marked}: the frame was 7, the next message {sn}"
+                    );
+                    assert_eq!(
+                        read(&mut face, ruled(numbered(sn + 1, sn, said, false))),
+                        (HANDED, Some(b"abcd".to_vec())),
+                        "{policy:?}, markers {marked}: the message after the frame is whole"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A message whose first fragment is past the bound, so none of it is staged, is ended by a
+    /// `Frame` too: the message after it is handed whole. CONTROL: with no `Frame` between, the
+    /// fragments after it are its own, and it is dropped at its last. Turned red by a buffer that
+    /// reads a message as under way by its staged bytes alone, whose overflow drops the next one.
+    #[test]
+    fn a_frame_ends_a_message_past_the_bound_that_staged_nothing() {
+        let numbered = |sn: Sn, after: Sn, more: bool, payload: &'static [u8]| FaceFragment {
+            sn,
+            after,
+            ..frag(true, more, payload)
+        };
+        let cut = Some(ReassemblyDropReason::OutOfOrder);
+        for (at, read_as) in [
+            (
+                1,
+                (
+                    Rejoined::dropped(ReassemblyDropReason::CapacityOverflow),
+                    None,
+                ),
+            ),
+            (2, (Rejoined::of(Rejoin::Handed, cut), Some(b"ab".to_vec()))),
+        ] {
+            let mut table = Table::<3>::new();
+            let cells = table.cells();
+            let mut face = Face::new(LentStaging::over(&cells, 2));
+            let past = numbered(0, 0, true, &[7; CAP + 1]);
+            assert_eq!(read(&mut face, past), (STAGED, None));
+            assert_eq!(
+                read(&mut face, numbered(at, at - 1, false, b"ab")),
+                read_as,
+                "the last fragment is {at}, the message past the bound 0"
+            );
+            assert_eq!(cells.in_use(), 0, "no buffer is kept");
+        }
+    }
+
     /// Messages of every priority and both reliabilities whose fragments interleave are each handed
     /// whole, as each channel's fragments are of its own message: a gap of one priority ends that
     /// priority's message alone, and a start marker starts its own priority's
@@ -1052,6 +1205,35 @@ mod tests {
                 "{policy:?}, follows {follows}"
             );
         }
+    }
+
+    /// A reply past the bound names the request it answers as it is dropped, and any other message,
+    /// or a reply whose id the buffer had no room for, names none. Turned red by a buffer given back
+    /// before it is read, or a message under the bound that names one.
+    #[cfg(all(feature = "codec-response", feature = "codec-push"))]
+    #[test]
+    fn a_reply_past_the_bound_names_its_request() {
+        use wz_codecs::wire_const::{N_MID_PUSH, N_MID_RESPONSE};
+        let mut table = Table::<2>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        let mut dropped = |parts: [&[u8]; 3]| {
+            let [head, body, last] = parts;
+            face.fragment(frag(true, true, head), CAP, |_| panic!("past the bound"));
+            face.fragment(frag(true, true, body), CAP, |_| panic!("past the bound"));
+            let read = face.fragment(frag(true, false, last), CAP, |_| panic!("past the bound"));
+            assert_eq!(read.dropped, Some(ReassemblyDropReason::CapacityOverflow));
+            read.overlong
+        };
+        let request = Some(Answered::Request(300));
+        let told = crate::session_tables::MAY_TELL_CUT
+            .then_some(request)
+            .flatten();
+        // The id is a variable-length integer: 300 is these two bytes.
+        let reply = [N_MID_RESPONSE, 0xac, 0x02, 0];
+        assert_eq!(dropped([&reply, &[0; CAP], b"e"]), told);
+        assert_eq!(dropped([&[N_MID_PUSH, 0], &[0; CAP], b"e"]), None);
+        assert_eq!(dropped([&[N_MID_RESPONSE; CAP + 1], &[0; 2], b"e"]), None);
     }
 
     /// A message past the bound is read on to its last fragment and dropped there, its buffer

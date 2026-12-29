@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-CLOSE-1", words = ["then the extensions when Z is set."] },
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on"] },
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason unresponsive (0x06) with S set, and with Z set and an extension of an id the base does not define, M clear, and keeps its end of the link open."
+then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."

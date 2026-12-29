@@ -697,16 +697,18 @@ impl<
     /// takes no connection now, gives no wait on its port until that changes, and each change of
     /// what a port names is counted (`Self::moves`). `wakes`: the session's wake is
     /// waited on beside the entries. Answered: whether the wait is bounded at a look (an entry left
-    /// out for want of room, or a port that gives no wait), and the time left on the earliest timer
-    /// a port's stack keeps of its own, in microseconds, `u64::MAX` where none does. Under the
-    /// session's lock, by the reader in the seat, at each wait.
+    /// out for want of room, or a port that gives no wait), the time left on the earliest timer
+    /// a port's stack keeps of its own, in microseconds, `u64::MAX` where none does, and whether a
+    /// dial under way names its answer, put or left out with its lent row, which no count
+    /// of moves tells of coming back. Under the session's lock, by the reader in the seat, at each
+    /// wait.
     pub fn put_session_waits<P: FacePlaces<K, N>, R: RowsLent>(
         &mut self,
         waits: &mut WaitRows,
         dials: WaitedFaces<'_, P, R>,
         others: impl IntoIterator<Item = LinkWait>,
         wakes: bool,
-    ) -> (bool, u64) {
+    ) -> (bool, u64, bool) {
         let mut look_again = false;
         #[cfg(all(
             feature = "listen",
@@ -724,9 +726,8 @@ impl<
         let _ = wakes;
         // In a table of the dial role's face alone, an entry put by now is that face's own input: its
         // link is placed, and it dials nothing.
-        if P::TAKES || waits.is_empty() {
-            self.dial_answers(dials, |on| look_again |= !waits.put(on));
-        }
+        let dialling = (P::TAKES || waits.is_empty())
+            && self.dial_answers(dials, |on| look_again |= !waits.put(on));
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
         // give none either, nor a look again: what waits on them is taken once they are let go.
@@ -814,7 +815,7 @@ impl<
         for other in others {
             look_again |= !waits.put(other);
         }
-        (look_again, stack_us)
+        (look_again, stack_us, dialling)
     }
 
     /// The faces' entries of a wait read off the wires the records of `faces` keep, each face whose
@@ -858,18 +859,21 @@ impl<
     /// Each dial's answer a read waits on, handed to `each` as its entry, named by its face's row:
     /// the dial of each face of `dials` whose row is not lent and whose link has no wire yet, where
     /// the stack's dials name their answers ([`Self::dials_name_answers`]), and none elsewhere.
+    /// Whether any dial names one, that of a lent row among them: its entry is owed to the first
+    /// wait after the row comes back.
     /// Read by the session's half of every read's wait (`Self::put_session_waits`).
     fn dial_answers<P: FacePlaces<K, N>, R: RowsLent>(
         &self,
         dials: WaitedFaces<'_, P, R>,
         mut each: impl FnMut(LinkWait),
-    ) {
+    ) -> bool {
+        let mut dialling = false;
         if !self.dials_name_answers() {
-            return;
+            return dialling;
         }
         let WaitedFaces { table, lent } = dials;
         let mut look = |(at, place): (usize, &PeerLocked<K>)| {
-            if lent.holds(at) || place.link.wire().is_some() {
+            if place.link.wire().is_some() {
                 return;
             }
             if let Some(answer) = place
@@ -877,7 +881,10 @@ impl<
                 .as_ref()
                 .and_then(|dial| dial.begun.pending.as_ref()?.answer_wait())
             {
-                each(answer.for_dial(at));
+                dialling = true;
+                if !lent.holds(at) {
+                    each(answer.for_dial(at));
+                }
             }
         };
         // Known when compiled: a table of the dial role's face alone is one look, not a walk.
@@ -886,6 +893,7 @@ impl<
         } else if let Some(face) = table.face(0) {
             look((0, face));
         }
+        dialling
     }
 }
 

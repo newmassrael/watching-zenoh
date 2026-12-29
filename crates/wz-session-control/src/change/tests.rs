@@ -445,7 +445,8 @@ fn an_interest_asked_whole_names_no_declaration() {
         ..named
     };
     #[cfg(not(feature = "group"))]
-    let (change, asked): (Sent<'_>, Sent<'_>) = (Change::Interest(named), Change::Interest(whole));
+    let (mut change, asked): (Sent<'_>, Sent<'_>) =
+        (Change::Interest(named), Change::Interest(whole));
     #[cfg(feature = "group")]
     let of = |interest| -> Sent<'_> {
         Change::Filter {
@@ -459,8 +460,10 @@ fn an_interest_asked_whole_names_no_declaration() {
         }
     };
     #[cfg(feature = "group")]
-    let (change, asked) = (of(named), of(whole));
-    assert_eq!(change.asking_whole(), asked);
-    let gone: Sent<'_> = Change::KeyexprGone(3);
-    assert_eq!(gone.asking_whole(), Change::KeyexprGone(3));
+    let (mut change, asked) = (of(named), of(whole));
+    change.ask_whole();
+    assert_eq!(change, asked);
+    let mut gone: Sent<'_> = Change::KeyexprGone(3);
+    gone.ask_whole();
+    assert_eq!(gone, Change::KeyexprGone(3));
 }

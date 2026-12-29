@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-REPLY-1", words = ["Reply: header flags C (bit 5, a consolidation follows, as in B-QUERY-1)", "Then the consolidation when C is set,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Reply that has the consolidation 1 and a Put, and one ResponseFinal of its id."
+then = "The UT indicates one reply with the payload of the Put, then the end of the query."

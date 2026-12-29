@@ -36,6 +36,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (tx.region().owes() && !tx.region().parked()) || self.framing().owes_control()
     }
 
+    /// No rest is told apart from what else the ring owes ([`Self::owes_held`]), which every step
+    /// of the link writes.
+    pub(super) fn leaves_rest(&self) -> bool {
+        false
+    }
+
     /// Whether a write to the stream returns without waiting for it: always for a stream that
     /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
     /// it says it has room now. A write is made under the holds a send is made under, so one that
@@ -201,6 +207,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
+            if took {
+                tx.note_took();
+            }
             // A record no write can leave ends the link as a write the stream failed does.
             if written.is_err() {
                 failed = Some(SocketFault::RING_BROKEN);
@@ -303,14 +312,48 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // stream has, so what it owes is no reason to wait for room: a wait on room would end at
     // once, and again, until the answer its receive reads (`Self::open`) arrived.
     //
-    // A link whose stream failed a write owes its session the step that ends it
-    // (`Self::owes_its_end`): a sender told so wakes the reader, and the reader's wait for room
-    // ends at once on a stream that failed.
+    // A link whose socket failed a write owes its session the step that ends it
+    // (`Self::owes_its_end`): a sender told so wakes the reader, whose wait for input the end of a
+    // datagram socket would never end, and the reader's wait for room ends at once on a stream that
+    // failed.
     //
     // A datagram socket takes each datagram whole at its send, so a datagram link's ring owes
-    // nothing.
+    // nothing. One that keeps a datagram for its socket's room owes that.
     pub(crate) fn owes_write(&self) -> bool {
+        #[cfg(feature = "app-link")]
+        if self.tx.keeps_for_room() {
+            return true;
+        }
         self.owes_its_end() || (!self.framing().opening() && self.owes())
+    }
+
+    pub(crate) fn took_owed(&self) -> bool {
+        self.tx.take_took()
+    }
+
+    // A datagram socket's stack counts nothing of its peer.
+    pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.stream()?;
+        self.stream_socket().peer_counts()
+    }
+
+    // The peer's end, read here, is read again by the close's turns; what the stack counts of it is
+    // read once, so its first turn tells what moved since and not that it was first asked.
+    pub(crate) fn silent_for(&self, silent_us: u64) {
+        let Some(state) = self.stream() else {
+            return;
+        };
+        let Some(mut reading) = self.free_reading() else {
+            return;
+        };
+        let tx = self.tx.hold();
+        if self.read_peer(reading.right.lend()) != PeerRead::Quiet {
+            return;
+        }
+        if let Some(counts) = self.stream_socket().peer_counts() {
+            state.counted(&tx, counts);
+            state.silent_for(&tx, silent_us);
+        }
     }
 
     // A send half another holder has is that holder's to tell of as it lets go. One that is free
@@ -329,19 +372,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // The question of room now (`Self::room_for` waits on it): the link writes what its ring has
-    // published as far
-    // as the stream takes it now, and has room while its ring has room for a frame as long as the
-    // longest: a stream that is full shows as a ring that is. A ring that owes the stream nothing
+    // published as far as the stream takes it now, and has room while its ring has room for a frame
+    // as long as the longest: a stream that is full shows as a ring that is. A ring that owes the stream nothing
     // is held only by the frames the session holds lent, which the session's own sends settle (a
     // message joins its open batch, or the batch is sent and its room lent again, as zenoh-pico
-    // appends to the batch its one write buffer holds or flushes it first), so it has room. The
-    // question waits for the send half whatever its message, as a send does: the half is a ring,
-    // not a transmit lock. Its holders are a send on the link, which the place the link's sends
-    // are made under (the face's or the session's) keeps from standing beside this question, and
-    // the read's writes, which never wait. A message that finds no room is the sender's to wait
-    // for, with none of the session's holds: nothing of it is numbered or written yet. A link that
-    // has ended answers room, so the send that follows reports the end. With `lend` the room is
-    // taken as it is found, lent under the same hold that found it.
+    // appends to the batch its one write buffer holds or flushes it first), so a message that may
+    // join one has room. One that asks for bytes of its own (`lend`) has room where it is lent
+    // them, so a ring whose every frame is lent has none for it whatever it owes: told there was, its
+    // sender would write nothing and wait for nothing. The question waits for the send half
+    // whatever its message, as a send does: the half is a ring, not a transmit lock. Its holders are
+    // a send on the link, which the place the link's sends are made under (the face's or the
+    // session's) keeps from standing beside this question, and the read's writes, which never wait.
+    // A message that finds no room is the sender's to wait for, with none of the session's holds:
+    // nothing of it is numbered or written yet. A link that has ended answers room, so the send that
+    // follows reports the end. With `lend` the room is taken as it is found, lent under the same
+    // hold that found it.
     pub(super) fn room_now(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
@@ -358,22 +403,33 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         {
             match tx.region().lend_clear(usize::MAX, self.headroom(), lane) {
                 Clear::Granted(lent) => return (free, Some(lent)),
-                // Held by the frames the session holds lent, as below.
-                Clear::Full => return (free, None),
+                Clear::Full => return (RoomAnswer::at_once(LinkRoom::Congested), None),
                 Clear::Owed => {}
             }
         }
-        self.write_owed(&tx);
+        self.room_owed(&tx, lend, lane)
+    }
+
+    // The room of a link that may owe its stream, which is written first (`Self::room_now`).
+    // Out of line: a send whose link owes nothing is lent its room in one take of the ring.
+    #[inline(never)]
+    fn room_owed(
+        &self,
+        tx: &TxHold<'_, C>,
+        lend: bool,
+        lane: TxLane,
+    ) -> (RoomAnswer, Option<TxLent>) {
+        let free = RoomAnswer::at_once(LinkRoom::Free);
+        self.write_owed(tx);
         if self.unwritable() {
             return (free, None);
         }
-        let lent = if lend {
-            tx.region().lend_for(usize::MAX, self.headroom(), lane)
+        let (room, lent) = if lend {
+            let lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
+            (lent.is_some(), lent)
         } else {
-            None
+            (tx.region().has_room_for(lane) || !self.owes_held(tx), None)
         };
-        let room =
-            lent.is_some() || (!lend && tx.region().has_room_for(lane)) || !self.owes_held(&tx);
         if room {
             (free, lent)
         } else {
@@ -387,8 +443,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // owes as its peer reads, as zenoh-pico's send waits in its socket's write. The ring is let go
     // of across the wait. Each wait counts at least a tick of the link's service, so a stream whose
     // answer of room its writes do not bear out still spends the wait, and no more than is left of
-    // it. Every other session asks
-    // with no wait, its owner waiting with the session's holds let go of.
+    // it. Bytes the session holds lent come back by its own send, so where the link owes nothing there
+    // is no wait. Every other session asks with no wait, its owner waiting with the session's holds let
+    // go of.
     pub(super) fn room_for(
         &self,
         lend: bool,
@@ -400,16 +457,46 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         loop {
             let (answer, lent) = self.room_now(lend, lane);
             let left_us = wait_us.saturating_sub(waited_us);
-            if answer.room != LinkRoom::Congested || left_us == 0 {
+            if answer.room != LinkRoom::Congested || left_us == 0 || (lend && !self.owes()) {
+                // The send that waited is one its link failed, however the link ended.
+                #[cfg(wz_waits_in_call)]
+                if waited_us > 0 && self.unwritable() {
+                    self.tx.hold().note_ended_a_wait();
+                }
                 let answer = RoomAnswer {
                     room: answer.room,
                     waited_us,
                 };
                 return (answer, lent);
             }
-            let (_, took_us) = self.stream_socket().wait_writable(left_us);
+            let took_us = self.wait_writable_ahead(left_us);
             waited_us = waited_us.saturating_add(took_us.max(SERVICE_WAIT_US).min(left_us));
         }
+    }
+
+    /// The wait of [`Self::room_for`] for the stream's room, `left_us` at most: how long it took.
+    /// Where the one thread that sends is the one that reads the link, the link is read ahead
+    /// meanwhile and the wait ends as its peer leaves, the link then failed.
+    fn wait_writable_ahead(&self, left_us: u64) -> u64 {
+        #[cfg(wz_waits_in_call)]
+        if Self::READS_AHEAD {
+            let mut took_us = 0u64;
+            while let Some(input) = self.read_ahead() {
+                let left_us = left_us.saturating_sub(took_us);
+                let (woke, waited_us) = self.stream_socket().wait_to_write(left_us, input);
+                took_us = took_us.saturating_add(waited_us);
+                match woke {
+                    WriteWake::Input if left_us > 0 => {}
+                    WriteWake::PeerLeft => {
+                        self.fail(&self.tx.hold(), SocketFault::PEER_LEFT);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            return took_us;
+        }
+        self.stream_socket().wait_writable(left_us).1
     }
 }
 

@@ -606,6 +606,50 @@ fn a_cycle_with_no_frame_is_no_new_data_through_its_door() {
     }
 }
 
+/// A silence past the profile's timeout is told by the cycles without a frame while it lasts, and
+/// not by the frame that ends it, which says how long it was. A repeated frame and a damaged one
+/// end none, so each says the timeout. Turned red by a timeout judged on the silence before the
+/// frame, whatever the frame.
+#[test]
+fn the_frame_that_ends_a_silence_says_its_length_and_no_timeout() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx = receiver(Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let said = |frame: &[u8], now: u64| {
+            let (rc, v) = judge(&rx, 0, frame, now);
+            assert_eq!(rc, Z_OK);
+            assert_ne!(v.has & ZEXT_E2E_HAS_SILENCE, 0);
+            (v.status, v.timeout, v.silence_ms)
+        };
+        let (_, first, _, _) = protect(&tx, 0, b"p", 64);
+        assert_eq!(judge(&rx, 0, &first, 0).1.status, ZEXT_E2E_FIRST);
+        let mut lasting = zext_e2e_verdict_t::default();
+        let loaned = zext_e2e_receiver_loan(&rx);
+        assert_eq!(
+            zext_e2e_receiver_judge_no_data(loaned, 0, 90, &mut lasting),
+            Z_OK
+        );
+        assert_eq!((lasting.timeout, lasting.silence_ms), (true, 90));
+
+        let (_, next, _, _) = protect(&tx, 0, b"p", 64);
+        assert_eq!(said(&next, 100), (ZEXT_E2E_OK, false, 100));
+        assert_eq!(said(&next, 200), (ZEXT_E2E_REPEATED, true, 100));
+        let (_, mut damaged, _, _) = protect(&tx, 0, b"p", 64);
+        *damaged.last_mut().expect("a frame has bytes") ^= 1;
+        assert_eq!(said(&damaged, 210), (ZEXT_E2E_INTEGRITY, true, 110));
+        // Four more made and not sent: the step is above the profile's gap.
+        for _ in 0..4 {
+            protect(&tx, 0, b"p", 64);
+        }
+        let (_, far, _, _) = protect(&tx, 0, b"p", 64);
+        assert_eq!(said(&far, 300), (ZEXT_E2E_OUT_OF_RANGE, false, 200));
+
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 /// A field part the profile lists to expect is judged against the expected values through the
 /// doors: a frame of another kind is an integrity failure with its own bit. Turned red by a
 /// listed part left unjudged, or by a mismatch reported under another bit.

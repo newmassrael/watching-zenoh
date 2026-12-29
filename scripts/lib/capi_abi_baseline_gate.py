@@ -836,14 +836,16 @@ def unit_of(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs:
     already: every use is expanded and every #if taken, so two programs of one digest declare the same
     functions and types, whatever the macros they were made of say. With each line goes whether a
     package header holds it, since only a declaration of one is in the population, and no line number,
-    which a comment moves."""
+    which a comment moves. A file the program names (an assert's __FILE__) is named from the include
+    directory it was found under, so the digest is the same in every checkout of the headers."""
     macros: dict[str, str] = {}
     included: set[str] = set()
     program = hashlib.sha256("\0".join([READER, ZIG_VERSION, *target_flags, *(
         flag for flag in flags if not flag.startswith(("-I", "-D")))]).encode())
     places: dict[str, str | None] = {}
     path, arm_header, was = None, False, False
-    text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
+    named_from = [f"-fmacro-prefix-map={flag[2:]}=." for flag in flags if flag.startswith("-I")]
+    text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, *named_from, "probe_head.c"], work)
     for line in text.splitlines():
         if line.startswith("# ") and '"' in line:
             named = line.split('"')[1]
@@ -3062,11 +3064,14 @@ def judge_kept(old: dict | None, facts: dict, major: int, rev: int,
 
 def kept_findings(text: str, base: dict, facts: dict, major: int, rev: int) -> list[str]:
     """What tells the baseline 'base', whose file holds 'text', from the one --write would leave of
-    'facts' at the core's 'major' and 'rev': its numbers, each addition and break, and else its bytes."""
+    'facts' at the core's 'major' and 'rev': its numbers, each addition and break, and else its bytes, but
+    the digest under READ_FROM: that says what --write may take again without reading it, moves with this
+    file's own bytes, and is no fact of the surface."""
     adds, breaks = classify(base, as_held(base, facts), set(base.get("open_enums", [])))
     found = (document_findings(base, major, rev) + [f"break: {line}" for line in breaks]
              + [f"addition: {line}" for line in adds])
-    if not found and text != json.dumps(judge_kept(base, facts, major, rev, None)[0], indent=1) + "\n":
+    left = {**judge_kept(base, facts, major, rev, None)[0], READ_FROM: base.get(READ_FROM)}
+    if not found and text != json.dumps(left, indent=1) + "\n":
         found = ["not the bytes --write writes of it: rewrite it with --write"]
     return found
 
@@ -3353,6 +3358,15 @@ def selftest_facts(header: str, outside: str | None = None,
             flags = [f"-I{other}"]
         return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], flags, [str(work.resolve())],
                         recorded=recorded)
+
+
+def selftest_digest(header: str, target: str) -> str:
+    """The digest of a fixture header read from an include directory of its own, another at each call."""
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tree:
+        work, include = pathlib.Path(tmp), pathlib.Path(tree) / "include"
+        write_tree(include, {"held.h": header})
+        flags, dirs = stage(work, Population(name="fixture", target=target, roots=(include,), entries=("held.h",)))
+        return unit_of(TARGETS[target]["flags"], flags, work, dirs, EVERY_NAME).digest
 
 
 def selftest_prover(header: str, included: dict[str, str] | None = None):
@@ -3802,6 +3816,13 @@ def selftest_kept(expect) -> None:
            and found(grown, facts("z_a", door=1)) == ["break: function zext_b removed"]
            and len(found(first, facts("z_a"), 8)) == 1
            and len(found(first, facts("z_a"), 7, json.dumps(first))) == 1)
+    dated = {**first, READ_FROM: "of another reader"}
+    # Red when a baseline whose declarations stand is refused for the digest of the program it was read of.
+    expect("a kept baseline read of a program of another digest holds the same surface",
+           found(dated, {**facts("z_a"), READ_FROM: "of this reader"}) == [])
+    expect("CONTROL: and is refused where one byte of a declaration is another, or of anything else it holds",
+           found(dated, {**facts("z_a"), "functions": {"z_a": "int z_a(voie)"}, READ_FROM: "of this reader"}) != []
+           and len(found(dated, facts("z_a"), 7, (json.dumps(dated, indent=1) + "\n").replace("z_a(void)", "z_a(voie)"))) == 1)
 
 
 def selftest_kept_door(expect) -> None:
@@ -4300,6 +4321,14 @@ def cmd_selftest() -> int:
     expect("and so is a declaration a package header takes over from another's",
            "z_told" not in selftest_facts('#include "in.h"\n', included={"in.h": outside}, recorded=noted)["functions"]
            and "z_told" in selftest_facts('#include "outside.h"\n', outside, recorded=noted)["functions"])
+    asserted = "#include <assert.h>\nstatic inline void z_held(int a) { assert(a > 0); }\n"
+    # Red when a program that names its file is told by the directory its header lies in.
+    expect("the program of one header is the same read from two directories, though its assert names its file",
+           all(selftest_digest(asserted, target) == selftest_digest(asserted, target)
+               for target in ("x86_64-linux-gnu", "x86-windows")))
+    expect("CONTROL: and another program where the assert asks another thing",
+           selftest_digest(asserted, "x86_64-linux-gnu")
+           != selftest_digest(asserted.replace("> 0", "> 1"), "x86_64-linux-gnu"))
     noted = {**document(1, 1, [], [], selftest_facts(SELFTEST_HEADER)), READ_FROM: None, "functions": {"z_told": ""}}
     expect("a baseline that records no program is not taken", "z_told" not in again(SELFTEST_HEADER)["functions"])
     valued = selftest_facts(SELFTEST_INCLUDES + "#include <stdbool.h>\ntypedef enum z_e { Z_E = 5 } z_e;\n" + "".join(

@@ -15,6 +15,7 @@ use core::ffi::c_int;
 
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::sock_stream_link::FamilySocket;
+use wz_runtime_coop::stream_link::WriteWake;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::LostCause;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -145,6 +146,10 @@ impl FamilySocket for PosixFamilySocket {
         (room, crate::PosixClock.now_us().saturating_sub(started))
     }
 
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        crate::net::wait_to_write(self.fd, timeout_us, input)
+    }
+
     // The sending half alone, as a TCP stream's (`PosixTcpSocket::shutdown`).
     fn shutdown(&self) {
         // SAFETY: plain system call on this socket's own descriptor. A stream already shut is
@@ -197,6 +202,8 @@ pub(crate) fn bind_and_listen<A>(
     address: &A,
     length: libc::socklen_t,
 ) -> Result<(), LinkOpenError> {
+    // Told with the code the system left, as every port refused is.
+    let refused = |errno| refused(errno).with_code(Some(errno));
     set_nonblocking(fd, true).map_err(refused)?;
     // SAFETY: `address` is a live socket address of the socket's family, `length` bytes of it.
     if unsafe { libc::bind(fd, (address as *const A).cast(), length) } != 0 {

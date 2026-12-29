@@ -91,10 +91,25 @@
 
 /* The record buffers, decided in Round 3495. RECEIVE is the protocol's maximum, 2^14: a peer
  * that did not negotiate the record size limit (RFC 8449; rustls 0.23, which zenohd 1.10.1
- * links, does not implement it) may send a record that large. SEND is ours to bound: a
+ * links, does not implement it) may send a record that large.
+ *
+ * SEND is ours to bound, and it bounds this end's certificate chain: the library writes each
+ * message of the handshake whole in this buffer, the Certificate message with every certificate of
+ * the chain among them (`vendor/mbedtls/library/ssl_tls13_generic.c` @
+ * `static int ssl_tls13_write_certificate_body(`). A chain that does not fit makes no session, so
+ * `wz_tls_identity_from_pem` refuses it where it is read.
+ *
+ * On a host, whose authorities' chains are RSA (WZ_TLS_RSA), it is the longest message a record of
+ * the protocol carries as this library writes one: the content and its type byte are padded to a
+ * multiple of 16 (`MBEDTLS_SSL_CID_TLS1_3_PADDING_GRANULARITY`), so 16,384 bytes of content would go
+ * out as 16,400, past the 2^14 + 1 a peer takes (RFC 8446 section 5.4). Elsewhere it is a
  * negotiated batch (1,024 on the fixed-memory profile) with its 2-byte length, or this end's own
  * handshake flight, whichever is larger. */
 #define MBEDTLS_SSL_IN_CONTENT_LEN  16384
+#if defined(WZ_TLS_RSA)
+#define MBEDTLS_SSL_OUT_CONTENT_LEN 16383
+#else
 #define MBEDTLS_SSL_OUT_CONTENT_LEN 1500
+#endif
 
 #endif /* WZ_TLS_MBEDTLS_CONFIG_H */

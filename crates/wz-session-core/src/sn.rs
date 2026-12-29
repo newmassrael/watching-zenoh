@@ -427,6 +427,17 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
             })
     }
 
+    /// How far every channel's count is on in all, wrapping: another where a frame was numbered on any
+    /// of them. Compiled where its reader is, a unicast session's link.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    pub(crate) fn numbered(&self) -> Sn {
+        self.counts
+            .as_ref()
+            .iter()
+            .flatten()
+            .fold(0, |sum: Sn, count| sum.wrapping_add(*count))
+    }
+
     /// The number the next frame of `(priority, reliable)` takes, read and not taken.
     #[inline(always)]
     pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
@@ -459,6 +470,24 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
     pub fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn {
         let ring = self.ring;
         self.mint_on(priority, reliable, ring)
+    }
+
+    /// Take `sn`, read on the ring, for a frame of `(priority, reliable)`: the one after it is the
+    /// channel's next, and any between the channel's next and it is left out.
+    #[cfg(any(test, all(feature = "transport-fragmentation", wz_data_send)))]
+    #[inline(always)]
+    pub fn take(&mut self, priority: crate::qos::Priority, reliable: bool, sn: Sn) {
+        let left_out = sn.wrapping_sub(self.count(priority, reliable)) & self.ring;
+        let counts = self.counts.as_mut();
+        let row = Self::row(counts.len(), priority);
+        if let Some([best_effort, reliable_count]) = counts.get_mut(row) {
+            let count = if reliable {
+                reliable_count
+            } else {
+                best_effort
+            };
+            *count = count.wrapping_add(left_out).wrapping_add(1);
+        }
     }
 
     /// Every conduit and channel's next frame numbered `sn`, read on the ring.
@@ -584,24 +613,62 @@ pub enum RxAdmit {
     Stale,
 }
 
-/// Whether a forward gap on the reliable channel ends the link under `mode`
-/// (the `reliable-gap-reconnect` policy). `peer_declarations_final` is whether
-/// the peer's initial declarations are settled: their end has arrived, or, under
-/// `until-declarations-synced-when-begun` on a link this node accepted, the
-/// peer let a quiet window pass without beginning any
-/// (`SessionLinkActions::peer_declarations_settled`). A pure decision: the
-/// caller has already established that the frame is a reliable-channel gap.
-pub const fn reacts_to_gap(
+/// The number admitted last on a channel before `sn`, which its gate found `missing` numbers past
+/// the next ([`RxAdmit`]), on the ring of `mask`.
+// Read where a face puts a message together out of its chains: the session's receive and a group's.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close"
+        )
+    )
+))]
+pub(crate) fn last_before(mask: Sn, sn: Sn, missing: u32) -> Sn {
+    decrement(mask, sn.wrapping_sub(from_wire(u64::from(missing))))
+}
+
+/// What a forward jump of a link's reliable channel comes to ([`on_gap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapEnd {
+    /// The link stays, and what the peer declared is read as before.
+    Passes,
+    /// The link stays, and a declaration of the peer's may be among what the jump skipped: its
+    /// rows are read as missing one ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]).
+    MissesDeclarations,
+    /// The link ends as lost.
+    EndsLink,
+}
+
+/// What a forward gap on the reliable channel does under `mode` (the `reliable-gap-reconnect`
+/// policy), the peer's initial declarations being `synced` or not
+/// (`SessionLinkActions::peer_synced`). On a link that does not bring each message once
+/// (`brings_each_once`) a jump is the host's or the network's, whose cause a new link does not
+/// mend, so under the values that wait for the declarations none ends it: what it may have taken
+/// of them, first ones or later changes, is held as missed instead. A pure decision: the caller has
+/// already established that the frame is a reliable-channel gap.
+pub const fn on_gap(
     mode: crate::policy::ReliableGapReconnect,
-    peer_declarations_final: bool,
-) -> bool {
+    synced: bool,
+    brings_each_once: bool,
+) -> GapEnd {
     use crate::policy::ReliableGapReconnect as Mode;
     match mode {
-        Mode::Off => false,
+        Mode::Off => GapEnd::Passes,
         Mode::UntilDeclarationsSynced | Mode::UntilDeclarationsSyncedWhenBegun => {
-            !peer_declarations_final
+            if !brings_each_once {
+                GapEnd::MissesDeclarations
+            } else if synced {
+                GapEnd::Passes
+            } else {
+                GapEnd::EndsLink
+            }
         }
-        Mode::Always => true,
+        Mode::Always => GapEnd::EndsLink,
     }
 }
 
@@ -1223,6 +1290,27 @@ mod tests {
         let unsized_form: &mut PlaceSn = &mut every;
         assert_eq!(unsized_form.mint(Priority::DEFAULT, false), 10);
         assert_eq!(every.count(Priority::DEFAULT, false), 11);
+    }
+
+    /// A number taken for a frame is behind the channel's next where one between was left out, on
+    /// a ring that turned or not, and the count is kept past the ring. Turned red by a count that
+    /// moves by one whatever was taken, by one cut to the ring, or by one that moves the other
+    /// channel's.
+    #[test]
+    fn a_number_taken_ahead_leaves_out_the_ones_before_it() {
+        use crate::qos::Priority;
+        let mut one = ConduitSn::new(0, 0x7F);
+        one.start_at(0x7F + 0x7F);
+        one.take(Priority::DEFAULT, true, 0x7E);
+        assert_eq!(one.next(Priority::DEFAULT, true), 0x7F, "the next one");
+        one.take(Priority::DEFAULT, true, 0);
+        assert_eq!(one.next(Priority::DEFAULT, true), 1, "one left out");
+        assert_eq!(one.count(Priority::DEFAULT, true), 0x7F + 0x7F + 3);
+        assert_eq!(
+            one.next(Priority::DEFAULT, false),
+            0x7E,
+            "the other channel"
+        );
     }
 
     /// A place of a conduit for each priority numbers each by its own row, whatever priorities the
@@ -1951,20 +2039,32 @@ mod tests {
         );
     }
 
-    /// Every cell of the decision: `off` never reacts, `always` always does,
-    /// and `until-declarations-synced` reacts only while the peer's initial
-    /// declarations have not all arrived.
+    /// Every cell of the decision: `off` never reacts, `always` always does, and
+    /// `until-declarations-synced` ends a link that brings each message once until the peer's
+    /// initial declarations are over, and ends no other, whose jump is a declaration missed.
     #[test]
     fn a_reliable_gap_reacts_by_mode_and_peer_final() {
         use crate::policy::ReliableGapReconnect as Mode;
-        assert!(!reacts_to_gap(Mode::Off, false));
-        assert!(!reacts_to_gap(Mode::Off, true));
-        assert!(reacts_to_gap(Mode::UntilDeclarationsSynced, false));
-        assert!(!reacts_to_gap(Mode::UntilDeclarationsSynced, true));
-        assert!(reacts_to_gap(Mode::UntilDeclarationsSyncedWhenBegun, false));
-        assert!(!reacts_to_gap(Mode::UntilDeclarationsSyncedWhenBegun, true));
-        assert!(reacts_to_gap(Mode::Always, false));
-        assert!(reacts_to_gap(Mode::Always, true));
+        use GapEnd::{EndsLink, MissesDeclarations, Passes};
+        for (synced, once, until) in [
+            (false, true, EndsLink),
+            (true, true, Passes),
+            (false, false, MissesDeclarations),
+            (true, false, MissesDeclarations),
+        ] {
+            for (mode, end) in [
+                (Mode::Off, Passes),
+                (Mode::UntilDeclarationsSynced, until),
+                (Mode::UntilDeclarationsSyncedWhenBegun, until),
+                (Mode::Always, EndsLink),
+            ] {
+                assert_eq!(
+                    on_gap(mode, synced, once),
+                    end,
+                    "{mode:?}, synced: {synced}, a link that brings each once: {once}"
+                );
+            }
+        }
     }
 
     /// `TxSn::mint` returns the advertised `next_*` and advances per

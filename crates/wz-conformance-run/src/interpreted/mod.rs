@@ -25,7 +25,7 @@ use sce_rust_runtime::test::{
     CodecRefusal, Codecs, ComponentMachine, Configuration, Crossing, Endpoint, Message,
     ModuleParameters, TestCase, TracePayload, TraceRefusal,
 };
-use wz_conformance_suite::ats::{case_needs, case_path};
+use wz_conformance_suite::ats::{case_needs, case_path, committed_suite_document, SUITE_PATH};
 use wz_conformance_suite::documents::DOCUMENTS;
 use wz_conformance_suite::structure::Structure;
 
@@ -39,10 +39,17 @@ use source::{attribute, is, only, required, Source};
 use value::{message, Datum, Record, Type};
 use wire::Wire;
 
-const SUITE: &str = "ats/zenoh_conformance.scxml";
 const PORTS: &str = "ats/ports/";
 /// The name of the main test component of every configuration.
 const MTC: &str = "mtc";
+
+/// The type name of the messages that are their octets, which no codec writes or reads.
+const OCTETS: &str = "octets";
+
+/// The name of the messages that are their octets, at most `most` of them.
+fn octets_of(most: usize) -> String {
+    format!("{OCTETS}_{most}")
+}
 
 /// The codec of a message a system port carries.
 #[derive(Debug)]
@@ -180,9 +187,14 @@ fn decode(type_name: &str, octets: &[u8]) -> Option<Result<Message, CodecRefusal
     Some(value.map(|value| message(codec.name(), value)))
 }
 
+/// A message that is its octets is encoded as them.
 fn encode(message: &Message) -> Option<Result<Vec<u8>, CodecRefusal>> {
+    let value = message.value_as::<Datum>()?;
+    if let Datum::Octets(octets) = value {
+        return Some(Ok(octets.clone()));
+    }
     let codec = codec_named(message.type_name()).ok()?;
-    Some(codec.encode(message.value_as::<Datum>()?))
+    Some(codec.encode(value))
 }
 
 /// What a message of a record holds: the octets of a codec's, the value of any other.
@@ -364,7 +376,9 @@ pub(crate) fn executable(prepared: &Prepared) -> Result<Executable, String> {
     let read = read.map(ToString::to_string).collect();
     let components = setting.components;
     Ok(Executable {
-        suite: Source::read(SUITE, "test-suite")?.name()?.to_string(),
+        suite: Source::parse(SUITE_PATH, committed_suite_document()?, "test-suite")?
+            .name()?
+            .to_string(),
         test_case: TestCase {
             name: case.name()?.to_string(),
             configuration: setting.configuration,

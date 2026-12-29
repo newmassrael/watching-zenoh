@@ -10,9 +10,10 @@
 //! ([`crate::agg::KeyexprSpaces::take_in`]) before it reads the rows that are left.
 //! Without it such a reader would go on under a name the id had before.
 //!
-//! The names are kept as the list alone says them. An alias of an id that only
-//! another link of the session declared names nothing here, and a reader handed it
-//! says so.
+//! A key written after another id is kept as it was written ([`TakenId::base`]) and
+//! not as what it came to: another link of the session may have had the last word on
+//! that id, in a row that is gone or in one still held. A reader makes the key where
+//! the declaration stood, once it has every word before it.
 //!
 //! An id is 16 bits wide and a list keeps two words of one at most, or one for each
 //! stretch of rows held, so the ids alone end somewhere; what they name does not. A
@@ -26,7 +27,7 @@ use alloc::vec::Vec;
 
 use wz_session_core::passive::Direction;
 
-use crate::agg::{binding_of, IdName, SUPERSEDED_FLOOR};
+use crate::agg::{key_declared, SUPERSEDED_FLOOR};
 use crate::messages::ReadAgainRefused;
 use wz_session_core::passive::PassiveFrame;
 
@@ -40,9 +41,16 @@ pub(crate) struct TakenId {
     /// Who declared it.
     pub(crate) direction: Direction,
     pub(crate) id: u64,
-    /// The key it names from there on, and `None` where it names none.
+    /// The id its key is written after, and `0` for a key written whole.
+    pub(crate) base: u32,
+    /// The key it names from there on, or what is written after `base`; `None` where
+    /// it names none.
     pub(crate) name: Option<Arc<str>>,
 }
+
+/// The packets a key was written after each id in, ascending: where that id's name is
+/// read, though no row held reads it.
+pub(crate) type BaseReads = BTreeMap<u64, Vec<usize>>;
 
 /// The declarations of the rows one list holds no more, in the list's order.
 #[derive(Debug, Default)]
@@ -75,36 +83,34 @@ impl TakenIds {
         packet: impl FnOnce() -> Option<usize>,
         read: Result<&PassiveFrame, &ReadAgainRefused>,
     ) {
-        let declared: Vec<(Direction, u64, Option<Arc<str>>)> = match read {
+        // The packet is told once there is a declaration to keep.
+        let made = |direction, id, base, name| TakenId {
+            produced,
+            packet: 0,
+            direction,
+            id,
+            base,
+            name,
+        };
+        let mut declared: Vec<TakenId> = match read {
             // A row that could not be read again may have declared any id anew.
             Err(_) => self
                 .last_of_each()
                 .filter(|last| last.name.is_some())
-                .map(|last| (last.direction, last.id, None))
+                .map(|last| made(last.direction, last.id, 0, None))
                 .collect(),
-            Ok(frame) => {
-                let mut declared: Vec<(Direction, u64, Option<Arc<str>>)> = Vec::new();
-                for (_, declare) in crate::agg::declares_in(frame) {
-                    let by = frame.direction;
-                    let made = binding_of(by, declare, |space, id| {
-                        let same = |d: Direction, i: u64| d == space && i == id;
-                        let here = declared.iter().rev().find(|(d, i, _)| same(*d, *i));
-                        let name = here.map(|(_, _, name)| name).or_else(|| {
-                            let mut log = self.log.iter().rev();
-                            log.find(|made| same(made.direction, made.id))
-                                .map(|made| &made.name)
-                        });
-                        match name {
-                            Some(Some(name)) => IdName::Key(name),
-                            Some(None) => IdName::NoKey,
-                            None if self.let_go.is_some() => IdName::LetGo,
-                            None => IdName::NoKey,
-                        }
-                    });
-                    declared.extend(made.map(|(id, name)| (by, id, name.map(Arc::from))));
-                }
-                declared
-            }
+            Ok(frame) => crate::agg::declares_in(frame)
+                .filter_map(|(_, declare)| key_declared(declare))
+                .map(|(id, key)| {
+                    let (base, name) = match key {
+                        Some((base, suffix)) => (base, Some(Arc::from(suffix))),
+                        None => (0, None),
+                    };
+                    // An id is 16 bits wide: a wider one names no key.
+                    let base = u32::try_from(base).unwrap_or(u32::MAX);
+                    made(frame.direction, id, base, name)
+                })
+                .collect(),
         };
         if declared.is_empty() {
             return;
@@ -117,21 +123,17 @@ impl TakenIds {
             let_go.produced = let_go.produced.max(produced + 1);
             return;
         }
-        let names = declared.iter().filter_map(|(_, _, name)| name.as_ref());
+        let names = declared.iter().filter_map(|made| made.name.as_ref());
         self.names += names.map(name_bytes).sum::<usize>();
+        for made in &mut declared {
+            made.packet = packet;
+        }
         if self.log.capacity() - self.log.len() < declared.len() {
             // Room for twice as many would be bytes held for nothing.
             let more = declared.len().max(self.log.len() / 8);
             self.log.reserve_exact(more);
         }
-        self.log
-            .extend(declared.into_iter().map(|(direction, id, name)| TakenId {
-                produced,
-                packet,
-                direction,
-                id,
-                name,
-            }));
+        self.log.append(&mut declared);
     }
 
     /// The last declaration of each id.
@@ -174,11 +176,18 @@ impl TakenIds {
         self.log.len() > 2 * self.kept_after_forget + SUPERSEDED_FLOOR
     }
 
-    /// Give up the names no held row was read under: `held` are the packets of the
-    /// rows any list holds, ascending. A name another came after is kept where a
+    /// Where the keys written after an id read what it named: the id, and the packet.
+    pub(crate) fn base_reads(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        let written_after = self.log.iter().filter(|made| made.base != 0);
+        written_after.map(|made| (u64::from(made.base), made.packet))
+    }
+
+    /// Give up the names no held row was read under, and no key kept by any list was
+    /// written after (`bases`): `held` are the packets of the rows any list holds,
+    /// ascending. A name another came after is kept where a
     /// row between the two is held, and is said to be none otherwise; an id that
     /// names nothing any more, and named nothing for a row held, is left out.
-    pub(crate) fn forget_unread(&mut self, held: &[usize]) {
+    pub(crate) fn forget_unread(&mut self, held: &[usize], bases: &BaseReads) {
         let key = |made: &TakenId| (crate::dir_index(made.direction), made.id);
         // The packet of the next declaration of the same id, for each.
         let mut ends: Vec<Option<usize>> = Vec::with_capacity(self.log.len());
@@ -194,11 +203,17 @@ impl TakenIds {
         self.log.retain_mut(|made| {
             let end = ends.next().expect("one for each declaration");
             let read = end.is_none_or(|end| {
-                let first = held.partition_point(|packet| *packet < made.packet);
-                held.get(first).is_some_and(|packet| *packet < end)
+                let first = |among: &[usize]| {
+                    let from = among.partition_point(|packet| *packet < made.packet);
+                    among.get(from).copied()
+                };
+                let written_after = bases.get(&made.id).and_then(|among| first(among));
+                // Which of two in one packet came first is not asked.
+                first(held).is_some_and(|packet| packet < end)
+                    || written_after.is_some_and(|packet| packet <= end)
             });
             if !read {
-                made.name = None;
+                (made.base, made.name) = (0, None);
             }
             let named = made.name.is_some();
             let keep = match kept.get(&key(made)) {
@@ -281,6 +296,7 @@ mod tests {
                     packet: *packet,
                     direction: Direction::A,
                     id: *id,
+                    base: 0,
                     name: name.map(Arc::from),
                 })
                 .collect(),
@@ -297,7 +313,7 @@ mod tests {
     #[test]
     fn a_name_no_held_row_reads_is_said_to_be_none_and_the_last_one_stays() {
         let mut taken = log(&[(10, 7, Some("a")), (20, 7, Some("b")), (30, 7, Some("c"))]);
-        taken.forget_unread(&[15, 40]);
+        taken.forget_unread(&[15, 40], &BaseReads::new());
         assert_eq!(
             said(&taken),
             [(10, 7, Some("a")), (20, 7, None), (30, 7, Some("c"))]
@@ -306,21 +322,21 @@ mod tests {
         assert!(taken.names(Direction::A, 7));
         assert!(!taken.names(Direction::B, 7), "another side's id");
         // With the row under the first gone too, one word says it for both.
-        taken.forget_unread(&[40]);
+        taken.forget_unread(&[40], &BaseReads::new());
         assert_eq!(said(&taken), [(10, 7, None), (30, 7, Some("c"))]);
     }
 
     #[test]
     fn an_id_withdrawn_is_left_out_and_the_log_says_how_far() {
         let mut taken = log(&[(10, 7, Some("a")), (20, 7, None), (30, 8, Some("b"))]);
-        taken.forget_unread(&[25]);
+        taken.forget_unread(&[25], &BaseReads::new());
         assert_eq!(said(&taken), [(10, 7, None), (30, 8, Some("b"))]);
         let far = LeftOut {
             produced: 2,
             packet: 20,
         };
         assert_eq!(taken.left_out(), far);
-        taken.forget_unread(&[25]);
+        taken.forget_unread(&[25], &BaseReads::new());
         assert_eq!(said(&taken), [(30, 8, Some("b"))]);
         assert_eq!(taken.left_out(), far, "it does not go back");
     }
@@ -348,7 +364,7 @@ mod tests {
         spaces.take_in(&[whole(&read)]);
 
         let mut here = log(&[(3, 9, Some("named here")), (20, 7, None)]);
-        here.forget_unread(&[50]);
+        here.forget_unread(&[50], &BaseReads::new());
         assert_eq!(here.left_out().produced, 2);
         let other = log(&[(2, 8, Some("named by the other link"))]);
         let mark = |produced| ListMark {
@@ -429,6 +445,34 @@ mod tests {
         }
     }
 
+    /// One row that declares an id, writes a key after it and declares it again: the
+    /// key is written after the first word. A name only such a key reads is not given
+    /// up, in whatever list it is, until the key itself is.
+    #[test]
+    fn a_key_is_written_after_what_stood_before_its_own_record() {
+        let owners = [0, 1].map(|side| SpaceOwner::Flow { list: 0, side });
+        let mut here = log(&[(10, 5, Some("a")), (10, 9, Some("/x")), (10, 5, Some("b"))]);
+        for made in &mut here.log {
+            made.produced = 0;
+        }
+        here.log[1].base = 5;
+        let mut spaces = KeyexprSpaces::new();
+        spaces.enter_flow(owners);
+        spaces.take_in(&[unread(owners, 0, &here)]);
+        spaces.at_packet(50);
+        let key = |id| spaces.resolve_parts(spaces.here(), Direction::A, id, None);
+        assert_eq!(key(9).as_deref(), Ok("a/x"));
+        assert_eq!(key(5).as_deref(), Ok("b"));
+
+        let mut other = log(&[(10, 5, Some("a")), (30, 5, Some("b"))]);
+        let read_at = |packet| BaseReads::from([(5, Vec::from([packet]))]);
+        other.forget_unread(&[40], &read_at(20));
+        assert_eq!(said(&other), [(10, 5, Some("a")), (30, 5, Some("b"))]);
+        other.forget_unread(&[40], &read_at(31));
+        assert_eq!(said(&other), [(10, 5, None), (30, 5, Some("b"))]);
+        assert_eq!(here.base_reads().collect::<Vec<_>>(), [(5, 10)]);
+    }
+
     /// A declaration written after another id's key: where either side's word for that
     /// id was let go of, the one still known may not be the key it is written after.
     #[test]
@@ -439,6 +483,7 @@ mod tests {
                 Direction::B => peer,
             })
         };
+        use crate::agg::IdName;
         let (key, none, gone) = (IdName::Key("a"), IdName::NoKey, IdName::LetGo);
         for (own, peer) in [(key, none), (none, key), (key, key)] {
             assert_eq!(known(own, peer).as_deref(), Ok("a/b"));

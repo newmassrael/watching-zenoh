@@ -60,6 +60,7 @@ use wz_host_test_support::free_port;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{graceful_terminate, read_captured, ChildGuard};
 
+use super::router_events::until_queryable;
 use super::wz_declared_commander_zenohd_interop::{
     ask_within, dialling_router, printed_certificate, zid_by_the_tool, Client, Party,
     STATUS_REFUSED,
@@ -131,12 +132,6 @@ impl Verb<'_> {
             Self::Close(peer) => format!("close/{peer}"),
         };
         format!("@/{zid}/{whatami}/session/{about}")
-    }
-
-    /// Whether asking the verb again changes nothing, so a query that came back empty may be asked
-    /// again.
-    fn is_read(self) -> bool {
-        matches!(self, Self::Status(_))
     }
 }
 
@@ -329,10 +324,10 @@ const IMAGE_WHATAMI: &str = "peer";
 /// a session: a P-256 handshake takes about a second and a half per role on the kit, and longer
 /// under emulation.
 const IMAGE_BUDGET: Duration = Duration::from_secs(180);
-/// How long a query through the router may wait for the image's reply.
-const IMAGE_QUERY_TIMEOUT_MS: &str = "20000";
-/// How many times a read the image did not answer is asked again.
-const READ_ATTEMPTS: usize = 3;
+/// How long a query through the router may wait for the image's reply: as long as anything the
+/// image does may take ([`IMAGE_BUDGET`]), as its core answers behind a handshake it computes. Each
+/// verb is asked once.
+const IMAGE_QUERY_TIMEOUT_MS: &str = "180000";
 /// The board's MAC under QEMU, as Layer Qz and Layer Qza pin it, and where its listener is on the
 /// emulator's user network.
 const QEMU_MAC: &str = "52:54:00:aa:bb:cc";
@@ -536,7 +531,14 @@ impl ImageTarget {
             );
         }
         // The router forwards a query only once the image's admin queryable is declared on the
-        // router's session: a read about the commander itself is answered once it is.
+        // router's session, so the router is asked for it before the image is asked anything.
+        let mut of = vec![&mut target.router];
+        of.extend(target.qemu.as_mut());
+        until_queryable(
+            &format!("tcp/127.0.0.1:{port}"),
+            &Verb::Status(&commander.zid).key_under(&target.zid, IMAGE_WHATAMI),
+            &mut of,
+        );
         let reachable = target.ask(Verb::Status(&commander.zid));
         assert!(
             reachable.starts_with("{\"verdict\":\"status\""),
@@ -572,19 +574,15 @@ impl PassiveTarget for ImageTarget {
 
     fn ask(&mut self, verb: Verb<'_>) -> String {
         let key = verb.key_under(&self.zid, IMAGE_WHATAMI);
-        let attempts = if verb.is_read() { READ_ATTEMPTS } else { 1 };
-        let mut came = String::new();
-        for _ in 0..attempts {
-            let (replies, text) = ask_within(&self.asker, &key, IMAGE_QUERY_TIMEOUT_MS);
-            if let [one] = replies.as_slice() {
-                return one.clone();
-            }
-            came = format!("{replies:?}\n--- z_get ---\n{text}");
+        let (replies, text) = ask_within(&self.asker, &key, IMAGE_QUERY_TIMEOUT_MS);
+        if let [one] = replies.as_slice() {
+            return one.clone();
         }
         let console = self.console();
         let router = read_captured(&mut self.router_out);
         panic!(
-            "{}: expected one reply to {key}, got {came}\n--- console ---\n{console}\n--- zenohd ---\n{router}",
+            "{}: expected one reply to {key}, got {replies:?}\n--- z_get ---\n{text}\n\
+             --- console ---\n{console}\n--- zenohd ---\n{router}",
             self.name
         );
     }

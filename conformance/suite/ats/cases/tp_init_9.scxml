@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-9 (purposes/transport.toml): an InitSyn that leaves S clear states the default
+  TP-INIT-9 (purposes/transport): an InitSyn that leaves S clear states the default
   resolutions, and the InitAck states no more.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

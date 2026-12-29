@@ -235,7 +235,7 @@ fn spawn_zenohd_with_rest(rest_port: u16) -> (ChildGuard, u16) {
     )
 }
 
-/// Bring a wz client session up against zenohd on `port`.
+/// Bring a wz client session up against zenohd on `port`, which its spawner returned open.
 async fn connect_to_zenohd(port: u16) -> zenoh::Session {
     let mut config = zenoh::Config::default();
     for (key, value) in [
@@ -245,14 +245,9 @@ async fn connect_to_zenohd(port: u16) -> zenoh::Session {
     ] {
         config.insert_json5(key, &value).expect("a client's key");
     }
-    for attempt in 1..=20 {
-        match zenoh::open(config.clone()).await {
-            Ok(session) => return session,
-            Err(_) if attempt < 20 => tokio::time::sleep(Duration::from_millis(100)).await,
-            Err(e) => panic!("wz never opened a session to zenohd: {e}"),
-        }
-    }
-    unreachable!("the loop returns or panics")
+    zenoh::open(config)
+        .await
+        .unwrap_or_else(|why| panic!("wz opened no session to zenohd: {why}"))
 }
 
 /// Open an SSE stream against `addr` for `keyexpr` and return the live socket.

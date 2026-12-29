@@ -609,6 +609,12 @@ CLIENT_TEST_CORRECTIONS = "CLIENT_TEST_PUBLIC_API"
 # the case no public call can state (`OPEN_TEST_PUBLIC_API` there), and the program carries the same
 # replacements here.
 OPEN_TEST_CORRECTIONS = "OPEN_TEST_PUBLIC_API"
+# `z_api_advanced_pubsub_test` drops a link's bytes for longer than the lease and expects the link to
+# hold, which zenoh-pico's once-a-lease look alone does; the integration lane shortens the waits of those
+# cases (`ADVANCED_PUBSUB_WITHIN_THE_LEASE` there, with the reason), and the program carries the same here.
+ADVANCED_PUBSUB_CORRECTIONS = "ADVANCED_PUBSUB_WITHIN_THE_LEASE"
+ROUTED_CORRECTIONS = {"z_client_test": CLIENT_TEST_CORRECTIONS,
+                      "z_api_advanced_pubsub_test": ADVANCED_PUBSUB_CORRECTIONS}
 TEST_BOUND_OF = {"z_client_test": 900.0}
 PROXIED_TESTS = ("z_api_advanced_pubsub_test", "z_api_callback_drop_on_undeclare_test")
 # The loopback ports the test programs listen on by their own text (`Scenario.listens`), which another
@@ -770,7 +776,7 @@ def group_source(group: tuple[str, int] = PICO_GROUP) -> str | None:
 
 PROGRAM_LIST = (
     [test(n, body=None, arms=BOTH_ARMS) for n in ALONE_TESTS]
-    + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
+    + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=ROUTED_CORRECTIONS.get(n))
        for n in ROUTED_TESTS]
     + [test(n, needs_on=on) for n, on in LOCAL_TESTS.items()]
     + [test("z_wildcard_subscription_test"),
@@ -1912,11 +1918,10 @@ LAT_RACE_SITES = {
 }
 
 # The tests that hold the library to its own part of that start-up, each with the order forced and none left to when
-# a thread runs: what a peer declared and the link took off its stack with the answer the open waited for is the
-# session's when the open returns, and a peer that joins is told what the session declared before it came.
+# a thread runs: what a peer sent and the link took off its stack behind the answer the open waited for is handed out,
+# all of it, by the reads after the open, and a peer that joins is told what the session declared before it came.
 LAT_RACE_TESTS = {
-    "an_open_reads_what_its_peer_declared_behind_its_answer": "crates/wz-capi-coop/src/tests/open_answer.rs",
-    "an_open_reads_all_its_peer_declared_behind_its_answer": "crates/wz-capi-coop/src/tests/open_answer.rs",
+    "an_open_leaves_what_its_peer_sent_behind_its_answer_to_the_reads_after_it": "crates/wz-capi-coop/src/tests/open_answer.rs",
     "a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins": "crates/wz-capi-coop/src/tests/queryable.rs",
     "declare_before_peer_is_replayed_when_a_peer_connects": "crates/wz-capi-pico/tests/it/files/listener_multipeer.rs",
 }
@@ -3656,11 +3661,15 @@ MAKEFILE = PICO / "GNUmakefile"
 # pico_windows_package.py's selftest holds it to (docs/design/limit-layers.md).
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
-# The counts past the build's defaults, which are an MCU's, that zenoh-pico's own tests hold a host
-# session to: its client test's ten thousand gets waiting at once, and its multi publisher test's
-# eight hundred samples held at once, each in a block of the payload arena, which holds them beside
-# what else a program holds and twenty of the largest message its make switches build for
-# (configs/profiles/host-peer-ext-admin.conf gives the source of each count and the arena's bytes).
+# The counts zenoh-pico's own tests hold a host session to: its client test's ten thousand gets
+# waiting at once, and its multi publisher test's eight hundred samples held at once, each in a block
+# of the payload arena, which holds them beside what else a program holds (256 blocks of 64 bytes and
+# 32 of 1,040) and twenty of the largest message its make switches build for: ten subscribers, each
+# with a channel of eighty samples, every channel filled before the first is read
+# (`vendor/zenoh-pico/tests/z_multi_pubsub_test.c` @ `test_multi_pub_multi_sub(10, 10);`,
+# `vendor/zenoh-pico/tests/z_multi_pubsub_test.c` @ `#define NUM_MSGS 8`). A build that states none of
+# one holds its declared default, which holds the samples and their bytes, and not the gets, whose
+# source configs/profiles/host-peer-ext-admin.conf gives.
 HOST_PROGRAM_LIMITS = {"MAX_PENDING_QUERIES": 10000, "HELD_SAMPLES": 800, "HELD_PAYLOAD_BYTES": 6106304}
 # The profiles whose libraries zenoh-pico's programs run on: the host profiles' two arms, every
 # night, and host-peer-all's two, which ci.yml's `pico-dll-windows` builds on every push
@@ -3688,10 +3697,17 @@ ARM_BUILD = "pico_build_arm"
 HEADER_BUILD = "pico_build_header_arm"
 
 
-def host_program_env() -> list[str]:
-    """The words that build a library at `HOST_PROGRAM_LIMITS`, each limit's `WZ_LIMIT_<NAME>=<n>`,
-    as a lane hands them to cargo."""
-    return [f"WZ_LIMIT_{name}={value}" for name, value in HOST_PROGRAM_LIMITS.items()]
+def host_limits_past_defaults(decl: dict) -> dict[str, int]:
+    """The counts of `HOST_PROGRAM_LIMITS` past the declared default of their limit, which a build
+    states to hold them."""
+    defaults = {lim["id"]: lim["default"] for lim in decl["limits"]}
+    return {name: value for name, value in HOST_PROGRAM_LIMITS.items() if value > defaults[name]}
+
+
+def host_program_env(decl: dict) -> list[str]:
+    """The words that build a library to hold `HOST_PROGRAM_LIMITS`, `WZ_LIMIT_<NAME>=<n>` of each past
+    its limit's default, as a lane hands them to cargo."""
+    return [f"WZ_LIMIT_{name}={value}" for name, value in host_limits_past_defaults(decl).items()]
 
 
 def shell_function_body(text: str, name: str) -> str | None:
@@ -3705,7 +3721,7 @@ def integration_build_findings(text: str) -> list[str]:
     zenoh-pico's own tests hold a host session to: the arms' function reads them from this module
     (`--host-program-env`) for that arm and hands them, among the arm's environment words, to the
     function that runs its cargo build, which runs cargo under them. A build that states none keeps the
-    defaults, an MCU's, and its client test's ten thousand gets are refused past sixteen."""
+    defaults, and its client test's ten thousand gets are refused past sixteen."""
     body = shell_function_body(text, ARM_BUILD)
     if body is None:
         return [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"]
@@ -3741,15 +3757,18 @@ def profile_values_findings(decl: dict, profile: str, text: str, values: dict[st
     return out
 
 
-def host_limit_findings(profile: str, text: str) -> list[str]:
-    """What keeps the profile `profile` (its text `text`) from stating each count of
-    `HOST_PROGRAM_LIMITS` at that number or more."""
+def host_limit_findings(decl: dict, profile: str, text: str) -> list[str]:
+    """What keeps the profile `profile` (its text `text`) from holding each count of
+    `HOST_PROGRAM_LIMITS`, by the number it states or the limit's declared default where it states
+    none."""
+    defaults = {lim["id"]: lim["default"] for lim in decl["limits"]}
     out = []
     for name, least in HOST_PROGRAM_LIMITS.items():
         stated = re.search(rf"^CONFIG_WZ_LIMIT_{name}=(\d+)[ \t]*$", text, re.M)
-        if stated is None or int(stated[1]) < least:
-            out.append(f"{profile} does not state CONFIG_WZ_LIMIT_{name} at {least} or more, the count "
-                       "zenoh-pico's own tests hold a host session to")
+        held = defaults[name] if stated is None else int(stated[1])
+        if held < least:
+            out.append(f"{profile} holds CONFIG_WZ_LIMIT_{name} at {held}, under the {least} zenoh-pico's "
+                       "own tests hold a host session to")
     return out
 
 
@@ -9118,6 +9137,14 @@ def selftest() -> int:
                                              "z_open_test"))
            and re.search(r"\b_z_\w+|->_\w+", corrected(opener_src.read_text(encoding="utf-8"),
                                                        corrections_of(opener), "z_open_test")) is None)
+    proxied = PROGRAMS["tests/z_api_advanced_pubsub_test.c"]
+    proxied_src = PICO / "tests" / "z_api_advanced_pubsub_test.c"
+    expect("the advanced pubsub test carries the integration lane's waits, each found once",
+           proxied.proxy and proxied.lane_corrections == ADVANCED_PUBSUB_CORRECTIONS and proxied_src.is_file()
+           and not refused(lambda: corrections_of(proxied))
+           and len(corrections_of(proxied)) == 2
+           and not refused(lambda: corrected(proxied_src.read_text(encoding="utf-8"), corrections_of(proxied),
+                                             "z_api_advanced_pubsub_test")))
     lane = ('const X: Build = Build {\n    extra_sources: &[],\n    corrections: &[\n        (\n'
             '            r#"a"#,\n            r#"b"#,\n        ),\n    ],\n};\n')
     expect("a Build of the integration lane is read as its pairs", lane_corrections(lane, "X") == (("a", "b"),))
@@ -9452,8 +9479,8 @@ def selftest() -> int:
             expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
                    "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it",
                    found == [], found)
-        found = host_limit_findings(profile, text)
-        expect(f"{profile} states each count zenoh-pico's own tests hold a host session to", found == [], found)
+        found = host_limit_findings(decl, profile, text)
+        expect(f"{profile} holds each count zenoh-pico's own tests hold a host session to", found == [], found)
     # A program built against a header that states zenoh-pico's local switches compiles in the
     # cases that reach its own session (z_api_matching_test's locality cases, the local cases of
     # z_api_advanced_pubsub_test and z_api_callback_drop_on_undeclare_test, z_api_queryable_test's
@@ -9477,17 +9504,20 @@ def selftest() -> int:
     expect("the push's profiles are read from its job alone, and a workflow without the job is refused",
            push_program_profiles(job_text) == ["a", "a-st"]
            and refused(lambda: push_program_profiles("jobs:\n  other:\n      profile: x\n")))
-    expect("a profile silent on a host count or below it is named, and one at it or past it is not",
-           len(host_limit_findings("p", "")) == len(HOST_PROGRAM_LIMITS)
-           and len(host_limit_findings("p", "CONFIG_WZ_LIMIT_HELD_SAMPLES=18\n")) == len(HOST_PROGRAM_LIMITS)
-           and host_limit_findings("p", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=10000\n"
-                                   "CONFIG_WZ_LIMIT_HELD_SAMPLES=900\n"
-                                   "CONFIG_WZ_LIMIT_HELD_PAYLOAD_BYTES=6106304\n") == [])
+    past = list(host_limits_past_defaults(decl))
+    gets = "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=10000\n"
+    expect("a profile silent on a host count its default is under, or that states one below it, is named, and "
+           "one at it, past it or silent where the default holds it is not",
+           past == ["MAX_PENDING_QUERIES"]
+           and len(host_limit_findings(decl, "p", "")) == 1
+           and len(host_limit_findings(decl, "p", gets + "CONFIG_WZ_LIMIT_HELD_SAMPLES=18\n")) == 1
+           and host_limit_findings(decl, "p", gets) == []
+           and host_limit_findings(decl, "p", gets + "CONFIG_WZ_LIMIT_HELD_SAMPLES=900\n") == [], past)
     kconfigs = {lim.get("kconfig") for lim in decl["limits"]}
-    words = host_program_env()
-    expect("the host counts are one word each, named as the build reads a declared limit",
+    words = host_program_env(decl)
+    expect("the host counts past a default are one word each, named as the build reads a declared limit",
            dict(word.split("=", 1) for word in words)
-           == {f"WZ_LIMIT_{name}": str(value) for name, value in HOST_PROGRAM_LIMITS.items()}
+           == {f"WZ_LIMIT_{name}": str(HOST_PROGRAM_LIMITS[name]) for name in past}
            and all(word.split("=", 1)[0] in kconfigs for word in words), words)
     found = integration_build_findings(WZ_BUILDS.read_text(encoding="utf-8"))
     expect("wz-builds.sh builds the integration arm's library at the counts zenoh-pico's own tests hold a "
@@ -10443,7 +10473,7 @@ def main(argv: list[str]) -> int:
                 raise Refusal("a record of seconds says the run it was read of (--source)")
             return cmd_record(args.record_seconds, args.source)
         if args.host_program_env:
-            print(" ".join(host_program_env()))
+            print(" ".join(host_program_env(wz_config.load_decl())))
             return 0
         if arguments_refused(args):
             print(__doc__, file=sys.stderr)

@@ -1,5 +1,5 @@
 {
- "about": "What a python script's runs reach, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_run_reach_reads_as_the_python_reader_does): for each case's text, run with the options a call site gives (given; null: the whole script, as an importer's run reads it), imported by code that uses its names used or by every call site of the shell text sites running it as scripts/lib/x.py, each site a run of its own, the reader must give the case's options (whether its modes are read) and the paths those runs name.",
+ "about": "What a python script's runs reach, read by lane_digest.py (selftest): for each case's text, run with the options a call site gives (given; null: the whole script, as an importer's run reads it), imported by code that uses its names used or by every call site of the shell text sites running it as scripts/lib/x.py, each site a run of its own, the reader must give the case's options (whether its modes are read) and the paths those runs name.",
  "cases": [
   {
    "case": "a run given an option whose branch surely returns reaches nothing after it",

@@ -835,12 +835,13 @@ fi
 #
 # Through scripts/lib/validate_once.py, which replays a pass recorded for the
 # same content of what the validator reads, and runs it otherwise; its
-# docstring lists what that is. A commit that moves none of it (a round
-# descriptor, a document, a script) replays the pass of the commit it stands on.
+# docstring lists what that is. A commit that stages none of it (a round
+# descriptor, a document, a script) is not asked for (`--commit`): a finding there
+# is the tree's it stands on, and the state that lands is pre-push gate 2's.
 if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "pre-commit: mnemosyne-cli not on PATH — install with" >&2
     echo "  cargo install --path /path/to/mnemosyne/crates/mnemosyne-cli" >&2
     exit 1
 fi
 
-exec python3 -I scripts/lib/validate_once.py
+exec python3 -I scripts/lib/validate_once.py --commit

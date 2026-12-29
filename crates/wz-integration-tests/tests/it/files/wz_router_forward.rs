@@ -307,6 +307,7 @@ fn wz_router_routes_a_wz_query_to_a_wz_queryable_on_another_face() {
     );
     let (mut querier, finalized) = match answered {
         Ok((guard, mut reader, _)) => {
+            until_said(&qabl_guard, &mut qabl_reader, "QUERYABLE FIRED");
             let finalized =
                 wait_for_substring(&mut reader, "FINAL RECEIVED", Duration::from_secs(5));
             (Some(guard), finalized)

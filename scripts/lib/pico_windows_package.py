@@ -825,7 +825,7 @@ THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_TH
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `drawn` in the package, which holds each accept;
-# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
+# `concurrent-reads`, `lease-beside-read` and `thread-names` are of the multi-threaded arm alone, which each capability
 # implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
 # when a send waits for another and not what it sends, nor `prepared-group-puts`, whose puts go to
@@ -861,6 +861,7 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
+    "lease-beside-read",
     "listen-in-background", "multicast-loopback", "multicast-send-hold",
     "prepared-group-puts",
     "push-runs", "query-replies-with-final",
@@ -1050,7 +1051,8 @@ APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "wcslen", "strchr", "strstr", "malloc", "free",
     "realloc", "fmod", "fmodf",
-    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
+    "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "DllMain",
+    "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
@@ -4757,6 +4759,24 @@ def arm_header(decl: dict, features: list[str], env: dict[str, str], platform: s
     return header
 
 
+def width_statement(decl: dict, plan: dict, arch: str) -> dict:
+    """The conformance statement of the build `plan` resolves for the width `arch`: the plan's own,
+    which is a 64-bit library's, with each limit the build takes another default of on a target of
+    32-bit addresses (`[limit.narrow]`) as that library has it, so the statement a package carries
+    is the one its library answers (`wz_config.env_statement`)."""
+    try:
+        platform = wz_config.platform_of_triple(decl, ARCHES[arch][0])
+        width = wz_config.platform_width_env(decl, platform)
+        if not wz_config.narrow_addresses(width):
+            return plan["statement"]
+        # A preset's statement is of its own build, without what `--with` adds to it.
+        own = [feature for feature in plan["features"] if feature not in plan["with"]]
+        return wz_config.env_statement(decl, "pico", own, {**plan["env"], **width},
+                                       plan["statement"]["derived_from"])
+    except ValueError as err:
+        raise Refusal(f"the statement of the {arch} library: {err}") from err
+
+
 def package_header(decl: dict, features: list[str], env: dict[str, str], arch: str) -> str:
     """The `zenoh-pico/config.h` a package of `arch` carries: the arm's header (`arm_header`)
     rendered for the declared platform of that width, so a switch zenoh-pico's Windows port has not
@@ -6705,6 +6725,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     multi = THREAD_SWITCH in features
     header = package_header(decl, features, plan["env"], arch)
+    plan = {**plan, "statement": width_statement(decl, plan, arch)}
     env = product_env({**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances()),
                        **licensing_env(licensing)}, naming.product_version)
 
@@ -7826,7 +7847,7 @@ def build_libraries(reading_dir: pathlib.Path, only: list[str] | None = None) ->
     kept = reading_dir / SIZE_LIBRARIES
     shutil.rmtree(kept, ignore_errors=True)
     red: set[str] = set()
-    like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
+    like_limits = statement_limits(width_statement(decl, like_plan, arch), f"{LIKE_PROFILE}'s build statement")
     facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
              for library in libraries}
     differs = {library: reference_mismatch(plan, facts[library]) for library in libraries}
@@ -11718,17 +11739,17 @@ def selftest() -> int:
                 return path
 
             def limits_of(plan: dict) -> tuple[str | None, str | None]:
-                return plan["env"].get("WZ_LIMIT_HELD_SAMPLES"), plan["env"].get("WZ_LIMIT_HELD_HELLOS")
+                return plan["env"].get("WZ_LIMIT_MAX_PENDING_QUERIES"), plan["env"].get("WZ_LIMIT_HELD_HELLOS")
 
-            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_HELD_SAMPLES=100", "CONFIG_WZ_LIMIT_HELD_HELLOS=7")
-            more = fragment("more", "CONFIG_WZ_LIMIT_HELD_SAMPLES=200")
+            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=100", "CONFIG_WZ_LIMIT_HELD_HELLOS=7")
+            more = fragment("more", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=200")
             merged = resolve_profile_file(decl, kept, (fewer, more))
             turned = resolve_profile_file(decl, kept, (more, fewer))
             expect("of two fragments beside a profile file that state one symbol the later one's value stands, over "
                    f"the profile's, and what one alone states stands wherever it is ({limits_of(merged)}, "
                    f"{limits_of(turned)})",
                    limits_of(merged) == ("200", "7") and limits_of(turned) == ("100", "7")
-                   and limits_of(outside_plan) == ("800", None) and merged["features"] == outside_plan["features"])
+                   and limits_of(outside_plan) == ("10000", None) and merged["features"] == outside_plan["features"])
             expect("the statement of a build with fragments names the profile file and each of them, in their order",
                    merged["statement"]["derived_from"]["inputs"] == [kept.name, fewer.name, more.name]
                    and turned["statement"]["derived_from"]["inputs"] == [kept.name, more.name, fewer.name]
@@ -11771,6 +11792,27 @@ def selftest() -> int:
                and preset_plan["said"] == "the library's default build for the preset `zenoh-pico`"
                and preset_plan["statement"]["derived_from"] == {"kind": "presets",
                                                                 "inputs": ["zenoh-pico_defconfig"]})
+        # A package of the 32-bit width states the limits its library takes there, and its header says
+        # the same; what `--with` adds stays out of the statement in either width.
+        narrow = wz_config.narrow_defaults(decl["limits"])
+        wide_limits, narrow_limits = (statement_limits(width_statement(decl, preset_plan, arch), arch)
+                                      for arch in ("x64", "x86"))
+        expect("the x86 package's statement is the plan's with each limit's default for 32-bit addresses, "
+               "and the x64 one's the plan's own",
+               width_statement(decl, preset_plan, "x64") is preset_plan["statement"]
+               and narrow and narrow_limits == {**wide_limits, **narrow} != wide_limits)
+        expect("the header of either width states the limits of its statement",
+               all(f"#define {wz_config.ZEXT_LIMIT_PREFIX}{lid} {limits[lid]}\n"
+                   in package_header(decl, preset_plan["features"], preset_plan["env"], arch)
+                   for arch, limits in (("x64", wide_limits), ("x86", narrow_limits)) for lid in narrow))
+        with_udp = resolve_preset(decl, wz_config.PICO_BENCH_ORIGINAL, ("udp-listen",))
+        expect("a preset with a feature added states its own build in the x86 width too",
+               width_statement(decl, with_udp, "x86")["digest"]
+               == width_statement(decl, preset_plan, "x86")["digest"])
+        told = {**preset_plan, "env": {**preset_plan["env"], **{wz_config.TARGET_WIDTH_STATED_BY: "33"}}}
+        expect("the width of a package is its target's, whatever the environment says",
+               width_statement(decl, told, "x86")["digest"]
+               == width_statement(decl, preset_plan, "x86")["digest"])
     expect("no option measures every width, and --arch one",
            measure_selection([]) == list(ARCHES) and measure_selection(["--arch", "x86"]) == ["x86"])
     for options in (["--arch"], ["--arch", "arm64"], ["--form", "single"], ["--arch", "x64", "--arch", "x86"]):
@@ -13670,9 +13712,7 @@ def selftest() -> int:
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
         # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
         # computes from them and no profile states, or takes one of their numbers as its default
-        # (`default_from`), which it follows where no profile states it, or grows with one of them
-        # (`[limit.grows_with]`), which the two profiles then state apart by exactly the declared
-        # share of that switch's difference and by nothing else.
+        # (`default_from`), which it follows where no profile states it.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
@@ -13684,13 +13724,9 @@ def selftest() -> int:
         numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
 
         def unexplained(env: dict[str, str], base_env: dict[str, str]) -> list[str]:
-            """What two environments state apart beyond the numbers of zenoh-pico's value switches
-            and the limits that grow with them by their declared share."""
-            differ = {key for key in set(env) | set(base_env) if env.get(key) != base_env.get(key)}
-            grown = wz_config.grown_apart(twin_decl, env, base_env)
-            followed = {key for key, finding in grown.items() if finding is None}
-            return sorted(differ - numbers - followed - set(grown)) + [
-                finding for finding in grown.values() if finding is not None]
+            """What two environments state apart beyond the numbers of zenoh-pico's value switches."""
+            return sorted({key for key in set(env) | set(base_env) if env.get(key) != base_env.get(key)}
+                          - numbers)
 
         arm_values = {}
         arm_envs = {}
@@ -13708,28 +13744,10 @@ def selftest() -> int:
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
                    and set(base_plan["features"]) <= set(arm_plan["features"])
                    and not left)
-        # A limit that grows with a value switch is held to its share: the arm's number changed
-        # alone, the switch changed alone, or the base's number changed alone is a finding, and
-        # the two changed together by the declared share is none.
-        grown = {lim["kconfig"]: (lim["grows_with"]["each"], symbols[lim["grows_with"]["per"]])
-                 for lim in twin_decl["limits"] if "grows_with" in lim}
-        expect("a layout arm's limits grow with a value switch only where the declaration says so",
-               bool(grown) and {per for _, per in grown.values()} <= value_symbols)
         arm_env, base_env = arm_envs["host-peer-admin"]
-
-        def moved(env: dict[str, str], key: str, by: int) -> dict[str, str]:
-            return {**env, key: str(int(env[key]) + by)}
-
-        for held, (each, per) in grown.items():
-            for word, env, base in (
-                    ("the arm's number", moved(arm_env, held, 16), base_env),
-                    ("the switch", moved(arm_env, per, 1), base_env),
-                    ("the base's number", arm_env, moved(base_env, held, -16))):
-                found = unexplained(env, base)
-                expect(f"{word} moved alone leaves {held} apart by other than its share ({found})",
-                       len(found) == 1 and held.removeprefix("WZ_LIMIT_") in found[0])
-            expect(f"{held} and {per} moved together by the declared share are no finding",
-                   unexplained(moved(moved(arm_env, per, 3), held, 3 * each), base_env) == [])
+        found = unexplained({**arm_env, "WZ_LIMIT_HELD_SAMPLES": "800"}, base_env)
+        expect(f"a limit no value switch of zenoh-pico's anchors, stated by an arm alone, is named ({found})",
+               found == ["WZ_LIMIT_HELD_SAMPLES"])
         # The package may hold more than its twin of a limit a session opens under: what it
         # declares past the number a session opens at is its capacity, and the zenoh-pico each is
         # compared with is built at what their sessions open at.

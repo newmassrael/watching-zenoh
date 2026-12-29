@@ -21,7 +21,7 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::QosLevels;
-use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+use wz_session_core::session_tables::own_key::{Asking, FilterAsk, RowAsk};
 use wz_session_core::session_tables::{FilterFacts, KeyexprRef, ListenerAsk, RowHoldRefused};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
@@ -844,13 +844,14 @@ fn publish_on(
     )
 }
 
-/// [`publish_on`], its row asked for `ask`.
-fn publish_asking(
+/// [`publish_on`], its filter's row put as `ask` states it.
+fn publish_asking<'a>(
     engine: &SimEngine,
-    keyexpr: &str,
+    keyexpr: &'a str,
     held: Option<HeldDeclaration>,
-    ask: RowAsk<'_, '_, crate::BuiltCallback<wz_capi_port::PortCallbacks>>,
+    mut ask: FilterAsk<'a>,
 ) -> Result<(FilterId, Loan), DeclareRefusal> {
+    let ask = RowAsk::WriteFilter(&mut ask);
     engine
         .declare_row(keyexpr, super::filter_key(held), EntityLinks::ANY, ask)
         .map(|(row, loan)| (row.row_id(), loan))
@@ -1521,20 +1522,11 @@ fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
     use super::ROUTER_ZID;
     use wz_session_core::WhatAmI;
 
-    let asking = |asks| match super::publisher_ask(super::levels_to(Locality::Remote), false) {
-        RowAsk::WriteFilter {
-            plane, word, plain, ..
-        } => RowAsk::WriteFilter {
-            plane,
-            word,
-            timeout_ms: 0,
-            node: None,
-            aggregate: false,
-            asks,
-            schema: None,
-            plain,
-        },
-        listener => listener,
+    let asking = |asks| {
+        let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), false);
+        ask.aggregate = false;
+        ask.asks = asks;
+        ask
     };
     for (whatami, routed) in [(WhatAmI::Router, true), (WhatAmI::Peer, false)] {
         each_seed(|seed| {

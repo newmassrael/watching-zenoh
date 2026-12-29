@@ -596,6 +596,62 @@ fn a_write_filter_past_its_planes_count_is_refused_and_asks_nothing() {
     });
 }
 
+/// A session that states no limit takes every publisher the build holds, each on a key of its own the
+/// session declared, and every other key the build holds beside them, and refuses the next of each as
+/// a full table; a row given back takes it. The router is told each publisher's Interest. Turned red
+/// by a table lent fewer rows than the build's bound, or by a place of a row past the words the
+/// session keeps of its filters (`filter_verdicts`) or of its rows told (`RowPlaces`).
+#[test]
+fn a_session_that_states_no_limit_takes_every_publisher_and_key_of_the_build() {
+    use wz_session_core::caps;
+    let sim = Sim::new(0x5eed_a001);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = open_under(&sim, SessionLimits::defaults());
+    sim.rest(&engine);
+    let asked = router.seen(|s| s.interests);
+    let mut keys = Vec::new();
+    let mut filters = Vec::new();
+    for at in 0..caps::MAX_PUBLISHERS.min(caps::MAX_DECLARED_KEYEXPRS) {
+        let key = format!("demo/many/{at}");
+        keys.push(
+            engine
+                .acquire_keyexpr(&key)
+                .unwrap_or_else(|refused| panic!("key {at}: {refused:?}")),
+        );
+        filters.push(
+            filter(&engine, FilterPlane::Subscribers, &key)
+                .unwrap_or_else(|refused| panic!("publisher {at}: {refused:?}")),
+        );
+        sim.rest(&engine);
+    }
+    assert_eq!(
+        router.seen(|s| s.interests),
+        asked + filters.len(),
+        "the router is asked for each"
+    );
+    assert_eq!(
+        filter(&engine, FilterPlane::Subscribers, "demo/many/past"),
+        Err(Refusal::TableFull)
+    );
+    for at in keys.len()..caps::MAX_DECLARED_KEYEXPRS {
+        keys.push(
+            engine
+                .acquire_keyexpr(&format!("demo/many/{at}"))
+                .unwrap_or_else(|refused| panic!("key {at}: {refused:?}")),
+        );
+        sim.rest(&engine);
+    }
+    assert_eq!(
+        engine.acquire_keyexpr("demo/many/past").map(drop),
+        Err(Refusal::TableFull)
+    );
+    engine.undeclare_write_filter(filters.pop().expect("a publisher"));
+    keys.pop().expect("a key").release(&*engine);
+    sim.rest(&engine);
+    assert!(engine.acquire_keyexpr("demo/many/past").is_ok());
+    assert!(filter(&engine, FilterPlane::Subscribers, "demo/many/past").is_ok());
+}
+
 /// A write filter that asks the peers nothing spends an entity id of its own: one that finds none
 /// left is refused for it and gives its row back, so with ids again the next filter takes that row
 /// in a table of one. Turned red by a refusal that keeps the row, which refuses the next one as a
@@ -1115,6 +1171,46 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                 .is_ok(),
             "the row given back takes it"
         );
+    });
+}
+
+/// A session whose config states no limit holds as many tokens, and as many liveliness
+/// subscribers, as it holds subscribers, each on a key of its own and all at once: a program of
+/// upstream's, whose session bounds neither, is refused none of them. The one past each table is
+/// refused as before. Turned red by a default of either limit, or of the declared keys', under
+/// what the entities need.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_session_of_no_stated_limit_holds_as_many_tokens_as_subscribers() {
+    let held = wz_session_core::caps::MAX_SUBSCRIPTIONS;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let token = |at: usize| {
+            engine
+                .declare_entity_on_wire(
+                    &format!("demo/t/{at}"),
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| declared.id)
+        };
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let watch =
+            |at: usize| declare_liveliness_subscriber(&engine, &format!("demo/ls/{at}"), &dropped);
+        for at in 0..held {
+            assert!(token(at).is_ok(), "token {at} of {held}");
+            assert!(watch(at).is_ok(), "liveliness subscriber {at} of {held}");
+        }
+        sim.reads_until(&engine, "the router to see every token", || {
+            router.seen(|s| s.tokens.len()) == held
+        });
+        assert_eq!(token(held), Err(Refusal::TableFull), "one token more");
+        assert_eq!(watch(held), Err(Refusal::TableFull), "one watcher more");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.tokens.len()), held, "nothing was sent");
     });
 }
 
@@ -2044,6 +2140,64 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
                 );
             }
         }
+    });
+}
+
+/// What a client's session declares, or undeclares, behind a key its link was still owed for want of
+/// room, as the link's writer is lost: the owed key is written ahead of it and takes the failure,
+/// and the call answers it all the same, as its own message goes to no peer either. A refused
+/// declaration keeps no block of its key. Every case is judged before any is reported. Turned red by
+/// a decision that reads its link's failure off its own writes alone, which a face put out of the
+/// view by the owed key is not asked for (`Legs::left_view`, `Replays::settle_owed`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn a_call_behind_a_key_its_lost_link_was_owed_answers_the_failure() {
+    use super::sim::STAND_IN_AT;
+    each_seed(|seed| {
+        let mut answered_as_sent = std::vec::Vec::new();
+        for &told in Told::EVERY {
+            for undeclares in [false, true] {
+                let sim = Sim::new(seed);
+                let _router = sim.stand_in(CatchAll::None);
+                let engine = sim.open(sim.config().with(|config| CoopConfig {
+                    whatami: WhatAmI::Client,
+                    ..config
+                }));
+                let standing = undeclares.then(|| {
+                    told.declare(&engine)
+                        .expect("CONTROL: a link that takes it")
+                });
+                // A session that waits for room between two asks of its own reaches the end of its
+                // wait on the world's clock, which nothing else here moves.
+                #[cfg(wz_told_at_once)]
+                sim.spend_idle_waits();
+                sim.withhold_datagram_room(STAND_IN_AT);
+                let _owed = engine.acquire_keyexpr("demo/owed");
+                sim.give_datagram_room(STAND_IN_AT);
+                sim.lose_writes_to(STAND_IN_AT);
+                let used = engine.key_counts().used;
+                let answered = match standing {
+                    None => {
+                        let refused = told.declare(&engine).err();
+                        refused == Some(Refusal::ExceedsCapacity)
+                            && engine.key_counts().used == used
+                    }
+                    Some(Made::Key(hold)) => hold.release(&*engine),
+                    Some(Made::Entity(row)) => {
+                        engine.undeclare_entity(row) == wz_capi_port::Retraction::Unsent
+                    }
+                    // As zenoh-pico's, it answers nothing of its send.
+                    Some(Made::Filter) => true,
+                };
+                if !answered {
+                    answered_as_sent.push((told, undeclares));
+                }
+            }
+        }
+        assert!(
+            answered_as_sent.is_empty(),
+            "seed {seed:#x}: answered as sent, (what, undeclared): {answered_as_sent:?}"
+        );
     });
 }
 

@@ -16,8 +16,8 @@ them. The session policy `link-activation` decides which.
   `if (opts.auto_start_read_task) {`): a session opened without its read task is connected or
   bound and reads nothing until the task starts.
 
-Neither has an open that returns before its links: `at-first-run` is an extension of wz's, and the
-default of every build and preset is upstream's `at-open`.
+Neither has an open that returns before its links: `at-first-run` and `dials-at-first-run` are
+extensions of wz's, and the default of every build and preset is upstream's `at-open`.
 
 ## 2. The feature
 
@@ -38,14 +38,27 @@ Under `at-first-run`, whoever drives the session:
    a loss; the links' first replays carry what was declared. A step is a read of the library's read
    task or of a task the program runs, `zext_session_step`, `zp_read` and `zp_spin_once`, and, for
    the first alone, `zp_send_keep_alive` and `zp_send_join`; a put, a declaration and a get are none;
-3. links that do not come up close the session: a step answers `ZEXT_ERR_SESSION_CLOSED`, as does
-   `zext_session_task_run`, and `zext_session_get_state` answers the code `z_open` would have
-   answered (`open_failure`, with `session-state`). The start of the library's task does not wait for
+3. links that do not come up close the session: the step that finds it, as each after it, answers
+   the code `z_open` would have answered, as does `zext_session_task_run`, and
+   `zext_session_get_state` answers it too (`open_failure`, with `session-state`);
+   `zp_spin_once`, which answers no code, answers `false`. The start of the library's task does not wait for
    them. The session reads `ZEXT_SESSION_STARTING` until what an open waits for came;
 4. a session never stepped, or a task withdrawn before it runs (`zext_session_task_cancel`), has no
    link, and its close has none to end;
 5. the time the config gives its connection counts from the first step, so a program that steps late
    is not refused for the time it did not run.
+
+Under `dials-at-first-run` the open makes the first part of that turn, the ports and the groups, and
+refuses one it requires as `at-open` does; the first step makes the second, the dial
+(`OpenUntil::PortsStand`, `OpenTurn`). A session that dials nothing is open at its open. A write is
+taken from the open on where the session listens, as zenoh-pico's peer takes one with no peer yet, and
+refused until its link is up where it only dials.
+
+Where the open does not wait for its links, under these values or because the application drives the
+session, a config of zenoh-pico's API that states neither connect key dials without end, a client as a
+peer: the one dial of a client's default is there for an open that
+could then fail, and a client started before the node it dials would end at it. A stated time is that
+time, and a node stated required (`exit_on_failure`) is dialled once where no time is.
 
 A port told to be tried again until its time is over (`listen/timeout_ms`) is tried again inside the
 first step, as an open tries it. A session `zext_open` leaves prepared hands its links on to its first
@@ -55,8 +68,8 @@ of `docs/size/steps/open-engine-driven.md`, section 5.
 ## 4. Costs
 
 No byte, table, row or allocation: the byte that says what a session's links wait for
-(`links_held`) holds the opening too. A build whose domain leaves `at-first-run` out holds none of the
-steps' opening.
+(`links_held`) holds the opening too. A build whose domain leaves `at-first-run` and
+`dials-at-first-run` out holds none of the steps' opening.
 
 ## 5. Tests
 

@@ -64,4 +64,4 @@ pub use state::{
     StateLock,
 };
 #[cfg(feature = "advanced-recovery")]
-pub use state::{PeriodicList, RecoveryRequest, SourceTag};
+pub use state::{RecoveryRequest, SourceTag};

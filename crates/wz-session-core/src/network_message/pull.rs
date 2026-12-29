@@ -17,6 +17,7 @@ use sce_forge_runtime::codec::SceReader;
 /// and not past it, and whether `each` ended it with a record still unread. A transport message
 /// begins where the last record ends and is the batch's to read. `each` is asked whether it takes a
 /// record that follows one it was handed, and a Request, before it is read ([`EachRecord::takes`]),
+/// whether it leaves one that answers a get, or a Declare ([`EachRecord::leaves_answer`]),
 /// what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself, and,
 /// once the read of a Request or of a reply has returned, whether it reads on
 /// ([`EachRecord::asked_read`]).
@@ -40,11 +41,25 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
         let (follows, request) = (at != 0, is_request(mid));
-        if (follows || request) && !each.takes(follows, request) {
+        // What is left of the frame is the most the Request's bytes can be.
+        if (follows || request) && !each.takes(follows, request.then_some(cursor.remaining())) {
+            core::hint::cold_path();
+            return Ok((at, true));
+        }
+        let ahead = payload.get(at..).unwrap_or_default();
+        if ahead
+            .first()
+            .is_some_and(|header| super::may_be_left(*header))
+            && each.leaves_answer(ahead)
+        {
+            core::hint::cold_path();
             return Ok((at, true));
         }
         let mut alone = false;
         if asks && is_push(mid) {
+            // A Push the host knows by its bytes is at the front, asked of before the walk is made: a
+            // walk is made for the other kinds and for the first Push of a key.
+            core::hint::cold_path();
             if !asked {
                 let known = each.take_known(payload.get(at..).unwrap_or_default());
                 if known != 0 {
@@ -66,6 +81,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             return Ok((read(&cursor), true));
         }
         if alone {
+            core::hint::cold_path();
             each.read_alone(payload.get(at..read(&cursor)).unwrap_or_default());
         }
     }
@@ -170,6 +186,9 @@ fn lend_next<'f, E: EachRecord<'f>>(
         }
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_INTEREST => {
+            if each.passes_interest() {
+                return pass_interest(rules, cursor);
+            }
             lend_view::<wz_codecs::interest::InterestView<'f>, E>(rules, cursor, each)
         }
         // Read and judged, and handed over as itself only where a heap host reads it
@@ -204,8 +223,7 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     cursor: &mut SceCursor<'f>,
     each: &mut E,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    let passed = V::passed(each);
-    V::lend(rules, cursor, passed, |view| {
+    V::lend(rules, cursor, |view| {
         #[cfg(all(
             feature = "codec-frame",
             feature = "codec-request",
@@ -230,6 +248,8 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
             feature = "storage-profile"
         ))]
         if let Some(sender) = each.sender() {
+            // A group's record alone has one.
+            core::hint::cold_path();
             view.scope(sender);
         }
         hand_over(
@@ -293,20 +313,11 @@ fn refuse<'f, E: EachRecord<'f>>(each: &mut E, one: WalkedRecord<'_, 'f>) {
     feature = "rx-control"
 ))]
 trait LentView<'f>: Sized {
-    /// Whether `each` does nothing with a record of the kind, asked before it is read: such a one is
-    /// passed (`passed` of [`Self::lend`]). Asked of the kinds a consumer may pass alone.
-    #[inline(always)]
-    fn passed<E: EachRecord<'f>>(_each: &mut E) -> bool {
-        false
-    }
-
     /// Read one at `cursor`, judge it by the owned rule, `rules` being the link's, and answer what
-    /// `hand` does of it, which is not called of a record that does not decode or is refused, nor of
-    /// one `passed`.
+    /// `hand` does of it, which is not called of a record that does not decode or is refused.
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
 
@@ -363,13 +374,39 @@ fn lend_where_read<'f>(
     cursor: &mut SceCursor<'f>,
     lend: impl FnOnce(
         &mut SceReader<'f>,
-        &mut crate::ext_admit::ReadHook<'_, 'f>,
+        &mut crate::ext_admit::ChainAdmission<'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(envelope));
-    hook.read(cursor, lend)
-        .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
+    match hook.read(cursor, lend) {
+        Ok(handed) => handed,
+        Err(error) => {
+            core::hint::cold_path();
+            hook.admitted(Err(error))
+        }
+    }
+}
+
+/// An Interest the consumer passes ([`EachRecord::passes_interest`]), read at `cursor` and judged as
+/// one handed is, and handed to nobody. One body for every consumer, apart from the read of one
+/// handed: it lends no view, so it fills no place to lend one from.
+#[cfg(feature = "rx-control")]
+#[inline(never)]
+fn pass_interest(
+    rules: crate::ext_admit::ChainRules,
+    cursor: &mut SceCursor<'_>,
+) -> Result<(), crate::parse_error::InboundParseError> {
+    lend_where_read(
+        rules,
+        crate::ext_admit::NetworkEnvelope::Interest,
+        cursor,
+        |reader, hook| {
+            // What the read refused is the frame's verdict, which the reader keeps.
+            let _ = wz_codecs::interest::InterestView::read_with(reader, hook);
+            Ok(())
+        },
+    )
 }
 
 /// Hand the `view` a record of [`lend_where_read`] was read as, where its frame was read clean.
@@ -396,7 +433,6 @@ impl<'f> LentView<'f> for PushRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        _passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let mut view = Self::default();
@@ -419,7 +455,6 @@ impl<'f> LentView<'f> for super::RequestRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        _passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let mut view = Self::default();
@@ -454,7 +489,6 @@ impl<'f> LentView<'f> for super::ResponseRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        _passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         let mut view = Self::default();
@@ -466,9 +500,16 @@ impl<'f> LentView<'f> for super::ResponseRead<'f> {
         WalkedRecord::Lent(crate::driver_loop::RecordView::Response(self))
     }
 
+    // An error that names no key is about the query its request id names, so no key is asked of:
+    // the rule of an owned one (`crate::namespace`).
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     fn admit(&mut self, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.keyed(&mut self.view.keyexpr)
+        let named = crate::wireexpr_resolve::ViewedParts::of(&self.view.keyexpr.body);
+        let no_key = matches!(
+            self.view.body,
+            wz_codecs::response::ResponseViewVariant::CodecZenohErr(_)
+        ) && matches!((named.id, named.suffix), (0, None | Some("")));
+        no_key || ingress.keyed(&mut self.view.keyexpr)
     }
 }
 
@@ -477,7 +518,6 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        _passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
@@ -502,7 +542,6 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        _passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
@@ -543,15 +582,9 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
 
 #[cfg(feature = "rx-control")]
 impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
-    #[inline(always)]
-    fn passed<E: EachRecord<'f>>(each: &mut E) -> bool {
-        each.passes_interest()
-    }
-
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(
@@ -561,12 +594,7 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
             // Returned, not read into a default of the view: a refused Interest leaves the default
             // behind it, so a place made first is the whole view filled once more.
             |reader, hook| {
-                let read = Self::read_with(reader, hook);
-                if passed {
-                    return Ok(());
-                }
-                // The place it is lent from is filled past the question, so a passed one fills none.
-                let mut view = read;
+                let mut view = Self::read_with(reader, hook);
                 hand_read(reader, &mut view, hand)
             },
         )
@@ -587,7 +615,6 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,
-        _passed: bool,
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_where_read(

@@ -51,10 +51,11 @@ use core::sync::atomic::AtomicU64;
 
 use crate::plane_lock::LockFamily;
 use crate::round::PlaneCalls;
-use crate::sample::QosLevel;
 use crate::wire_id::RequestId;
 
-pub use crate::query_rows::{FinalHold, FinalHolds, HeldFinals, RowAnswer, UnsentFinal, OWN_PLACE};
+pub use crate::query_rows::{
+    FinalHold, FinalHolds, FinalTurn, HeldFinals, RowAnswer, RowFinal, UnsentFinal, OWN_PLACE,
+};
 
 /// The generation a query asked by the session's OWN get is held and answered under: no link ever
 /// has it ([`QueryPlane::next_generation`] steps over it), so a reply or a Final under it goes to
@@ -89,10 +90,12 @@ impl<'a, C: PlaneCalls> OwnFinalHold<'a, C> {
         self.rid
     }
 
-    /// Let go of the row's hold: the Final's QoS when it was owed and no queryable asked holds it.
-    pub fn release(mut self) -> Option<QosLevel> {
-        let plane = self.plane.take()?;
-        plane.with_holds(|holds| holds.release(LOCAL_QUERY, self.rid))
+    /// Let go of the row's hold: the Final's QoS when it was owed and no queryable asked holds it, and
+    /// whether a reply of the get did not go ([`FinalHolds::end_turn`]).
+    pub fn release(mut self) -> FinalTurn {
+        self.plane.take().map_or_else(FinalTurn::default, |plane| {
+            plane.with_holds(|holds| holds.end_turn(LOCAL_QUERY, self.rid, Some(false), false))
+        })
     }
 }
 
@@ -163,7 +166,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
     }
 
     /// One reply or Final of a query was dropped: the place it came by now holds a session other
-    /// than the one its request id lives in.
+    /// than the one its request id lives in, or its link took no Final for another reason than room.
     pub fn note_stale(&self) {
         self.stale.fetch_add(1, Ordering::Relaxed);
     }

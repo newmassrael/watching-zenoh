@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-KE-3", words = ["A key expression ... it matches", 'a chunk "**" ... none included', "Two key expressions intersect when one key is in both sets"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/**/c."
+when = "The LT sends Pushes on a/c, a/b/c, a/b/b/c and a/b/d."
+then = "The UT indicates the samples on a/c, a/b/c and a/b/b/c, and none on a/b/d."

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a config's doors and its document state of a session's policies, composed as each is
-//! stated.
+//! What a config's doors and its document state of a session's policies, composed once, by an open.
 //!
 //! An open runs under one snapshot: the ABI's opening policy, the profile in force over it, the
 //! document's statements over that, and the caller's own over all ([`crate::policy_document`]).
-//! [`StatedPolicies`] holds that snapshot from the first statement on, so an open reads it where it
-//! lies and composes nothing. Beside it lie two bits a policy, for whether the document and
-//! whether a door of the caller states it: what a statement of a lower layer leaves alone, and
-//! what is carried when the layers below change.
+//! [`StatedPolicies`] holds the values stated, each at its policy's place, and beside them two bits
+//! a policy, for whether the document and whether a door of the caller states it. A door that moves
+//! a layer composes nothing: the profile in force is the open's to hand ([`StatedPolicies::over`]).
 //!
 //! No statement is held that the build refuses (`admitted_place`), so an open refuses none.
 
@@ -102,12 +100,13 @@ fn carried(held: &SessionPolicy, base: &SessionPolicy, places: Layered) -> Sessi
     composed
 }
 
-/// The policies a config states, composed: see the module. Nothing stated is no snapshot, so a
-/// config that states nothing is written as few bytes and lends an open the ABI's own.
+/// The policies a config states: see the module.
 #[derive(Clone, Copy, Debug)]
 pub struct StatedPolicies {
-    /// What an open runs under, once anything is stated.
-    composed: Option<SessionPolicy>,
+    /// The value of each policy a layer states, a door's where both do; what it holds of any other
+    /// is no statement. None before the first, so a config that states nothing is written as few
+    /// bytes.
+    values: Option<SessionPolicy>,
     /// The policies the document states, those a door states over it among them.
     document: Layered,
     /// The policies the caller's own doors state.
@@ -124,45 +123,45 @@ impl StatedPolicies {
     /// A config that states nothing.
     pub const fn new() -> Self {
         Self {
-            composed: None,
+            values: None,
             document: Layered::NONE,
             doors: Layered::NONE,
         }
     }
 
-    /// What an open runs under: `unstated`, the ABI's opening policy, where nothing is stated.
-    pub fn over<'s>(&'s self, unstated: &'s SessionPolicy) -> &'s SessionPolicy {
-        self.composed.as_ref().unwrap_or(unstated)
+    /// What an open runs under whose profile in force, over the ABI's opening policy, is `base`:
+    /// `None` for `base` itself, where nothing is stated.
+    pub fn over(&self, base: &SessionPolicy) -> Option<SessionPolicy> {
+        let stated = self.document.with(self.doors);
+        let values = self.values.as_ref().filter(|_| stated != Layered::NONE)?;
+        Some(carried(values, base, stated))
     }
 
-    /// `base`, the profile now in force over the ABI's opening policy, in place of the one the
-    /// statements were made over: each stays over it.
-    pub fn start_from(&mut self, base: &SessionPolicy) {
-        let held = self.composed.as_ref().unwrap_or(base);
-        self.composed = Some(carried(held, base, self.document.with(self.doors)));
-    }
-
-    /// The statements of the document let go, and `base` in place of what they were made over: what
-    /// the caller's own doors state stays.
-    pub fn leave_document(&mut self, base: &SessionPolicy) {
+    /// The statements of the document let go: what the caller's own doors state stays.
+    pub fn leave_document(&mut self) {
         self.document = Layered::NONE;
-        self.start_from(base);
     }
 
-    /// `value` stated for the policy whose id's bytes are `policy` by a door of the caller, over
-    /// `base` where nothing was stated yet, in place of an earlier statement of the policy:
-    /// `false`, and nothing written, for one the build refuses (`admitted_place`).
-    pub fn admit(&mut self, base: &SessionPolicy, policy: &[u8], value: &[u8]) -> bool {
+    /// `value` stated for the policy whose id's bytes are `policy` by a door of the caller, in
+    /// place of an earlier statement of the policy: `false`, and nothing written, for one the build
+    /// refuses (`admitted_place`). `opening` is the snapshot the caller's sessions open under where
+    /// nothing is stated: the values start as its own, and no open reads one no layer states.
+    pub fn admit(&mut self, opening: &SessionPolicy, policy: &[u8], value: &[u8]) -> bool {
         let Some((place, entry, at)) = admitted_place(policy, value) else {
             return false;
         };
         self.doors.state(place);
-        entry.select_place(self.composed.get_or_insert(*base), at)
+        entry.select_place(self.values.get_or_insert(*opening), at)
     }
 
     /// [`Self::admit`] of the document, which states each policy once: `false` for a second
     /// statement of one too. What a door states of the policy stays over it.
-    pub fn admit_of_document(&mut self, base: &SessionPolicy, policy: &[u8], value: &[u8]) -> bool {
+    pub fn admit_of_document(
+        &mut self,
+        opening: &SessionPolicy,
+        policy: &[u8],
+        value: &[u8],
+    ) -> bool {
         let Some((place, entry, at)) = admitted_place(policy, value) else {
             return false;
         };
@@ -170,47 +169,26 @@ impl StatedPolicies {
             return false;
         }
         self.document.state(place);
-        self.doors.states(place) || entry.select_place(self.composed.get_or_insert(*base), at)
+        self.doors.states(place) || entry.select_place(self.values.get_or_insert(*opening), at)
     }
 
     /// What the document states with nothing of the caller's doors, for [`Self::state_document`] to
-    /// state again: `None` where a door states one of its policies too, whose value the snapshot
-    /// holds in place of the document's. `base` is the document's own profile over the ABI's opening
-    /// policy, and `profiled` whether a door named another, which the snapshot starts from.
-    pub fn document_alone(&self, base: &SessionPolicy, profiled: bool) -> Option<Self> {
-        if self.doors == Layered::NONE && !profiled {
-            return Some(*self);
-        }
-        self.document_past_doors(base)
-    }
-
-    /// [`Self::document_alone`] of a config a door of the caller stated a policy or a profile of.
-    // Out of line: a config is most often handed its document alone.
-    #[cold]
-    #[inline(never)]
-    fn document_past_doors(&self, base: &SessionPolicy) -> Option<Self> {
-        if self.document.without(self.doors) != self.document {
-            return None;
-        }
-        let held = self.composed.as_ref().unwrap_or(base);
-        Some(Self {
-            composed: Some(carried(held, base, self.document)),
-            document: self.document,
+    /// state again: `None` where a door states one of its policies too, whose value is held in place
+    /// of the document's.
+    pub fn document_alone(&self) -> Option<Self> {
+        let alone = self.document.without(self.doors) == self.document;
+        alone.then_some(Self {
             doors: Layered::NONE,
+            ..*self
         })
     }
 
     /// The document `kept` states alone ([`Self::document_alone`]) stated of a config that holds
-    /// none, as reading it would: what the caller's doors state stays over it, and so does the
-    /// profile the snapshot starts from where `profiled` says a door named it.
-    pub fn state_document(&mut self, kept: &Self, profiled: bool) {
-        self.composed = match (&self.composed, &kept.composed) {
-            (Some(held), Some(kept_in)) if profiled => {
-                let stated = kept.document.without(self.doors);
-                Some(carried(kept_in, held, stated))
-            }
-            (Some(held), Some(kept_in)) => Some(carried(held, kept_in, self.doors)),
-            (held, kept_in) => kept_in.or(*held),
+    /// none, as reading it would: what the caller's doors state stays over it.
+    pub fn state_document(&mut self, kept: &Self) {
+        self.values = match (&self.values, &kept.values) {
+            (Some(held), Some(stated)) => Some(carried(held, stated, self.doors)),
+            (held, stated) => stated.or(*held),
         };
         self.document = kept.document;
     }
@@ -233,13 +211,13 @@ impl StatedPolicies {
 
     fn stated_where(&self, states: impl Fn(usize) -> bool) -> PolicySet {
         let mut set = PolicySet::new();
-        if let Some(composed) = &self.composed {
+        if let Some(values) = &self.values {
             for (place, entry) in POLICIES
                 .iter()
                 .enumerate()
                 .filter(|(place, _)| states(*place))
             {
-                let value = entry.values().place_of(entry.value_in(composed));
+                let value = entry.values().place_of(entry.value_in(values));
                 if let Some(byte) = value.and_then(|at| u8::try_from(at.checked_add(1)?).ok()) {
                     set.hold(place, byte);
                 }
@@ -258,6 +236,9 @@ mod tests {
         resolve_layers_under, Base, DocumentLayers, Overrides, Profile, Stated,
     };
     use std::vec::Vec;
+
+    /// The snapshot the tests' configs open under where they state nothing.
+    static OPENING: SessionPolicy = SessionPolicy::defaults();
 
     /// Each policy a config may state at two values of the build, and those two.
     fn movable() -> Vec<(&'static PolicyEntry, &'static str, &'static str)> {
@@ -313,7 +294,7 @@ mod tests {
     /// Whatever order the layers are stated in, the snapshot is the one a resolution of them by ids
     /// answers: the caller's value over the document's over the profile's, for a policy each layer
     /// states and for one it states alone. Turned red by a statement of the document written over a
-    /// door's, by a profile that drops what was stated before it, and by one written over it.
+    /// door's, by a policy no layer states read of the values, and by a profile written over one.
     #[test]
     fn the_snapshot_is_what_the_layers_resolve_to_in_any_order() {
         let movable = movable();
@@ -324,23 +305,21 @@ mod tests {
         let mut tried = 0;
         for profile in PROFILES.iter().filter(|profile| profile.composes()) {
             let base = profile.over(unstated);
-            let door = |stated: &mut StatedPolicies, base: &SessionPolicy| {
-                assert!(stated.admit(base, both.id().as_bytes(), high.as_bytes()));
+            let door = |stated: &mut StatedPolicies| {
+                assert!(stated.admit(&OPENING, both.id().as_bytes(), high.as_bytes()));
             };
-            let document = |stated: &mut StatedPolicies, base: &SessionPolicy| {
-                assert!(stated.admit_of_document(base, both.id().as_bytes(), low.as_bytes()));
-                assert!(stated.admit_of_document(base, alone.id().as_bytes(), own.as_bytes()));
+            let document = |stated: &mut StatedPolicies| {
+                assert!(stated.admit_of_document(&OPENING, both.id().as_bytes(), low.as_bytes()));
+                assert!(stated.admit_of_document(&OPENING, alone.id().as_bytes(), own.as_bytes()));
             };
             let mut last = StatedPolicies::new();
-            last.start_from(&base);
-            document(&mut last, &base);
-            door(&mut last, &base);
+            document(&mut last);
+            door(&mut last);
             let mut first = StatedPolicies::new();
-            door(&mut first, &unstated);
-            document(&mut first, &unstated);
-            first.start_from(&base);
+            door(&mut first);
+            document(&mut first);
             for stated in [&last, &first] {
-                let snapshot = stated.over(&unstated);
+                let snapshot = &stated.over(&base).expect("two policies are stated");
                 assert_eq!(
                     *snapshot,
                     resolved(Some(profile), stated),
@@ -361,77 +340,55 @@ mod tests {
 
     /// A document stated again of what it states alone leaves a config as reading it does, whatever
     /// the config it is kept of and the one it is stated of had of their doors: a policy beside the
-    /// document's, one over it, a profile, and none. Turned red by a door's value kept with the
-    /// document or written over by it, and by a profile taken from the wrong one of the two.
+    /// document's, one over it, and none. Turned red by a door's value kept with the document or
+    /// written over by it.
     #[test]
     fn a_document_stated_again_leaves_a_config_as_its_reading_does() {
         let movable = movable();
         let [(both, low, high), (alone, _, own), (beside, _, told), ..] = movable.as_slice() else {
             panic!("CONTROL: the build lets a config state three policies");
         };
-        let unstated = SessionPolicy::defaults();
-        let named: Vec<SessionPolicy> = PROFILES
-            .iter()
-            .filter(|profile| profile.composes())
-            .map(|profile| profile.over(unstated))
-            .collect();
-        // What a door named and stated before the document: a profile, and policies.
-        let doors = |profile: Option<&SessionPolicy>, stated: &[(&PolicyEntry, &str)]| {
+        let doors = |stated: &[(&PolicyEntry, &str)]| {
             let mut config = StatedPolicies::new();
-            if let Some(profile) = profile {
-                config.start_from(profile);
-            }
-            let base = profile.unwrap_or(&unstated);
             for (entry, value) in stated {
-                assert!(config.admit(base, entry.id().as_bytes(), value.as_bytes()));
+                assert!(config.admit(&OPENING, entry.id().as_bytes(), value.as_bytes()));
             }
             config
         };
-        // The document read of a config: its profile where no door named one, and its policies.
-        let read = |mut config: StatedPolicies, profile: Option<&SessionPolicy>, profiled: bool| {
-            if let Some(profile) = profile.filter(|_| !profiled) {
-                config.start_from(profile);
-            }
+        let read = |mut config: StatedPolicies| {
             for (entry, value) in [(both, low), (alone, own)] {
-                let (id, value) = (entry.id().as_bytes(), value.as_bytes());
-                assert!(config.admit_of_document(&unstated, id, value));
+                assert!(config.admit_of_document(
+                    &OPENING,
+                    entry.id().as_bytes(),
+                    value.as_bytes()
+                ));
             }
             config
         };
+        let unstated = SessionPolicy::defaults();
         let of_doors: [&[(&PolicyEntry, &str)]; 3] = [&[], &[(beside, told)], &[(both, high)]];
-        for document in [None, named.first()] {
-            let base = document.unwrap_or(&unstated);
-            for profile in [None, named.last()] {
-                for stated in of_doors {
-                    let first = read(doors(profile, stated), document, profile.is_some());
-                    let kept = first.document_alone(base, profile.is_some());
-                    let over = stated.iter().any(|(entry, _)| entry.id() == both.id());
-                    assert_eq!(kept.is_none(), over, "a door over the document's");
-                    let Some(kept) = kept else {
-                        continue;
-                    };
-                    assert_eq!(
-                        kept.over(&unstated),
-                        read(doors(None, &[]), document, false).over(&unstated)
-                    );
-                    for next in [None, named.first(), named.last()] {
-                        for told in of_doors {
-                            let expected = read(doors(next, told), document, next.is_some());
-                            let mut again = doors(next, told);
-                            again.state_document(&kept, next.is_some());
-                            assert_eq!(again.over(&unstated), expected.over(&unstated));
-                            assert_eq!(again.document, expected.document);
-                            assert_eq!(again.doors, expected.doors);
-                        }
-                    }
-                }
+        for stated in of_doors {
+            let kept = read(doors(stated)).document_alone();
+            let over = stated.iter().any(|(entry, _)| entry.id() == both.id());
+            assert_eq!(kept.is_none(), over, "a door over the document's");
+            let Some(kept) = kept else {
+                continue;
+            };
+            assert_eq!(kept.over(&unstated), read(doors(&[])).over(&unstated));
+            for told in of_doors {
+                let expected = read(doors(told));
+                let mut again = doors(told);
+                again.state_document(&kept);
+                assert_eq!(again.over(&unstated), expected.over(&unstated));
+                assert_eq!(again.document, expected.document);
+                assert_eq!(again.doors, expected.doors);
             }
         }
     }
 
-    /// A config that states nothing opens under what it is handed, and one whose document is let go
-    /// keeps only what its doors stated over the base it is given. Turned red by a document's value
-    /// carried past the document, or by a door's let go with it.
+    /// A config that states nothing, or whose one layer is let go, composes nothing, and one whose
+    /// document is let go keeps only what its doors stated. Turned red by a document's value carried
+    /// past the document, or by a door's let go with it.
     #[test]
     fn a_document_let_go_leaves_what_the_doors_state() {
         let movable = movable();
@@ -440,20 +397,23 @@ mod tests {
         };
         let unstated = SessionPolicy::defaults();
         let mut stated = StatedPolicies::new();
-        assert!(core::ptr::eq(stated.over(&unstated), &unstated));
+        assert_eq!(stated.over(&unstated), None);
         assert!(!stated.document_states());
-        assert!(stated.admit_of_document(&unstated, document.id().as_bytes(), own.as_bytes()));
-        assert!(stated.admit(&unstated, doors.id().as_bytes(), high.as_bytes()));
+        assert!(stated.admit_of_document(&OPENING, document.id().as_bytes(), own.as_bytes()));
         assert!(stated.document_states());
-        stated.leave_document(&unstated);
+        stated.leave_document();
         assert!(!stated.document_states());
+        assert_eq!(stated.over(&unstated), None);
+        assert!(stated.admit_of_document(&OPENING, document.id().as_bytes(), own.as_bytes()));
+        assert!(stated.admit(&OPENING, doors.id().as_bytes(), high.as_bytes()));
+        stated.leave_document();
         let mut expected = unstated;
         doors
             .select(&mut expected, high)
             .expect("a value the build allows");
-        assert_eq!(*stated.over(&unstated), expected);
+        assert_eq!(stated.over(&unstated), Some(expected));
         // Let go, the document may state the policy again.
-        assert!(stated.admit_of_document(&unstated, document.id().as_bytes(), own.as_bytes()));
+        assert!(stated.admit_of_document(&OPENING, document.id().as_bytes(), own.as_bytes()));
     }
 
     /// A statement the build refuses writes nothing, of either layer: a policy only the build
@@ -469,33 +429,30 @@ mod tests {
                 let (policy, bytes) = (entry.id().as_bytes(), value.as_bytes());
                 let (mut doors, mut document) = (StatedPolicies::new(), StatedPolicies::new());
                 assert_eq!(
-                    doors.admit(&unstated, policy, bytes),
+                    doors.admit(&OPENING, policy, bytes),
                     admits,
                     "{}",
                     entry.id()
                 );
-                assert_eq!(document.admit_of_document(&unstated, policy, bytes), admits);
+                assert_eq!(document.admit_of_document(&OPENING, policy, bytes), admits);
                 assert_eq!(doors.of_doors().len(), usize::from(admits));
                 assert_eq!(document.document_states(), admits);
                 assert!(
-                    !document.admit_of_document(&unstated, policy, bytes),
+                    !document.admit_of_document(&OPENING, policy, bytes),
                     "twice"
                 );
-                if admits {
-                    assert_eq!(entry.value_in(doors.over(&unstated)), value);
-                    assert_eq!(entry.value_in(document.over(&unstated)), value);
-                } else {
-                    refused += 1;
-                    assert!(core::ptr::eq(doors.over(&unstated), &unstated));
-                    assert!(core::ptr::eq(document.over(&unstated), &unstated));
+                for stated in [doors.over(&unstated), document.over(&unstated)] {
+                    let held = stated.as_ref().map(|stated| entry.value_in(stated));
+                    assert_eq!(held, admits.then_some(value), "{}", entry.id());
                 }
+                refused += usize::from(!admits);
             }
         }
         assert!(refused > 0, "CONTROL: the build refuses a statement");
         let mut none = StatedPolicies::new();
         for (policy, value) in [("no-such-policy", "on"), ("key-set", "ajar"), ("", "")] {
-            assert!(!none.admit(&unstated, policy.as_bytes(), value.as_bytes()));
-            assert!(!none.admit_of_document(&unstated, policy.as_bytes(), value.as_bytes()));
+            assert!(!none.admit(&OPENING, policy.as_bytes(), value.as_bytes()));
+            assert!(!none.admit_of_document(&OPENING, policy.as_bytes(), value.as_bytes()));
         }
         assert!(none.of_doors().is_empty() && !none.document_states());
     }

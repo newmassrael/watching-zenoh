@@ -1,0 +1,31 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh-pico reads the attachment of a Del under the id 0x3, which is that of a Put: the one a Del has is of
+the id 0x2, which it steps over, and its user is given the delete with none.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/del.rs` @ `pub type Attachment = zextzbuf!(0x2, false);`',
+    '`vendor/zenoh-pico/src/protocol/codec/message.c` @ `case _Z_MSG_EXT_ENC_ZBUF | 0x03: {  // Attachment`',
+]
+
+[faults]
+GivesNoAttachment = "fail"
+GivesDeleteAsPut = "fail"
+DropsExtended = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

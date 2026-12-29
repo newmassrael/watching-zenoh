@@ -1,0 +1,17 @@
+title = "the doors that state something of a config take it through one body"
+design = "docs/size/steps/document-one-walk.md"
+section = "3"
+status = "branch"
+branch = "st-rx-config-doors-1228"
+change = "I6e90baa3b61e9c73afa2820bda2368ae140375da"
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# Two to six code lines of a first session's open under a profile, estimated: the doors its program
+# calls are the only ones it runs.
+estimate = [-400, 0]
+deletes = [
+  "config_policy::amend and key_ids::state_of",
+  "the null check and the cast of the config's handle in each door over a config",
+]
+adds = ["config::stating"]

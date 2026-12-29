@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-7 (purposes/transport.toml): a router answers an Interest with the matching subscriber of another face, and
+  TP-ROUTE-7 (purposes/transport): a router answers an Interest with the matching subscriber of another face, and
   not with the asker's own.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

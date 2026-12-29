@@ -9,9 +9,10 @@
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
 
+use wz_heap::tlsf::GRANULE;
 use wz_session_core::sink::SampleRef;
 
-use super::state::sn_follows;
+use super::state::{numbered_key, sn_follows};
 use crate::advanced_cache::records::{at, give, take, CacheTable, Chain, Record};
 
 /// A value of the heap kept by a pointer and given back as this drops. Not a `Box`: a box moved
@@ -32,11 +33,21 @@ pub(crate) struct Leaked<T>(NonNull<T>);
     not(feature = "engine-host")
 ))]
 impl<T> Leaked<T> {
-    /// `value`, moved to the heap.
-    pub(crate) fn new(value: T) -> Self {
-        Self(NonNull::from(alloc::boxed::Box::leak(
-            alloc::boxed::Box::new(value),
-        )))
+    /// The value `make` makes in zeroed memory of the heap, where it stays: a long value passes
+    /// through no stack, and what `make` leaves as it lies takes no page of the host's.
+    ///
+    /// # Safety
+    /// Once `make` returned, the place it was handed holds a `T`.
+    pub(crate) unsafe fn zeroed(make: impl FnOnce(NonNull<T>)) -> Self {
+        const { assert!(core::mem::size_of::<T>() != 0, "a value of some bytes") };
+        let laid = core::alloc::Layout::new::<T>();
+        // SAFETY: the layout is not of no bytes.
+        let at = unsafe { alloc::alloc::alloc_zeroed(laid) }.cast::<T>();
+        let Some(at) = NonNull::new(at) else {
+            alloc::alloc::handle_alloc_error(laid)
+        };
+        make(at);
+        Self(at)
     }
 
     /// Where the value lies, for as long as this lives.
@@ -53,7 +64,8 @@ impl<T> Leaked<T> {
 ))]
 impl<T> Drop for Leaked<T> {
     fn drop(&mut self) {
-        // SAFETY: the value `Self::new` leaked, given back once, here.
+        // SAFETY: the value `Self::zeroed` made, in a block of the heap's laid for it, given back
+        // once, here.
         drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
     }
 }
@@ -116,6 +128,12 @@ impl Held {
         core::num::NonZeroUsize::new(address).is_some_and(|at| table.holds(self.area.with_addr(at)))
     }
 
+    /// Whether a sample of `payload` bytes finds no room here however few the others hold.
+    pub(crate) fn is_outgrown_by(&self, payload: usize) -> bool {
+        // SAFETY: `Self::over`'s; the arena's length, which no operation writes.
+        payload >= unsafe { self.table.as_ref() }.area_bytes()
+    }
+
     /// The arena, for one take or give.
     fn table(&mut self) -> &mut CacheTable {
         // SAFETY: the arena stays where it was laid (`Self::over`), and no reference formed by
@@ -123,14 +141,24 @@ impl Held {
         unsafe { self.table.as_mut() }
     }
 
-    /// The number `order` reads off the record `id`.
+    /// `bytes` bytes of the arena on a granule, its taker's for as long as the arena stands and gone
+    /// with it: none where it has no block free that long. They lie past the head of their block,
+    /// whose words the arena reads as it gives back the blocks beside it.
+    pub(crate) fn take_room(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        let (id, _) = take(self.table(), bytes.checked_add(GRANULE)?)?;
+        // SAFETY: the block just taken is longer than its head.
+        Some(unsafe { at(self.area, id).cast::<u8>().add(GRANULE) })
+    }
+
+    /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too
+    /// ([`numbered_key`]).
     // Out of line: every walk of a chain by its keys reads them through this one body.
     #[inline(never)]
-    fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
+    pub(super) fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
         // SAFETY: a record of the hold-back's, kept while its chain or its holder names it.
         let keys = unsafe { Record::keys(at(self.area, id)) };
         match order {
-            Order::Sn => u64::from(keys.0),
+            Order::Sn => numbered_key(keys.0, keys.1),
             #[cfg(feature = "advanced-history")]
             Order::Time => keys.1,
         }
@@ -150,10 +178,13 @@ impl Held {
     /// The record of `chain` held under `key`, read in `order`: a walk of the chain alone, which
     /// stops at the first key past it.
     pub(crate) fn chain_find(&self, chain: &Chain, order: Order, key: u64) -> Option<NonZeroU32> {
+        if self.is_past(chain, order, key) {
+            return None;
+        }
         let mut next = chain.first();
         while let Some(id) = next {
             let held = self.key_at(id, order);
-            if held == key {
+            if order.same(held, key) {
                 return Some(id);
             }
             if order.follows(key, held) {
@@ -162,6 +193,14 @@ impl Held {
             next = self.next_at(id);
         }
         None
+    }
+
+    /// Whether `key`, read in `order`, comes after every record of `chain`, as a source's samples
+    /// mostly do: known without a walk of the chain.
+    fn is_past(&self, chain: &Chain, order: Order, key: u64) -> bool {
+        chain
+            .last()
+            .is_some_and(|last| order.follows(self.key_at(last, order), key))
     }
 
     /// Hold `sample` in `chain`, after every record of the chain whose key read in `order` is
@@ -183,7 +222,11 @@ impl Held {
             return false;
         }
         let key = self.key_at(id, order);
-        let (mut before, mut next) = (None, chain.first());
+        let (mut before, mut next) = if self.is_past(chain, order, key) {
+            (chain.last(), None)
+        } else {
+            (None, chain.first())
+        };
         while let Some(held) = next {
             if order.follows(key, self.key_at(held, order)) {
                 break;
@@ -207,8 +250,8 @@ impl Held {
         Kept(id)
     }
 
-    /// Let every record of `chain` go: the source that held them goes, or the subscriber.
-    #[cfg(any(feature = "advanced-retention", feature = "engine-host"))]
+    /// Let every record of `chain` go: the source that held them goes.
+    #[cfg(feature = "advanced-retention")]
     pub(crate) fn chain_let_go_all(&mut self, chain: &mut Chain) {
         while let Some(id) = chain.pop(self.area) {
             self.let_go(Kept(id));
@@ -254,6 +297,16 @@ pub(crate) enum Order {
 }
 
 impl Order {
+    /// Whether two keys read in this order are one place in it: one sequence number, whatever the
+    /// stamps beside it.
+    fn same(self, one: u64, other: u64) -> bool {
+        match self {
+            Self::Sn => one as u32 == other as u32,
+            #[cfg(feature = "advanced-history")]
+            Self::Time => one == other,
+        }
+    }
+
     /// Whether the key `later` comes after `earlier` read in this order: a sequence number on its
     /// ring ([`sn_follows`]), so a chain held across `u32::MAX` keeps the order its source sent
     /// it in; a time as a plain number.
@@ -364,7 +417,7 @@ mod tests {
         let mut chain = Chain::default();
         assert!(held.hold_in(&mut chain, Order::Sn, &view));
         let (sn, id) = held.chain_first(&chain, Order::Sn).expect("a held record");
-        assert_eq!(sn, 41);
+        assert_eq!(sn, numbered_key(41, 0x1234_5678_9ABC_DEF0));
         #[cfg(feature = "advanced-history")]
         assert_eq!(
             held.chain_first(&chain, Order::Time),
@@ -429,6 +482,39 @@ mod tests {
         assert_eq!(handed(&mut held, &mut a), [3, 4, 5]);
         assert_eq!(handed(&mut held, &mut b), [1, 2, 9]);
         assert_eq!(held.free(), 8 * block(), "every record was let go");
+    }
+
+    /// Room taken among held records is its taker's to its last byte, whatever is written there: the
+    /// records beside it are let go of, before it and after it, and their blocks join and are taken
+    /// again. Turned red by room that starts at its block's head, whose size the arena reads of what
+    /// the taker wrote.
+    #[test]
+    fn room_taken_among_held_records_leaves_the_blocks_beside_it_whole() {
+        const ROOM: usize = 5 * GRANULE;
+        let mut span = Span::of(8 * block() + ROOM + GRANULE);
+        let mut held = span.held();
+        let whole = held.free();
+        for fill in [0u8, 0xA5, 0xFF] {
+            let mut chain = Chain::default();
+            for sn in 1..=3 {
+                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+            }
+            let room = held.take_room(ROOM).expect("room of the arena");
+            assert!((room.as_ptr() as usize).is_multiple_of(GRANULE));
+            // SAFETY: so many bytes, the test's alone.
+            unsafe { room.write_bytes(fill, ROOM) };
+            for sn in 4..=6 {
+                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+            }
+            assert_eq!(handed(&mut held, &mut chain), [1, 2, 3, 4, 5, 6]);
+            assert_eq!(held.free(), whole - ROOM - GRANULE, "all but the room");
+            // SAFETY: as above.
+            let bytes = unsafe { core::slice::from_raw_parts(room.as_ptr(), ROOM) };
+            assert!(bytes.iter().all(|&byte| byte == fill), "the taker's alone");
+            // SAFETY: the room's block, taken once and read no more.
+            unsafe { held.table().give(room.sub(GRANULE)) };
+            assert_eq!(held.free(), whole);
+        }
     }
 
     /// A source let go of frees its chain's records once, and the other source's chain stands.

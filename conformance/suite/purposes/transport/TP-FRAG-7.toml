@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "the first Fragment ... has the first marker."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and whose InitAck states a batch size of 512 bytes."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block."
+then = "The first of the Fragments the LT reads has the first marker, and none after it."

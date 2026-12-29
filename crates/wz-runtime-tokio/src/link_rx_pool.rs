@@ -13,18 +13,9 @@
 //! it lands a FRAME, which is a batch that may carry several messages, and at
 //! the moment the kernel needs a destination no chain has been chosen yet.
 //!
-//! That ordering is why the two cannot share a pool, and it WAS the reason
-//! `crate::uring`'s `read_fixed_into` read into a chain slot: there was no
-//! link-RX pool on this profile to read into. The MCU tier has had the
-//! separation since its own pools were emitted — `session_rx_pool_mcu` sits
-//! beside `reassembly_pool_mcu` in `out/wz-link-lwip` — and the AP tier
-//! declared one inline in `deploy/ap_mcu_pair.yaml` that nothing could consume.
-//!
-//! ✅ R2746 acted on that sentence: this pool now IS what the ring registers
-//! and what `read_fixed_into` writes into, so the adapter reads at the
-//! granularity a socket actually delivers. The paragraph is kept in the past
-//! tense rather than deleted because it is the argument for WHY the two pools
-//! are separate, which has not changed — only the adapter's aim has.
+//! That ordering is why the two cannot share a pool. The MCU tier has the same
+//! separation: `session_rx_pool_mcu` sits beside `reassembly_pool_mcu` in
+//! `out/wz-link-lwip`.
 //!
 //! ## The seam is shared, not copied
 //!
@@ -149,15 +140,14 @@ pub(crate) fn node_table() -> std::sync::Arc<NodeTable> {
         .clone()
 }
 
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
 #[cfg(test)]
 mod tests {
     use super::heap_pool;
-    use crate::session_rx_pool_ap::{SLOT_COUNT, SLOT_SIZE};
+    use crate::session_rx_pool_ap::SLOT_SIZE;
     use wz_runtime_core::rx_slots::RxSlots;
-
-    // Every test here builds through `heap_pool`, never `RxSlots::new()`. That
-    // is not a style choice: the seam's by-value constructor stack-overflows at
-    // this arena's size, which is how the first cut of these tests died.
 
     /// A WHOLE-SLOT fill is legal, which is what makes the const assertion
     /// above a live property rather than arithmetic about a number.
@@ -180,45 +170,5 @@ mod tests {
         );
 
         pool.release(slot);
-    }
-
-    /// Reserve, fill, read back, release — and the freelist returns to full.
-    ///
-    /// `free_count` is the accounting the seam exists for: a reader that drops
-    /// a slot instead of releasing it shows up as a freelist that never comes
-    /// back, which is otherwise invisible until the pool runs dry somewhere
-    /// unrelated.
-    #[test]
-    fn a_slot_round_trips_and_the_freelist_comes_back() {
-        let mut pool = heap_pool();
-        assert_eq!(pool.free_count(), SLOT_COUNT);
-
-        let mut slot = pool.reserve().expect("a fresh pool has slots");
-        assert_eq!(pool.free_count(), SLOT_COUNT - 1);
-
-        pool.buf(&mut slot)[..5].copy_from_slice(b"frame");
-        assert_eq!(&pool.bytes(&slot)[..5], b"frame");
-
-        pool.release(slot);
-        assert_eq!(pool.free_count(), SLOT_COUNT, "a released slot returns");
-    }
-
-    /// Exhaustion is BACK-PRESSURE, not an error — which is why `slot_count`
-    /// is a throughput figure and not a correctness bound. The caller drops the
-    /// frame and counts it, exactly as a bounded receive path must.
-    #[test]
-    fn an_exhausted_pool_refuses_rather_than_failing() {
-        let mut pool = heap_pool();
-        let mut held = Vec::new();
-        for _ in 0..SLOT_COUNT {
-            held.push(pool.reserve().expect("within SLOT_COUNT"));
-        }
-        assert_eq!(pool.free_count(), 0);
-        assert!(pool.reserve().is_none(), "past SLOT_COUNT must refuse");
-
-        for slot in held {
-            pool.release(slot);
-        }
-        assert_eq!(pool.free_count(), SLOT_COUNT);
     }
 }

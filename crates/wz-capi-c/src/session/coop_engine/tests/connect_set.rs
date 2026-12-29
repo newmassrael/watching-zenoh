@@ -97,9 +97,11 @@ fn a_client_dials_again_inside_its_budget_until_its_listener_answers() {
 }
 
 /// A client whose endpoint refuses it until its budget is spent is ended there: the waits double up
-/// to the longest the schedule allows, and the last is cut to what the budget leaves. Turned red by
-/// a schedule that does not lengthen or does not stop lengthening, by a wait past the budget, and
-/// by a client that never gives up.
+/// to the longest the schedule allows, and the last is cut to what the budget leaves, no dial made
+/// at its end, as zenoh bounds the whole of a retry (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `let res = tokio::time::timeout(timeout, async {`). Turned red by a schedule that does not
+/// lengthen or does not stop lengthening, by a wait past the budget or a dial at its end, and by a
+/// client that never gives up.
 #[cfg(feature = "time-base")]
 #[test]
 fn a_client_whose_budget_is_spent_is_ended() {
@@ -113,7 +115,7 @@ fn a_client_whose_budget_is_spent_is_ended() {
         "a client that dials again",
     );
     assert_eq!(world.turns_until_ended(client), Z_ESESSION_CLOSED);
-    assert_eq!(world.dialled_at(0), [0, 100, 300, 700, 1100, 1200]);
+    assert_eq!(world.dialled_at(0), [0, 100, 300, 700, 1100]);
     assert_eq!(world.now_ms(), 1200);
     world.end([]);
 }
@@ -155,7 +157,7 @@ fn a_client_with_a_budget_holds_its_first_endpoint_until_the_budget_is_spent() {
         "a client that dials again",
     );
     assert_eq!(world.turns_until_ended(holding), Z_ESESSION_CLOSED);
-    assert_eq!((world.dials(0), world.dials(1)), (1, 5));
+    assert_eq!((world.dials(0), world.dials(1)), (1, 4));
     world.end([client, hub]);
 }
 

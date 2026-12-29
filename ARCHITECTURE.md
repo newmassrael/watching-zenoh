@@ -1004,14 +1004,14 @@ together.
 The buffer-pool lifecycle FSM (§5.E) is OS-agnostic; only its
 *edge actions* are platform-specific. This is the unifying abstraction
 that lets a single SCXML source emit DMA-driven MCU code today and
-io_uring-driven Linux code or QNX-dispatch-driven QNX code later,
+QNX-dispatch-driven QNX code or io_uring-driven Linux code later,
 without the SCXML changing.
 
 | Platform | Pool backing | RX trigger | Edge actions on `cpu-mut → dma-armed-rx` | Phase |
 |---|---|---|---|---|
 | MCU bare_metal | static `__attribute__((aligned))` arrays in `.sram1` | DMA controller IRQ | `cache_invalidate`, descriptor enqueue, hardware DMA arm | A–C (current) |
 | AP linux + epoll | `bytes::BytesMut` (heap) | `epoll_wait` ready-event | (no cache maintenance — kernel coherent) | D.1 |
-| AP linux + io_uring fixed buffers | kernel-registered `iovec` regions | `io_uring_enter` completion | sqe submission with `IORING_OP_READ_FIXED` | D.1 (opt-in) |
+| AP linux + io_uring fixed buffers | kernel-registered `iovec` regions | `io_uring_enter` completion | sqe submission with `IORING_OP_READ_FIXED` | not built |
 | AP qnx + io-sock | io-sock buffer, optionally backed by shared memory | `dispatch_block` channel pulse | POSIX `recvmsg` or `MsgReceive` for IPC framing | D.2 |
 | AP qnx + qnx_shm | shared-memory region (`shm_open` + `mmap`) | pulse notification | shm region update + pulse signal | D.2+ |
 
@@ -1026,30 +1026,9 @@ only; AP rows have their own resource discipline (io_uring fixed-
 buffer registration count, QNX shm region count) but not a hard
 no-heap rule.
 
-**The io_uring row reads both link shapes with one submission.** The
-row submits `IORING_OP_READ_FIXED` into a registered slot when a link
-asks to read (a pull: one read armed per link), for every link whose
-socket the ring may read: TCP, unix-domain stream, unixpipe, vsock
-and connected UDP, the set upstream's `get_fd` answers for. What
-differs by link is how a completion is cut into frames. A byte-stream
-completion is any run of the stream, cut by the length prefixes
-across completions; a datagram completion is exactly one datagram,
-which is one frame, and a read that fills the whole slot is the sign
-of a truncation (a slot is wider than any UDP datagram). Upstream
-reads both shapes with a multishot receive over buffers it provides
-to the kernel, which its push model needs (a read is armed at all
-times, so the buffer is chosen when data arrives); in the pull model
-the destination is known when the read is armed, so the datagram
-needs only its framing rule and not that submission shape. A
-datagram's size is not known when its read is armed, so each lands
-in a slot sized for the largest, as upstream's provided buffers are
-sized at one and a half batches; the datagram receive pool's size
-rule then holds anyway, by a receive copy-break: a datagram the rule
-calls small is copied into a small slot and the wide slot goes home
-at once, so a kept sample holds the slot the socket read would have
-given it. An unconnected UDP
-socket (an accepted face behind the source demux) stays off the
-ring on both sides.
+**The io_uring row is not built.** No engine of wz reads a link through
+it, and a build that names the feature `runtime-tokio-uring` is refused.
+The row stays because the lifecycle FSM was drawn to hold it.
 
 **Why this matters even in Phase A–C.** Authors writing SCXML for
 MCU today are *implicitly* writing portable substrate code. The

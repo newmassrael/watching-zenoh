@@ -157,13 +157,8 @@ fn is_runtime_link(kind: &str) -> bool {
 }
 
 /// Host-restricted wz-runtime-tokio features that are not links -> (feature, its `pub mod`, the
-/// upstream crate it mirrors).
-pub const RUNTIME_FEATURES: [(&str, &str, &str, &str); 1] = [(
-    "Uring",
-    "runtime-tokio-uring",
-    "uring",
-    "commons/zenoh-uring",
-)];
+/// upstream crate it mirrors). No row: wz builds none of them now.
+pub const RUNTIME_FEATURES: [(&str, &str, &str, &str); 0] = [];
 
 /// A surface and a host.
 pub type KindHost<'a> = (&'a str, &'a str);

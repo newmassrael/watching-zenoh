@@ -893,7 +893,8 @@ mod tests {
     fn a_reply_the_backing_cannot_write_is_counted_once_and_answered_as_the_policy_says() {
         use crate::policy::UnwritableReply;
         use crate::policy_binding::PolicyValue as _;
-        use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+        use crate::reply_stage::{AnswerParts, ErrParts, PartsKind, ReplyParts};
+        const ANSWER: &AnswerParts<'static> = &AnswerParts::put(b"v");
         let reply = |key: &'static str| {
             ReplyParts::new(
                 7,
@@ -901,11 +902,8 @@ mod tests {
                 None,
                 crate::sample::QosLevel::DEFAULT,
                 PartsKind::Reply {
-                    body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"v")),
-                    encoding: None,
-                    timestamp: None,
-                    attachment: None,
-                    source_info: None,
+                    answer: ANSWER,
+                    stamp: None,
                 },
             )
         };
@@ -966,8 +964,10 @@ mod tests {
                 None,
                 crate::sample::QosLevel::DEFAULT,
                 PartsKind::Err {
-                    encoding: None,
-                    payload: b"refused",
+                    error: &ErrParts {
+                        encoding: None,
+                        payload: b"refused",
+                    },
                 },
             ));
             assert_eq!(
@@ -987,7 +987,7 @@ mod tests {
     fn the_group_sink_names_an_errs_key_as_its_creator_says() {
         use crate::policy::ErrForm;
         use crate::policy::{ReplyErrKey, ReplyErrQos};
-        use crate::reply_stage::{PartsKind, ReplyParts};
+        use crate::reply_stage::{ErrParts, PartsKind, ReplyParts};
         for (key, named) in [(ReplyErrKey::Empty, ""), (ReplyErrKey::QueryKey, "demo/q")] {
             let keys = Keys::default();
             let form = ErrForm {
@@ -1002,8 +1002,10 @@ mod tests {
                 None,
                 crate::sample::QosLevel::DEFAULT,
                 PartsKind::Err {
-                    encoding: None,
-                    payload: b"refused",
+                    error: &ErrParts {
+                        encoding: None,
+                        payload: b"refused",
+                    },
                 },
             ));
             assert_eq!(*keys.0.borrow(), [named], "under {}", key.id());
@@ -1271,17 +1273,16 @@ mod tests {
         use crate::policy::DeclareQosExt::Stamped;
         let mapping_id = core::num::NonZero::new(3).expect("a declared id");
         #[cfg(feature = "codec-response")]
+        let answer = crate::reply_stage::AnswerParts::put(b"v");
+        #[cfg(feature = "codec-response")]
         let parts = crate::reply_stage::ReplyParts::new(
             7,
             "demo/r",
             None,
             crate::sample::QosLevel::DEFAULT,
             crate::reply_stage::PartsKind::Reply {
-                body: crate::reply_stage::PartsBody::Put(crate::byte_run::ReplyRun::of(b"v")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &answer,
+                stamp: None,
             },
         );
         let replies = [

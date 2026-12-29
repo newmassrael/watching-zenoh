@@ -17,7 +17,7 @@ lexer decides by definition.
 
 ```
 tools/wz-verify/
-  Cargo.toml            the workspace: wz-corpus, wz-home-path, wz-round-prose, wz-verify, wz-plan
+  Cargo.toml            the workspace: wz-corpus, wz-home-path, wz-round-prose, wz-verify
   wz-corpus/            the one reader of a tree and of its corpus (a library)
     tree.rs             Corpus, SourceFile: enumeration through git (a work tree or a commit),
                         lazy per-file views (text, TOML, JSON), cargo metadata once per question
@@ -49,7 +49,6 @@ tools/wz-verify/
   wz-round-prose/       what a round's prose is held to before the ledger freezes it: the rules of the
                         three gates that read one, and the binary a landing's filing runs them as.
                         It uses wz-corpus alone, so no change of another gate builds it again
-  wz-plan/              the lane planner of RFC 0001 (its own README)
 ```
 
 **wz-corpus.** A `Corpus` is the files git says a tree has, the content a commit of it carries:

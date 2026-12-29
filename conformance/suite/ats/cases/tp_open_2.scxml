@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-OPEN-2 (purposes/transport.toml): an OpenSyn whose cookie is not the InitAck's establishes no
+  TP-OPEN-2 (purposes/transport): an OpenSyn whose cookie is not the InitAck's establishes no
   session.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

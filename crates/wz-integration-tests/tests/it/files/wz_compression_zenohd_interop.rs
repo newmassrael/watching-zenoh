@@ -123,8 +123,8 @@ fn publish_with_compression_through(
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
-    // pico z_sub: a client of zenohd, subscribed and ready (retried past any
-    // transient one-shot open failure). pico speaks NO compression, so its own
+    // pico z_sub: a client of zenohd, subscribed and ready.
+    // pico speaks NO compression, so its own
     // link is un-wrapped whatever zenohd negotiated with wz — which is the point:
     // zenohd must decompress wz's batch to route it here at all.
     let (mut z_sub_child, mut z_sub_stdout_reader) =

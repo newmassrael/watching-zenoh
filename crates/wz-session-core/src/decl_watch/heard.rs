@@ -10,10 +10,12 @@
 //! takes no event until the call ended.
 
 use core::cell::UnsafeCell;
-use core::ptr::addr_of_mut;
+
+use crate::bounded::ZeroEmpty;
 
 /// The places of `EVENTS` events, each an event the engine copies (`Told`) and the rows of a table
 /// of `ROWS` it reached as it was heard. They are filled one after the other, the first after the last.
+/// A room of zero bytes holds none ([`ZeroEmpty`]), and is made by no one.
 pub struct HeardRoom<Told, const EVENTS: usize, const ROWS: usize> {
     places: [HeardPlace<Told, ROWS>; EVENTS],
 }
@@ -69,24 +71,15 @@ pub struct HeardNext<'r, Told, Row> {
     pub told: &'r Told,
 }
 
-impl<Told: Default, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS> {
-    /// Make a room that holds no event at `at`, a place at a time.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a room and aligned for it, and nothing else reaches it.
-    pub unsafe fn init_at(at: *mut Self) {
-        // SAFETY: the caller's contract; the places lie in the room.
-        let places = unsafe { addr_of_mut!((*at).places) }.cast::<HeardPlace<Told, ROWS>>();
-        for place in 0..EVENTS {
-            // SAFETY: the caller's contract; the place lies in the room.
-            unsafe {
-                places.add(place).write(HeardPlace {
-                    reached: UnsafeCell::new([false; ROWS]),
-                    told: UnsafeCell::new(Told::default()),
-                });
-            }
-        }
-    }
+// SAFETY: a place is its two cells alone, each of zero bytes a valid value: no row reached, and the
+// event an empty one.
+unsafe impl<Told: ZeroEmpty, const ROWS: usize> ZeroEmpty for HeardPlace<Told, ROWS> {}
+
+// SAFETY: a room is its places alone. Which of them hold an event is said by [`HeardOwed`], so a
+// room of zero bytes is one no event is owed from.
+unsafe impl<Told: ZeroEmpty, const EVENTS: usize, const ROWS: usize> ZeroEmpty
+    for HeardRoom<Told, EVENTS, ROWS>
+{
 }
 
 impl<Told, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS> {
@@ -95,6 +88,34 @@ impl<Told, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS>
     fn after(at: usize, by: usize) -> usize {
         let at = at.wrapping_add(by);
         at.checked_sub(EVENTS).unwrap_or(at)
+    }
+
+    /// What the room holds is handed to the row at `row` no more: its watch went, and another may take
+    /// it.
+    ///
+    /// # Safety
+    /// The lock the room lies under is held.
+    pub unsafe fn leave_row(&self, row: usize) {
+        for place in &self.places {
+            // SAFETY: the caller's contract, under which alone the rows of a place are reached.
+            if let Some(reached) = unsafe { &mut *place.reached.get() }.get_mut(row) {
+                *reached = false;
+            }
+        }
+    }
+
+    /// The place the next event is held in: none while the room is full, or while a call reads that
+    /// place (`read`, as [`Self::hold`] is handed it).
+    #[inline]
+    fn next_place(owed: &HeardOwed, read: Option<usize>) -> Option<usize> {
+        let at = Self::after(owed.first, owed.len);
+        (owed.len != EVENTS && read != Some(at)).then_some(at)
+    }
+
+    /// Whether [`Self::hold`] has a place for one more event, `owed` and `read` as it is handed them.
+    #[inline]
+    pub fn has_place(&self, owed: &HeardOwed, read: Option<usize>) -> bool {
+        Self::next_place(owed, read).is_some()
     }
 
     /// Hold an event for the rows `reached`, written by `set`, after what the room holds: whether it
@@ -111,10 +132,9 @@ impl<Told, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS>
         reached: [bool; ROWS],
         set: impl FnOnce(&mut Told) -> bool,
     ) -> bool {
-        let at = Self::after(owed.first, owed.len);
-        if owed.len == EVENTS || read == Some(at) {
+        let Some(at) = Self::next_place(owed, read) else {
             return false;
-        }
+        };
         let Some(place) = self.places.get(at) else {
             return false;
         };
@@ -181,12 +201,8 @@ mod tests {
     type Room = HeardRoom<u32, 2, 3>;
 
     fn room() -> Room {
-        let mut room = core::mem::MaybeUninit::uninit();
-        // SAFETY: the room's own place, which nothing else reaches, made whole here.
-        unsafe {
-            Room::init_at(room.as_mut_ptr());
-            room.assume_init()
-        }
+        // SAFETY: a room of zero bytes is one that holds no event (`ZeroEmpty`).
+        unsafe { core::mem::MaybeUninit::<Room>::zeroed().assume_init() }
     }
 
     fn hold(
@@ -254,12 +270,14 @@ mod tests {
             hold(&room, &mut owed, Some(out.place), ALL, 2),
             "beside the call"
         );
+        assert!(!room.has_place(&owed, Some(out.place)) && room.has_place(&owed, None));
         assert!(
             !hold(&room, &mut owed, Some(out.place), ALL, 3),
             "the call's own place"
         );
         assert_eq!(*out.told, 1, "the call reads what it was handed");
         assert!(hold(&room, &mut owed, None, ALL, 4), "once the call ended");
+        assert!(!room.has_place(&owed, None));
         assert!(!hold(&room, &mut owed, None, ALL, 5), "the room is full");
         assert_eq!(
             next(&room, &mut owed, ALL),

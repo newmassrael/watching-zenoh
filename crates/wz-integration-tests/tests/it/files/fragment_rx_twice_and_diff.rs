@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! What a listener rejoins from fragments, read off what its subscriber is handed on each original
-//! and on wz in that original's place. A peer listens with a subscriber, and a bare initiator
-//! written here opens a session that negotiates the fragment markers and sends fragmented messages
-//! on the reliable channel; which of them the subscriber prints is the outcome. The listener is a
-//! pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
+//! What a listener rejoins from fragments, and a message it refuses, read off what its subscriber is
+//! handed on each original and on wz in that original's place. A peer listens with a subscriber, and
+//! a bare initiator written here opens a session that negotiates the fragment markers and sends its
+//! messages on the reliable channel; which of them the subscriber prints is the outcome. The
+//! listener is a pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
 //! zenoh-c program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz
 //! arm is held to what its original did, but where what zenoh-pico did is judged a defect
-//! (the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap` and the
-//! cell `z_declare_subscriber 0 scene-stale-head-amid-fragments` of
+//! (the cells `z_declare_subscriber 0 scene-first-fragment-after-a-gap`,
+//! `z_declare_subscriber 0 scene-fragment-across-a-frame`,
+//! `z_declare_subscriber 0 scene-reserved-extension` and
+//! `z_declare_subscriber 0 scene-stale-head-amid-fragments` of
 //! `deploy/capi-pico-differential/cells.toml`), where both are held to what zenoh-c did and
 //! zenoh-pico to the outcome that is its own. A run where the two originals print alike grades
 //! nothing. No other outcome is written here; an original's is the expected value.
@@ -26,6 +28,18 @@
 //!   `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,`);
 //!   zenoh drops the Frame and leaves its buffer
 //!   (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", frame.sn, &mut guard)? {`),
+//!   and so does wz under either interface.
+//! - A Frame amid fragments: zenoh-pico judges a fragment against the last number of its channel, a
+//!   Frame's included (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+//!   `consecutive = _z_sn_consecutive(ztu->_common._sn_res, peer->_sn_rx_reliable, msg->_sn);`), and
+//!   joins what stands on the two sides of the Frame; zenoh judges it against the fragment before it
+//!   (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`), and so does
+//!   wz under either interface.
+//! - An extension of the reserved encoding: zenoh-pico reads its header and no body
+//!   (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
+//!   `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
+//!   and takes the bytes behind it as the rest of the message; zenoh refuses the message
+//!   (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`),
 //!   and so does wz under either interface.
 //! - `PICO_FRAG_MAX_BYTES`: zenoh-pico drops a message its fragments take past FRAG_MAX_SIZE
 //!   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
@@ -46,8 +60,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use wz_codecs::wire_const::{
-    FLAG_T_FRAGMENT_M, FLAG_T_FRAGMENT_R, FLAG_T_INIT_A, FLAG_T_OPEN_A, FLAG_T_Z, PROTOCOL_VERSION,
-    T_MID_FRAGMENT, T_MID_INIT, T_MID_OPEN,
+    FLAG_T_FRAGMENT_M, FLAG_T_FRAGMENT_R, FLAG_T_INIT_A, FLAG_T_OPEN_A, FLAG_T_Z, FLAG_Z_PUT_Z,
+    PROTOCOL_VERSION, T_MID_FRAGMENT, T_MID_INIT, T_MID_OPEN,
 };
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
@@ -267,6 +281,27 @@ fn push_of(len: usize) -> Vec<u8> {
         "a Frame with no extension, whose network message follows its sequence number"
     );
     frame[2..].to_vec()
+}
+
+/// A Frame of the reliable channel numbered `sn` carrying a Push of `len` bytes on `demo/frag/m`.
+fn framed_put(sn: u64, len: usize) -> Vec<u8> {
+    let push = build_push_literal("demo/frag/m", &vec![0x5a; len]).expect("a Push");
+    encode_frame_with_push(sn, push, true)
+}
+
+/// `frame`, whose last message is a put of `len` bytes, with `entry` as the whole extension chain
+/// of its Put.
+fn with_put_extension(mut frame: Vec<u8>, len: usize, entry: u8) -> Vec<u8> {
+    // The Put's header, and one byte of its payload's length, stand before the payload.
+    let put = frame.len() - len - 2;
+    assert_eq!(
+        usize::from(frame[put + 1]),
+        len,
+        "a Put with no timestamp, encoding or extension"
+    );
+    frame[put] |= FLAG_Z_PUT_Z;
+    frame.insert(put + 1, entry);
+    frame
 }
 
 /// A Fragment of the reliable channel numbered `sn`, carrying `part`, `more` when a fragment
@@ -553,6 +588,42 @@ fn a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and
     grade(&listeners, &fragments, THIRD_LEN, PicoHeldTo::ZenohPico);
 }
 
+/// Neither wz arm joins a message across a Frame its channel took between two of its fragments, as
+/// zenoh-c does not, where zenoh-pico does, as the cell
+/// `z_declare_subscriber 0 scene-fragment-across-a-frame` judges: the first fragment of a message,
+/// then the next number as a Frame that carries a short message, then the number behind it as the
+/// message's last fragment, then a message in fragments that follow each other. Turned red by a
+/// session of either interface that asks a fragment only whether its number follows its channel's
+/// last.
+// wz-proves: none -- grades a Frame amid fragments on both wz interfaces against both originals
+#[test]
+#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
+            fragments from a bare initiator; run by run-ci Layer C1cc"]
+fn a_message_is_joined_across_a_frame_on_zenoh_pico_alone_on_wz_and_on_the_original() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listeners = build_listeners(dir.path());
+    let (cut, control) = (push_of(SECOND_LEN), push_of(THIRD_LEN));
+    let (cut_head, cut_tail) = cut.split_at(cut.len() / 2);
+    let (control_head, control_tail) = control.split_at(control.len() / 2);
+    let between = encode_frame_with_push(
+        1,
+        build_push_literal("demo/frag/m", &[0x5a; FIRST_LEN]).expect("a Push"),
+        true,
+    );
+    let fragments = [
+        fragment(0, cut_head, true, true),
+        between,
+        fragment(2, cut_tail, false, false),
+        fragment(3, control_head, true, true),
+        fragment(4, control_tail, false, false),
+    ];
+    let judged = PicoHeldTo::ZenohC {
+        cell: JudgedCell::named("z_declare_subscriber 0 scene-fragment-across-a-frame"),
+        pico: BTreeSet::from([FIRST_LEN, SECOND_LEN, THIRD_LEN]),
+    };
+    grade(&listeners, &fragments, THIRD_LEN, judged);
+}
+
 /// Both wz arms rejoin the message under way across a stale Frame, as zenoh-c does, where
 /// zenoh-pico loses it, as the cell `z_declare_subscriber 0 scene-stale-head-amid-fragments`
 /// judges: the first fragment of a message, then a reliable Frame numbered as that fragment, then
@@ -586,4 +657,31 @@ fn a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_o
         pico: BTreeSet::from([THIRD_LEN]),
     };
     grade(&listeners, &fragments, THIRD_LEN, judged);
+}
+
+/// Neither wz arm hands its subscriber a put whose Put carries an extension of the reserved
+/// encoding, as zenoh-c does not, where zenoh-pico hands it, as the cell
+/// `z_declare_subscriber 0 scene-reserved-extension` judges: a put, then one whose Put's chain is
+/// the one entry, its `M` bit clear, with an identity no body declares and with that of an
+/// attachment. Turned red by a session of either interface whose chains read the encoding past.
+// wz-proves: none -- grades a reserved extension encoding on both wz interfaces against both originals
+#[test]
+#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
+            messages from a bare initiator; run by run-ci Layer C1cc"]
+fn an_extension_of_the_reserved_encoding_is_read_past_on_zenoh_pico_alone_on_wz_and_on_the_original(
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listeners = build_listeners(dir.path());
+    for entry in [0x6A, 0x63] {
+        // The put refused ends the reading of its link on some of the arms, so nothing follows it.
+        let messages = [
+            framed_put(0, THIRD_LEN),
+            with_put_extension(framed_put(1, SECOND_LEN), SECOND_LEN, entry),
+        ];
+        let judged = PicoHeldTo::ZenohC {
+            cell: JudgedCell::named("z_declare_subscriber 0 scene-reserved-extension"),
+            pico: BTreeSet::from([SECOND_LEN, THIRD_LEN]),
+        };
+        grade(&listeners, &messages, THIRD_LEN, judged);
+    }
 }

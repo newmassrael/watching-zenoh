@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-9 (purposes/network.toml): a Request of a target the base does not name gives no
+  TP-REQ-9 (purposes/network): a Request of a target the base does not name gives no
   query.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

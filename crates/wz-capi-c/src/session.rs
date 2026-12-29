@@ -73,6 +73,8 @@ pub(crate) mod quiet_peer;
 mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
+#[cfg(all(feature = "os-host", any(feature = "liveliness", feature = "query")))]
+pub(crate) use coop_engine::shut_or;
 #[cfg(all(feature = "os-host", feature = "scout"))]
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
@@ -383,6 +385,10 @@ pub unsafe extern "C" fn z_close(
                 if let Some(code) = handle.refuses_close() {
                     return code;
                 }
+                // The close would wait for what the frames below this call hold.
+                if handle.engine_ref().is_in_program_call() {
+                    return crate::result::Z_EGENERIC;
+                }
                 handle.close();
                 // What the close logged is handed on, as the open's is.
                 wz_session_core::diag::flush();
@@ -662,7 +668,7 @@ pub unsafe extern "C" fn zc_internal_concurrent_close_handle_null(
 /// `zc_get_last_error`).
 ///
 /// wz records none: every entry point in this crate reports its verdict through
-/// its `z_result_t` return, and [`crate::ffi`] maps even a panic onto
+/// its `z_result_t` return, and `crate::ffi` maps even a panic onto
 /// `Z_EINVAL` rather than stashing a message. So this writes the EMPTY view,
 /// which is upstream's own answer when nothing has failed.
 ///
@@ -809,7 +815,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 27] = [
+        const MOVED: [(&str, &str); 26] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -833,7 +839,6 @@ mod tests {
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
-            ("lease-expiry", "after-last-receipt"),
             ("endpoint-pair-rule", "zenoh"),
             ("key-declaration-demand", "south-on-interest"),
             ("closed-entity-key", "keep"),

@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-OPEN-5", words = ["A node ... not established."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn, receives the InitAck, and sends an OpenSyn whose cookie is not the InitAck's."
+then = "The implementation sends no OpenAck, and no message of a session follows on the link: a Close at most."

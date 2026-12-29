@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "A receiver begins a message there alone,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in three Fragments with no marker, then another Push in three Fragments, the first with the first marker, then a Frame with a third."
+then = "The UT indicates the samples of the second and the third Push, and none of the first."

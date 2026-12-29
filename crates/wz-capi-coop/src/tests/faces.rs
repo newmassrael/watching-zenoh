@@ -263,7 +263,7 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
 /// and the token alive as the link goes, and the replay comes after. Turned red by a look that
 /// carries any two of them out the other way round (`Session::look`). Run under each seed of
 /// `SEEDS`.
-#[cfg(all(feature = "liveliness", feature = "get-legs-by-face"))]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_lost_link_takes_its_tokens_then_its_gets_then_its_face_and_a_new_face_is_told_before_its_replay(
 ) {
@@ -424,6 +424,52 @@ fn a_watcher_is_told_what_the_link_of_the_face_said() {
                 (FaceEventKind::Down, said.0, said.1)
             ]
         );
+    });
+}
+
+/// The listing of the faces says what a link said beyond its row while a send holds the link's place,
+/// as it says it with the place free: the band and the class the dialled endpoint stated. CONTROL: the
+/// listing made with the place free. Turned red by a listing that asks the link itself, which its
+/// place's holder keeps from answering, so neither the band nor the class is told.
+#[cfg(all(
+    feature = "threads",
+    feature = "told-link-facts",
+    feature = "session-extqos",
+    feature = "push",
+    feature = "listen",
+    debug_assertions,
+    any(wz_face_places, all(feature = "interest-answer", wz_place_waits))
+))]
+#[test]
+fn the_faces_are_listed_whole_beside_a_send_on_a_link() {
+    use super::transport_mode::{dialler, listener};
+    fn qos() -> crate::tests::Stated {
+        super::client_config().with(|config| CoopConfig {
+            transport_mode: Some(crate::SessionTransport::Qos),
+            ..config
+        })
+    }
+    let listed = |faces: Vec<FaceSnapshot>| {
+        let [face] = faces.as_slice() else {
+            panic!("one client, one face: {faces:?}");
+        };
+        (face.links[0].priorities, face.links[0].reliable)
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listening, endpoint) = listener(&sim, qos());
+        let _client = dialler(
+            &sim,
+            &listening,
+            &format!("{endpoint}?prio=1-7;rel=1"),
+            qos(),
+        );
+        let said = (Some((1, 7)), Some(true));
+        assert_eq!(listed(listening.face_snapshots()), said, "CONTROL");
+        let beside = (0..crate::arena::MAX_FACE_SETS)
+            .find_map(|at| listening.holding_the_send_place_of(at, || listening.face_snapshots()))
+            .expect("the client's face holds a link");
+        assert_eq!(listed(beside), said);
     });
 }
 

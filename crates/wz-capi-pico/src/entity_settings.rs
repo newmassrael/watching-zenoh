@@ -190,7 +190,7 @@ unsafe fn get_settings(
             out.put(&settings_of(read, kind));
             Z_OK
         }
-        Err(refusal) => code_of(refusal),
+        Err(refusal) => crate::session::shut_or(&engine, code_of(refusal)),
     }
 }
 
@@ -222,7 +222,8 @@ unsafe fn set_settings(
     let Some(engine) = handle.engine() else {
         return Z_ERR_SESSION_CLOSED;
     };
-    SessionApi::change_entity(&*engine, handle.row(), change).map_or_else(code_of, |()| Z_OK)
+    let changed = SessionApi::change_entity(&*engine, handle.row(), change);
+    crate::session::shut_or(&engine, changed.map_or_else(code_of, |()| Z_OK))
 }
 
 /// Write the settings of `subscriber` into `out`: its allowed origin, as a change last left it,

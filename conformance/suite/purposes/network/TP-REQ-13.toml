@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-3", words = ["the answering side ends the Request ... its last Response."] },
+    { of = "B-DECL-7", words = ["An undeclaration ends the declaration of its id"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERYABLE-UNDECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends the Request 5 on a/b, the UT, indicated the query, undeclares the queryable, then replies to the query and ends it, which the implementation may refuse, and the LT sends the Request 6 on a key no queryable is on."
+then = "Before the ResponseFinal of the id 6 the LT reads exactly one ResponseFinal of the id 5, and no Response of the id 5 after it."

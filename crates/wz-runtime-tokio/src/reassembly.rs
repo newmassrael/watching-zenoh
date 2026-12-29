@@ -79,9 +79,7 @@ pub type TokioReassembly = ReassemblyDispatcher<REASSEMBLY_SLOTS, REASSEMBLY_CHA
 
 /// R311y589 — the same Router over the RESERVED arena. `runtime-zero-copy`
 /// swaps only the staging: the chain FSM, the SN arithmetic, the per-peer quota
-/// and the deadline clock are the same code on both arms, which is what makes
-/// `the_two_arenas_reassemble_the_same_bytes` a meaningful comparison rather
-/// than two implementations that happen to agree.
+/// and the deadline clock are the same code on both arms.
 ///
 /// The slot count is the SAME constant the arena checks itself against
 /// (`crate::reassembly_pool_ap::SLOT_COUNT`), so a Router and a pool that
@@ -104,13 +102,10 @@ pub type TokioReassembly = ReassemblyDispatcher<
 /// drive loops — one buffer-pool policy SSOT, two transports.
 ///
 /// R311y589 — gated on the UNION of its callers rather than on this module's
-/// own feature, the R311y579 (G7) rule. Its two callers are
+/// own feature. Its two callers are
 /// [`crate::session_glue`] (`transport-unicast`) and
 /// [`crate::multicast_glue`] (`transport-multicast`); `reassembly` alone
-/// compiles it with neither, which is dead code under `-D warnings`. The hole
-/// predates this round and no lane had selected the arm that shows it — a
-/// `reassembly`-without-transport build — until `runtime-tokio-uring` implied
-/// `reassembly` and Layer C1bq built exactly that subset.
+/// compiles it with neither, which is dead code under `-D warnings`.
 ///
 /// What a full pool does is the `reassembly-pool-overflow` value of `policy`, the snapshot of the
 /// session whose loop owns the pool, and what a First after a gap does its

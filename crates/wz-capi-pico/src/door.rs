@@ -28,7 +28,7 @@ use wz_session_core::policy::EntityKeyDeclaration;
 use crate::session_ext::EntityKeys;
 use wz_session_core::sample::EncodingRef;
 pub(crate) use wz_session_core::session_tables::own_key::KeyedKind;
-use wz_session_core::session_tables::own_key::{KeyStated, OwnKeyRule};
+use wz_session_core::session_tables::own_key::{FilterAsk, KeyStated, OwnKeyRule};
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
@@ -36,7 +36,7 @@ use wz_session_core::WhatAmI;
 use crate::abi::z_loaned_keyexpr_t;
 use crate::door_links::DoorLinks;
 use crate::encoding::OwnedEncoding;
-use crate::entity_handle::EntityHandle;
+use crate::entity_handle::{BlockWord, EntityHandle};
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::publication::DoorNode;
 use crate::refusal::Door;
@@ -99,17 +99,21 @@ pub(crate) type OrderPlace<'o> = ValuePlace<'o, Option<Order>>;
 pub(crate) type OrderWritten<'o> = ValueWritten<'o, Option<Order>>;
 
 /// A filter's ask of the engine, the one move typed by the kind: the options read where they lie
-/// (null for pico's defaults), the encoding taken from them, the session's handle and the one node
-/// its door admitted (`None` for every node), or the code of what the session does not admit, nothing
-/// declared.
+/// (null for pico's defaults), the encoding taken from them, the session's handle, the one node
+/// its door admitted (`None` for every node) and where the ask is written, which the engine fills
+/// and its row is written from; or the code of what the session does not admit, nothing declared.
 ///
 /// Its options are null or valid options of the kind.
-pub(crate) type FilterOf = for<'k> unsafe fn(
+pub(crate) type FilterOf = for<'k, 's> unsafe fn(
     *const c_void,
     Option<EncodingRef<'k>>,
     &PicoSessionHandle,
     Option<SessionZid>,
-) -> Result<RowAsk<'k, 'static>, ZResult>;
+    FilterPlace<'k, 's>,
+) -> Result<RowAsk<'k, 's>, ZResult>;
+
+/// Where a filter's ask is written ([`FilterOf`]).
+pub(crate) type FilterPlace<'k, 's> = &'s mut MaybeUninit<FilterAsk<'k>>;
 
 /// The declaration of a kind that writes its own handle: the session and the key the door was
 /// handed, the closure it moved in (null for a kind that takes none), the options read where they
@@ -258,15 +262,15 @@ pub(crate) enum Declare {
 pub(crate) struct Stated<'a> {
     /// The set of links, admitted, or the code of its refusal.
     pub(crate) links: &'a DoorLinks,
-    /// What a publisher's door states alone.
-    pub(crate) publisher: &'a PublisherStated,
+    /// The node a publisher's door states alone, admitted, or the code of its refusal.
+    pub(crate) node: &'a DoorNode,
 }
 
 impl Stated<'static> {
     /// Nothing stated: every link and every node.
     pub(crate) const NONE: Self = Self {
         links: &DoorLinks::NONE,
-        publisher: &PublisherStated::NONE,
+        node: &DoorNode::NONE,
     };
 }
 
@@ -276,37 +280,7 @@ impl<'a> Stated<'a> {
     pub(crate) const fn on(links: &'a DoorLinks) -> Self {
         Self {
             links,
-            publisher: &PublisherStated::NONE,
-        }
-    }
-}
-
-/// What a publisher's door states beside its options and its set of links: every other door's is
-/// [`PublisherStated::NONE`].
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PublisherStated {
-    /// The node, admitted, or the code of its refusal.
-    pub(crate) node: DoorNode,
-    /// The room the publisher is to have for its metadata.
-    #[cfg(feature = "publisher-metadata")]
-    pub(crate) metadata: crate::publisher_record::MetadataRoom,
-    /// The matching listeners reserved for the publisher.
-    #[cfg(feature = "publisher-metadata")]
-    pub(crate) matching_listeners: u32,
-}
-
-impl PublisherStated {
-    /// Every node, no room and no listener.
-    pub(crate) const NONE: Self = Self::of(DoorNode::NONE);
-
-    /// `node` alone, no room and no listener.
-    pub(crate) const fn of(node: DoorNode) -> Self {
-        Self {
-            node,
-            #[cfg(feature = "publisher-metadata")]
-            metadata: crate::publisher_record::MetadataRoom::NONE,
-            #[cfg(feature = "publisher-metadata")]
-            matching_listeners: 0,
+            node: &DoorNode::NONE,
         }
     }
 }
@@ -457,6 +431,8 @@ unsafe fn declare_with(
     match &row.declare {
         #[cfg(any(feature = "connectivity", test))]
         Declare::Written => {
+            // A listener of the session's own links: a program declares few beside its entities.
+            cold_path();
             let Moves::Written(kind) = moves else {
                 return Z_ERR_GENERIC;
             };
@@ -479,6 +455,14 @@ unsafe fn declare_with(
         }
     }
     Z_OK
+}
+
+/// The code a declaration refused before its engine is asked answers, on the path none that goes
+/// ahead runs.
+#[inline(always)]
+fn refused_at_door<E: Into<ZResult>>(why: E) -> ZResult {
+    cold_path();
+    why.into()
 }
 
 /// The moved encoding of a publisher's or a querier's options, taken, so the caller's slot is empty
@@ -504,9 +488,7 @@ unsafe fn moved_encoding(options: *const c_void, at: usize) -> Option<OwnedEncod
 /// entity declared from its facts on that set ([`declare_by`]), and its handle written into `out`,
 /// none for a background door, whose closure holds its session's count open until its row lets it
 /// go. A closed session refuses a kind that keeps a callback before the key is read, and is met by
-/// the declaration of a filter, as zenoh-pico's is. A publisher whose door stated room for its
-/// metadata or matching listeners of its own is refused, and goes as it came, where the session has
-/// none left.
+/// the declaration of a filter, as zenoh-pico's is.
 ///
 /// # Safety
 /// As [`declare`]'s, for a closure and options of the facts' kind.
@@ -530,8 +512,8 @@ unsafe fn declare_entity(
         ),
     };
     let prologue = || {
-        let links = stated.links.admitted_links()?;
-        let node = stated.publisher.node.admitted()?;
+        let links = stated.links.admitted_links().map_err(refused_at_door)?;
+        let node = stated.node.admitted().map_err(refused_at_door)?;
         // A door that stated no set takes the one the entity's own row of the closed key set
         // names, found by the kind the key set declares the entity as, read by the rule the
         // door stated.
@@ -548,7 +530,8 @@ unsafe fn declare_entity(
                 #[cfg(feature = "entity-link-table")]
                 (facts.gated_kind(), &mut set),
             )
-        }?;
+        }
+        .map_err(refused_at_door)?;
         #[cfg(feature = "entity-link-table")]
         let links = links.with_set(set);
         Ok((handle, key, links, node))
@@ -569,16 +552,19 @@ unsafe fn declare_entity(
     let existing = unsafe { crate::keyexpr::declared_of(keyexpr) };
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
-    let mut place = MaybeUninit::uninit();
+    let (mut place, mut filter) = (MaybeUninit::uninit(), MaybeUninit::uninit());
     let mut order;
     let ask = match moves {
         Moves::Listener(order_of) => {
-            let then = out
-                .is_null()
-                .then(|| EngineHold::into_let_go(engine.clone()));
+            let then = out.is_null().then(|| {
+                // A background door's alone.
+                cold_path();
+                EngineHold::into_let_go(engine.clone())
+            });
             // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
             order =
-                unsafe { order_of(callback, options, engine, then, ValuePlace::new(&mut place)) }?;
+                unsafe { order_of(callback, options, engine, then, ValuePlace::new(&mut place)) }
+                    .map_err(refused_at_door)?;
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
@@ -588,8 +574,10 @@ unsafe fn declare_entity(
                 encoding.as_ref().map(OwnedEncoding::view),
                 handle,
                 node,
+                &mut filter,
             )
-        }?,
+        }
+        .map_err(refused_at_door)?,
         #[cfg(any(feature = "connectivity", test))]
         Moves::Written(_) => return Err(Z_ERR_GENERIC),
     };
@@ -608,43 +596,74 @@ unsafe fn declare_entity(
         true,
     )?;
     if out.is_null() {
+        cold_path();
         return Ok(());
     }
-    match moves {
-        Moves::Listener(_) => {
-            let handle = EntityHandle::declared(engine, declared.0);
-            // SAFETY: the caller's: `out` is a writable block at least as large as a handle
-            // (`TypeFacts::of_entity` holds every entity kind's block to it).
-            unsafe { out.cast::<EntityHandle>().write(handle) };
-        }
-        // Refused above, before anything was declared.
-        #[cfg(any(feature = "connectivity", test))]
-        Moves::Written(_) => {}
-        Moves::Filter(_) => {
-            let filter = WriteFilter::declared(declared);
-            #[cfg(feature = "publisher-metadata")]
-            if let Err(code) =
-                crate::publisher_record::Record::reserve(&filter, engine, stated.publisher.metadata)
-                    .and_then(|()| {
-                        filter.reserve_listeners(engine, stated.publisher.matching_listeners)
-                    })
-            {
-                cold_path();
-                filter.retract(engine);
-                return Err(code);
-            }
-            // SAFETY: the caller's: `out` is a writable block of the kind's, which holds a filter's
-            // handle (the size assertion beside each kind's block).
-            unsafe {
-                out.cast::<FilterHandle>()
-                    .write(EntityHandle::of(engine, filter))
-            };
-        }
-    }
+    // SAFETY: the caller's: `out` is a writable block of the kind's, which holds its handle, a
+    // filter's where the kind is one (the size assertion beside each kind's block).
+    unsafe { write_handle(out, engine, declared, matches!(moves, Moves::Filter(_))) };
     Ok(())
 }
 
-/// Declare an entity into the session of `handle`, which its open prepared and whose engine is not
+/// Write the handle of the entity the session of `engine` declared as `declared`, its row and where
+/// the row lends its key, into `out`: a write filter's, which keeps that loan, where `filter`.
+///
+/// # Safety
+/// `out` is a writable block that holds a handle of the kind, whose bytes are no live handle.
+#[inline(always)]
+unsafe fn write_handle(
+    out: *mut c_void,
+    engine: &EngineHold,
+    declared: (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>),
+    filter: bool,
+) {
+    // Taken before the kinds part, so one body takes it.
+    let held = EngineHold::weak(engine);
+    // SAFETY: the caller's.
+    unsafe {
+        if filter {
+            out.cast::<FilterHandle>()
+                .write(EntityHandle::of(held, WriteFilter::declared(declared)));
+        } else {
+            out.cast::<EntityHandle>()
+                .write(EntityHandle::of(held, BlockWord::new(declared.0.bits())));
+        }
+    }
+}
+
+/// A session its open prepared, whose engine is not made yet, and what every entity declared into
+/// it is declared by, read once for all of them.
+#[cfg(feature = "open-declared")]
+pub(crate) struct PreparedSession<'a> {
+    handle: &'a PicoSessionHandle,
+    engine: &'a EngineHold,
+    keys: EntityKeys,
+    role: WhatAmI,
+    rules: wz_capi_coop::PreparedRules,
+}
+
+#[cfg(feature = "open-declared")]
+impl<'a> PreparedSession<'a> {
+    /// The session of `handle`.
+    ///
+    /// # Safety
+    /// The session is prepared (`crate::session::BeforeLinks`) and nothing else reaches it while
+    /// the answer is used.
+    pub(crate) unsafe fn of(handle: &'a PicoSessionHandle) -> Self {
+        let engine = crate::session::engine_held(handle);
+        Self {
+            handle,
+            engine,
+            keys: handle.ext.entity_keys(),
+            role: crate::write_filter::session_mode(handle),
+            // SAFETY: the caller's: the handle holds the first holder of a session prepared and
+            // not made.
+            rules: unsafe { crate::session::Engine::prepared_rules(engine) },
+        }
+    }
+}
+
+/// Declare an entity into the session `into`, which its open prepared and whose engine is not
 /// made yet, as [`declare`] declares one of the same facts into an open session: the entity's row
 /// is put in the session's tables, which the engine is then made with, and no lock, link or router
 /// is met. States no set of links and no node; the set the entity's own row of the closed key set
@@ -652,14 +671,15 @@ unsafe fn declare_entity(
 /// written once the entity is declared.
 ///
 /// # Safety
-/// The session of `handle` is prepared (`crate::session::BeforeLinks`) and nothing else reaches it;
+/// `into` is still prepared, as [`PreparedSession::of`] read it, and nothing else reaches it;
 /// `keyexpr` is null or a live loan, `callback` a valid moved closure of the kind (null for a kind
 /// that takes none), `options` null or valid options of it, `out` a writable owned block of it.
+// In the frame of the one loop that declares an open's elements, as the engine's half is.
 #[cfg(feature = "open-declared")]
-#[inline(never)]
+#[inline]
 pub(crate) unsafe fn declare_prepared(
     (facts, moves): (&EntityFacts, Moves),
-    handle: &PicoSessionHandle,
+    into: &PreparedSession<'_>,
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
@@ -679,7 +699,13 @@ pub(crate) unsafe fn declare_prepared(
             return Err(code);
         }
     };
-    let engine = crate::session::engine_held(handle);
+    let &PreparedSession {
+        handle,
+        engine,
+        keys,
+        role,
+        rules,
+    } = into;
     let links = EntityLinks::ANY;
     #[cfg(feature = "entity-link-table")]
     let links = links.with_set(handle.ext.link_sets.entity_set(links.set(), || {
@@ -687,13 +713,14 @@ pub(crate) unsafe fn declare_prepared(
         // made.
         unsafe { crate::session::Engine::named_link_set_prepared(engine, facts.gated_kind()?, key) }
     }));
-    let mut place = MaybeUninit::uninit();
+    let (mut place, mut filter) = (MaybeUninit::uninit(), MaybeUninit::uninit());
     let mut order;
     let ask = match moves {
         Moves::Listener(order_of) => {
             // SAFETY: the caller's: the closure is adopted here, once.
             order =
-                unsafe { order_of(callback, options, engine, None, ValuePlace::new(&mut place)) }?;
+                unsafe { order_of(callback, options, engine, None, ValuePlace::new(&mut place)) }
+                    .map_err(refused_at_door)?;
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's.
@@ -703,14 +730,14 @@ pub(crate) unsafe fn declare_prepared(
                 encoding.as_ref().map(OwnedEncoding::view),
                 handle,
                 None,
+                &mut filter,
             )
-        }?,
+        }
+        .map_err(refused_at_door)?,
         #[cfg(any(feature = "connectivity", test))]
         Moves::Written(_) => return Err(Z_ERR_GENERIC),
     };
-    let keys = handle.ext.entity_keys();
-    let role = Some(crate::write_filter::session_mode(handle));
-    let Some(retracts) = facts.retraction.names_key(role) else {
+    let Some(retracts) = facts.retraction.names_key(Some(role)) else {
         cold_path();
         return Err(Z_ERR_GENERIC);
     };
@@ -725,7 +752,7 @@ pub(crate) unsafe fn declare_prepared(
     );
     // SAFETY: the caller's: the handle holds the first holder of a session prepared and not made.
     let declared =
-        unsafe { crate::session::Engine::declare_prepared(engine, key, stated, links, ask) };
+        unsafe { crate::session::Engine::declare_prepared(engine, rules, key, stated, links, ask) };
     let declared = match declared {
         Ok(declared) => declared,
         Err(refused) => {
@@ -739,15 +766,7 @@ pub(crate) unsafe fn declare_prepared(
     };
     // SAFETY: the caller's: `out` is a writable block of the kind's, which holds its handle, as in
     // `declare_entity`.
-    unsafe {
-        if let Moves::Filter(_) = moves {
-            out.cast::<FilterHandle>()
-                .write(EntityHandle::of(engine, WriteFilter::declared(declared)));
-        } else {
-            out.cast::<EntityHandle>()
-                .write(EntityHandle::declared(engine, declared.0));
-        }
-    }
+    unsafe { write_handle(out, engine, declared, matches!(moves, Moves::Filter(_))) };
     Ok(())
 }
 
@@ -769,15 +788,15 @@ pub(crate) unsafe fn declare_prepared(
 // In the frame of the door's one body, and of the one body of every composite's parts.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn declare_by(
+fn declare_by<'k>(
     facts: &EntityFacts,
     engine: &crate::session::Engine,
     keys: EntityKeys,
     role: Option<WhatAmI>,
-    keyexpr: &str,
+    keyexpr: &'k str,
     existing: Option<&DeclaredKeyexpr>,
     announced: bool,
-    ask: RowAsk<'_, '_>,
+    ask: RowAsk<'k, '_>,
     links: EntityLinks,
     owner: *const (),
     needs_link: bool,
@@ -850,12 +869,12 @@ pub(crate) struct PartsOf<'a> {
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 #[inline(never)]
-pub(crate) fn declare_part(
+pub(crate) fn declare_part<'k>(
     facts: &EntityFacts,
     of: PartsOf<'_>,
-    keyexpr: &str,
+    keyexpr: &'k str,
     existing: Option<&DeclaredKeyexpr>,
-    ask: RowAsk<'_, '_>,
+    ask: RowAsk<'k, '_>,
     links: EntityLinks,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
     let PartsOf { engine, keys, role } = of;
@@ -966,9 +985,9 @@ mod tests {
             Err(_) => 0,
         };
         HANDED.set(handed);
-        NODE.set(stated.publisher.node.admitted());
+        NODE.set(stated.node.admitted());
         admitted?;
-        stated.publisher.node.admitted()?;
+        stated.node.admitted()?;
         // SAFETY: the caller's: `out` is a writable block of at least a word.
         unsafe { out.cast::<usize>().write(PLACE) };
         Ok(())
@@ -1050,7 +1069,6 @@ mod tests {
         /// `declare_stated` of the written row for `node`, into a fresh block of four words.
         fn stating(node: DoorNode) -> (ZResult, [usize; 4]) {
             let mut out = [0xAAusize; 4];
-            let publisher = PublisherStated::of(node);
             // SAFETY: a live block of this frame; the kind reads no pointer but `out`.
             let rc = unsafe {
                 declare_stated(
@@ -1062,7 +1080,7 @@ mod tests {
                     core::ptr::null_mut(),
                     core::ptr::null(),
                     Stated {
-                        publisher: &publisher,
+                        node: &node,
                         ..Stated::NONE
                     },
                 )

@@ -28,9 +28,16 @@ use wz_session_core::session_zid::SessionZid;
 /// default options state nothing, and leave `options` as they were.
 pub(crate) fn stated_on<'a>(
     options: PublishOptions<'a>,
-    stated: &PublishOptions<'_>,
+    stated: &PublishOptions<'a>,
 ) -> PublishOptions<'a> {
     let options = options.with_links(stated.links);
+    // Only a transfer endpoint's own put states one (`crate::transfer_endpoint`).
+    #[cfg(feature = "transfer-endpoint")]
+    let options = {
+        let mut options = options;
+        options.link_report = stated.link_report;
+        options
+    };
     let options = match stated.admission_retry {
         Some(retry) => options.with_admission_retry(retry),
         None => options,

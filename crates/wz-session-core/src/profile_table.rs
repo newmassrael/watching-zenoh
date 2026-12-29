@@ -231,7 +231,7 @@ const fn place_each<'t>(
 }
 
 /// The table a session reads of `rows`: each profile by its place, which its id is read by
-/// ([`id_at`]). More rows than a place counts fail the build.
+/// (`id_at`). More rows than a place counts fail the build.
 pub const fn placed<const N: usize>(rows: &[DeclaredProfile; N]) -> [Profile; N] {
     let mut table = [Profile::at(0, PolicySet::new()); N];
     let mut free: &mut [Profile] = &mut table;
@@ -572,7 +572,8 @@ mod tests {
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, SessionPolicy, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
+        original_default, KeepAlivePace, SessionPolicy, ORIGINAL_PROFILES, PROFILES,
+        STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
@@ -664,8 +665,13 @@ mod tests {
     }
 
     /// The value `original`'s own build gives `policy`: its own where the declaration states one
-    /// apart, else the policy's default, which `standard` states.
+    /// apart, else the policy's default, which `standard` states. `keep-alive-pace` is the one
+    /// policy whose default is not zenoh-pico's own value, which a session that states nothing
+    /// does not open at (`owner_default` in deploy/wz-config.toml).
     fn column(policy: &str, original: Original) -> Option<&'static str> {
+        if original == Original::ZenohPico && policy == KeepAlivePace::POLICY {
+            return Some(KeepAlivePace::Tick.id());
+        }
         original_default(policy, original).or_else(|| standard().statements.value_of(policy))
     }
 
@@ -716,11 +722,13 @@ mod tests {
                     );
                 }
                 if base == SessionPolicy::defaults() {
-                    assert_eq!(
-                        resolved.policy,
-                        SessionPolicy::of_original(one.original),
-                        "{id}"
-                    );
+                    let mut opened = SessionPolicy::of_original(one.original);
+                    if one.original == Original::ZenohPico {
+                        opened
+                            .select_keep_alive_pace(KeepAlivePace::Tick)
+                            .expect("a build that holds the profile holds its pace");
+                    }
+                    assert_eq!(resolved.policy, opened, "{id}");
                 }
             }
         }

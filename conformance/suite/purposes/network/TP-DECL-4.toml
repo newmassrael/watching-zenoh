@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-DECL-7", words = ["The node that undeclared ... it reads afterwards"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and one on c/d, and undeclared the one on a/b."
+when = "The LT sends a Push on a/b, then one on c/d."
+then = "The UT indicates the sample on c/d, and none on a/b."

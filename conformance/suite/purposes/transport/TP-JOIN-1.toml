@@ -1,0 +1,13 @@
+asks = [
+    { of = "B-JOIN-1", words = ["Join: ... two variable-length integers", "then the extensions when Z is set."] },
+    { of = "B-JOIN-2", words = ["A Join without S ... 8192 bytes."] },
+    { of = "B-JOIN-4", words = ["The next sequence numbers ... it states."] },
+    { of = "B-JOIN-3", words = ["The Join extensions: ... priorities 0 to 7"] },
+    { of = "B-BATCH-2", words = ["On a link that keeps message boundaries", "a batch is ... before it."] },
+    { of = "B-ENC-7", words = ["Join 0x07"] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle, and the LT is a member of the group."
+when = "The UT opens a peer session that joins the group."
+then = "The implementation sends a Join on the group whose resolutions and batch size are the PICS's (T-FSN-RES, T-RID-RES, T-BATCH-MCAST), whose lease is T-LEASE, and whose next sequence numbers fit the frame sequence number resolution."

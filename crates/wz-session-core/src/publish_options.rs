@@ -28,6 +28,7 @@
 
 #[cfg(feature = "publish-statements")]
 use crate::admission_retry::AdmissionRetry;
+use crate::declare_refusal::StatementNotHonoured;
 #[cfg(feature = "publish-statements")]
 use crate::link_restriction::LinkRestriction;
 use crate::locality::Locality;
@@ -118,6 +119,10 @@ pub struct PublishOptions<'a> {
     /// Lent for the call: options kept past it hold none.
     #[cfg(feature = "link-report")]
     pub link_report: Option<crate::link_report::ReportRef<'a>>,
+    /// The put the publish is among those left to the nodes that stand for links of its publisher, which
+    /// passes over each link one of them keeps it for ([`WriteAsks::left_to_nodes`]).
+    #[cfg(feature = "replay-cache")]
+    pub left_to_nodes: Option<crate::after_answer::LeftPut>,
     /// The publisher the publish is made through, named by its write filter's id
     /// (`link-history-gate`): the publish is sent on no link that publisher's gate is closed on,
     /// and nowhere once the publisher is gone. `None` (the default, and upstream's behaviour) for a
@@ -260,6 +265,8 @@ impl<'a> PublishOptions<'a> {
             node_fallback: self.node_fallback,
             #[cfg(feature = "link-report")]
             link_report: None,
+            #[cfg(feature = "replay-cache")]
+            left_to_nodes: self.left_to_nodes,
             #[cfg(feature = "link-history-gate")]
             publisher: self.publisher,
             reliability: self.reliability,
@@ -303,6 +310,8 @@ impl<'a> PublishOptions<'a> {
             node_fallback,
             #[cfg(feature = "link-report")]
                 link_report: _,
+            #[cfg(feature = "replay-cache")]
+            left_to_nodes,
             #[cfg(feature = "link-history-gate")]
             publisher,
             reliability,
@@ -334,6 +343,8 @@ impl<'a> PublishOptions<'a> {
                 node_fallback,
                 #[cfg(feature = "link-report")]
                 link_report: None,
+                #[cfg(feature = "replay-cache")]
+                left_to_nodes,
                 #[cfg(feature = "link-history-gate")]
                 publisher,
                 reliability,
@@ -944,7 +955,7 @@ impl<'a> PublishOptions<'a> {
     /// Also `None` in a build with no Push codec, which sends no Put at all ([`SENDS_PLAIN_PUTS`]).
     /// Nothing else about the build decides it: what can stop a plain Put is a fact about the
     /// session that sends it, asked where it is sent. A session that judges its puts (the tokio
-    /// engine's `Session::plain_put_lane_open`) or rewrites their keys (a routing namespace,
+    /// engine's `Session::egress_policy_active`) or rewrites their keys (a routing namespace,
     /// `SessionLinkActions::send_plain_put_qos` answering `None`) sends
     /// the owned message; the network counters count a plain Put as its owned message, so a build
     /// that keeps them sends it plain too.
@@ -979,19 +990,19 @@ impl<'a> PublishOptions<'a> {
     /// that states none, as the defaults do. What an engine that honours none of them refuses a
     /// publish by, and what keeps a publish off the plain lane ([`Self::plain_put_params`]).
     #[cfg(feature = "publish-statements")]
-    pub fn statement(&self) -> Option<PublishStatement> {
+    pub fn statement(&self) -> Option<StatementNotHonoured> {
         if self.links.is_restricted() {
-            Some(PublishStatement::Links)
+            Some(StatementNotHonoured::Links)
         } else if self.admission_retry.is_some() {
-            Some(PublishStatement::AdmissionRetry)
+            Some(StatementNotHonoured::AdmissionRetry)
         } else if self.atomic_tx {
-            Some(PublishStatement::AtomicTx)
+            Some(StatementNotHonoured::AtomicTx)
         } else if self.target_peer.is_some() {
-            Some(PublishStatement::TargetPeer)
+            Some(StatementNotHonoured::TargetPeer)
         } else {
             #[cfg(feature = "publish-targets")]
             if self.target_nodes.is_some() {
-                return Some(PublishStatement::TargetNodes);
+                return Some(StatementNotHonoured::TargetNodes);
             }
             None
         }
@@ -1001,28 +1012,9 @@ impl<'a> PublishOptions<'a> {
     /// one, and what reads the answer is left with nothing to test.
     #[cfg(not(feature = "publish-statements"))]
     #[inline(always)]
-    pub fn statement(&self) -> Option<PublishStatement> {
+    pub fn statement(&self) -> Option<StatementNotHonoured> {
         None
     }
-}
-
-/// A statement a publish makes beside what it sends ([`PublishOptions::statement`]), each a
-/// policy of the session model, off by default, that only some engines carry out. A build without
-/// `publish-statements` has the names and no publish that makes one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PublishStatement {
-    /// A set of links (policy `entity-link-restriction`).
-    Links,
-    /// A retry for a publish that found no room (policy `publisher-admission-retry`).
-    AdmissionRetry,
-    /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
-    AtomicTx,
-    /// The one node a publish is addressed to ([`PublishOptions::target_peer()`]).
-    TargetPeer,
-    /// The nodes a publish is addressed to, all of them or none
-    /// ([`PublishOptions::target_nodes()`]).
-    #[cfg(feature = "publish-targets")]
-    TargetNodes,
 }
 
 /// Whether this build sends a plain Put from borrowed bytes, which is the one answer
@@ -1180,6 +1172,8 @@ pub struct WriteAsks<'a> {
     link_report: Option<crate::link_report::ReportRef<'a>>,
     #[cfg(feature = "publish-targets")]
     nodes: Option<TargetNodes<'a>>,
+    #[cfg(feature = "replay-cache")]
+    left_to_nodes: Option<crate::after_answer::LeftPut>,
     _lent: core::marker::PhantomData<&'a ()>,
 }
 
@@ -1190,8 +1184,34 @@ impl<'a> WriteAsks<'a> {
         link_report: None,
         #[cfg(feature = "publish-targets")]
         nodes: None,
+        #[cfg(feature = "replay-cache")]
+        left_to_nodes: None,
         _lent: core::marker::PhantomData,
     };
+
+    /// These asks of a write that passes over, as the put `left`, each link a node of its publisher
+    /// keeps it for ([`LeftPut`](crate::after_answer::LeftPut)). A write that does not say so goes to
+    /// every link it reaches, whatever stands for one.
+    #[cfg(feature = "replay-cache")]
+    #[must_use]
+    pub const fn with_left_to_nodes(mut self, left: Option<crate::after_answer::LeftPut>) -> Self {
+        self.left_to_nodes = left;
+        self
+    }
+
+    /// The put the write is as one left to the nodes ([`Self::with_left_to_nodes`]), `None` for every
+    /// other.
+    #[cfg(feature = "replay-cache")]
+    pub const fn left_to_nodes(&self) -> Option<crate::after_answer::LeftPut> {
+        self.left_to_nodes
+    }
+
+    /// Whether the write is left to the nodes and asks nothing else: it is sent as one that asks
+    /// nothing is.
+    #[cfg(feature = "replay-cache")]
+    pub const fn left_alone(&self) -> bool {
+        self.left_to_nodes.is_some() && !self.states_link_report() && self.names_nodes().is_none()
+    }
 
     /// These asks and `report` told what became of the write on each link, as
     /// [`PublishOptions::link_report`] is.
@@ -1462,9 +1482,8 @@ pub enum PublishError {
     /// session's queue profile reports to the caller, as zenoh-pico's put does. Under zenoh's
     /// profile a congestion drop is the publication's success, and this is never answered.
     HeldConduit,
-    /// An advanced publisher's sample was refused because its cache keeps samples as records of
-    /// its session's ring (`ADVANCED_CACHE_BYTES`) and the sample's record is longer than the
-    /// whole ring: a sample sent and not kept would leave a recovering subscriber's query empty.
+    /// An advanced publisher's sample was refused because its cache was asked to refuse what it has
+    /// no room for: a sample sent and not kept would leave a recovering subscriber's query empty.
     /// No wire bytes were emitted, and the sample took no time and no sequence number. Upstream
     /// keeps a cached sample of any size on the heap.
     ExceedsCacheRoom,
@@ -1570,14 +1589,15 @@ impl From<SendWireError> for PublishError {
             // folds into the two classes this type already distinguishes, as the codec's and
             // the reassembly slot's bounds do above, rather than adding a variant that only one
             // feature of this crate defines: an engine in another crate matches this type
-            // exhaustively and cannot name that feature. A dry pool, a full buffer and a gone
-            // writer are moments the same send may get past (the pool refills, the buffer drains,
+            // exhaustively and cannot name that feature. A dry pool, a full buffer, a datagram the
+            // host refused and a gone writer are moments the same send may get past (the pool refills, the buffer drains,
             // the session re-establishes); a frame past the link's budget is a message that can
             // never be sent as it is.
             #[cfg(feature = "tx-lend-only")]
             SendWireError::LinkRefused(cause) => match cause {
                 crate::link::LinkDropCause::NoTxSlot
                 | crate::link::LinkDropCause::NoRoom
+                | crate::link::LinkDropCause::Refused
                 | crate::link::LinkDropCause::WriterGone => PublishError::TransportUnavailable,
                 crate::link::LinkDropCause::Oversize => PublishError::ExceedsCapacity,
             },
@@ -2231,24 +2251,24 @@ mod plain_put_tests {
         assert_eq!(PublishOptions::del().statement(), None);
         assert_eq!(
             PublishOptions::put().with_links(one).statement(),
-            Some(PublishStatement::Links)
+            Some(StatementNotHonoured::Links)
         );
         assert_eq!(
             PublishOptions::put()
                 .with_admission_retry(retry)
                 .statement(),
-            Some(PublishStatement::AdmissionRetry)
+            Some(StatementNotHonoured::AdmissionRetry)
         );
         assert_eq!(
             PublishOptions::put().with_atomic_tx().statement(),
-            Some(PublishStatement::AtomicTx)
+            Some(StatementNotHonoured::AtomicTx)
         );
         assert_eq!(
             PublishOptions::put()
                 .with_atomic_tx()
                 .with_admission_retry(retry)
                 .statement(),
-            Some(PublishStatement::AdmissionRetry),
+            Some(StatementNotHonoured::AdmissionRetry),
             "a retry is named before the all-or-none form"
         );
         assert_eq!(
@@ -2257,7 +2277,7 @@ mod plain_put_tests {
                 .with_admission_retry(retry)
                 .with_links(one)
                 .statement(),
-            Some(PublishStatement::Links),
+            Some(StatementNotHonoured::Links),
             "a set of links is named first"
         );
     }
@@ -2338,7 +2358,10 @@ mod plain_put_tests {
         assert_eq!(PublishOptions::put().target_peer(), None);
         let addressed = PublishOptions::put().with_target_peer(node);
         assert_eq!(addressed.target_peer(), Some(&[0xc7, 0xd1][..]));
-        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert_eq!(
+            addressed.statement(),
+            Some(StatementNotHonoured::TargetPeer)
+        );
         assert!(addressed.plain_put_params().is_none());
         assert_eq!(
             addressed.clone().target_peer,
@@ -2354,7 +2377,7 @@ mod plain_put_tests {
                 .with_target_peer(node)
                 .with_atomic_tx()
                 .statement(),
-            Some(PublishStatement::AtomicTx),
+            Some(StatementNotHonoured::AtomicTx),
             "a target is named after the all-or-none form"
         );
     }
@@ -2383,7 +2406,10 @@ mod plain_put_tests {
             Target::Nodes(nodes),
             "a set is read before a node of its own"
         );
-        assert_eq!(addressed.statement(), Some(PublishStatement::TargetNodes));
+        assert_eq!(
+            addressed.statement(),
+            Some(StatementNotHonoured::TargetNodes)
+        );
         assert!(addressed.plain_put_params().is_none());
         assert_eq!(
             addressed.clone().target_nodes(),
@@ -2400,7 +2426,7 @@ mod plain_put_tests {
                 .with_target_nodes(nodes)
                 .with_target_peer(node)
                 .statement(),
-            Some(PublishStatement::TargetPeer),
+            Some(StatementNotHonoured::TargetPeer),
             "a set is named after a target node"
         );
     }
@@ -2426,7 +2452,10 @@ mod plain_put_tests {
             .with_target_peer(node)
             .with_node_fallback(NodeFallback::Groups);
         assert_eq!(addressed.node_fallback(), NodeFallback::Groups);
-        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert_eq!(
+            addressed.statement(),
+            Some(StatementNotHonoured::TargetPeer)
+        );
         assert_eq!(addressed.clone().node_fallback(), NodeFallback::Groups);
         let (kept, _, _) = addressed.lend_apart();
         assert_eq!(kept.node_fallback(), NodeFallback::Groups, "a kept copy");
@@ -2546,6 +2575,35 @@ mod plain_put_tests {
             assert_eq!(both.nodes(), Some(set), "beside the nodes");
             assert!(!asks.states_link_report());
         }
+    }
+
+    /// A write is left to the nodes where it says so alone, and says it beside what else it asks; the
+    /// options of a publish keep it past their call. Turned red by a write that says nothing read as
+    /// one left to them, or by a report passed over as nothing asked.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_write_is_left_to_the_nodes_only_where_it_says_so() {
+        let put = crate::after_answer::LeftPut::of(core::ptr::null(), 7);
+        assert!(put.is_some());
+        assert!(WriteAsks::NONE.left_to_nodes().is_none() && !WriteAsks::NONE.left_alone());
+        let left = WriteAsks::NONE.with_left_to_nodes(put);
+        assert!(left.left_to_nodes() == put && left.left_alone());
+        assert!(left.with_left_to_nodes(None).left_to_nodes().is_none());
+        #[cfg(feature = "publish-targets")]
+        {
+            let ids = [[1; crate::peer_target::MAX_PEER_ID_BYTES]];
+            let set = TargetNodes::new(&ids).expect("a set of nodes");
+            let both = left.with_nodes(Some(set));
+            assert!(
+                both.left_to_nodes() == put && !both.left_alone(),
+                "it names nodes"
+            );
+        }
+        let mut options = PublishOptions::put();
+        assert!(options.left_to_nodes.is_none());
+        options.left_to_nodes = put;
+        assert_eq!(options.lend_apart().0.left_to_nodes, put);
+        assert_eq!(options.into_owned_parts().0.left_to_nodes, put);
     }
 
     /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an
