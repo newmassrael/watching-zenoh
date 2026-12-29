@@ -505,8 +505,8 @@ one link and one thread, or one whose sends end in their call, has none of this 
 - It holds neither the session's lock nor the face's send place between its tries, and its chain of
   fragments goes on from the last one the link took.
 - Its bound is the link's want of progress and not the clock: it goes on for as long as the peer
-  acknowledges what it is sent, and ends once none was for `wait_before_close`
-  (`Session::reply_left_us`). On a link whose stack says nothing of its peer (the last row of the
+  acknowledges what it is sent, and ends once none was for `wait_before_close`, by the one judge of
+  every send that waits (`Session::progress_left_us`). On a link whose stack says nothing of its peer (the last row of the
   table in section 4, lwIP among them) the bytes the link takes are its progress alone, so a peer that
   leaves it no room for a whole wait is taken as one that stands still, however it reads. The link is
   then known to stand still, and the replies after it are refused at once until its peer takes
@@ -521,7 +521,7 @@ one link and one thread, or one whose sends end in their call, has none of this 
   a session its program drives, whose own steps make the room.
 - A reply made outside every callback waits whatever other links the session has, as each blocking put
   of that thread does. On the one thread of a build the wait sends every link its KeepAlives as they
-  fall due (`Session::keep_links`): a peer that reads slowly may hold the reply for longer than the
+  fall due (`Session::keep_in_wait`): a peer that reads slowly may hold the reply for longer than the
   other links' leases. What those links' peers send stays in their streams until the program reads.
 
 Two sessions whose callbacks answer each other at once, each more than the link and the store hold,

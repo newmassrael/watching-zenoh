@@ -100,7 +100,7 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::past_the_store(at),
+                &SendWait::past_the_store(),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
@@ -139,10 +139,7 @@ where
             return None;
         }
         // Nor on a link that is gone, whose place lends none.
-        let acked = self.acked_by(answer.at);
-        if acked == 0 {
-            return None;
-        }
+        let rests = self.peer_rests(answer.at)?;
         if !self.reads_here() {
             return Some(LeavesReads {
                 #[cfg(wz_owners)]
@@ -156,8 +153,8 @@ where
         if self.answered.stands_at(answer.at, answer.generation) {
             return None;
         }
-        // Nor on a link that stands stopped.
-        if acked == self.replies_stopped(answer.at) {
+        // Nor on a link whose peer rests.
+        if rests {
             return None;
         }
         self.leaves_reads()

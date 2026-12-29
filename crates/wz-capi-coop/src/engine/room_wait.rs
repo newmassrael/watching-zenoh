@@ -203,7 +203,7 @@ pub(super) struct SendWait {
     says_none: bool,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
-        any(feature = "link-settings", feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -317,7 +317,7 @@ impl SendWait {
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             says_none: false,
             #[cfg(all(
-                any(feature = "link-settings", feature = "link-facts"),
+                any(wz_links_end_apart, feature = "link-facts"),
                 feature = "publish-targets",
                 wz_promises
             ))]
@@ -422,7 +422,7 @@ impl SendWait {
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
     /// is spent ends it for all of them.
     #[cfg(all(
-        any(feature = "link-settings", feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -1094,6 +1094,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             };
             let spent = left_us == 0;
+            // A link whose own wait is spent before the others' is settled by a pass of its own,
             // as the last pass settles every link, and the send goes on waiting on the rest.
             #[cfg(wz_links_end_apart)]
             let apart = !ended.faces.is_empty() && !no_room.is_empty() && !wait.ends_whole();
@@ -1403,7 +1404,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             while let Some(at) = waited.next_from(from) {
                 from = at.saturating_add(1);
                 let limit_us = self.rest_bound_us(at, bounds);
-                let left_us = self.progress_left_us(at, limit_us, now_us, (asks, begins));
+                let left_us = self
+                    .progress_left_us(at, limit_us, now_us, (asks, begins))
+                    .unwrap_or(limit_us);
                 if left_us == 0 && waited_out {
                     ended.insert(at);
                     waited.set(at, false);
