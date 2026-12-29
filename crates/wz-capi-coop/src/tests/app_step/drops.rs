@@ -174,3 +174,40 @@ fn a_blocking_put_is_refused_and_counted_where_another_link_took_it() {
         }
     }
 }
+
+/// The close of a session its program drives offers each link what it holds once and waits for
+/// nothing, whether the program's stack has room or takes no write: neither for room nor for the
+/// peer's end, which come of the program's own calls after the close alone. Each put a full link kept
+/// is counted lost there. The CONTROL is that the full link kept one. Turned red by a close that waits
+/// out its links' time (`Session::drain_links`), or by a kept put it lets go of uncounted.
+#[test]
+fn a_close_waits_for_nothing_of_the_transport_and_counts_what_it_leaves() {
+    for full in [false, true] {
+        let (world, _heard) = world(HeldPublishDrop::HeldFaces, 1);
+        if full {
+            fill(&world, &[0]);
+        }
+        let said = puts(&world, CongestionControl::Drop);
+        let took = said.iter().filter(|said| said.is_ok()).count();
+        assert_ne!(took, 0, "CONTROL: full {full}: the link holds a put");
+        let before = lost(&world);
+        // On one thread a peer open beside the session has its link left to its own steps.
+        #[cfg(not(feature = "threads"))]
+        wz_capi_port::SessionDrive::close(&*world.peers[0].engine);
+        let engine = &world.subject.engine;
+        let counted = Arc::new(std::sync::OnceLock::new());
+        let into = Arc::clone(&counted);
+        let count = move |session: &dyn std::any::Any| {
+            let session = session.downcast_ref::<Engine>().expect("the session");
+            let _ = into.set(session.link_counts_as_closed().messages_lost_this_life);
+        };
+        engine.takes.close_window.set(Box::new(count));
+        wz_capi_port::SessionDrive::close(&**engine);
+        let waits = [&engine.takes.drain_waits, &engine.takes.read_out_waits]
+            .map(|waits| waits.load(Ordering::Relaxed));
+        assert_eq!(waits, [0; 2], "full {full}: waits for room, for the peer");
+        let left = if full { took } else { 0 };
+        let after = *counted.get().expect("the close drained the links");
+        assert_eq!(after, (before + left) as u64, "full {full}");
+    }
+}
