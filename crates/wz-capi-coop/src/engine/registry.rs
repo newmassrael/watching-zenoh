@@ -663,6 +663,10 @@ pub(super) struct TokenRoom {
     /// What the liveliness subscribers are told of the token, or its key alone for one that answers a
     /// pending liveliness get (`TokenNews::key_room`).
     pub(super) news: wz_session_core::declare::liveliness_subscriber::TokenNews,
+    /// Whether the token answers an Interest with what a group's member that returned holds
+    /// (`DirectSink::answers_a_return`): news to every row, as its loss told it gone.
+    #[cfg(feature = "group")]
+    pub(super) returned: bool,
 }
 
 #[cfg(feature = "liveliness")]
@@ -671,6 +675,8 @@ impl Default for TokenRoom {
         Self {
             lent: TokenLent::Nothing,
             news: wz_session_core::declare::liveliness_subscriber::TokenNews::default(),
+            #[cfg(feature = "group")]
+            returned: false,
         }
     }
 }
@@ -2126,6 +2132,8 @@ fn lend_token<Abi: EngineCallbacks>(
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(named);
+    #[cfg(feature = "group")]
+    let historical = historical && !room.returned;
     #[cfg(feature = "advanced")]
     let mut composed = composed;
     let came = tokens.take_token_view(

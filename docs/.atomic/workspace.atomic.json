@@ -5106,6 +5106,272 @@
       "carry_forward_bullets": [
         "A peer still behind ten seconds after the close began loses what this end's stack holds for it, whether or not it still reads or says that it lives: one whose callback takes 200 ms a put with 70 waiting lost up to 12, as before this change. A close beside another session of the same thread that is its peer, and a close from a callback of a session an executor drives, read out no peer meanwhile. A reader of another thread that is in a callback as the close begins counts the ten seconds from its return; that scene has no simulated test. In a build with link compression, off until a config turns it on, whether a batch kept outside the ring reaches the peer at a close is not tested. In the build of one lock, puts handed to another thread's send and not written yet go with the close."
       ]
+    },
+    "Round 8523": {
+      "decision_summary": "A key stays alive for a subscriber while any link it hears still says it\n\nA lost node's token was kept from the liveliness subscribers only where another node behind the same slot (the same dialled endpoint, the same port, the same group) still said its key. A build that numbers its links told the key gone though a node behind another link still said it: a node the session dialled and one its port took, two dialled endpoints, two ports, or a link and a group. The wrong gone stood until the other node declared its token again.\n\nThe loss now gathers every link the key is still said over, a group's members among them, and each subscriber is asked for itself: one of no set hears every link, one limited to a set hears the links its set names. The mechanism is the one a session told of keys already used (KeyHolders), now built wherever the rows keep sets. A build whose rows keep no set asks once for them all, as before.",
+      "changes_bullets": [
+        "wz-session-core: KeyHolders and PinnedFanOut::beside are built with link-sets as with liveliness-by-key",
+        "wz-capi-coop: a lost link's and a lost member's tokens are told by each subscriber's own links (still_said)",
+        "wz-capi-coop: a mocked test of two nodes on one key over dialled and taken links, ended in turn and together"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --no-default-features, the features the MT release profile (host-peer-ext-admin) gives it with std and model, --lib -- alive a_key_ a_silent_node link_sets: rc 0, 126 passed, at d018048a3e59",
+        "the same of the ST release profile (host-peer-ext-admin-st) with std, --test-threads=1: rc 0, 95 passed, at d018048a3e59",
+        "cargo check -p wz-capi-pico in both release profiles: rc 0, at d018048a3e59",
+        "cargo clippy -p wz-capi-coop and -p wz-session-core, default features, all targets, -D warnings: rc 0, at 3e13d1695de0, which adds one row of a gate's table to d018048a3e59 and no product line",
+        "static gates: rc 0, the public-surface census after the row it asked for; land_preflight --tip: rc 0",
+        "not measured: image size, stack, the pages touched at the open; the new test was not run on the code before the fix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8524": {
+      "decision_summary": "A group's keep-alive paced after its last send, as a link's is\n\nA member that had just joined a multicast group and then said nothing was let go\nby the others although it was alive: under a lease of 1,000 ms and two keep-alives\na lease, its first KeepAlive left 1,002.8 ms after its JOIN and declarations. The\nsession paced its keep-alives after its last send, and only its links did. The\ngroup sent one only at the end of a tick it was silent in, so a send at the start\nof a tick left it silent for nearly two, which with two ticks in a lease is the\nwhole lease.\n\nA group now ends its tick by the rule a link's keep-alive goes by: under\nafter-last-send a KeepAlive leaves an interval after the group's last send, its\nJOIN among them, and the next due is counted from there. A receiver renews a\nmember's lease at its JOIN too, under both join rules, so the two ends count the\nsame sends. Under tick, the default and zenoh-pico's, nothing changes, and a\nbuild without keep-alive-after-send holds none of it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/drive.rs: end_group_tick ends a group's tick through take_keepalive_due, the link's own rule.",
+        "crates/wz-session-core/src/group_step.rs: the step hands its holder the tick's reading, its interval and the next due, which the holder may move.",
+        "crates/wz-capi-coop/src/engine/group.rs: a group's own sends end the tick there; crates/wz-session-mcu keeps its tick.",
+        "Tests: tests/group_pace.rs and one in the core's keep_alive_pace; a leg runs the first, and the core's leg holds session-multicast."
+      ],
+      "verification_bullets": [
+        "Red with the group judged by its mark alone: tests::group_pace silent for 110,000 us with an interval of 100,000 us, a send 0 ms in; the core test's next due is the step's and not the send's.",
+        "Green: wz-capi-coop tests::group_pace:: 1 passed in its leg (app-transport,group), and 1 passed with keep-alive-after-send in the engine features of each of the two release profiles, threads and one thread.",
+        "Green: wz-session-core session_actions::bundle_tests::keep_alive_pace:: 4 passed in its leg.",
+        "cargo check -p wz-capi-pico in the capabilities of host-peer-ext-admin with keep-alive-after-send, and of host-peer-ext-admin-st: rc 0.",
+        "cargo clippy --all-targets -D warnings of wz-session-core, wz-session-mcu and wz-capi-coop: rc 0. land_preflight --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A KeepAlive of a group whose socket has no room is not owed again: the next due finds the group as quiet, an interval later. It was so before.",
+        "Under tick two keep-alives a lease still leave a member silent for nearly the whole lease; refusing that at open is its own item."
+      ]
+    },
+    "Round 8525": {
+      "decision_summary": "A replay cache's put passes over a link that is handed on as the put looks",
+      "changes_bullets": [
+        "A put of a replay cache reads the link node of the run under way before every other node. That node is the one its program lets go of without the table's lock, after the next node of the link said its number, so a node found let go of makes the next one's number visible (wz-session-core after_answer/link.rs, each_link)",
+        "Before, a put that began as a new answer of a link took over from the old one could find no number at the new node and the old one let go of. The value then went to the link at once and was kept for it too: it came before older values still kept, and when the kept copy was given up it was counted as given up though the link had it",
+        "No second handover falls into one walk: a node is let go of that way in its own run alone, and the next run begins only once this one ended, both with the table held",
+        "No new function, lock or word of memory"
+      ],
+      "verification_bullets": [
+        "With the walk as it was, a_put_passes_over_a_link_that_is_handed_on_as_it_looks fails: the put passes over link 4 and not link 3. It makes the handover fall between two nodes of the walk with no thread and no clock",
+        "With the fix the 18 tests of after_answer::link pass, with the feature replay-cache. a_link_is_handed_on_once_at_most_as_a_put_looks plays two handovers in a row and shows the second is refused",
+        "The proof that one walk sees one handover at most: let_go_here acts only for the thread begin_link wrote; begin_link, take_link, end_link, keep_link and let_go need the table mutably, so none runs during a walk; take_link gives no run while a run's node is in the list, which it is until end_link",
+        "wz-capi-pico compiles in release with the features the two deployed configurations name, multi-threaded and single-threaded, read from the configuration files by hand",
+        "Clippy with warnings refused: wz-session-core by default and with replay-cache. The landing preflight and 14 static gates answer 0",
+        "The cause was first seen in a run of a real door and four displays, 1 of 16 plays, with the bytes of the socket recorded",
+        "Not run at the time of writing: that program on this tip, the size verdict, Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Under replay-serve-holds-sends = on a frame held for every link and given up is counted once, however many links miss it",
+        "The scene with real threads that was written to look for this did not show it in 4,150 plays; it is not part of the tree"
+      ]
+    },
+    "Round 8526": {
+      "decision_summary": "A group member lost at its lease and heard again has what it declared told again\n\nA member of a multicast group that is silent past its lease is lost: its row is erased, what it declared is retracted, and a liveliness subscriber is told its tokens are gone. When the member was silent and not dead, its next JOIN made it known again, but nobody asked it again what it declares. Its tokens stayed gone for the program, its subscribers and queryables stayed unknown to the write filters, and a put on such a key was not sent, until the member declared anew.\n\nThe rule now: a member heard again is asked again for what its loss took back, and the ask stays owed until that member's whole answer was heard. It is sent at the member's first JOIN, and again at its 3rd, 7th, 15th and so on, so a lost ask or an answer with a declaration missing is asked for again without a flood. A token told again is told alive once, whatever the history option of the subscriber, and only where no other holder still says the key: one verdict answers that question for a loss and for a return, for each subscriber by the links it hears.\n\nA member met for the first time, or met again, is also answered with a JOIN of our own at once. Members drop the frames of one whose JOIN they have not heard, so without the answer what a program sent as it met a member was lost until the next beacon. A member already known is not answered, so the exchange ends. Where another thread holds the group's send place the answer waits for it; where the socket has no room the JOIN stays owed and the group's next step sends it.\n\nA return cannot give back what was put between the false loss and the member's next JOIN: such frames are dropped, as zenoh-pico drops them.",
+      "changes_bullets": [
+        "wz-session-core: a member's row keeps whether its return is owed an ask, asked, holed by a gap in the reliable channel, or heard whole; the dispatcher keeps the JOIN owed to a member met, one for all members met in a step.",
+        "wz-session-core: IterationEvent::MulticastPeerReturned tells the engine that a member lost was heard again.",
+        "wz-capi-coop: the engine asks a returned member again at the beats of its JOINs, and answers a member met with a JOIN under the group's send place, before the program hears of the member.",
+        "wz-capi-coop: the one question of who still says a key serves the loss and the return; the second body that answered it for two holders is deleted.",
+        "wz-capi-coop: a JOIN the socket had no room for is sent at the group's next step, where it was lost until the next beacon.",
+        "A leg runs the return of a member beside a link that says the same key, in the form with link-sets."
+      ],
+      "verification_bullets": [
+        "The group tests of wz-capi-coop pass in the multi-threaded shipped feature set with std (266 passed; on 5e5a481dc822, whose build of that form is the tip's) and in the single-threaded one (179 passed, on the tip); neither has a failure. The new leg runs its 1 test and passes on the tip.",
+        "New tests, each under every seed of the simulated clock: a token told alive again once; a key two lost members say; an ask missed and asked again; an answer with a declaration lost; a return beside a link of the same key; the write filters opened again; what is sent as two members meet; members opened together whose JOINs end; and a JOIN owed while the socket is full.",
+        "The multicast, group step, link restriction and driver loop tests of wz-session-core pass with all features (333 passed, on c792fa773e95, before main was merged).",
+        "Clippy with warnings denied passes for wz-capi-coop on the tip: default form, all features, and the single-threaded shipped set. On 5e5a481dc822 it passed for two more narrow forms of it and for wz-session-core in its default form and with all features; the tip changes no file of wz-session-core.",
+        "On real sockets, on 7dd10be8cd61 merged with the replay fix, another session's runs lost 0 of 64 starts and matched 16 of 16. They do not cover the JOIN owed by a full socket, which came after.",
+        "The size verdict and the mutations were not run. The type checks of the shipped profiles were run by the coordinating session on the same earlier merge, not on this tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "When this session's own group link is lost and joined again, a liveliness subscriber without history still asks only for what is declared from then on, so tokens told gone are not told alive again. It is the next item.",
+        "What the change adds to an image with groups is not measured; one without groups is expected to be unchanged."
+      ]
+    },
+    "Round 8527": {
+      "decision_summary": "A droppable put or delete that finds the send place of a link held by another send of the program waits for its turn there and goes out. The place's own line wakes it as the holder lets go, within the put's wait before a drop, and nothing is looked at again and again. It was dropped at once and answered -100, with links that had room, whenever two threads sent in the same moment, and none of those drops was counted as a loss of the session. What a droppable put does not wait for is the link's room: a holder that finds the link full stands in the link's line with no place held, and the put whose turn comes then is dropped as behind any wait for room. The put in a subscriber's callback waits its turn as well. A put made inside a call the session's link makes into the program's own transport, and one made while the program keeps every link with a transmit hold, are answered at once as before. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-host-sync, crates/wz-runtime-coop: a take of a send place within a time, in the line of its waiters, that is handed the notes left to it",
+        "crates/wz-capi-coop/src/engine/direct.rs: a droppable leg waits for its turn on the place and looks at the link's line once it has it; the try of every further face's place before a put to all of them, and the mark a put left on a place, are gone where no send waits for room with the place held",
+        "crates/wz-capi-coop/src/engine/push/put.rs: a put to every face is dropped before any is sent where a send waits for room on one, not where one is held",
+        "crates/wz-capi-coop/src/tests/place_turn.rs: the orders of two threads searched by the model checker, on one link and on three, from a callback, beside a holder that comes to wait for room, and past the put's own time; tests that held a place on the put's own thread state no wait",
+        "deploy/wz-config.toml, crates/wz-capi-port/src/lib.rs: what tx-held-wait and HeldConduit say of a send that waits for room and of one that writes; scripts/lib/nondefault_test_legs.toml: the leg of the searches"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop in the multi-threaded form with the model checker: exit 0, 32 passed, the five searches of place_turn among them; in the single-threaded form exit 0, 7 passed; in the form of one dialled link exit 0, 4 passed; in the default form with a listener and a group exit 0, 25 passed; in the leg of the searches exit 0, 5 passed",
+        "cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form of the shipped library: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-coop, wz-host-sync, wz-runtime-coop and wz-capi-port: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Not judged: the size of the images, mutants, the shipped Windows and 32-bit forms, clippy in other forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In the forms that are not shipped a droppable put beside another send is still dropped at once: a send that waits for its link's room with the place held, the session of one dialled link, the one-lock form and the send-lock form. It is the next branch",
+        "The wait for the turn and a wait for room after it are each bounded by the put's wait before a drop, not by one sum"
+      ]
+    },
+    "Round 8528": {
+      "decision_summary": "A group is kept alive while a callback of the program holds its step\n\nA session in a multicast group was let go of by the other members while a\ncallback of its program ran: under a lease of 1,000 ms its KeepAlives and JOINs\nleft only from the step that reads the group's members, and that step waits\nbehind the callbacks. One callback of 1.5 s, or five of 400 ms in a row, left the\ngroup silent for as long as they ran. The links of the same session were heard\nall the while: the lease task beside the read, and the read itself between two\ncallbacks, send a link's KeepAlives, and both passed the groups over.\n\nBoth now send a group's own sends too. The JOIN and the end of the keep-alive\ntick are due at one place, kept with the group's send part and read under the\nrow's send place, so the step and a sender beside it make each send once, and a\nJOIN carries the numbers the next frame leaves with. Where no lease task runs\nbeside the read, a single callback longer than the lease still loses the group,\nas it does a link. The first JOIN is still the step's, and nothing leaves behind\nthe group's Close.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/group_step.rs: a step asks its holder when its own sends are due (dues_beside) and tells it what they left (dues_stand).",
+        "crates/wz-capi-coop/src/engine/group.rs: GroupTx::keep_beside sends a group's due JOIN and tick end under the row's send place; RowSteps holds the dues beside the wake.",
+        "crates/wz-capi-coop/src/engine/direct.rs: Session::keep_groups, called where the read sends the links' KeepAlives between two callbacks; a group that came up rings the lease task.",
+        "crates/wz-capi-coop/src/engine/path_tasks.rs and lease_turn.rs: the session's lease task serves its groups and waits no longer than their next due.",
+        "crates/wz-capi-coop/build.rs: the cfg wz_group_beside names the builds that send beside a group's step; no other build holds any of it.",
+        "Tests: tests/group_beside.rs, one in group_step.rs, two legs in nondefault_test_legs.toml, one census row."
+      ],
+      "verification_bullets": [
+        "Replay on hosts, at 8e7a36d65425 (the fix alone), the release MT form with its profile, three runs a cell: callbacks of 1.5 s, five of 400 ms and a query callback of 1.5 s kept the group, its longest silence 500 to 501 ms, no value lost, the get answered at 1,500 ms; the other cells were reported green. Before the fix five of 400 ms left it silent for 2,004 ms.",
+        "Red with both senders passing the groups over: all three tests of tests::group_beside; five callbacks of 400 ms leave the member held through 2 of 5, a blocked one through 3 of 5 ticks. Made before the wake and the dues became one struct.",
+        "Red with a step that does not ask its holder what left beside it: the same stretch sends 19 datagrams where a quiet group sends 10.",
+        "Green at b00dbcc18c4: wz-capi-coop tests::group_beside:: 3 passed in the leg with the lease task and model, 2 passed in the leg of one thread.",
+        "Green at feeb697fbf0, before that struct: wz-capi-coop own_lease, keeps_between, group_pace, quiet_read 35 passed with the engine features of the MT release form; group_beside, group_pace, keeps_between 8 passed with those of the one-thread form; wz-session-core group_step 26 passed.",
+        "cargo check --release -p wz-capi-pico at b00dbcc18c4 in the capabilities of host-peer-ext-admin and of host-peer-ext-admin-st: rc 0 each.",
+        "cargo clippy --all-targets -D warnings: wz-capi-coop in its default form at b00dbcc18c4, wz-session-core with the group features: rc 0 each. land_preflight --tip on ddda210c8a37: rc 0.",
+        "Sizes are measured apart from this round."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A group's send place that another holds is looked at again after 1 ms, so a send that waits long for room makes the lease task wake each millisecond; the next item has the holder ring the task as it lets go.",
+        "With lease-beside-read off and in a build of one thread, one callback longer than the lease still loses the group, as it does a link.",
+        "After a callback that returns before the KeepAlive is due the next one may run past it, for a group as for a link: under a lease of 1,000 ms and callbacks of 400 ms a silence of 1,200 to 1,298 ms was measured on a link. The next item."
+      ]
+    },
+    "Round 8529": {
+      "decision_summary": "A udp link that ends while another thread reads its port gives its peer's row back.",
+      "changes_bullets": [
+        "a link of a `udp/` listener that went, and a port that closed, took the lock of the book the stack's ports share only if no other thread held it, and went on without a word if one did: the peer's row stayed for good, so an `InitSyn` from the peer's old address was queued for a link that is gone, and each such end was one new peer fewer the node's ports ever took, `port_peers` rows being all there are",
+        "both wait for the lock now: a hold of the book walks its rows, takes no other lock, calls neither the program nor a waker and lets go of no link, so nothing waits on the waiter",
+        "the take that could be skipped (`UdpPort::try_with_book`) is gone, as no reader of the book may pass it by"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop, two threads under the model checker, red before each: a link let go of beside another link's read and its peer come back from the same address; a peer come back from a new port once more than the book has rows; a port closed beside a read of another port",
+        "wz-runtime-coop udp_link with `model` and `udp-listen`, 158 tests; clippy of the crate in its default form and in that one; the shipped forms of both thread models compile"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two ports read at once may both see the last free slot and drop the datagram that lost it: a read that claims its slot before it takes the datagram is the next item"
+      ]
+    },
+    "Round 8530": {
+      "decision_summary": "A host presents a certificate chain of any length the protocol carries in one message, up to 16,383 bytes, as a listener and as a dial under mutual TLS; it was 1,500, so an RSA end certificate under an intermediate made no session. A longer chain refuses the open.",
+      "changes_bullets": [
+        "The send buffer of a host's build (the one that takes RSA keys) is 16,383 bytes. It is one under the protocol's 2^14 because the library pads a record to a multiple of 16, and a full 2^14 would go out past what a peer takes. A device keeps 1,500. A chain that does not fit is refused where the certificate is read, with -75 from the open and a line in the log; every refusal of TLS material now writes that line. PSA no longer copies the buffers it is given (MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS): every call into the library is under one lock, each buffer is the session's own, a local, or a slice lent for the call, and the one overlap is AES-GCM in place, which it takes."
+      ],
+      "verification_bullets": [
+        "A chain that fills the longest message, from a server and from a client under mutual TLS, failed before the fix and passes after it; the other new tests were not run on the old code. They are: a chain one byte longer is refused as it is read; two RSA-2048 certificates from a listener and from a mutual dial; three RSA-4096 certificates of a peer are taken; through the C ABI a chain of six opens both ends and one of 64 answers -75, and the log says why. The whole tls_coop_roundtrip file passed (18). A chain client's peak of the arena is 39,657 bytes on a host, 56,085 with the copy, and 23,398 with a device's buffer, 26,656 with the copy; 48 sessions take 1,750,007 bytes of the 4 MiB. Both shipped forms check, and clippy passed on the three crates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Each TLS link holds 14,883 bytes more on a host, its longer send buffer, and all of it is resident because the arena fills a block with zeros as it hands it out; a branch of its own is to leave bytes no block has reached untouched. A node that uses no TLS takes no arena. Sizes of the images and mutants are not measured. A chain signed with SHA-384 or SHA-512, or of P-384 keys, is refused still: the build has SHA-256 and P-256 alone."
+      ]
+    },
+    "Round 8531": {
+      "decision_summary": "Two builds of the cooperative engine compile again where warnings are errors. The judge of a lease turn kept when the own sends of the session's groups are due in every build with a group and the tasks of links, while the turns that read it stand only with the lease task beside the read or the paced window; it is kept where one of those stands. The mark a send makes of the face it writes was imported under a condition of its own, and a build of one thread that listens had the import and no use left of it; each send names it where it makes the mark. The library that ships compiled throughout, and nothing it does has changed. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/keep_alive_judge.rs: OnLease::groups_due and OnLease::now_ms stand under the features of the two turns that call them, paced-window and lease-beside-read",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/push/put.rs: the import of mark_of_place and its condition are gone, and its users name it by its path"
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-pico with link-tasks, multicast-beside-unicast and session-groups, without lease-beside-read and paced-window: exit 101 before, exit 0 after",
+        "cargo clippy -p wz-capi-coop --all-targets -D warnings without default features, with face-send-places, key-matching-listener, listen, push, query, queryable and std (form wz-capi-coop.378ebddd, the build of the legs direct_receive and one_thread::listen): exit 0",
+        "The same clippy in the default form and with every feature: exit 0",
+        "cargo check -p wz-capi-pico in the shipped profiles host-peer-ext-admin and host-peer-ext-admin-st: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "No test was run: no code of a build that compiled before does anything else now"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The builds of land-compiles hold neither form: those before a landing are the shipped library, the engine's defaults and its tests by default, and the wide ones after it turn lease-beside-read on. Each form is held by a leg of Layer C1bnl and by the forms after a landing that touches its lines"
+      ]
+    },
+    "Round 8532": {
+      "decision_summary": "A program that loads and unloads the Windows library kept what each load had made. Of a load's leftovers the largest was the region of the pools: 78.5 MB of addresses on x86, so the 23rd load of a 32-bit process was refused at its first config, and about 430 KB with 18 to 22 handles and one TLS slot on x64. A library unloaded with a session open took the code away from under its threads. The library now gives back what it kept as the loader tells it that a program unloads it (FreeLibrary, and not the end of the process), and each thread it starts holds the library loaded until that thread ends. Nothing of it waits, as the loader's lock is held.",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/windows/image.rs: the reference of the image a thread starts with and gives back in the call that ends it (FreeLibraryAndExitThread); the pages kept for the process are linked by a note at their end and given back whole; the timers of the timed waits closed and their TLS slot freed",
+        "crates/wz-host-sync/src/pages.rs: `reserve_kept`, a block kept until the image goes; on every other host it is `reserve`, with no byte more",
+        "crates/wz-capi-pico/src/os/windows.rs: a thread of `z_task_init` holds the library too",
+        "crates/wz-msvc-runtime/src/symbols.rs: the entry hands each notice of the loader to `DllMain`, which crates/wz-cdylib-runtime/src/lib.rs `c_library_runtime!` defines: it does nothing but at an unload with the process going on",
+        "crates/wz-capi-pico/src/unload.rs: what goes and in which order: the pools' region, the owners' places and sets, the TLS library's block and roots, the owners' ports, the timers, then the pages, which stay where the system owes one a write",
+        "crates/wz-runtime-posix/src/windows/posted.rs, crates/wz-capi-coop/src/engine/reach.rs: the slots' runs and the engine table's rows lie on kept pages",
+        "scripts/lib/pico_windows_package.py: `DllMain` is a name of the C runtime the library may not export"
+      ],
+      "verification_bullets": [
+        "cargo test, by name: wz-capi-coop engine::owners, engine::reach and tls::mbedtls 79 passed; wz-host-sync pages 9 passed; wz-cdylib-runtime loader_tests 1 passed; wz-capi-pico unload 3 passed. Seven of them are new. No mutation was run",
+        "at the process's end (something reserved) nothing is done: `a_library_gives_back_as_it_is_unloaded_and_not_as_its_process_ends` holds the decision",
+        "a library loaded again while a thread of it still runs was never unloaded: the loader gives the same module with its state, its count the program's references and the threads'. Read from the source and the system's documentation, not run",
+        "a program that made one config and unloads: no session is open, so the region goes with the rest; the order is held by `a_library_with_no_session_gives_back_everything_and_the_pages_last`, the call on Windows is read and not run",
+        "cargo check of the library with the capabilities of the release profile, at the default limits: Windows x64, Windows x86, Linux, and the single-threaded profile on Linux: exit 0",
+        "cargo clippy -D warnings: wz-capi-coop, wz-capi-pico, wz-host-sync, wz-runtime-posix and wz-cdylib-runtime by default; for x86_64-pc-windows-msvc wz-runtime-posix, wz-host-sync and wz-msvc-runtime with their tests: exit 0",
+        "cargo clippy of wz-capi-pico for x86_64-pc-windows-msvc in the release profile's capabilities: exit 0 with clippy::extra_unused_type_parameters allowed; without it one error, main's own, at `rows_wait` of crates/wz-capi-coop/src/engine/open/region.rs",
+        "the static gates, pico_windows_package.py --selftest and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: a load and an unload of the DLL on Windows, the tests of the entry and of the Windows files, a link for x86"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WSAStartup is still not paired with WSACleanup: Winsock's own count stays taken by each load. The pairs are written and are the next step.",
+        "A single-threaded library unloaded with a session open gives back the timers and the TLS slot alone: the system may still write to the session's memory.",
+        "A thread the program ends by TerminateThread never gives its reference back, so the library stays loaded.",
+        "Memory a program provides functions for is not given back at an unload: they are the program's code, which is not called under the loader's lock.",
+        "On Linux a dlclose leaves the same pages behind. Read, not measured."
+      ]
+    },
+    "Round 8533": {
+      "decision_summary": "A session's close returns when the program's callback drops ask something of the session. In a build with threads a drop function that the close ran and that undeclared another entity of the same session waited for the close it stood in, and z_close never returned. Each such drop now runs as a delivery of its thread, as a callback does, so what it asks waits for nothing. A second close made beside a first returns once the first has ended and the drops it ran are over; it returned before them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the close marks its end as a stage of its own (Standing::ENDED), and a close beside it waits for that stage",
+        "crates/wz-capi-coop/src/engine.rs: the drops the close runs, and the drop at the last call of a row, run in a delivery (drop_by, let_go_over)",
+        "crates/wz-capi-coop/src/engine.rs: an undeclaration's own drop is not counted among those an undeclaration after the close waits for",
+        "crates/wz-capi-coop/src/engine/deliveries.rs: a let-go deferred behind a delivery runs in a delivery",
+        "crates/wz-capi-coop/src/engine/decl_watch.rs: a watch the close ended hands its sink to its caller to drop",
+        "crates/wz-capi-coop/src/tests/closure_drops.rs: six tests under the search of schedules"
+      ],
+      "verification_bullets": [
+        "red on main's engine (99fd04a2423): the two closes, the close beside one made in a callback, the undeclaration in a drop of the close: 0 passed, 3 failed",
+        "red on the engine of 47b1e568df8, with push-runs: the deferred let-go, the drop of an undeclaration, the drop at the end of a run of Pushes: 3 failed, each a deadlock",
+        "wz-capi-coop with push-runs and model at 235848f23c3: those six and one neighbour, 7 passed, 0 failed",
+        "wz-capi-coop neighbours (closure_drops, ticker, get, push_runs, column, deliver) at 235848f23c3: 179 passed, 0 failed, 1 ignored",
+        "wz-capi-coop held-close and declaration watch tests at 4ea0b0c61f0, before the last commit: 42 passed, 0 failed",
+        "wz-capi-pico model_sessions, two tests by name in the multi-thread form at 235848f23c3: 2 passed, 0 failed",
+        "cargo check of wz-capi-pico in the shipped multi-thread and single-thread forms at 235848f23c3: rc 0 and rc 0",
+        "cargo clippy of wz-capi-coop, all targets, warnings denied, default and with the features of the tests: rc 0 and rc 0",
+        "land_preflight rc 0 at 235848f23c3, onto 4ddaea43148",
+        "not run: images, stack, mutations beyond the red, the C calls on real sockets (measured apart)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read in the source and not tested: a close does not wait for a callback drop that another thread's undeclaration is running at that moment, where zenoh-pico's close waits for it by its sync group. It was so before this change."
+      ]
     }
   },
   "inventory_entries": {
