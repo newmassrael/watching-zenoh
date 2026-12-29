@@ -5958,8 +5958,9 @@
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
-# the port it takes, in the build of the leg `link_settings::` below, whose door one file reads. The
-# other, the pages an open writes, is read in the leg `session_memory` too, whose build has no pool.
+# the port it takes, in the build of the leg `link_settings::` below, whose door one file reads, with
+# `session-memory`: the pages an open writes are counted from where a session says its state ends.
+# That file is read in the leg `session_memory` too, whose build has no pool.
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
@@ -5968,6 +5969,7 @@
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-memory" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 time-base" = ""
 

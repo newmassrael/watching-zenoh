@@ -6887,7 +6887,8 @@ that the rest has no room for goes out and is not kept. Places nobody holds that
 touch are borrowed as one, so a sample may be as long as they are together; a
 subscriber declared among them parts them. A value so small that the lists of
 longer blocks take over an eighth of it borrows no more of each place than
-itself. A cache keeps at most its own
+itself, and where it and the places are more than 2 GiB together the caches borrow
+none, which the open tells the log. A cache keeps at most its own
 max_samples samples, and the caches share the bytes there are evenly: a cache may
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,

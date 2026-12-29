@@ -785,6 +785,153 @@ fn a_silent_peers_link_ends_beside_one_whose_values_outrun_the_program() {
     });
 }
 
+/// A `udp/` port whose network carries every datagram twice hands each value of its two peers once, in
+/// the order it was sent, and keeps both links: a number that comes again moves nothing, so it costs
+/// no other value. The peers send in turn and more lies on the socket than the port has room for, so
+/// each link's read sorts the other's datagrams too and the two copies of one may be taken by two
+/// reads. CONTROL: that many datagrams waited. Turned red by a gate that counts a number that comes
+/// again as the next one (`RxSnWords::admit_judged`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_datagram_that_arrives_twice_costs_no_other_value() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = doubled_listener(&sim, crate::engine::resolve_policy);
+        doubled_values_are_handed_once(&sim, &engine, seed, Reads::Test);
+    });
+}
+
+/// [`a_datagram_that_arrives_twice_costs_no_other_value`] where reads run beside each other.
+#[cfg(all(feature = "udp-listen", wz_leaders, not(wz_owners)))]
+#[test]
+fn a_datagram_that_arrives_twice_costs_no_other_value_beside_other_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = doubled_listener(&sim, reading_beside);
+        doubled_values_are_handed_once(&sim, &engine, seed, Reads::Test);
+    });
+}
+
+/// [`a_datagram_that_arrives_twice_costs_no_other_value`] where a team of two owners reads.
+#[cfg(all(
+    feature = "udp-listen",
+    wz_owners,
+    feature = "driven-reader",
+    feature = "std"
+))]
+#[test]
+fn a_datagram_that_arrives_twice_costs_no_other_value_read_by_a_team() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = doubled_listener(&sim, |config| {
+            let mut policy = crate::engine::resolve_policy(config);
+            policy
+                .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+                .expect("a build carrying concurrent-reads admits it on");
+            policy
+        });
+        let team = sim.hand_team(engine, 2);
+        doubled_values_are_handed_once(&sim, &team, seed, Reads::Team);
+    });
+}
+
+/// Who reads the session of a test of a network that doubles.
+#[cfg(feature = "udp-listen")]
+#[derive(Clone, Copy)]
+enum Reads {
+    /// The test, on its own thread.
+    Test,
+    /// A team the world turns (`Sim::hand_team`).
+    #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+    Team,
+}
+
+/// The `udp/` port of the tests of a network that doubles.
+#[cfg(feature = "udp-listen")]
+const DOUBLED_PORT: std::net::SocketAddr =
+    std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
+
+/// A session listening on [`DOUBLED_PORT`] under `policy`.
+#[cfg(feature = "udp-listen")]
+fn doubled_listener(
+    sim: &Sim,
+    policy: fn(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) -> crate::EngineHold<IpEngine> {
+    let config = super::client_config()
+        .with(|config| crate::CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..config
+        })
+        .listen(vec![format!("udp/{DOUBLED_PORT}")]);
+    let policy = policy(&config);
+    sim.open_ip_keyed(
+        super::sim::SESSION_HOST,
+        config,
+        policy,
+        crate::OpenKeyIds::none(),
+    )
+    .expect("the session opens")
+}
+
+/// The run of [`a_datagram_that_arrives_twice_costs_no_other_value`] on `engine`.
+#[cfg(feature = "udp-listen")]
+fn doubled_values_are_handed_once(sim: &Sim, engine: &IpEngine, seed: u64, reads: Reads) {
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::{caps, WhatAmI};
+
+    const { assert!(4 * MOST > caps::UDP_PORT_SLOTS) };
+    let rest = || match reads {
+        Reads::Test => sim.rest(engine),
+        #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+        Reads::Team => sim.turns_to_rest(),
+    };
+    let peers = [(3, 0xc1, "demo/heard/a"), (4, 0xc2, "demo/heard/b")].map(|(last, zid, key)| {
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let peer = sim.udp_stand_in_dialling(host, DOUBLED_PORT, zid, WhatAmI::Client);
+        let linked = || peer.established();
+        match reads {
+            Reads::Test => {
+                sim.reads_until(engine, "the peer's link", linked);
+            }
+            #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+            Reads::Team => sim.turns_until("the peer's link", linked),
+        }
+        let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let into = Arc::clone(&taken);
+        engine
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload[0]);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        (peer, key, taken)
+    });
+    rest();
+    sim.double_datagrams();
+    for value in VALUES.chunks(1) {
+        for (peer, key, _) in &peers {
+            peer.push(key, value);
+            peer.turn_alone();
+        }
+    }
+    assert!(
+        sim.waiting_for_the_session() >= 4 * MOST,
+        "CONTROL: every datagram lies there twice (seed {seed:#x})"
+    );
+    rest();
+    for (_, key, taken) in &peers {
+        assert_eq!(*taken.lock().unwrap(), VALUES, "{key} (seed {seed:#x})");
+    }
+    assert_eq!(engine.faces_up(), 2, "both links stand (seed {seed:#x})");
+}
+
 /// What two peers said while the program took a value of one of them for longer than the lease is
 /// handed whole, and both links stand: what a read finds behind the callback is stamped as it is
 /// read, not as the read began. Over the links of one `udp/` port, each of whose reads sorts the
