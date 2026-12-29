@@ -5262,13 +5262,13 @@ impl HoldersWait {
             .filter(|&left_us| left_us > 0)
     }
 
-    /// The wait begun by the last [`Self::left_us`] is over: `whole_us` long where it ran to its
-    /// end, and naught where a wake ended it, which a clock that stands still counts a tick, so no
+    /// The wait begun by the last [`Self::left_us`] is over: `Some` with its length where it ran to
+    /// its end, `None` where a wake ended it, which a clock that stands still counts a tick, so no
     /// wakes keep the wait for good.
     #[cfg(wz_close_waits_place)]
-    fn waited(&mut self, whole_us: u64) {
+    fn waited(&mut self, whole_us: Option<u64>) {
         if let Some(begun) = &mut self.begun {
-            begun.waited(whole_us);
+            begun.waited(whole_us.unwrap_or(0));
         }
     }
 }
@@ -15330,13 +15330,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let whole_us = match wake {
-            Some(wake) if self.rooms.waits().wait_wake(wake, left_us) => 0,
-            Some(_) => left_us,
+            Some(wake) => (!self.rooms.waits().wait_wake(wake, left_us)).then_some(left_us),
             // Nothing the holder does ends a wait of a stack that makes no wake: a tick.
             None => {
                 let tick_us = left_us.min(READ_OUT_TICK_US);
                 super::sleep_us(tick_us);
-                tick_us
+                Some(tick_us)
             }
         };
         wait.waited(whole_us);
