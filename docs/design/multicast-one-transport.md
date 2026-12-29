@@ -88,11 +88,10 @@ into seven classes. Two facts decide this design:
    the open ask which kind a row is and reach the group's state through the second table (class A,
    12,196 B at `def2719abe`; `group_turn`, `publish_to_groups`, `send_join_on_groups`,
    `ask_groups_for_keyexprs`, `upkeep_group`, `lay_group_rows` on main `ab0226c5d6`).
-2. **That generality is not reached by the preset.** The pico door already opens a group as the
-   session's one transport and nothing beside it: a connect locator beside a listened group opens
-   nothing, and a session that joins a group dials and listens on no unicast endpoint
-   (`crates/wz-capi-pico/src/session.rs` @ `let joins_a_group = group.is_some();`, the
-   `listen_list` and `dial_list` below it). The engine still carries the machinery for a group
+2. **That generality is not reached by the preset.** The pico door of a build without
+   `multicast-beside-unicast` opens a group as the session's one transport and nothing beside it: a
+   locator to dial or listen on beside the group is refused
+   (`crates/wz-capi-pico/src/session.rs` @ `fn judged_endpoints(`). The engine still carries the machinery for a group
    beside links and for several groups, in every image that builds `group`.
 
 zenoh-pico holds exactly one transport per session, a tagged union of the kinds

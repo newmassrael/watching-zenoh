@@ -123,8 +123,11 @@ typedef uint8_t zext_replay_live_t;
  * link was lost appears again as the link comes back, and is asked again for
  * what it sent meanwhile. The link to it is told the subscriber first, at
  * whatever pace the session tells its declarations, so what the publisher
- * puts after its answer reaches the subscriber. The replies enter the
- * receive path of the live samples: one receiving judge, which the
+ * puts after its answer reaches the subscriber. A publisher that only a
+ * multicast group reaches never appears, as the members of a group are not
+ * listened to (zext/routing.h): its live samples are heard, but no query is
+ * made for what it sent before, which needs a unicast link to it. The replies
+ * enter the receive path of the live samples: one receiving judge, which the
  * subscriber takes, judges both, and a reply that repeats the judge's baseline
  * frame, or is behind it by less than depth, is dropped. A round ends when
  * every query ended, or is abandoned when the progress deadline (from the last
@@ -170,9 +173,10 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t deferred_overwritten; /* events a link was to have behind its answer
                                     and has not, one for each link: too many
                                     were held, or the link was lost. This one
-                                    and the next may fall again by a frame
-                                    counted while it was being sent that then
-                                    went */
+                                    and the next count a frame held for every
+                                    link once, however many links there are,
+                                    and may fall again by a frame counted while
+                                    it was being sent that then went */
   uint64_t periodic_replaced; /* periodic frames a link was to have so and has
                                  not: replaced by a later one, or so lost */
   uint64_t answers;

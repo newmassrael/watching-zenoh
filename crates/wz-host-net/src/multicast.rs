@@ -271,7 +271,7 @@ impl Plan {
         if cfg.link_requires_iface && !self.interface_is_chosen() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "wz: a multicast link needs an interface its locator chose (`#iface=`), and \
+                "a multicast link needs an interface its locator chose (`#iface=`), and \
                  this one has none, so the multicast-link-requires-iface policy refuses it",
             ));
         }
@@ -583,9 +583,7 @@ impl Plan {
                     match raw.join_multicast_v4(g, &on) {
                         Ok(()) => {}
                         Err(e) if skip_refused_v4 => {
-                            log::warn!(
-                                "wz: unable to join multicast group {g} on interface {on}: {e}"
-                            );
+                            log::warn!("unable to join multicast group {g} on interface {on}: {e}");
                         }
                         Err(e) => return Err(e),
                     }

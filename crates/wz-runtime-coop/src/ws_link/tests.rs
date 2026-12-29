@@ -154,6 +154,32 @@ fn a_server_lends_the_batch_of_a_masked_message() {
     assert_eq!(link.lost(), None);
 }
 
+/// A link read ahead by a send that waits reads the peer's Close behind a client's mask, and takes
+/// no masked byte for one: a batch whose first byte as masked is a Close's is input, handed over
+/// after. A client reads its server's, which is masked by nothing. Turned red by a header read off
+/// the stream's own bytes (`WsFraming::header`).
+#[test]
+fn a_close_read_ahead_is_read_behind_its_mask() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    let ahead = |framing, key, body: &[u8]| {
+        let (link, wire) = open(framing);
+        wire.pieces
+            .borrow_mut()
+            .push_back(frame(true, OP_BINARY, body, key));
+        (link.read_ahead(), received(&link))
+    };
+    let looks = [T_MID_CLOSE ^ KEY[0], 0];
+    assert_eq!(
+        ahead(WsFraming::server(), Some(KEY), &looks),
+        (Some(true), Some(looks.to_vec()))
+    );
+    let close = [T_MID_CLOSE, 0];
+    let client = || WsFraming::client(MaskKeys::seeded(&[7; MASK_SEED_LEN]));
+    for (framing, key) in [(WsFraming::server(), Some(KEY)), (client(), None)] {
+        assert_eq!(ahead(framing, key, &close).0, None, "masked by {key:?}");
+    }
+}
+
 /// The frames of a fragmented message are joined into one batch where they lie, a Ping between
 /// them answered with a Pong of its payload, which the link writes as soon as it writes again.
 /// Turned red by a join that leaves a header inside the batch, or a Ping left unanswered.

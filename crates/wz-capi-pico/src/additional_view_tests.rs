@@ -686,6 +686,15 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     #[cfg(feature = "locality-options-sub")]
     {
         same_fn!(pubsub::z_put_options_default(_));
+        same_size!(
+            view::session::z_subscriber_options_t,
+            crate::session::z_subscriber_options_t
+        );
+        same_fields!(
+            view::session::z_subscriber_options_t,
+            crate::session::z_subscriber_options_t;
+            allowed_origin
+        );
         same_fields!(
             view::pubsub::z_put_options_t,
             crate::pubsub::z_put_options_t;
@@ -715,6 +724,10 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     assert_eq!(
         view::publication::ZEXT_SEND_HELD_BACK,
         crate::publication::ZEXT_SEND_HELD_BACK
+    );
+    assert_eq!(
+        view::publication::ZEXT_DESTINATION_BY_LIBRARY,
+        crate::publication::ZEXT_DESTINATION_BY_LIBRARY
     );
     assert_eq!(
         view::publication::ZEXT_SEND_PARTIAL,
@@ -757,6 +770,8 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         attachment,
         report,
         reserved_tail,
+        destination_by,
+        reserved_fallback,
         link_report,
         reserved_link_report
     );

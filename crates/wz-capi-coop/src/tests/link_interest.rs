@@ -1174,10 +1174,12 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
 /// The queriers of a client past the Interests its listener keeps are each answered as the kept ones
 /// are, by one declaration under an id of its own, though two queryables meet them all, and where
 /// none stands yet, one that is not complete: a client reads an aggregated answer by its own key, so
-/// a queryable told on its wider key, then or later, leaves its querier asking nobody. The CONTROL is
-/// the queriers whose Interests are kept, answered with none where none stands. Turned red by an
-/// answer by queryable, by one id for each Interest no row holds, or by one with nothing where none
-/// stands (`SubscriberPeer::read_link_interest_as`).
+/// a queryable told on its wider key, then or later, leaves its querier asking nobody. Nothing tells
+/// one past them of a complete queryable that comes later on a wider key, so the log says once that
+/// queriers miss it. The CONTROL is the queriers whose Interests are kept, answered with none where
+/// none stands, of which the log says nothing. Turned red by an answer by queryable, by one id for
+/// each Interest no row holds, by one with nothing where none stands
+/// (`SubscriberPeer::read_link_interest_as`), or by a log that says nothing of a querier's.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -1187,6 +1189,8 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
 fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
     const QUERIERS: u64 = KEPT + 3;
     let limits = keeping_few();
+    let said = usize::from(wz_session_core::dropped::DroppedLog::WRITES);
+    super::warnings::keep();
     each_seed(|seed| {
         for stand in [true, false] {
             let sim = Sim::new(seed);
@@ -1197,16 +1201,20 @@ fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
                         hold_queryable(listener, "fleet/**");
                     }
                 });
-            for at in 0..QUERIERS {
-                let ask = InterestAsk {
-                    kinds: InterestKinds::QUERYABLES,
-                    ..of_subscribers(true, true, true)
-                };
-                client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+            for (asked, unkept) in [(0..KEPT, 0), (KEPT..QUERIERS, said)] {
+                let asked_to = asked.end;
+                for at in asked {
+                    let ask = InterestAsk {
+                        kinds: InterestKinds::QUERYABLES,
+                        ..of_subscribers(true, true, true)
+                    };
+                    client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+                }
+                sim.turns_until("the DeclareFinal of every querier's Interest", || {
+                    client.seen(|s| (1..=asked_to).all(|id| s.interest_finals.contains(&id)))
+                });
+                assert_eq!(told_of_unkept(), unkept, "of {asked_to}, stand {stand}");
             }
-            sim.turns_until("the DeclareFinal of every querier's Interest", || {
-                client.seen(|s| (1..=QUERIERS).all(|id| s.interest_finals.contains(&id)))
-            });
             let told = client.seen(|s| s.queryables_told.clone());
             let answers: Vec<_> = told
                 .iter()
@@ -1595,8 +1603,11 @@ fn a_thousand_publishers_of_a_client_hear_of_one_subscriber() {
 }
 
 /// The warnings of an Interest no row was found for that this thread wrote since it last asked,
-/// checked to name the limits it was past.
-#[cfg(all(feature = "interest-answer", feature = "query"))]
+/// checked to name the limits it was past and what a publisher and a querier past them go without.
+#[cfg(all(
+    feature = "interest-answer",
+    any(feature = "query", all(feature = "queryable", feature = "liveliness"))
+))]
 fn told_of_unkept() -> usize {
     let told: Vec<String> = super::warnings::take()
         .into_iter()
@@ -1607,7 +1618,7 @@ fn told_of_unkept() -> usize {
             "link to ",
             "(MAX_INBOUND_SUB_INTERESTS, ",
             " SESSION_MAX_INBOUND_SUB_INTERESTS, ",
-            "sends though none hears",
+            "puts may go unheard, queriers miss complete queryables",
         ] {
             assert!(line.contains(named), "{line}");
         }
@@ -2796,4 +2807,125 @@ mod searches {
             "CONTROL: a schedule in which the put returned before the Interest was answered"
         );
     }
+}
+
+/// A peer that asks for what the session declared and then says nothing is told all of it, and the
+/// Final of its Interest, by a program that only spins its session, in no more spins and no more
+/// sleep however many are owed: the turn the end of a paced transfer may wait for is all the
+/// session waits for, and no spin sleeps for each declaration. Asked of a session that paces its
+/// transfer, once the first is told, and of one that told it whole. The CONTROL is what the peer
+/// was told before the question. Turned red by a step that writes one declaration and then
+/// waits for input, which such a peer never sends.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_silent_peer_is_answered_in_as_many_spins_however_much_it_is_owed() {
+    use wz_session_core::policy::{
+        DeclarationSyncFinalInBurst, DeclarationSyncPacing, InterestAnswer,
+    };
+
+    const ASKED: u64 = 7;
+    let most = caps::MAX_LOCAL_TOKENS.min(200);
+    let kind = AskedKind::Token;
+    each_seed(|seed| {
+        let mut late = Vec::new();
+        for owed in [most.min(40), most] {
+            for (pacing, final_in_burst) in [
+                (DeclarationSyncPacing::Off, DeclarationSyncFinalInBurst::Off),
+                (DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off),
+                (DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On),
+            ] {
+                if pacing == DeclarationSyncPacing::On
+                    && !wz_session_core::replay_pacing::ReplayPacing::REACHABLE
+                {
+                    continue;
+                }
+                for future in [false, true] {
+                    let case = format!(
+                        "{owed} owed, pacing {pacing:?}, final in burst {final_in_burst:?}, \
+                         future {future}"
+                    );
+                    let sim = Sim::new(seed);
+                    let (mut policy, limits) =
+                        super::declaration_pace::snapshots(pacing, final_in_burst);
+                    policy
+                        .select_interest_answer(InterestAnswer::On)
+                        .expect("a build carrying interest-answer admits it on");
+                    let listener = sim
+                        .open_ip_keyed(
+                            SESSION_HOST,
+                            client_config()
+                                .with(|config| CoopConfig {
+                                    whatami: WhatAmI::Peer,
+                                    zid: config_zid(0xa1),
+                                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                                    ..config
+                                })
+                                .listen(vec![format!("tcp/{LISTENER_AT}")])
+                                .under(limits),
+                            policy,
+                            crate::OpenKeyIds::none(),
+                        )
+                        .expect("the session opens");
+                    for n in 0..owed {
+                        let _ = kind.declare(&listener, &format!("live/{n}"));
+                    }
+                    let peer =
+                        sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
+                    let ask = InterestAsk {
+                        future,
+                        ..kind.ask()
+                    };
+                    // Spun alone from the link's coming up, as the program does all along.
+                    while kind.told(&peer).is_empty() {
+                        assert!(wz_capi_port::SessionDrive::spin_once(&*listener), "{case}");
+                        sim.turn();
+                    }
+                    let paced = pacing == DeclarationSyncPacing::On;
+                    assert_eq!(
+                        kind.told(&peer).len(),
+                        if paced { 1 } else { owed },
+                        "CONTROL: {case}: one a turn, or all at once"
+                    );
+                    peer.send(Command::Ask(ASKED, ask, "live/*"));
+                    let answered = || peer.seen(|s| s.interest_finals.contains(&ASKED));
+                    let _ = sim.take_waits();
+                    let mut spins = 0;
+                    let mut slept_us = 0;
+                    while !answered() && spins < 2 * owed + 20 {
+                        assert!(wz_capi_port::SessionDrive::spin_once(&*listener), "{case}");
+                        sim.turn();
+                        let waited_us: u64 = sim.take_waits().into_iter().sum();
+                        // The question ends the first spin's wait; nothing ends a later one's.
+                        if spins > 0 {
+                            slept_us += waited_us;
+                            sim.advance_ms(waited_us / 1_000);
+                        }
+                        spins += 1;
+                    }
+                    let ids: std::collections::BTreeSet<u64> = kind
+                        .told(&peer)
+                        .iter()
+                        .filter(|(asked, _)| *asked != Some(ASKED))
+                        .map(|(_, id)| *id)
+                        .collect();
+                    assert_eq!(
+                        ids.len(),
+                        owed,
+                        "{case}: each is declared apart from the answer that names it"
+                    );
+                    if !answered()
+                        || spins > 3
+                        || slept_us > 2_000 * super::declaration_pace::INTERVAL_MS
+                    {
+                        late.push(format!("{case}: {spins} spins, slept {slept_us} us"));
+                    }
+                }
+            }
+        }
+        assert!(late.is_empty(), "late answers:\n{}", late.join("\n"));
+    });
 }

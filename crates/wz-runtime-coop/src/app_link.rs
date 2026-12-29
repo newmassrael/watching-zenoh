@@ -2764,8 +2764,9 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
-        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, row, keep))
     }
 
     // The listener is made and kept once the program's own open returned, in a frame of its own: no
@@ -2774,6 +2775,7 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        _row: Option<usize>,
         keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
         crate::stream_link::refuse_stated_options(endpoint)?;
@@ -2896,8 +2898,8 @@ where
         Ok(halves)
     }
 
-    // The group's send half as a dial's datagram link is held. It claims no receive buffer: the
-    // group's datagrams are read by its receive half.
+    // The group's send half as a dial's datagram link is held, waiting for the program's room as one
+    // does. It claims no receive buffer: the group's datagrams are read by its receive half.
     fn group_link_in(
         &self,
         sender: Self::Group,
@@ -2907,8 +2909,9 @@ where
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
         let tx = self.lent.group_ring(&self.group_rx)?;
         let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED))?;
-        self.place
-            .link(over.of_group(holds), RxRegion::absent(), tx, place)
+        let over = over.of_group(holds);
+        let over = if holds { over.holding() } else { over };
+        self.place.link(over, RxRegion::absent(), tx, place)
     }
 }
 
@@ -3053,7 +3056,7 @@ mod tests {
         };
         let _dial = dial(Locator::tcp(v6), &alloc::format!("{written}#tout=5")).expect("a dial");
         let _port = links
-            .open_listener_for(Locator::tcp(v6), written)
+            .open_listener_for(Locator::tcp(v6), written, None)
             .expect("a port");
         let asked = || {
             let opens = script.opens.lock().unwrap();
@@ -3079,7 +3082,7 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
-                links.open_listener_for(Locator::tcp(PEER), &placed),
+                links.open_listener_for(Locator::tcp(PEER), &placed, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }
@@ -3091,7 +3094,7 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
-                links.open_listener_for(Locator::tcp(PEER), sized),
+                links.open_listener_for(Locator::tcp(PEER), sized, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }
@@ -3235,7 +3238,7 @@ mod tests {
         }
 
         fn open_listener(&self, at: Locator) -> Result<AppListener<N, P>, LinkOpenError> {
-            self.open_listener_for(at, &alloc::format!("{at}"))
+            self.open_listener_for(at, &alloc::format!("{at}"), None)
         }
     }
 
@@ -3687,8 +3690,10 @@ mod tests {
 
     /// The program answers a datagram that it would block: the link keeps it, answers its sender
     /// that it was sent, has no room for the next, and calls the program for nothing until it says
-    /// it is writable; told the time then, it sends the same bytes, once. Turned red by a link that
-    /// loses what the program refuses (`Opening::holding`).
+    /// it is writable; told the time then, it sends the same bytes, once. Meanwhile it says it owes
+    /// its stack a write, so its reader waits for its room, and asks for no time. Turned red by a
+    /// link that loses what the program refuses (`Opening::holding`), that asks for the tick
+    /// (`paced_due_us`), or that says nothing of what it keeps (`TxHold::note_for_room`).
     #[test]
     fn a_datagram_link_sends_the_same_bytes_once_the_program_has_room() {
         use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};
@@ -3700,6 +3705,11 @@ mod tests {
             .expect("a datagram link");
         let handle = port_of(&script, AppLinkKind::Datagram);
         let link = &**udp.sink();
+        let owes = || {
+            use crate::session_drive::SessionDatagramLink as _;
+            let pump = udp.pump();
+            (pump.owes_write(), pump.owes_write_if_free())
+        };
         let sent = || script.sent.lock().unwrap().clone();
         let room = || {
             let wait = RoomWait::Drop { wait_us: 0 };
@@ -3708,12 +3718,18 @@ mod tests {
         };
         link.pace_to(1_000);
         assert_eq!(room(), LinkRoom::Free, "CONTROL: nothing kept yet");
+        assert_eq!(owes(), (false, Some(false)), "CONTROL: nothing owed yet");
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         assert_eq!(
             link.send_blocking(b"kept", Reliability::BestEffort),
             LinkSendOutcome::Sent
         );
-        assert!(link.paced_due_us().is_some(), "the link asks for the time");
+        assert_eq!(
+            link.paced_due_us(),
+            Some(wz_session_core::due_word::NO_DUE),
+            "its room is what it waits for"
+        );
+        assert_eq!(owes(), (true, Some(true)));
         assert_eq!(room(), LinkRoom::Congested);
         link.pace_to(5_000);
         assert!(sent().is_empty(), "the program did not say it is writable");
@@ -3721,6 +3737,7 @@ mod tests {
         link.pace_to(6_000);
         assert_eq!(sent(), b"kept");
         assert_eq!(link.paced_due_us(), None, "nothing kept");
+        assert_eq!(owes(), (false, Some(false)));
         assert_eq!(room(), LinkRoom::Free);
         link.pace_to(9_000);
         assert_eq!(sent(), b"kept", "once");
@@ -5991,7 +6008,7 @@ mod tests {
             let (script, transport) = transport();
             let links = AppLinks::new(session(&transport, 64)).woken();
             let mut kept = None;
-            let answer = links.listen_in(at, &endpoint, |listener| {
+            let answer = links.listen_in(at, &endpoint, None, |listener| {
                 kept = Some(listener);
                 Ok(())
             });
@@ -5999,13 +6016,13 @@ mod tests {
             assert!(kept.is_some(), "CONTROL: {at}");
             assert!(script.closes.lock().unwrap().is_empty(), "CONTROL: {at}");
 
-            let refused = links.listen_in(at, &endpoint, |_| Err(LinkOpenError::Exhausted));
+            let refused = links.listen_in(at, &endpoint, None, |_| Err(LinkOpenError::Exhausted));
             assert_eq!(refused, Err(LinkOpenError::Exhausted), "{at}");
             assert_eq!(script.closes.lock().unwrap().len(), 1, "{at}");
 
             *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
             let mut asked = false;
-            let refused = links.listen_in(at, &endpoint, |_| {
+            let refused = links.listen_in(at, &endpoint, None, |_| {
                 asked = true;
                 Ok(())
             });

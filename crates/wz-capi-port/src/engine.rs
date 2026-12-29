@@ -47,10 +47,9 @@ use crate::{
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
 use wz_session_core::held_key::SessionKeys;
 
-/// What a session answers of the nodes the links of its opening come to
-/// ([`SessionApi::opening_node_after`]).
+/// What a session answers of the nodes its links come to ([`SessionApi::node_after`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpeningNode {
+pub enum NextNode {
     /// The first of them that came after the count asked by, and is reached still.
     Came {
         /// How many nodes the session had come to reach with it ([`SessionApi::nodes_came`]).
@@ -61,7 +60,7 @@ pub enum OpeningNode {
     /// None did, and one may come still: the machines the engine holds as columns are told once a
     /// node is reached ([`crate::column::Entry::GetRoom`]).
     Awaited,
-    /// None did and none will: the opening is over.
+    /// None did and none of those asked for will: the opening is over.
     Over,
 }
 
@@ -492,7 +491,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn write_filter_active(&self, id: FilterId) -> bool;
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
-    /// still to say it told all it holds, and the session has no group a write must reach regardless.
+    /// still to say it told all it holds, as one on a link that may lose a declaration unseen (udp)
+    /// always is, and the session has no group a write must reach regardless.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
@@ -1118,9 +1118,11 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether the session came to reach no node since [`Self::nodes_came`] answered `since`, and
     /// tells the machines it holds as columns once it does, as [`Self::awaits_node`] does of a
     /// session that reaches none: what a machine may wait for that asked a node which went before it
-    /// answered. The provided answer is that none came, for an engine without columns or that tells
-    /// nothing.
-    fn awaits_node_after(&self, since: u32) -> bool {
+    /// answered. With `by_ms`, an instant of [`Self::now_ms`], they are told by then that none came,
+    /// as of a get refused for want of a row ([`Self::tells_get_room`]). The provided answer is that
+    /// none came, for an engine without columns or that tells nothing.
+    fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        let _ = by_ms;
         self.nodes_came() == since
     }
 
@@ -1128,15 +1130,17 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// `since`. The opening is what an open that waits for its links waits for, so for a session
     /// whose open returned before them these are the nodes a declaration made at its return would
     /// have found: a machine that asked the nodes reached as it was declared asks each of these
-    /// too, once, and none that comes later. Read and noted at one instant. The provided answer is
-    /// that none comes, for an engine whose open waits or that holds no machine.
-    fn opening_node_after(&self, since: u32) -> OpeningNode {
-        let _ = since;
-        OpeningNode::Over
+    /// too, once, and none that comes later. With `later` a node that comes once the opening is over
+    /// is one of them, for a machine whose get ran out of its time: one may always come. Read and
+    /// noted at one instant. The provided answer is that none comes, for an engine that holds no
+    /// machine.
+    fn node_after(&self, since: u32, later: bool) -> NextNode {
+        let _ = (since, later);
+        NextNode::Over
     }
 
-    /// A number that moves as a link of the session comes up or goes, by which
-    /// [`Self::may_declare`] is asked.
+    /// A number that moves as a link of the session comes up or goes, or a node it did not reach
+    /// comes, by which [`Self::may_declare`] is asked.
     fn links_moved(&self) -> u64 {
         0
     }
@@ -1144,8 +1148,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
     /// come first: a peer of the session did not end its initial declarations, or `node` is a
     /// client of the session, which ends none, and a link came up or went since
-    /// [`Self::links_moved`] answered `since`. The provided answer is no, for an engine that knows
-    /// neither.
+    /// [`Self::links_moved`] answered `since`, or `node` is a member of a group, which ends none
+    /// either, and a node came since. The provided answer is no, for an engine that knows none of
+    /// it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
         false

@@ -387,12 +387,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_ADVANCED_PUBLISHERS",
         "WZ_LIMIT_MAX_ADVANCED_PUBLISHERS",
-        8,
+        100,
     ),
     (
         "MAX_ADVANCED_SUBSCRIBERS",
         "WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS",
-        8,
+        100,
     ),
     (
         "MAX_SAMPLE_MISS_LISTENERS",
@@ -482,6 +482,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
+    (
+        "LINK_TX_NO_PROGRESS_MS",
+        "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS",
+        0,
+    ),
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
@@ -710,6 +715,8 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_PENDING_REPLIES", 8),
     ("WZ_LIMIT_MAX_PENDING_FINALS", 8),
     ("WZ_LIMIT_ADVANCED_CACHE_BYTES", 1632),
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 8),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 8),
     ("WZ_LIMIT_MAX_ADVANCED_SOURCES", 16),
     ("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES", 1632),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
@@ -721,8 +728,17 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS", 16016),
 ];
 
+/// The name Cargo states the width of the target's addresses by, in bits.
+pub const TARGET_WIDTH_STATED_BY: &str = "CARGO_CFG_TARGET_POINTER_WIDTH";
+/// Each limit whose default is its own in a build for a target of narrower addresses than 64
+/// bits, as the session core compiles it there: its environment name and that value.
+pub const NARROW_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 32),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 32),
+];
+
 /// Each policy, the environment name a build states it by, the values it may take (`off`
-/// and `on` for a bool), and its declared default, zenoh-pico's own value.
+/// and `on` for a bool), and its declared default.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "multicast-loopback",
@@ -998,7 +1014,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "every-face",
+        "held-faces",
     ),
     (
         "write-filter-scope",
@@ -1094,7 +1110,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "dial-address-reader",
@@ -1431,7 +1447,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "keep-alive-pace",
         "WZ_POLICY_KEEP_ALIVE_PACE",
         &["tick", "after-last-send"],
-        "tick",
+        "after-last-send",
     ),
     (
         "lease-beside-read",
@@ -1558,8 +1574,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh",
         "south-on-interest",
     ),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
@@ -1640,8 +1654,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
-    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh-c", "after-last-send"),
-    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh", "after-last-send"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

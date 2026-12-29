@@ -26,11 +26,13 @@ use alloc::vec::Vec;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::SESSION_TX_SLOTS;
+#[cfg(feature = "link-loss-count")]
+use super::{Carried, LostFrames};
 use super::{TxLent, TxSlot, TxSlotGrant};
 use crate::bounded::{At, CellsAt, Laid};
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
-use crate::tx_ring::{Clear, Reservation, RingBroken, Through, TxRing};
+use crate::tx_ring::{Clear, Marked, Reservation, RingBroken, Through, TxRing};
 
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 use super::lanes::TxLanes;
@@ -387,7 +389,7 @@ impl<F: CellFlag> TxRegion<F> {
         slot: TxSlot,
         start: usize,
         len: usize,
-        mark: u8,
+        mark: impl Into<Marked>,
         seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
@@ -427,7 +429,7 @@ impl<F: CellFlag> TxRegion<F> {
         slot: TxSlot,
         start: usize,
         len: usize,
-        mark: u8,
+        mark: impl Into<Marked>,
         seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
     ) -> Option<bool> {
         self.publish(slot, start, len, mark, seal, |_| 0)?;
@@ -562,18 +564,59 @@ impl<F: CellFlag> TxRegion<F> {
         self.ring.take_records_part(write)
     }
 
-    /// Drop every published record unwritten: the link has ended.
+    /// Drop every published record unwritten, the link having ended: what they held.
     #[cold]
     #[inline(never)]
-    pub fn discard(&self) {
+    pub fn discard(&self) -> Unwritten {
+        let mut unwritten = Unwritten::default();
+        while let Some(bytes) = self.drop_first() {
+            unwritten.frames = unwritten.frames.saturating_add(1);
+            unwritten.bytes = unwritten.bytes.saturating_add(bytes);
+        }
+        unwritten
+    }
+
+    /// Drop unwritten the record the stream takes next, where one is published to take: how many
+    /// bytes were left of it.
+    fn drop_first(&self) -> Option<usize> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {
-            lanes.discard();
+            return lanes.drop_first();
+        }
+        self.ring.drop_first()
+    }
+
+    /// The published frame named `slot` carries `carried` from here on ([`TxRing::carries`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn carries(&self, slot: TxSlot, carried: Carried) {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            lanes.carries(slot, carried);
             return;
         }
-        // A record that does not lie in the ring is let go as it is reached, as every other is.
-        while self.ring.take_record_part(<[u8]>::len) != Ok(0) {}
+        if let Ok(index) = usize::try_from(slot.0) {
+            self.ring.carries(index, carried);
+        }
     }
+
+    /// The published frames dropped unwritten since this was last asked, and what they carried.
+    #[cfg(feature = "link-loss-count")]
+    pub fn take_unwritten(&self) -> LostFrames {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.take_unwritten();
+        }
+        self.ring.take_unwritten()
+    }
+}
+
+/// What a link's end let go of that its stream never took ([`TxRegion::discard`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unwritten {
+    /// The frames, one the stream took in part among them.
+    pub frames: usize,
+    /// The bytes left of them.
+    pub bytes: usize,
 }
 
 impl<F: CellFlag> RegionBytes<F> {
@@ -1282,6 +1325,33 @@ mod tests {
         assert_eq!(written(&region).as_deref(), Some(&b">open"[..]));
         assert_eq!(written(&region).as_deref(), Some(&b">kk"[..]));
         assert!(!region.owes());
+    }
+
+    /// What a link's end drops is told: each frame published, with what is left of one its stream
+    /// took in part, and none once they are gone. Turned red by a count that leaves out the frame
+    /// taken in part, or counts the bytes that left of it (`TxRegion::discard`).
+    #[cfg(not(wz_ring_of_batches))]
+    #[test]
+    fn a_discard_tells_the_frames_and_the_bytes_that_never_left() {
+        let buffers = table(32, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
+        assert_eq!(region.discard(), Unwritten::default(), "CONTROL");
+        let whole = |_: &mut [u8], at: usize, end: usize, _: bool| Some((at, end));
+        for len in [6, 4] {
+            let lent = region.lend(len, 0).expect("a frame");
+            // SAFETY: the frame's memory was lent to this test alone, `len` bytes from `base`.
+            unsafe { lent.base.write_bytes(b'x', len) };
+            assert!(region
+                .publish(lent.grant.slot, 0, len, 0, whole, |_| 0)
+                .is_some());
+        }
+        assert_eq!(region.write_first(|_| 2), Ok(2), "the first taken in part");
+        let left = Unwritten {
+            frames: 2,
+            bytes: 8,
+        };
+        assert_eq!(region.discard(), left);
+        assert_eq!(region.discard(), Unwritten::default());
     }
 
     /// A record whose rest a write posted from where it lies holds stays the ring's first: nothing

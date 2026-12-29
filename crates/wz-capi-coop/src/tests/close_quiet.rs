@@ -11,6 +11,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 
 use wz_capi_port::{SessionDrive, WireKey};
+use wz_runtime_coop::session_drive::READ_OUT_TICK_US;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
@@ -249,6 +251,60 @@ fn a_close_waits_for_a_peer_whose_callback_is_slow() {
     }
 }
 
+/// A close gives up on a silent peer no sooner than an open link does: one that says nothing for less
+/// than the lease it said, then speaks and reads, reads every put either way, and one silent for
+/// longer than that lease, which its own words call gone, loses what it had not read either way.
+/// The CONTROL is the peer before it speaks, which had read none.
+/// Turned red by a close that lets go of its peer inside its lease (`StreamState::keep_quiet` in
+/// `wz-runtime-coop`), or by an open link that keeps a peer silent for longer than its lease.
+#[test]
+fn a_close_gives_up_on_a_silent_peer_no_sooner_than_an_open_link() {
+    const LEASE_MS: u64 = 1_000;
+    const STEP_MS: u32 = 10;
+    // An open link looks at its peer's lease at turns of its own and lets go within the lease and
+    // not before its half.
+    for (silent_ms, reads) in [(LEASE_MS / 2 - 100, PUTS), (3 * LEASE_MS, 0)] {
+        for closes in [false, true] {
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (peer, engine, at) = behind(&sim, Peer::Dialled { lease_ms: LEASE_MS });
+            assert_eq!(heard(&peer), 0, "CONTROL: nothing is read");
+            let (clock, from_us) = (sim.clock(), sim.clock().now_us());
+            let silent = move || clock.now_us() - from_us < silent_ms * 1_000;
+            if closes {
+                let (clock, says_nothing) = (sim.clock(), silent.clone());
+                let (peer, spoke) = (Rc::clone(&peer), Cell::new(false));
+                sim.beside_stream_waits(move || {
+                    if says_nothing() {
+                        clock.advance_ms(u64::from(STEP_MS));
+                    } else if !spoke.replace(true) {
+                        speak_beside(at);
+                    } else {
+                        peer.thaw();
+                        turn_beside();
+                    }
+                });
+                SessionDrive::close(&*engine);
+                while silent() {
+                    sim.clock().advance_ms(u64::from(STEP_MS));
+                }
+            } else {
+                sim.steps_with_time(&engine, STEP_MS, "the peer's silence", || !silent());
+            }
+            // A close that heard the peer out returned once it had read.
+            if heard(&peer) == 0 {
+                speak_beside(at);
+                peer.thaw();
+                sim.turns_to_rest();
+            }
+            assert_eq!(
+                heard(&peer),
+                reads,
+                "silent for {silent_ms} ms, the session closed: {closes}"
+            );
+        }
+    }
+}
+
 /// A peer that is idle ends its stream as it reads the Close, and the close returns with it: within
 /// a few waits, in none of which the clock moves. So for the router the session dialled and for a
 /// peer that dialled it, both of the default lease. The CONTROL is the puts, which the peer had read
@@ -327,5 +383,109 @@ fn a_close_over_waits_that_take_long_ends_by_the_sessions_clock() {
         });
         SessionDrive::close(&*engine);
         assert_eq!(waits.get(), held_ms.div_ceil(WAIT_MS), "{who:?}");
+    }
+}
+
+/// How long each wait of a close takes beside a peer that speaks without pause, in microseconds:
+/// what it says ends the wait, a tenth of its bound after it began.
+const SPOKEN_US: u64 = 100;
+const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+
+/// How long the close of a session took beside a peer that spoke in each of its waits and read
+/// nothing, by the waits it made, in microseconds. The session's clock tells that time in steps of
+/// `step_us`, or stands still.
+fn closed_beside_a_speaker(step_us: Option<u64>) -> u64 {
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (_peer, engine, at) = behind(
+        &sim,
+        Peer::Router {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+    );
+    let (clock, took_us) = (sim.clock(), Rc::new(Cell::new(0u64)));
+    let took = Rc::clone(&took_us);
+    sim.beside_stream_waits(move || {
+        took.set(took.get() + SPOKEN_US);
+        speak_beside(at);
+        if let Some(step_us) = step_us.filter(|step_us| took.get() % step_us == 0) {
+            clock.advance_us(step_us);
+        }
+    });
+    SessionDrive::close(&*engine);
+    took_us.get()
+}
+
+/// A peer whose word ends each wait of the close early is read for the whole linger of the session's
+/// clock, and, by a clock of steps of 10 ms, for all of it but the waits of one step at most.
+/// Turned red by a close that counts such a wait as what it asked for (`CloseClock::at` in
+/// `wz-runtime-coop`), which lets go of the peer in a tenth of its linger.
+#[test]
+fn a_close_beside_a_peer_that_ends_each_wait_goes_by_the_sessions_clock() {
+    assert_eq!(closed_beside_a_speaker(Some(SPOKEN_US)), LINGER_US);
+    const STEP_US: u64 = 10_000;
+    let one_step_us = STEP_US / SPOKEN_US * READ_OUT_TICK_US;
+    let took_us = closed_beside_a_speaker(Some(STEP_US));
+    assert!(
+        (LINGER_US - one_step_us..=LINGER_US).contains(&took_us),
+        "by a clock of steps of {STEP_US} us: {took_us} us"
+    );
+}
+
+/// The same close over a clock that stands still, as a program's does that waits in its close,
+/// ends after a wait for each tick of its linger. Turned red by a close that reads that clock alone,
+/// which never ends.
+#[test]
+fn a_close_beside_a_peer_that_ends_each_wait_ends_where_the_clock_stands_still() {
+    assert_eq!(
+        closed_beside_a_speaker(None) / SPOKEN_US,
+        LINGER_US / READ_OUT_TICK_US
+    );
+}
+
+/// A peer that speaks without pause and reads only nine seconds into the close reads every put. So
+/// for the router the session dialled and for a peer that dialled it. The CONTROL is the time the
+/// close took, which is the peer's own.
+/// Turned red by a close that counts a wait the peer ended as what it asked for
+/// (`CloseClock::at` in `wz-runtime-coop`): it lets go of the stream after one second, and the
+/// peer's stack throws the puts away.
+#[test]
+fn a_peer_that_speaks_without_pause_and_reads_late_loses_no_put_to_the_close() {
+    const READS_AT_US: u64 = 9_000_000;
+    for who in [
+        Peer::Router {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+        Peer::Dialled {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+    ] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (stand_in, engine, at) = behind(&sim, who);
+        let (clock, peer) = (sim.clock(), Rc::clone(&stand_in));
+        let from_us = clock.now_us();
+        let beside = clock.clone();
+        sim.beside_stream_waits(move || {
+            beside.advance_us(SPOKEN_US);
+            speak_beside(at);
+            if beside.now_us() - from_us >= READS_AT_US {
+                peer.thaw();
+                turn_beside();
+            }
+        });
+        SessionDrive::close(&*engine);
+        let took_us = clock.now_us() - from_us;
+        // A close that let go of the stream by now has it reset.
+        speak_beside(at);
+        stand_in.thaw();
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&stand_in),
+            PUTS,
+            "{who:?}: every put reached the peer"
+        );
+        assert!(
+            (READS_AT_US..LINGER_US).contains(&took_us),
+            "CONTROL {who:?}: the close took {took_us} us"
+        );
     }
 }

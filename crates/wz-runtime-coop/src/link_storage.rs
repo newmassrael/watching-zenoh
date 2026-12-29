@@ -14,12 +14,13 @@ use core::cell::Cell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxLent, TxSlot, STREAM_BATCH_LENGTH_BYTES,
+    BoxedLinkDriver, Carried, LinkDropCause, LinkSendOutcome, TxLent, TxSlot,
+    STREAM_BATCH_LENGTH_BYTES,
 };
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use wz_session_core::link::records::TxAsk;
-pub use wz_session_core::link::records::{LinkTables, RxRegion, TxRegion};
+pub use wz_session_core::link::records::{LinkTables, RxRegion, TxRegion, Unwritten};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -438,6 +439,7 @@ pub(crate) fn offer_copied<D: BoxedLinkDriver + ?Sized>(
     bytes: &[u8],
     reliability: Reliability,
     priority: Priority,
+    carried: Carried,
 ) -> Option<LinkSendOutcome> {
     let lent = link.tx_lend(bytes.len(), priority)?;
     let grant = lent.grant;
@@ -460,6 +462,7 @@ pub(crate) fn offer_copied<D: BoxedLinkDriver + ?Sized>(
         bytes.len(),
         reliability,
         priority,
+        carried,
     );
     if offered.is_none() {
         link.tx_slot_abort(grant.slot);

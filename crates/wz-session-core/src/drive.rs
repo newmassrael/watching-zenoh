@@ -22,7 +22,7 @@ use crate::unicast_rx::RxReassembly;
 
 use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
-#[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+#[cfg(feature = "transport-keepalive")]
 use crate::link::BoxedLinkDriver;
 use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
@@ -1097,13 +1097,15 @@ fn admit_head_in_place<
 ///
 /// A stale, duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
 /// jumped forward on the RELIABLE channel passes, as upstream's does, unless the
-/// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::reacts_to_gap`]): then the frames
+/// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::on_gap`]): then the frames
 /// the jump skipped are lost for good on a channel that promises them, so the link ends as lost
 /// (as [`crate::link::LostCause::UnknownPriority`] does) and a supervisor that reopens the
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
+/// A jump that ends no link and may have taken a declaration of the peer's is told before the frame
+/// is read ([`crate::driver_loop::IterationEvent::DeclarationsMissed`]).
 ///
 /// The peer's first `Frame` on a streamed link since its Open, numbered past the Open's
-/// `initial_sn`, passes while its declarations are awaited
+/// `initial_sn`, passes before the end of its declarations
 /// ([`SessionLinkActions::first_frame_since_open`]): a peer that numbers its first frame on a new
 /// link from where its own sending stood would otherwise have every link it is dialled on end at
 /// that frame, and every redial with it. A `Fragment` is not excused: its chain is numbered on.
@@ -1128,7 +1130,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> HeadAdmission {
     use crate::policy::ReliableGapReconnect as Mode;
-    use crate::sn::RxAdmit;
+    use crate::sn::{GapEnd, RxAdmit};
     let cause = match verdict {
         Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
         Some(RxAdmit::Stale) => {
@@ -1150,28 +1152,39 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
         // the reliable channel.
         Some(RxAdmit::Gap { missing }) => {
+            let actions = read_for.actions;
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
-            let mode = read_for.actions.params.policy.reliable_gap_reconnect();
-            if !head.reliable
-                || matches!(mode, Mode::Off)
-                || !crate::sn::reacts_to_gap(mode, read_for.actions.peer_declarations_settled())
-            {
+            let mode = actions.params.policy.reliable_gap_reconnect();
+            let end = if head.reliable && !matches!(mode, Mode::Off) {
+                crate::sn::on_gap(mode, actions.peer_synced(), actions.link.brings_each_once())
+            } else {
+                GapEnd::Passes
+            };
+            // A gap that does nothing to the link is told where the build writes lines, and judged
+            // no further where it writes none.
+            if end == GapEnd::Passes && !(head.reliable && cfg!(feature = "log")) {
                 return HeadAdmission::Admitted { missing };
             }
-            let excused = match unit {
+            // Whether the sender left the numbers out itself, and nothing was lost.
+            let left_out = match unit {
                 HeadOf::Frame => {
-                    !read_for.actions.peer_declarations_settled()
-                        && read_for
-                            .actions
-                            .first_frame_since_open(read_for.peer, head, missing)
+                    !actions.peer_declarations_final_seen()
+                        && actions.first_frame_since_open(read_for.peer, head, missing)
                 }
                 #[cfg(feature = "reassembly")]
                 HeadOf::Fragment => false,
                 #[cfg(feature = "reassembly")]
                 HeadOf::BareFragment => missing == 1,
             };
-            if excused {
+            if left_out || end != GapEnd::EndsLink {
+                #[cfg(feature = "log")]
+                if !left_out {
+                    actions.tell_missing(missing);
+                }
+                if !left_out && end == GapEnd::MissesDeclarations {
+                    on_event.event(crate::driver_loop::IterationEvent::DeclarationsMissed);
+                }
                 return HeadAdmission::Admitted { missing };
             }
             crate::link::LostCause::ReliableGap
@@ -3036,6 +3049,10 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     deadlines: LeaseDeadlines,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) -> LeaseCheckOutcome {
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // The watch of the peer's initial declarations first: the wake may be its own, and a sync
     // taken as lost ends the link however long the lease still has.
@@ -3067,17 +3084,28 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     if now_ms >= deadlines.expiry {
-        // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
-        let event = failing_event(&actions.params, true, E::LinkLost);
-        step_session(engine, event, sink);
-        LeaseCheckOutcome::Expired
+        end_as_expired(actions, engine, sink)
     } else {
         LeaseCheckOutcome::WithinLease
     }
+}
+
+/// End `actions`' link as one whose lease ran out: the one end a link comes to for a time that
+/// passed on it, once it is established.
+pub(crate) fn end_as_expired<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) -> LeaseCheckOutcome {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    // Told as the lease's end before the event, which a Close owed may follow.
+    actions.note_end_cause(crate::link::LinkCause::new(
+        crate::link::LinkCauseKind::Timeout,
+        0,
+    ));
+    let event = failing_event(&actions.params, true, E::LinkLost);
+    step_session(engine, event, sink);
+    LeaseCheckOutcome::Expired
 }
 
 /// R2678 (`session-close-ingress`) — drain a standing close request and inject
@@ -3719,6 +3747,11 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
     // the keep-alive and the declaration watch count from too, and a receipt costs no more.
     let heard = word_stamp(heard)?;
+    // A link this end told its end is read for what its peer sent before it read so, and ends as
+    // the peer ends it. One that never does is lost by a lease all the same, whatever it goes on
+    // sending.
+    #[cfg(all(feature = "transport-keepalive", feature = "session-unicast-accept"))]
+    let heard = told_end(actions).map_or(heard, |told| heard.min(told));
     Some(LeaseDeadlines {
         expiry: crate::dues::deadline_after(heard, actions.adopted_lease_ms()),
         #[cfg(feature = "declaration-sync-watch")]
@@ -3726,6 +3759,29 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
         #[cfg(feature = "declaration-sync-lose-link")]
         episode: actions.declaration_episode_deadline_after(word_stamp(established)),
     })
+}
+
+/// When `actions`' link was last to speak, where this end told its peer that it ends and reads it
+/// still (`SessionLinkActions::tell_link_end`): `None` of any other link, one whose writer a write
+/// found gone among them, whose receive ends it. Read off the link's keep-alive, which keeps no
+/// tick of a link that sends nothing more: the start of the tick the link was told in, so no later
+/// than the tell and less than an interval before it.
+#[cfg(all(feature = "transport-keepalive", feature = "session-unicast-accept"))]
+fn told_end<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> Option<u64> {
+    use crate::session_actions::{keepalive_start, later_word, word_stamp};
+    if actions.link.tx.transport_available.is_open()
+        || actions.end_cause().kind != crate::link::LinkCauseKind::ClosedHere
+    {
+        return None;
+    }
+    let word = actions.link.keepalive_word();
+    let start = keepalive_start(word)?;
+    let established = actions.link.established_word();
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        return word_stamp(last_speech(actions, established).1);
+    }
+    word_stamp(start.map_or(established, |_| later_word(established, word)))
 }
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's
@@ -3956,9 +4012,12 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
         .link
         .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
+        let tx = &actions.link.tx;
+        // A frame whose rest is left was handed over, and its peer has none of it to read.
+        let silent = !tx.transmitted.take() || tx.hold().is_some_and(|link| link.leaves_rest());
         crate::runtime_cell::FlagCell::store(
-            &actions.link.tx.keep_alive_owed,
-            !actions.link.tx.transmitted.take(),
+            &tx.keep_alive_owed,
+            silent,
             core::sync::atomic::Ordering::Relaxed,
         );
     }

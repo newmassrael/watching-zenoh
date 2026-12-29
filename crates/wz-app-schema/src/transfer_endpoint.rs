@@ -44,10 +44,15 @@
 //! A message ends once. A piece of a transfer that failed joins nothing while the place names it,
 //! and is answered with an abort again where the protocol has one, unless its sender ended it. In
 //! `arrival` order a piece says no place, so a message no offer opens is told from the rest of a
-//! failed one by its name alone: the name is passed over until a piece says it is the last, and
-//! where none does, until nothing under it was heard for as long as a place lingers. So is a message
-//! whose first piece found every place taken, as long as a place has no failure to remember; past
-//! that many at once, the rest of one more is taken for a message of its own.
+//! failed one by its name alone, and by its node where both are known: pieces under the name are
+//! passed over until one says it is the last, which tells the program of the failure once more, as
+//! what was passed over may be the next message, or until nothing under it was heard for as long as
+//! a place lingers, counted from the failure at the earliest. So is a message whose first piece found
+//! every place taken, as long as a place has no failure to remember. Past that many at once a name is
+//! lost, and until nothing under it can come any more no piece under an unknown name opens a
+//! message: a whole one may be passed over then, and the program is told of it as of the others where
+//! a place can keep its name. Where a piece says how long the message is and never that it is the last, nothing
+//! would end the rest, and each piece after a failure is the first of a message.
 //!
 //! The same lease keeps apart the transfers of two endpoints a node has one after the other under
 //! the same ids: an endpoint made puts nothing of what it sends, and takes nothing it hears for an
@@ -116,7 +121,7 @@ pub use crate::transfer_options::{NewRefused, Options};
 #[cfg(feature = "alloc")]
 pub use parts::Parts;
 pub use receiving::{Failure, PlaceSlot};
-pub use sending::{ListenerSlot, MessageSlot, ReceiverSlot};
+pub use sending::{LastWord, ListenerSlot, MessageSlot, ReceiverSlot};
 
 use receiving::{Answers, Word};
 
@@ -129,6 +134,9 @@ pub struct Storage<'s, 'w> {
     pub messages: &'s mut [Option<MessageSlot<'w>>],
     /// One for each receiver of each of them.
     pub receivers: &'s mut [Option<ReceiverSlot>],
+    /// One for each word kept for a receiver past the end of its message: as many as receivers,
+    /// for none of the messages sent at once to be without.
+    pub last_words: &'s mut [Option<LastWord>],
     /// The nodes the pieces of each message put to the key are told apart by, shared out evenly
     /// between the messages; none where no piece is put to the key, or none is told apart.
     pub listeners: &'s mut [ListenerSlot],
@@ -444,6 +452,8 @@ enum Owed {
     Word(usize, Word),
     /// A message of a class to a receiver.
     Said(usize, Class),
+    /// The word that a message was given up, kept past its end.
+    Last(usize),
     /// The next piece of a message, to this receiver or to the key's subscribers.
     Piece(usize, Option<usize>),
     /// The next piece of a message put to the key, to this listener of it alone.
@@ -459,6 +469,7 @@ pub struct Endpoint<'s, 'w> {
     options: Options,
     messages: &'s mut [Option<MessageSlot<'w>>],
     receivers: &'s mut [Option<ReceiverSlot>],
+    last_words: &'s mut [Option<LastWord>],
     listeners: &'s mut [ListenerSlot],
     places: &'s mut [PlaceSlot],
     room: &'s mut [u8],
@@ -470,6 +481,11 @@ pub struct Endpoint<'s, 'w> {
     answers: Answers,
     /// How many answers there was no room for.
     answers_lost: u32,
+    /// How many messages were passed over without the program being told.
+    messages_lost: u32,
+    /// Until when a piece under no known name opens no message: the name of one that failed, or
+    /// that no place took, was not kept, and its rest may come until then.
+    names_lost_until: u64,
     /// Whether a place may owe a word that may be put now.
     places_owe: bool,
     /// When answers the session had no room for are to be put again.
@@ -488,8 +504,8 @@ pub struct Endpoint<'s, 'w> {
 /// every field of a layout, which is more than the fields of a record are.
 pub const ANSWER_SAMPLE_BYTES: usize = 15 * crate::layout_table::MAX_FIELDS;
 
-/// How long an answer the session had no room for waits to be put again, where the endpoint is not
-/// polled sooner.
+/// How long an answer, or the word of a message that is over, waits to be put again where the
+/// session had no room for it and the endpoint is not polled sooner.
 const HELD_UP_MS: u64 = 10;
 
 /// Until when an endpoint puts nothing of the messages it sends: its quiet time, which keeps its
@@ -573,6 +589,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 Storage {
                     messages,
                     receivers,
+                    last_words,
                     listeners,
                     places,
                     room,
@@ -581,6 +598,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
+        last_words.fill_with(|| None);
         listeners.fill_with(ListenerSlot::default);
         places.fill_with(PlaceSlot::default);
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
@@ -591,6 +609,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 options: _,
                 messages: _,
                 receivers: _,
+                last_words: _,
                 listeners: _,
                 places: _,
                 room: _,
@@ -599,6 +618,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 sample_bytes: _,
                 answers: _,
                 answers_lost: _,
+                messages_lost: _,
+                names_lost_until: _,
                 places_owe: _,
                 held_up_until: _,
                 written: _,
@@ -623,6 +644,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             };
             addr_of_mut!((*at).messages).write(messages);
             addr_of_mut!((*at).receivers).write(receivers);
+            addr_of_mut!((*at).last_words).write(last_words);
             addr_of_mut!((*at).listeners).write(listeners);
             addr_of_mut!((*at).places).write(places);
             addr_of_mut!((*at).room).write(room);
@@ -632,6 +654,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             // Zeroed where they lie, as they are more bytes than a frame should hold: no answers.
             addr_of_mut!((*at).answers).write_bytes(0, 1);
             addr_of_mut!((*at).answers_lost).write(0);
+            addr_of_mut!((*at).messages_lost).write(0);
+            addr_of_mut!((*at).names_lost_until).write(0);
             addr_of_mut!((*at).places_owe).write(false);
             addr_of_mut!((*at).held_up_until).write(None);
             addr_of_mut!((*at).written).write(None);
@@ -757,6 +781,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             self.receiver_due(at, now_ms);
             self.put_again(at);
         }
+        self.last_words_again();
         self.listeners_again();
         for at in 0..self.places.len() {
             self.place_due(at, now_ms);
@@ -844,16 +869,22 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         self.tell_time(now_ms);
         // No message waits on an answer held up, so it has a time of its own to be put again at.
         if let (Outcome::Later, Some(Owed::Reply(_) | Owed::Word(..))) = (outcome, self.written) {
-            self.held_up_until = Some(now_ms.saturating_add(HELD_UP_MS));
+            self.hold_up(now_ms);
         }
         match self.written.take() {
             None => {}
             Some(Owed::Reply(at)) => self.replied(at, outcome),
             Some(Owed::Word(at, word)) => self.word_said(at, word, outcome),
             Some(Owed::Said(at, class)) => self.said(at, class, outcome, now_ms),
+            Some(Owed::Last(at)) => self.last_word_put(at, outcome, now_ms),
             Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome, now_ms),
             Some(Owed::Rest(at, listener)) => self.rest_put(at, listener, outcome, now_ms),
         }
+    }
+
+    /// What the session had no room for just now, and no message waits on, is to be put again.
+    fn hold_up(&mut self, now_ms: u64) {
+        self.held_up_until = Some(now_ms.saturating_add(HELD_UP_MS));
     }
 
     /// What is to be put next.
@@ -870,7 +901,9 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if !self.hears() {
             return None;
         }
-        self.owed_to_receivers().or_else(|| self.owed_piece())
+        // What is owed of a message that is over comes before what the next one says.
+        let owed = self.owed_last_word().or_else(|| self.owed_to_receivers());
+        owed.or_else(|| self.owed_piece())
     }
 
     /// Write `owed` into `out`.
@@ -886,6 +919,10 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 let message = self.messages.held_mut(receiver.message())?;
                 let node = message.say(receiver, class);
                 (class, node, message.numbers())
+            }
+            Owed::Last(at) => {
+                let word = self.last_words.held(at)?;
+                (Class::Abort, word.node(), word.numbers())
             }
             Owed::Piece(at, to) => {
                 let message = self.messages.held_mut(at)?;
@@ -919,6 +956,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             Owed::Reply(at) => self.replied(at, Outcome::Unreachable),
             Owed::Word(at, word) => self.word_said(at, word, Outcome::Unreachable),
             Owed::Said(at, class) => self.cannot_say(at, class),
+            Owed::Last(at) => self.forget_last_word(at),
             Owed::Piece(at, _) | Owed::Rest(at, _) => self.cancel_at(at),
         }
     }
