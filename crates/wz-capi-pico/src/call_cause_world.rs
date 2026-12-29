@@ -531,17 +531,18 @@ fn a_get_past_those_that_wait_tells_their_limit() {
     world.end([answering, sending]);
 }
 
-/// An undeclaration through the handle of a subscriber let go of, whose place another holds, tells a
-/// stale handle, and the other hears on; a put through such a publisher's handle is sent for neither
-/// it nor the one in its place. Turned red by a handle read without the generation of its row.
+/// The second undeclaration of a subscriber, whose place another holds, tells a stale handle, and the
+/// other hears on; a put through the words a program kept of a publisher let go of is sent for
+/// neither it nor the one in its place. Turned red by a handle read without the generation of its
+/// row.
 #[test]
 fn a_handle_let_go_of_is_stale_and_leaves_the_one_in_its_place() {
     let world = World::new();
     let sending = world.listening();
     let answering = world.dialling();
     world.turns_to_rest();
-    // SAFETY: sessions of the world's; every value is this frame's, and a copied handle is read as
-    // the words a program kept.
+    // SAFETY: sessions of the world's; every value is this frame's, and a copied handle is
+    // loaned alone, while its session stands: it is let go of by the block it was copied from.
     unsafe {
         let zs = z_session_loan(sending.place());
         let mut publisher: z_owned_publisher_t = zeroed();
@@ -569,11 +570,12 @@ fn a_handle_let_go_of_is_stale_and_leaves_the_one_in_its_place() {
         };
         let mut subscriber: z_owned_subscriber_t = zeroed();
         subscribe(&mut subscriber);
-        let mut let_go = ManuallyDrop::new(core::ptr::read(&subscriber));
-        z_subscriber_drop(z_subscriber_move(&mut subscriber));
-        subscribe(&mut subscriber);
+        let let_go = &mut subscriber;
+        assert_eq!(z_undeclare_subscriber(z_subscriber_move(let_go)), Z_OK);
+        let mut other: z_owned_subscriber_t = zeroed();
+        subscribe(&mut other);
         let before = fail_for_a_key();
-        let code = z_undeclare_subscriber(z_subscriber_move(&mut *let_go));
+        let code = z_undeclare_subscriber(z_subscriber_move(let_go));
         assert_eq!(code, Z_ERR_ENTITY_UNKNOWN, "CONTROL: the old handle");
         assert_eq!(last(), next(before, code, LinkCauseKind::StaleHandle));
 
@@ -586,7 +588,7 @@ fn a_handle_let_go_of_is_stale_and_leaves_the_one_in_its_place() {
         };
         assert_eq!(put(&kept), (Z_OK, 0), "nothing is sent for the old handle");
         assert_eq!(put(&publisher), (Z_OK, 1), "the ones in their places stand");
-        z_subscriber_drop(z_subscriber_move(&mut subscriber));
+        z_subscriber_drop(z_subscriber_move(&mut other));
         z_publisher_drop(z_publisher_move(&mut publisher));
     }
     world.end([answering, sending]);
