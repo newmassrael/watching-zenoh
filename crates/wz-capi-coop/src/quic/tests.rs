@@ -144,7 +144,12 @@ fn a_quic_endpoints_own_material_makes_its_own_link_and_no_other() {
         handshake_timeout_ms: None,
     };
     let of = |session: CapiTlsConfig, endpoints| {
-        let tls = HostQuic::from_session(&SessionTls { session, endpoints }).expect("the TLS");
+        let tls = HostQuic::from_session(&SessionTls {
+            session,
+            endpoints,
+            ..SessionTls::default()
+        })
+        .expect("the TLS");
         QuicHost::<host::UdpSocket, HostQuic>::new((), tls)
     };
     let dialler = of(
@@ -215,6 +220,7 @@ fn an_endpoint_that_closes_at_expiry_gives_its_own_link_the_clock() {
     let tls = HostQuic::from_session(&SessionTls {
         session: config(Some(&ours), Some(&ours)),
         endpoints: std::vec![closing(TlsRole::Dial, own), closing(TlsRole::Listen, own)],
+        ..SessionTls::default()
     })
     .expect("the TLS");
     let clocked = |tls: Option<&QuicTls>| tls.map(|tls| tls.expiry_clock().is_some());
@@ -271,6 +277,7 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
             dial(0, broken, true),
             dial(1, config(Some(&ours), None), false)
         ],
+        ..SessionTls::default()
     };
     assert!(matches!(
         HostQuic::from_session(&tls),
@@ -304,6 +311,7 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
             dials: true,
             handshake_timeout_ms: None,
         }],
+        ..SessionTls::default()
     };
     let refused = |tls: &SessionTls| {
         HostQuic::from_session_at_link(tls, true)
@@ -311,11 +319,49 @@ fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
             .map(|refused| refused.listener)
     };
     assert_eq!(refused(&own), Some(Some(3)));
-    let sessions = SessionTls {
-        session: broken,
-        endpoints: Vec::new(),
-    };
+    let sessions = SessionTls::from(broken);
     assert_eq!(refused(&sessions), Some(None));
+}
+
+/// A session's material that only a found node's dial is made of (`SessionTls::dial`) refuses that
+/// dial and not the session, where it makes no dial or could not be read, and an unread one is not
+/// dialled with the public authorities in its place. The CONTROL is the same material of a stated
+/// dial. Turned red by `HostQuic::from_session` reading the material alone.
+#[test]
+fn a_found_nodes_quic_dial_is_refused_alone() {
+    let ours = pem();
+    let whole = config(Some(&ours), None);
+    let broken = CapiTlsConfig {
+        root_ca_pem: Some(cut(&ours.chain)),
+        ..CapiTlsConfig::default()
+    };
+    let listening = host(&config(None, Some(&ours)))
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "")
+        .expect("a listener");
+    let dialled = |session: &CapiTlsConfig, dial| {
+        let tls = SessionTls {
+            session: session.clone(),
+            dial,
+            ..SessionTls::default()
+        };
+        HostQuic::from_session(&tls).ok().map(|made| {
+            QuicHost::<host::UdpSocket, HostQuic>::new((), made)
+                .dial(
+                    listening.local(),
+                    QuicStreams::DEFAULT.into(),
+                    DialPeer::NONE,
+                )
+                .map(|_| ())
+        })
+    };
+    let refused = Some(Err(LinkOpenError::Unsupported));
+    assert_eq!(dialled(&broken, SessionDial::Stated), None, "CONTROL");
+    assert_eq!(dialled(&broken, SessionDial::Found), refused);
+    assert_eq!(dialled(&whole, SessionDial::Found), Some(Ok(())));
+    assert_eq!(
+        dialled(&CapiTlsConfig::default(), SessionDial::Unread),
+        refused
+    );
 }
 
 /// A `quic/` dial's socket and a listener's are placed as their endpoints state, read back from the
