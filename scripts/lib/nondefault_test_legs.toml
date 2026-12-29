@@ -7098,8 +7098,10 @@
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 time-base" = ""
 
 # Two sessions through the C symbols over `dtls/` (`link-dtls`): a put each way, another
-# key opens nothing, and an endpoint of no key is refused at the open.
+# key opens nothing, an endpoint of no key is refused at the open, and each end reads the
+# dialler's address as its link names it (`connectivity`).
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 connectivity" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 time-base" = ""
