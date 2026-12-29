@@ -33,7 +33,7 @@ pub struct GetsOwner(Owner);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     Place(usize),
-    Column(usize),
+    Column { place: usize, patience_ms: u32 },
     Querier(usize),
     Filter(u32),
 }
@@ -54,14 +54,32 @@ impl GetsOwner {
 
     /// The owner that is the column of a subscriber's machine at `place`, named as
     /// [`Self::of_place`] names a place: its gets are the ones it asks again
-    /// ([`Self::asks_again`]).
-    pub fn of_column<T: ?Sized>(place: *const T) -> Self {
-        Self(Owner::Column(place.cast::<u8>() as usize))
+    /// ([`Self::asks_again`]), and each is over once no answer came for `patience_ms`, however
+    /// long they go on coming ([`super::SessionTables::waits_on`]).
+    pub fn of_column<T: ?Sized>(place: *const T, patience_ms: u32) -> Self {
+        Self(Owner::Column {
+            place: place.cast::<u8>() as usize,
+            patience_ms,
+        })
+    }
+
+    /// Whether the owner is the column at `place`, however long it waits.
+    pub fn is_column_at<T: ?Sized>(self, place: *const T) -> bool {
+        matches!(self.0, Owner::Column { place: at, .. } if at == place.cast::<u8>() as usize)
     }
 
     /// Whether the owner asks once more for what a link that had no room for its get was not asked.
     pub const fn asks_again(self) -> bool {
-        matches!(self.0, Owner::Column(_))
+        self.patience_ms().is_some()
+    }
+
+    /// How long a get of the owner's waits on its last answer, in milliseconds; `None` for one whose
+    /// deadline stands whatever comes.
+    pub(super) const fn patience_ms(self) -> Option<u32> {
+        match self.0 {
+            Owner::Column { patience_ms, .. } => Some(patience_ms),
+            _ => None,
+        }
     }
 
     /// Whether the owner is a querier. A write filter gets are asked for is a querier's.
@@ -246,6 +264,11 @@ pub struct GetRow<Key, Cb, L> {
     /// The request id a query's legs carry that is not its handle's
     /// (`crate::wire_id::NarrowRequests`); 0 for one that carries its handle's, and for a snapshot.
     pub(super) narrow: u16,
+    /// Its place in the order the session's gets were asked in, which wraps.
+    pub(super) asked: u16,
+    /// The millisecond an answer came for it last, or for one asked before it that is over, as
+    /// [`super::SessionTables::time_out_gets`] reads the clock; 0 for none.
+    pub(super) heard: u32,
     /// The Interest id a liveliness snapshot is asked under; 0 for a query.
     #[cfg(feature = "liveliness-get")]
     pub(super) interest: crate::wire_id::InterestId,
@@ -305,6 +328,8 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             fate: FateCell::standing(),
             expose,
             narrow: 0,
+            asked: 0,
+            heard: 0,
             #[cfg(feature = "liveliness-get")]
             interest: 0,
             #[cfg(feature = "storage-profile")]
