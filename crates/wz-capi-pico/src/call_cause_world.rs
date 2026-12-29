@@ -536,29 +536,30 @@ fn a_call_on_what_is_gone_or_full_tells_which() {
         };
         assert_eq!(put(&kept), (Z_OK, 0), "nothing is sent for the old handle");
         assert_eq!(put(&publisher), (Z_OK, 1), "the ones in their places stand");
-        z_subscriber_drop(z_subscriber_move(&mut subscriber));
 
-        // The peer reads none of the queries, so none ends, and its link takes each.
+        // Each query is lost on its way, so none ends.
         #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
         {
-            world.stop_reading(&answering, usize::MAX);
             let before = fail_for_a_key();
             let mut waiting = 0;
             let code = loop {
                 let mut closure: z_owned_closure_reply_t = zeroed();
                 assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
                 let closure = z_closure_reply_move(&mut closure);
+                world.lose_batch(0);
                 let code = z_get(zs, &on, c"".as_ptr(), closure, null_mut());
                 if code != Z_OK {
                     break code;
                 }
                 waiting += 1;
                 assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
+                world.turn();
             };
             told(before, code, LinkCauseKind::PendingLimit, "a get too many");
-            world.read_again();
-            world.turns_to_rest();
+            // The refused get sent nothing, and the batch still to lose is this put's.
+            assert_eq!(put(&publisher), (Z_OK, 1));
         }
+        z_subscriber_drop(z_subscriber_move(&mut subscriber));
         z_publisher_drop(z_publisher_move(&mut publisher));
 
         assert_eq!(world.close(&mut sending), Z_OK);
