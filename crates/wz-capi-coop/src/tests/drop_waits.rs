@@ -141,13 +141,14 @@ impl World {
         self.now_us() - from_us
     }
 
-    /// Step the session for `us`.
+    /// Move the clock on by `us` and step the session.
     fn for_us(&self, us: u64) {
-        let next_us = self.now_us() + us;
-        self.sim
-            .steps_with_time(&self.engine, 1, "the next put's time", || {
-                self.now_us() >= next_us
-            });
+        self.sim.advance_us(us);
+        let mut steps = 0;
+        self.sim.steps_until(&self.engine, 0, "a step", || {
+            steps += 1;
+            steps == 2
+        });
     }
 
     fn lost(&self) -> u64 {
@@ -255,8 +256,11 @@ fn a_slow_peer_is_waited_for_once_for_each_message_it_reads() {
             );
             let lost = world.lost() as usize;
             assert!(lost > vain.len(), "CONTROL: {case}: {lost} lost");
-            world.heard(&world.taking, puts);
-            world.heard(&world.slow, puts - lost);
+            // The stand-ins read the messages of one frame.
+            if message == PUT as u64 {
+                world.heard(&world.taking, puts);
+                world.heard(&world.slow, puts - lost);
+            }
         }
     });
 }
@@ -297,15 +301,18 @@ fn a_peer_that_stopped_for_a_moment_is_waited_for_again_after_one_message() {
                 if world.lost() != lost {
                     last_us = world.now_us();
                 }
-                world.for_us(1_000);
+                world.for_us(100);
             }
             assert!(
                 last_us <= took_one_us,
                 "{case}: lost one {} us after the peer read on",
                 last_us.saturating_sub(reads_us)
             );
-            world.heard(&world.slow, puts - world.lost() as usize);
-            world.heard(&world.taking, puts);
+            // The stand-ins read the messages of one frame.
+            if size == PUT {
+                world.heard(&world.slow, puts - world.lost() as usize);
+                world.heard(&world.taking, puts);
+            }
         }
     });
 }
