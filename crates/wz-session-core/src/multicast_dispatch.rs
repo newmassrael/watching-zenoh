@@ -2778,11 +2778,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 // One that numbers again from before what it sent opened its transport anew, and
                 // takes nothing of this session before its JOIN.
-                let opened_anew =
-                    !peer
-                        .rx
-                        .gates()
-                        .admits(crate::qos::Priority::DEFAULT, true, sent);
+                let opened_anew = peer.rx.gates().numbers_anew(sent);
                 if now_ms >= self.asks_from_ms {
                     if peer.back.join() {
                         tell_given_up(src);
@@ -6686,6 +6682,48 @@ mod tests {
             d.note_tokens_answered(0);
             assert_eq!(d.note_answered(0, || true), again, "{case}");
             assert!(!d.owes_tokens(), "{case}");
+        }
+    }
+
+    /// A member whose JOIN states the number it sent last, as one that is sending may, is asked
+    /// nothing at any of its JOINs and owed no JOIN for them, under either rule of a known member's
+    /// JOIN. The CONTROL loses a number between. Turned red by such a JOIN read as a number back
+    /// (`RxConduitWords::numbers_anew`), or by the number after it read as a loss
+    /// (`RxConduitWords::seed_join`).
+    #[test]
+    fn a_member_that_states_the_number_it_sent_last_is_asked_nothing() {
+        for (judges_rejoin, lost) in [(false, false), (false, true), (true, false)] {
+            if judges_rejoin && !ZENOH_JOIN_RULE_BUILT {
+                continue;
+            }
+            let mut d = running_dispatcher::<2>(5_000);
+            let join = |d: &mut MulticastDispatcher<2>, next, now| {
+                let baseline = JoinBaseline {
+                    next_sn_reliable: next,
+                    next_sn_best_effort: next,
+                    ..sn0()
+                };
+                let join = heard(ZID_A, SRC_A, baseline, judges_rejoin, now);
+                let _ = d.meet_join(join, |_, _| {});
+                (d.asks_returned(), d.take_owed_join())
+            };
+            assert_eq!(join(&mut d, 550, 0), (false, true), "it is met");
+            d.note_joined(0, true);
+            for beat in 1..8 {
+                let sent = 549 + beat;
+                for reliable in [true, false] {
+                    let head = frame_head(reliable, sent);
+                    let judged = d.admit_member_head(SRC_A, head, beat * 1_000).verdict();
+                    assert_eq!(judged, Some(RxAdmit::Accept), "{sent} {judges_rejoin}");
+                }
+                for now in [beat * 1_000, beat * 1_000 + 900] {
+                    assert_eq!(join(&mut d, sent, now), (false, false), "{sent}");
+                }
+            }
+            if lost {
+                d.admit_member_head(SRC_A, frame_head(true, 558), 9_000);
+                assert_eq!(join(&mut d, 558, 10_000), (true, false), "CONTROL");
+            }
         }
     }
 
