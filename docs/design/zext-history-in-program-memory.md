@@ -129,9 +129,14 @@ other member of the bundle must then be zero.
   of its source, which left while the history was out, is told as a miss with what lies between.
   `ZEXT_HISTORY_REFUSE_NEW` neither holds nor delivers it and keeps what is held: the order of what
   is delivered is kept, and a sequenced source's refused sample is a hole its recovery asks for again,
-  or a miss once given up. A timestamped source, under either, lets its own newest but the last go while
-  its history is out: every such publisher of one node shares it, and their caches answer one after
-  another, so nothing is delivered before the last of them did. Its history is then asked for again,
+  or a miss once given up. A timestamped source, under either, waits while its history is out, as every
+  such publisher of one node shares it and their caches answer one after another. Once the bytes are full
+  the oldest of what the answers brought is delivered for the room, so each publisher's samples keep their
+  order and the order of time across them is given up; a history that fits keeps it. The time of each is
+  noted in the bytes, eight of them and a little, up to half of them, so one an answer brings again, of a
+  get beside the first or of one asked after a link was cut, is dropped and what it had not brought goes
+  on. The live ones wait for the last answer. One that finds no room, or an answer once the notes have
+  none, is let go of, the newest but the last first, and the history is then asked for again,
   under the subscriber's own bounds, and what was delivered is dropped as it comes, until an answer
   brings back none of what went; that is counted lost. The get names no range of time, as a cache reads
   one by its own clock. The history's `max_samples` lets nothing of such a source go early, as it is
