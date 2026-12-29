@@ -1704,8 +1704,11 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// holds the last value written to a key by either door; each locator of `connect/endpoints` is a
 /// value of `Z_CONFIG_CONNECT_KEY` in place of those it held, which the open dials in the order
 /// the list names them; a member zenoh has and a pico session has
-/// no counterpart of is stepped over, so the document a zenoh-c program opens with configures
-/// these sessions alike. A name zenoh's config does not have, a value of a form it does not take
+/// no counterpart of is stepped over and named in the log as the session opens, so the document a
+/// zenoh-c program opens with configures these sessions alike; and one that asks for a protection no
+/// session gives (`access_control`, `low_pass_filter`, `transport/auth`, `transport/link/tls` and a
+/// `transport/link/protocols` without the link of an endpoint the config names) has `z_open` refuse
+/// the config with `ZEXT_ERR_UNSUPPORTED` (`crate::protections`). A name zenoh's config does not have, a value of a form it does not take
 /// (`null` for an object such as `connect` or `scouting` among them), a member stated twice, `mode`
 /// `router`, more than one locator of `listen/endpoints` for the session's mode (in a build with
 /// `session-groups`, more than one unicast locator: the key takes it, else the first group, and

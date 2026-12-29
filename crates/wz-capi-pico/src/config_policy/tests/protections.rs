@@ -209,7 +209,7 @@ fn a_later_document_takes_back_the_ask_it_states_off() {
         "of a text read before"
     );
     assert_eq!(
-        unkept(&dialling(TCP, &[ASKS, "{ timestamping: null }"])),
+        unkept(&dialling(TCP, &[ASKS, "{ timestamping: {} }"])),
         both
     );
     assert_eq!(

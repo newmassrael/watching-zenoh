@@ -125,9 +125,21 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
- * has and a zenoh-pico session has no counterpart of is stepped over;
- * transport/unicast (accept_pending and the members beside it) is told in the
- * log as a warning, since it changes nothing here. The waits
+ * has and a zenoh-pico session has no counterpart of (transport/unicast,
+ * adminspace, routing, ...) is stepped over, and one that states something,
+ * other than null, false or empty, is named in the log as the session opens, as
+ * a warning, since it changes nothing here. Five of them ask for a protection
+ * no session of this library gives, and z_open refuses a config whose document
+ * states one with ZEXT_ERR_UNSUPPORTED, its name in the log, before anything is
+ * dialled or bound: access_control with enabled true, a low_pass_filter that
+ * holds a filter, transport/auth with any value in it that is not null,
+ * transport/link/tls with any value but null and false, so_sndbuf, so_rcvbuf
+ * and verify_name_on_connect aside (a tls/ link takes its material from the
+ * Z_CONFIG_TLS_* keys and its endpoint), and a transport/link/protocols that
+ * does not list the link of an endpoint the config names. A later document
+ * that states the member off, or null, takes the ask back. Z_CONFIG_USER_KEY
+ * and Z_CONFIG_PASSWORD_KEY, which no link reads, are refused the same way
+ * unless their value is empty, and no value is ever written in the log. The waits
  * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
  * reads them (a negative one is no end), are the session's: a message that may
  * not be dropped is given up once a peer took nothing for
