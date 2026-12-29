@@ -657,7 +657,7 @@ fn a_get_answered_both_ways_is_heard_twice_unless_it_keeps_the_latest() {
                 let (sent, get) = ask(&*nodes.says, KEY, &opts, None);
                 sent.expect("the get goes");
                 sim.turns_to_rest();
-                let get = get.lock();
+                let get = get.lock().unwrap();
                 assert!(get.ended, "{once:?}, {mode:?}: the get is over");
                 assert_eq!(
                     get.replies.len(),
