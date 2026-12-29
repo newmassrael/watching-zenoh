@@ -658,8 +658,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn read_ahead(&self) -> Option<bool> {
-        on_flow!(self, flow => flow.read_ahead())
+    fn read_ahead(&self, reader: bool) -> Option<bool> {
+        on_flow!(self, flow => flow.read_ahead(reader))
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

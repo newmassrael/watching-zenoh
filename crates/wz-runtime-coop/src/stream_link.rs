@@ -12448,14 +12448,14 @@ mod tests {
             let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
             let link = trying();
             let mut sent = 0u8;
-            while link.read_ahead() == Some(true) {
+            while link.read_ahead(false) == Some(true) {
                 assert!(link.pipe().pieces.borrow().is_empty(), "all of it read");
                 assert!(sent < u8::MAX, "the buffer fills");
                 queue(&link, &batch(&numbered(sent)));
                 sent += 1;
             }
             assert!(sent > 1, "CONTROL: the buffer holds a batch and more");
-            assert_eq!(link.read_ahead(), Some(false), "full yet");
+            assert_eq!(link.read_ahead(false), Some(false), "full yet");
             for one in 0..sent {
                 assert_eq!(
                     received(&link).as_deref(),
@@ -12463,7 +12463,7 @@ mod tests {
                     "batch {one} of {sent}"
                 );
             }
-            assert_eq!(link.read_ahead(), Some(true), "room again");
+            assert_eq!(link.read_ahead(false), Some(true), "room again");
         }
 
         /// A link read ahead tells that its peer left, by its Close or the end of its stream, and is
@@ -12473,9 +12473,56 @@ mod tests {
             for ends in [false, true] {
                 let link = trying();
                 leaves(&link, ends);
-                assert_eq!(link.read_ahead(), None, "ends {ends}");
-                assert_eq!(link.read_ahead(), None, "ends {ends}: it stays so");
+                assert_eq!(link.read_ahead(false), None, "ends {ends}");
+                assert_eq!(link.read_ahead(false), None, "ends {ends}: it stays so");
                 assert!(link.unwritable(), "nothing more is written");
+                ends_for_its_peer(&link, ends);
+            }
+        }
+
+        /// A link read ahead while the session holds a unit of it reads on behind that unit until its
+        /// buffer is full: the unit stays as it was handed, and what came behind it is handed over
+        /// after it, whole and in order. Turned red by a link that reads nothing while a unit of it is
+        /// handed out, by a read that moves or writes over that unit, or by one lost behind it.
+        #[test]
+        fn a_link_read_ahead_behind_a_unit_it_handed_out_keeps_both() {
+            let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
+            let link = trying();
+            queue(&link, &[batch(b"lent"), batch(&numbered(0))].concat());
+            let unit = link.next_unit().expect("CONTROL: a unit is handed out");
+            let mut sent = 1u8;
+            while link.read_ahead(true) == Some(true) {
+                assert!(link.pipe().pieces.borrow().is_empty(), "all of it read");
+                assert!(sent < u8::MAX, "the buffer fills");
+                queue(&link, &batch(&numbered(sent)));
+                sent += 1;
+            }
+            assert!(sent > 2, "CONTROL: some came behind the unit");
+            // SAFETY: the link is told below that the session is done with the unit.
+            assert_eq!(unsafe { unit.bytes() }, b"lent");
+            assert!(link.unit_over(unit, AfterUnit::Passed), "it holds more");
+            for one in 0..sent {
+                assert_eq!(
+                    received(&link).as_deref(),
+                    Some(&numbered(one)[..]),
+                    "batch {one} of {sent}"
+                );
+            }
+        }
+
+        /// A link whose peer left behind the unit the session holds tells it at once, and hands over
+        /// what came before the leaving once the session is done with the unit. Turned red by a look
+        /// that takes the unit handed out for the first of those behind it, or none of them.
+        #[test]
+        fn a_link_read_ahead_behind_a_unit_tells_that_its_peer_left() {
+            for ends in [false, true] {
+                let link = trying();
+                queue(&link, &batch(b"lent"));
+                let unit = link.next_unit().expect("CONTROL: a unit is handed out");
+                assert_eq!(link.read_ahead(true), Some(true), "CONTROL: it stands");
+                leaves(&link, ends);
+                assert_eq!(link.read_ahead(true), None, "ends {ends}");
+                link.unit_over(unit, AfterUnit::Passed);
                 ends_for_its_peer(&link, ends);
             }
         }
@@ -12542,7 +12589,7 @@ mod tests {
 
             let link = full();
             leaves(&link, true);
-            assert_eq!(link.read_ahead(), None);
+            assert_eq!(link.read_ahead(false), None);
             assert!(!link.ended_a_wait(), "no send waited");
         }
     }

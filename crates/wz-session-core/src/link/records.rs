@@ -868,6 +868,47 @@ impl<F: CellFlag> RxRegion<F> {
         }
     }
 
+    /// The bytes of the buffer the link holds from `from` on, for a link whose session reads a
+    /// batch before them yet: those are borrowed by no part of this. `None` where it holds no buffer,
+    /// none being claimed, or `from` lies past its end.
+    pub fn behind(&mut self, from: usize) -> Option<&mut [u8]> {
+        let (base, len) = match &mut self.bytes {
+            RxBytes::Absent => return None,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            RxBytes::Heap(bytes) => (bytes.as_mut_ptr(), bytes.len()),
+            RxBytes::Table(buf) => buf.raw(),
+            RxBytes::Counted(buf) => buf.raw(),
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            RxBytes::Kept(kept) => {
+                let bytes = kept.first_mut()?;
+                (bytes.as_mut_ptr(), bytes.len())
+            }
+            #[cfg(feature = "session-unicast-accept")]
+            RxBytes::Pool { held, .. } => held.as_ref()?.raw(),
+        };
+        let left = len.checked_sub(from)?;
+        // SAFETY: the `left` bytes from `from` lie in the buffer, which the region holds for as long
+        // as it is borrowed, and `&mut self` is the one way to them: what a batch lent or a payload
+        // kept reads lies before `from` (the caller's, as its receive writes past what it read).
+        Some(unsafe { core::slice::from_raw_parts_mut(base.add(from), left) })
+    }
+
+    /// The bytes of the buffer the link holds from `from` on, read beside a batch lent of them.
+    /// `None` as [`Self::behind`].
+    pub fn held_from(&self, from: usize) -> Option<&[u8]> {
+        match &self.bytes {
+            RxBytes::Absent => None,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            RxBytes::Heap(bytes) => bytes.get(from..),
+            RxBytes::Table(buf) => buf.as_slice().get(from..),
+            RxBytes::Counted(buf) => buf.as_slice().get(from..),
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            RxBytes::Kept(kept) => kept.first()?.get(from..),
+            #[cfg(feature = "session-unicast-accept")]
+            RxBytes::Pool { held, .. } => held.as_ref()?.as_slice().get(from..),
+        }
+    }
+
     /// The buffer's bytes, claimed from the pool first when the link holds none; `None` when it
     /// holds none and the pool has none free, and the link then reads nothing.
     pub fn bytes(&mut self) -> Option<&mut [u8]> {
@@ -1585,6 +1626,38 @@ mod tests {
 
         let mut none = RxRegion::<Cell<bool>>::absent();
         assert!(!none.holds() && none.bytes().is_none() && none.capacity() == 0);
+    }
+
+    /// The bytes behind a batch the session reads yet are given apart from it: to its buffer's
+    /// end and no further, whatever memory the buffer is of, none claimed for them. Turned red by
+    /// bytes counted from the buffer's front, or a pool's buffer claimed for the ask.
+    #[test]
+    fn a_region_gives_the_bytes_behind_a_batch_apart() {
+        fn written_behind(region: &mut RxRegion<Cell<bool>>) {
+            let end = region.capacity();
+            region.bytes().expect("its buffer")[..2].copy_from_slice(b"ab");
+            let behind = region.behind(2).expect("the bytes behind two");
+            assert_eq!(behind.len(), end - 2);
+            behind[0] = b'c';
+            assert_eq!(region.held_from(1).map(|held| &held[..2]), Some(&b"bc"[..]));
+            assert_eq!(region.behind(end).map(|none| none.len()), Some(0));
+            assert!(region.behind(end + 1).is_none() && region.held_from(end + 1).is_none());
+        }
+        let (lent, counted) = (table(8, 1), counted_table(1));
+        written_behind(&mut RxRegion::table(lent.claim().expect("a buffer")));
+        written_behind(&mut RxRegion::counted(counted.claim().expect("a buffer")));
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        written_behind(&mut RxRegion::try_heap(12).expect("allocated"));
+        #[cfg(feature = "session-unicast-accept")]
+        {
+            let pool = counted_pool(1);
+            let mut region = RxRegion::pooled(pool);
+            assert!(region.behind(0).is_none() && region.held_from(0).is_none());
+            assert_eq!(pool.in_use(), 0, "no buffer is claimed for the ask");
+            written_behind(&mut region);
+        }
+        let mut none = RxRegion::<Cell<bool>>::absent();
+        assert!(none.behind(0).is_none() && none.held_from(0).is_none());
     }
 
     /// The heap's buffer is the region's own, of the length asked, and zeroed.
