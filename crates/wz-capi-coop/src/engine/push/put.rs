@@ -291,6 +291,18 @@ impl<'a> PutOn<'a> {
         }
     }
 
+    /// The write filter by which a run that stands for a link tells the puts that go there alone
+    /// (`LinkRun::puts`): none of a put left to the nodes, which is for the links none of them stands
+    /// for, whichever run it is made in.
+    #[cfg(feature = "replay-cache")]
+    fn link_runs_filter(&self) -> Option<FilterId> {
+        #[cfg(wz_owes_answers)]
+        if self.left_by().is_some() {
+            return None;
+        }
+        self.filter()
+    }
+
     /// What the put passes over the links by that nodes keep it for: the put it is where it is left to
     /// them (`WriteAsks::left_to_nodes`), `None` for every other put, which goes to those links as to
     /// any.
@@ -1698,7 +1710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(in crate::engine) fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
         #[cfg(feature = "replay-cache")]
-        match self.answered.begin_put(|| put.filter()) {
+        match self.answered.begin_put(|| put.link_runs_filter()) {
             PutBegins::Ordinary => {}
             PutBegins::OfRun => return self.put_to_come_again(put),
             #[cfg(wz_owes_answers)]
