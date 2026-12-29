@@ -6237,6 +6237,11 @@
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 tls-mbedtls" = ""
+
+# The same file with the links of a key (`link-dtls`): no record at any level holds the key.
+"wz-capi-pico:--test=log_sink:cbb2622e" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:cbb2622e link-dtls" = ""
+"wz-capi-pico:--test=log_sink:cbb2622e log-sink" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
@@ -7707,6 +7712,14 @@
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d peer" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d time-base" = ""
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
+
+# The `tls/` link of a key through the C symbols, its peer of TLS 1.2 alone among them
+# (`tests/system/files/tls_psk_roundtrip.rs`).
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e" = "wz-capi-pico|hook|files::tls_psk_roundtrip::|"
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-dtls" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e link-tls-psk-legacy-suite" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e object-pool" = ""
+"wz-capi-pico:files::tls_psk_roundtrip:::ae1fdd8e time-base" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a
