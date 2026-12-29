@@ -5,20 +5,9 @@ format_version = 1
 zenoh-pico = "excluded"
 wz-pico = "excluded"
 zenoh = "pass"
-wz-zenoh = "fail"
+wz-zenoh = "pass"
 zenoh-c = "pass"
-wz-zenoh-c = "fail"
-
-[[why]]
-libraries = ["wz-zenoh", "wz-zenoh-c"]
-text = '''
-zenoh's router takes the distance of a complete queryable over that of one that is not, whichever is
-the smaller. wz's takes the smallest of all of them, so it states a complete queryable at the distance
-of one that cannot answer the whole query.
-'''
-sources = [
-    '`zenoh/src/net/routing/dispatcher/queries.rs` @ `(false, true) => info.distance,`',
-]
+wz-zenoh-c = "pass"
 
 [faults]
 NamesWhole = "pass"
