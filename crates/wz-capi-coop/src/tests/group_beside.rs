@@ -339,6 +339,46 @@ fn the_first_put_after_a_silence_past_the_lease_is_heard() {
     });
 }
 
+/// A session no thread ran for longer than its lease hears what its members sent meanwhile, each of
+/// them, and holds them still: it reads what waits at its socket before it judges them silent.
+/// Turned red by a step that judges its members after the first datagram, which lets go of every
+/// member but the one that sent it and drops what they put (`StepReads::judge_owed`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_session_held_past_the_lease_hears_what_its_members_put_meanwhile() {
+    const LEASE_MS: u64 = 1_000;
+    const TICK_MS: u64 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let own = member(&sim, 2, OWN, (LEASE_MS, 600_000), read_alone);
+        let others = [(4, OTHER), (5, 0xa2)]
+            .map(|(last, id)| member(&sim, last, id, (LEASE_MS, 600_000), |_| {}));
+        let _handed = others.each_ref().map(|other| sim.beside(other));
+        sim.reads_until(&own, "the members to know each other", || {
+            own.group_member_zids().len() == 2
+                && (others.iter()).all(|other| other.group_member_zids().len() == 2)
+        });
+        let heard = Arc::<AtomicUsize>::default();
+        let into = heard.clone();
+        subscribe(&own, KEY, move |_| {
+            into.fetch_add(1, Ordering::SeqCst);
+        });
+        sim.rest(&own);
+        for _ in 0..2 * LEASE_MS / TICK_MS {
+            sim.advance_ms(TICK_MS);
+            turn_beside();
+        }
+        for other in &others {
+            put(other, KEY);
+        }
+        turn_beside();
+        sim.rest(&own);
+        assert_eq!(heard.load(Ordering::SeqCst), 2, "a put of each member");
+        assert_eq!(own.group_member_zids().len(), 2, "each a member still");
+        SessionDrive::close(&*own);
+    });
+}
+
 /// The session's own lease task beside the read.
 #[cfg(all(feature = "lease-beside-read", feature = "model"))]
 mod by_the_lease_task {
