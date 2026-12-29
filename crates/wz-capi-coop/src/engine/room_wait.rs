@@ -2290,6 +2290,27 @@ mod tests {
     /// zenoh-pico's keep-alive, three in a lease.
     const PICO: KeepAliveConf = KeepAliveConf::PICO;
 
+    /// A droppable message's wait is one: what it waited behind another's is spent of what it waits
+    /// for itself, and a wait that did not begin before is whole. Turned red by a wait of its own at
+    /// each place it waits.
+    #[cfg(all(feature = "push", wz_behind_waiters))]
+    #[test]
+    fn a_droppable_message_waits_once_in_all() {
+        let wait = super::DropWait::new();
+        assert_eq!(wait.left_us(100, 1_000), 100, "it begins");
+        assert_eq!(wait.left_us(100, 1_060), 40);
+        assert_eq!(wait.goes_on_from_us(1_070), 1_000, "of its own room next");
+        assert_eq!(
+            wait.goes_on_from_us(2_000),
+            2_000,
+            "and whole once made anew"
+        );
+        let spent = super::DropWait::new();
+        assert_eq!(spent.left_us(100, 0), 100, "at the clock's start too");
+        assert_eq!(spent.left_us(100, 101), 0);
+        assert_eq!(spent.left_us(100, 9_000), 0);
+    }
+
     /// Each send is given a name of its own, marked as one the count gave, in a build of one
     /// thread too. Turned red by an arm of `next_sender` that does not count, on which a second
     /// send goes on with the first one's kept chain.

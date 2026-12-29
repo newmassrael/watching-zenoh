@@ -8966,6 +8966,31 @@ mod peer_progress_tests {
         );
     }
 
+    /// A peer given up on is behind until it took all it had to take then, though it takes some of it
+    /// and is given up on again meanwhile, and across the wrap of its count; and it is not once it
+    /// caught up, nor is the peer of the row's next link. A rest that counts anew leaves the mark.
+    /// Turned red by a mark each drop moves on, by one the first bytes taken lift, by one that
+    /// outlives what it stands for, or by one of the link before.
+    #[cfg(wz_drop_marks)]
+    #[test]
+    fn a_peer_given_up_on_is_behind_until_it_took_what_it_had_to() {
+        for acked in [0, 7, u32::MAX - 600] {
+            let progress = PeerProgress::new();
+            assert!(!progress.is_marked(), "{acked}");
+            assert!(!progress.is_behind(acked), "{acked}: given up on by none");
+            progress.falls_behind(acked, 1_000);
+            assert!(progress.is_behind(acked), "{acked}");
+            progress.falls_behind(acked.wrapping_add(500), 1_000);
+            progress.rests_anew();
+            assert!(progress.is_behind(acked.wrapping_add(999)), "{acked}");
+            assert!(!progress.is_behind(acked.wrapping_add(1_000)), "{acked}");
+            assert!(!progress.is_marked(), "{acked}: it caught up");
+            progress.falls_behind(acked, 1_000);
+            progress.forget();
+            assert!(!progress.is_behind(acked), "{acked}: another link");
+        }
+    }
+
     /// No bound ends before it: the time of a move is kept in whole milliseconds, up. And a rest
     /// is read across the wrap of its clock. Turned red by a time kept rounded down, or by a
     /// difference that does not wrap.

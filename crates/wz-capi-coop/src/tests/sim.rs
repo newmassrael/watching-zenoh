@@ -3809,7 +3809,14 @@ impl StreamSocket for SimStream {
             .full_stack
             .as_ref()
             .filter(|stack| stack.at == self.peer)
-            .map(|stack| (stack.read, stack.held.len() as u32));
+            .map(|stack| {
+                // What the peer read and its host has not told of is not acknowledged.
+                #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+                let untold = stack.untold.unwrap_or(0);
+                #[cfg(not(all(feature = "push", feature = "listen", wz_peer_progress)))]
+                let untold = 0;
+                (stack.read, stack.held.len() as u32 + untold)
+            });
         #[cfg(not(wz_owes_answers))]
         let read: Option<(u32, u32)> = None;
         let end = state.streams.get(&self.id);
