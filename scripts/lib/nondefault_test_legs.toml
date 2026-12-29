@@ -7997,6 +7997,17 @@
 "wz-capi-pico:redial_world:::ae16934b session-step" = ""
 "wz-capi-pico:redial_world:::ae16934b time-base" = ""
 
+# The queries a replay cache has no place for, and what a link's own run is left to put for every
+# link: a session of the simulated world whose places and locks the test takes by hand.
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a" = "wz-capi-pico|hook|replay_publisher::tests::in_a_world::|"
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a app-transport" = ""
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a config-drive" = ""
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a config-policy" = ""
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a connectivity" = ""
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a replay-cache" = ""
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a session-step" = ""
+"wz-capi-pico:replay_publisher::tests::in_a_world:::9f6db87a time-base" = ""
+
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
 "wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
