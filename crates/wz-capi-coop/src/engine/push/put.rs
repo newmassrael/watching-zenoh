@@ -4483,9 +4483,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     told = Err(FanoutError::HeldConduit);
                     0
                 }
-                pass => pass?,
+                pass => {
+                    self.retry_left(pass.is_err(), &no_room);
+                    pass?
+                }
             };
             let after = passes.after_pass();
+            self.retry_left(!matches!(after, AfterPass::Again(_)), &no_room);
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = leg.report {
                 report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
@@ -4510,6 +4514,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             again = Some(no_room);
             ask.set(EgressAsk::Qos);
         }
+    }
+
+    /// Count what a pass of a retried put left with no room on `no_room` lost on each of those links
+    /// where the pass ends the retry, `over`: an offer counts nothing, as another may follow it.
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    #[inline(always)]
+    fn retry_left(&self, over: bool, no_room: &DroppedOn) {
+        #[cfg(wz_counts_refused)]
+        if over {
+            self.count_given_up(no_room);
+        }
+        #[cfg(not(wz_counts_refused))]
+        let _ = (over, no_room);
     }
 
     /// The faces' legs of a put that states the all-or-none form (`Self::put_on_faces`), in the
@@ -5690,8 +5707,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A link that failed ends the put, which its caller answers as sent where another link or
             // a group took it (`SendWait::answer`).
+            self.retry_left(outcome.is_err(), &no_room);
             let sent = outcome?;
             let after = passes.after_pass();
+            self.retry_left(!matches!(after, AfterPass::Again(_)), &no_room);
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = reported {
                 report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
