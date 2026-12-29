@@ -823,14 +823,16 @@ fn link_to(table: &CacheTable, id: NonZeroU32) -> Option<*mut u32> {
 }
 
 /// Join the bytes free that lie apart for a block of `need`, no sample let go of: those past one of the
-/// longest free blocks, which what this has no more `effort` for leaves longer for the next, or those
-/// that lie first. Whether a sample moved.
+/// longest free blocks where that is half of it, else those that lie first, and those past the longest
+/// where none lies there. What this has no more `effort` for goes on from there for the next. Whether a
+/// sample moved.
 #[inline(never)]
 fn join_free(table: &mut CacheTable, need: usize, effort: &mut Effort) -> bool {
-    if let Some(mut hole) = table.long_free() {
-        if draw_in(table, &mut hole, need, None, effort) {
-            return true;
-        }
+    let long = table.long_free();
+    // SAFETY: a free block starts there.
+    let half = long.filter(|&hole| unsafe { table.bytes_of(hole) } >= need / 2);
+    if half.is_some_and(|mut hole| draw_in(table, &mut hole, need, None, effort)) {
+        return true;
     }
     let mut moved = false;
     let mut block = table.first_block();
@@ -853,7 +855,8 @@ fn join_free(table: &mut CacheTable, need: usize, effort: &mut Effort) -> bool {
         // SAFETY: as above.
         block = unsafe { block.add(len) };
     }
-    moved
+    // Where nothing moved, what was free there is still.
+    moved || long.is_some_and(|mut hole| draw_in(table, &mut hole, need, None, effort))
 }
 
 /// Give back the block `id` names, what it held let go of.
@@ -1773,11 +1776,13 @@ impl RecordQueue {
             }
             freed += table.free_bytes() - free;
             // Its next goes at once where it lies no further on than its own bytes, with what lies
-            // between moved; where that is far, or behind, once more than enough went apart.
-            let until = queue.oldest(table).filter(|&next| {
+            // between moved; where that is far, or behind, once more than enough went apart, or it has
+            // none and another's would go.
+            let next = queue.oldest(table);
+            let until = next.filter(|&next| {
                 next > hole && next.as_ptr() as usize - hole.as_ptr() as usize <= 2 * need
             });
-            if until.is_some() || freed >= 2 * need {
+            if until.is_some() || next.is_none() || freed >= 2 * need {
                 draw_in(table, &mut hole, need, until, &mut effort);
             }
         };
