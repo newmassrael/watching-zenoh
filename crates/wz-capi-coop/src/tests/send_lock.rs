@@ -225,7 +225,7 @@ fn what_the_links_counted_is_read_under_the_send_lock() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let _control = engine.transport_stats();
-    engine.holding_the_send_lock(|| engine.transport_stats());
+    engine.holding_the_send_lock_awaited(|_| engine.transport_stats());
 }
 
 /// The links to a peer are counted for a lifecycle query under the send lock, as
@@ -238,7 +238,7 @@ fn the_links_to_a_peer_are_counted_under_the_send_lock() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let _control = engine.links_with(&[0x0a]);
-    engine.holding_the_send_lock(|| engine.links_with(&[0x0a]));
+    engine.holding_the_send_lock_awaited(|_| engine.links_with(&[0x0a]));
 }
 
 /// A read stands in the send lock's line for the session's own `PICO_SOCKET_TIMEOUT_MS`, not the
