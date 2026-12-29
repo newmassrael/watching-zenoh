@@ -1548,6 +1548,72 @@ fn an_advanced_subscribers_declaration_writes_few_pages() {
     );
 }
 
+/// Undeclaring publishers none of which put anything writes no page of their session's block the
+/// session did not hold, more of them declared than have their filters' words where the open writes.
+/// Turned red by an undeclaration that writes a word of every publisher that stands
+/// (`FilterVerdicts::writes`), a page of 4 KiB a session.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn undeclaring_publishers_that_never_put_writes_no_page() {
+    use wz_capi_pico::{z_declare_publisher, z_publisher_drop, z_publisher_move};
+    const MANY: usize = 96;
+    if wz_session_core::caps::MAX_PUBLISHERS < MANY {
+        return;
+    }
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(undeclaring_publishers_that_never_put_writes_no_page),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    // SAFETY (both unsafe blocks): the handles are this test's, made and used on this thread, each
+    // publisher dropped once.
+    let publishers: Vec<_> = (0..MANY)
+        .map(|_| unsafe {
+            let mut publisher = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    wz_capi_pico::z_session_loan(&joined.listener.session),
+                    &mut publisher,
+                    wz_capi_pico::z_view_keyexpr_loan(&view(c"probe/quiet")),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            publisher
+        })
+        .collect();
+    at_rest();
+    let declared = present_pages(start, end);
+    for mut publisher in publishers {
+        unsafe { z_publisher_drop(z_publisher_move(&mut publisher)) };
+    }
+    at_rest();
+    let undeclared = present_pages(start, end);
+    joined.close();
+    let (before, after) = (held_runs(&declared), held_runs(&undeclared));
+    assert!(
+        undeclared
+            .iter()
+            .zip(&declared)
+            .all(|(now, was)| *was || !*now),
+        "the pages held once declared, {before}, and once undeclared, {after}"
+    );
+}
+
 /// What the library's log told the sink of the process ([`tell_log`]).
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
 static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

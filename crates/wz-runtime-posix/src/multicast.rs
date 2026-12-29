@@ -746,8 +746,13 @@ pub struct LinkSockets<S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Told {
     /// Nothing beside the bytes and the source: a scouting socket's bound to its group, which the
-    /// bind keeps to that group, and a blocking holder's, which reads its link's socket as it is.
+    /// bind keeps to that group. Only a build that holds scouting sockets lays one.
+    #[cfg(feature = "host-multicast")]
     Nothing,
+    /// Nothing either, the host asked to hand the socket its own memberships' datagrams alone
+    /// ([`MulticastSocket::receive_own_groups`]): a link's, which stands on the interface its
+    /// group was joined on.
+    OwnGroups,
     /// The address each datagram was sent to and the interface it arrived on: a link's, and a
     /// scouting socket's bound to the wildcard, which keep their own groups' datagrams by them.
     #[cfg(feature = "host-multicast")]
@@ -759,10 +764,12 @@ impl Told {
     /// datagrams is read without it.
     fn ask<S: MulticastSocket>(self, socket: &S) -> Result<(), S::Error> {
         match self {
+            #[cfg(feature = "host-multicast")]
             Told::Nothing => {
                 let _ = socket;
                 Ok(())
             }
+            Told::OwnGroups => socket.receive_own_groups(),
             #[cfg(feature = "host-multicast")]
             Told::Destination => socket.receive_destination(),
         }
@@ -1010,7 +1017,7 @@ pub fn lay_link<S: MulticastSocket>(
     port: u16,
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    lay_link_told(group, port, cfg, Told::Nothing)
+    lay_link_told(group, port, cfg, Told::OwnGroups)
 }
 
 /// [`lay_link`] whose joined socket tells what `told` says.
@@ -1064,7 +1071,7 @@ pub fn bind_link<S: MulticastSocket>(
     #[cfg(feature = "group-destinations")]
     let told = Told::Destination;
     #[cfg(not(feature = "group-destinations"))]
-    let told = Told::Nothing;
+    let told = Told::OwnGroups;
     bind_link_told(group, port, cfg, told)
 }
 

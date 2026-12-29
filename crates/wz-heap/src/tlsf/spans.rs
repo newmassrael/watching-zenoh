@@ -203,21 +203,28 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             Some(block) => block,
             None => self.walk(granules)?,
         };
-        // SAFETY: a free block of the lists, that long; the one after it is held, and it is off its list
-        // before a part of it is laid on one.
+        // SAFETY: a free block of the lists, that long.
         unsafe {
-            let had = self.granules_of(block);
-            self.remove(block, had);
-            let left = had - granules;
-            let left = if left < LEAST { 0 } else { left };
-            let at = block + left;
-            self.size_word(at)
-                .store(room_of(had - left), Ordering::Relaxed);
-            self.set_prev_free(block + had, false);
-            if left != 0 {
-                self.lay_free(block, left);
-            }
-            Some((self.place(at), (had - left) as usize * GRANULE))
+            let ends = self.end_of(block);
+            Some(self.cut_part(block, ends - granules, ends))
+        }
+    }
+
+    /// [`Self::hold_part`] of a block a take found: the block it answers, and the bytes it has.
+    ///
+    /// # Safety
+    /// As its.
+    #[inline(always)]
+    pub(super) unsafe fn cut_part(
+        &mut self,
+        block: u32,
+        from: u32,
+        to: u32,
+    ) -> (NonNull<u8>, usize) {
+        // SAFETY: the caller's.
+        unsafe {
+            let at = self.hold_part(block, from, to);
+            (self.place(at), self.granules_of(at) as usize * GRANULE)
         }
     }
 
@@ -308,6 +315,8 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     ///
     /// # Safety
     /// The block is on its list, and some of it lies from `from` to `to`.
+    // Out of line: a span held, and a take that a span's block answers, cut theirs through this one body.
+    #[inline(never)]
     unsafe fn hold_part(&mut self, block: u32, from: u32, to: u32) -> u32 {
         let block_or_none = |granules: u32| if granules < LEAST { 0 } else { granules };
         // SAFETY: the caller's: the block is taken off its list before a part of it is laid on one, each
