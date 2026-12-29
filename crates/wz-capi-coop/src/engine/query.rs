@@ -206,6 +206,9 @@ pub(super) enum Release {
 pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopCalls<Abi>>;
 
 // The rows a form that lays its state out at the open lends the queries answered.
+#[cfg(not(wz_rows_apart))]
+pub(super) use wz_session_core::query_plane::FinalRoom;
+#[cfg(any(wz_rows_apart, all(test, wz_face_spans)))]
 pub(crate) use wz_session_core::query_plane::{FinalHold, RefusedReplies};
 pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, RefusedRows};
 
