@@ -38,7 +38,7 @@ const NO_READER_POLICIES: &[&str] = &[
 ];
 
 /// The limits of a session a config may state and no code of this library reads, as
-/// [`NO_READER_POLICIES`].
+/// [`NO_READER_POLICIES`]. A limit whose row a build leaves out is a name that build refuses.
 #[cfg(any(feature = "config-document", feature = "config-limits"))]
 const NO_READER_LIMITS: &[&str] = &[
     "ROUTER_MAX_SUBSCRIBERS",
@@ -46,12 +46,6 @@ const NO_READER_LIMITS: &[&str] = &[
     "ROUTER_MAX_TOKENS",
     "ROUTER_MAX_INTERESTS",
     "MAX_MULTICAST_REPLIES",
-    #[cfg(not(feature = "keyexpr-declare-on-interest"))]
-    "MAX_INBOUND_KEY_INTERESTS",
-    #[cfg(not(feature = "tx-expiry-run"))]
-    "TX_EXPIRY_CLOSE_AFTER",
-    #[cfg(not(feature = "commit-rows"))]
-    "OPEN_COMMITTED_ROWS",
 ];
 
 /// The limits of the process's runtime its document may state and no code of this library reads, as
@@ -69,12 +63,6 @@ const NO_READER_RUNTIME_LIMITS: &[&str] = &[
     "SUPERVISION_CHECKPOINTS",
     #[cfg(not(feature = "e2e-supervision"))]
     "E2E_SUPERVISED_STREAMS",
-    #[cfg(not(feature = "serialize-quota"))]
-    "SERIALIZE_QUOTA_BYTES",
-    #[cfg(not(feature = "event-ring"))]
-    "EVENT_RING_SLOTS",
-    #[cfg(not(feature = "clock-source"))]
-    "CLOCK_SOURCES",
     #[cfg(not(feature = "message-catalog"))]
     "MESSAGE_CATALOG_ENTRIES",
     #[cfg(not(feature = "message-catalog"))]
@@ -354,11 +342,8 @@ mod tests {
     fn each_name_no_code_reads_is_one_of_the_builds() {
         use wz_session_core::limits::{RUNTIME_LIMITS, SESSION_LIMITS};
         use wz_session_core::policy::POLICIES;
-        // A build that leaves a policy's code out has no row of it.
         for id in NO_READER_POLICIES {
-            let declared = POLICIES.iter().any(|entry| entry.id() == *id);
-            let carried = *id != "tls-material-at-link" || cfg!(feature = "tls-material-at-link");
-            assert!(declared || !carried, "{id}");
+            assert!(POLICIES.iter().any(|entry| entry.id() == *id), "{id}");
         }
         for id in NO_READER_LIMITS {
             assert!(SESSION_LIMITS.iter().any(|entry| entry.id() == *id), "{id}");
