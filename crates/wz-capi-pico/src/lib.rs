@@ -1253,7 +1253,7 @@ pub mod transfer_sender;
 ))]
 mod tls_config;
 // What the library gives back as a program unloads it on Windows (`c_library_runtime!`).
-#[cfg(all(windows, feature = "os-host"))]
+#[cfg(all(any(windows, test), feature = "os-host"))]
 #[doc(hidden)]
 pub mod unload;
 pub mod whatami;
