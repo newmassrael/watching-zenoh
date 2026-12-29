@@ -3835,6 +3835,11 @@ pub struct Session<
     /// (`direct::Session::tell_sorted_behind`, `direct::Session::turn_sorted`).
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     sort_told: crate::atomic::Tell,
+    /// Whether a port's stack may keep a timer of its own, a handshake's flight to send again: left
+    /// where the ports are asked for a connection, which is what sends one, so a step's report reads
+    /// the ports only then (`direct::Session::ports_left_us`).
+    #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+    ports_timed: AtomicBool,
     /// Where the read's walk of the rows stands in the pass under way, for a read of a `udp/` link
     /// that sorts another link's input off the socket they share (`direct::Session::walk_reaches`):
     /// the rows below it passed, `u32::MAX` once the walk is over, 0 from the next wait's start.
@@ -10674,9 +10679,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 
     fn answers_anew(&self) -> bool {
-        self.actions
-            .handshake_loss()
-            .is_some_and(|loss| loss.answers_anew())
+        self.actions.answers_anew()
     }
 
     // Asked where the runtime asks it, whichever crate of the graph turned the runtime's on.
@@ -19718,6 +19721,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).send_told).write(crate::atomic::Tell::new());
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).sort_told).write(crate::atomic::Tell::new());
+            #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+            addr_of_mut!((*at).ports_timed).write(AtomicBool::new(false));
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).walk_at).write(crate::atomic::AtomicU32::new(0));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(links_held));
@@ -19951,6 +19956,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send_told: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     sort_told: _,
+                #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+                    ports_timed: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     walk_at: _,
                 links_held: _,

@@ -1777,7 +1777,9 @@ choice WZ_POLICY_HANDSHAKE_STRAY_MESSAGE
 	  establishment. The message the step awaits, refused for what it carries (that
 	  OpenSyn, an InitAck past what the InitSyn offered, or an Init whose stated
 	  batch size no Open fits in), ends the attempt under `ignore` too over a link
-	  that brings each message once (a stream), where its peer sends no other. Under
+	  that brings each message once (a stream), where its peer sends no other. An
+	  Init the step before took, brought again byte for byte by a link that may bring
+	  a message twice, says nothing new: `fail` drops it too. Under
 	  `ignore` an Init or Open that reaches an established session is dropped as well,
 	  and is not counted as a sign of the peer's life for the lease, nor does it change
 	  anything the session negotiated.
