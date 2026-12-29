@@ -379,7 +379,6 @@ use wz_session_core::push_routing_context::read_push_source;
 use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
 use wz_session_core::send_wire_error::SendWireError;
-#[cfg(feature = "router-multicast-faces")]
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::peer_key;
 use wz_session_core::wire_id::EntityId;
