@@ -397,10 +397,12 @@ pub fn tell_unread_keys(endpoint: &str) {
     }
     #[cfg(feature = "transport-link-raweth")]
     if parts.scheme == Scheme::Reth {
-        parts.admits_keys(&|pair| crate::raweth_link::RETH_KEYS.reads(pair));
+        let keys = crate::raweth_link::RETH_KEYS;
+        parts.admits_keys(keys, &|pair| keys.reads(pair));
         return;
     }
-    parts.admits_keys(&|pair| udp_keys(PairRule::OF_THE_BUILD).reads(pair));
+    let keys = udp_keys(PairRule::OF_THE_BUILD);
+    parts.admits_keys(keys, &|pair| keys.reads(pair));
 }
 
 /// Read `endpoint` as a `udp/` endpoint by `rule`, the preset's: the one reading of a group's
