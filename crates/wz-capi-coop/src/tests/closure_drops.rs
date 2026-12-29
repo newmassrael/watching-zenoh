@@ -1577,7 +1577,7 @@ pub(super) mod searches {
     #[test]
     #[cfg(feature = "query")]
     fn a_close_waits_for_the_end_a_cancellation_beside_it_runs() {
-        unsafe fn ends(owner: *mut core::ffi::c_void, _tag: u64) {
+        unsafe fn ends(owner: *mut core::ffi::c_void, _tag: u64, _end: wz_capi_port::GetOutcome) {
             // SAFETY: the owner is a `Call` that stands for the test (below).
             unsafe { &*owner.cast::<Call>() }.run();
         }
