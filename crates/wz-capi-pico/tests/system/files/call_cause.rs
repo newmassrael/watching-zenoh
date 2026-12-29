@@ -148,7 +148,7 @@ pub(super) mod stand_ins {
         z_open, z_owned_config_t, z_owned_session_t, z_put, z_put_options_default, z_put_options_t,
         z_session_drop, z_session_loan, z_session_move, z_view_keyexpr_from_str,
         z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-        Z_CONFIG_MODE_KEY,
+        Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_MODE_KEY,
     };
     use wz_session_core::close_reason::CloseReason;
     use wz_session_core::link_restriction::LinkSlot;
@@ -177,18 +177,25 @@ pub(super) mod stand_ins {
         format!("tcp/{}", at.local_addr().expect("its address"))
     }
 
-    /// What the open of a session of `mode` that dials `locator` answers, and the session.
-    pub(in super::super) fn open(mode: &CStr, locator: &str) -> (i8, z_owned_session_t) {
+    /// What the open of a session of `mode` that dials `locator` again and again for `within`
+    /// milliseconds, or once where it states none, answers, and the session.
+    pub(in super::super) fn open(
+        mode: &CStr,
+        locator: &str,
+        within: Option<&CStr>,
+    ) -> (i8, z_owned_session_t) {
         let locator = CString::new(locator).expect("a locator holds no NUL");
         // SAFETY: owned values of zero bits are null; every pointer is to a value of this frame, and
         // the open takes the config.
         unsafe {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
-            for (key, value) in [
+            let within = within.map(|within| (Z_CONFIG_CONNECT_TIMEOUT_KEY, within));
+            let stated = [
                 (Z_CONFIG_MODE_KEY, mode),
                 (Z_CONFIG_CONNECT_KEY, locator.as_c_str()),
-            ] {
+            ];
+            for (key, value) in stated.into_iter().chain(within) {
                 let stated = zp_config_insert(z_config_loan_mut(&mut config), key, value.as_ptr());
                 assert_eq!(stated, Z_OK);
             }
@@ -253,7 +260,7 @@ pub(super) mod stand_ins {
                     // What was not read as the socket closes is answered with a reset.
                     drop(stream);
                 });
-                let (code, mut session) = open(mode, &locator(&at));
+                let (code, mut session) = open(mode, &locator(&at), None);
                 assert_eq!(code, Z_OK, "the session of a {mode:?} opens");
                 let before = record().serial;
                 let refused = (0..PUT_AT_MOST)
@@ -293,26 +300,32 @@ pub(super) mod stand_ins {
         assert_eq!(told, right);
     }
 
-    /// An open whose peer closes each handshake says that the peer did, and for what, though the last
-    /// dial of its time was cut before the peer answered it. Turned red by an open that tells the dial
+    /// An open whose peer closes its handshake says that the peer did, and for what: one that dials
+    /// once, and one that dials again until its time is out, whose last dial its own deadline cuts as
+    /// the peer leaves it unanswered. Turned red by an open that tells the dial
     /// its own deadline cut.
     #[test]
     fn an_open_whose_peer_closes_its_handshakes_tells_the_peers_reason() {
         let _program = crate::programs::admit();
-        let told_of = |mode: &CStr, reason: CloseReason| {
+        let told_of = |mode: &CStr, reason: CloseReason, within: Option<&CStr>| {
             let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
             let over = AtomicBool::new(false);
             std::thread::scope(|threads| {
                 threads.spawn(|| {
-                    while let Ok((mut stream, _)) = at.accept() {
+                    let mut unanswered = Vec::new();
+                    for nth in 0.. {
+                        let (mut stream, _) = at.accept().expect("a dial");
                         if over.load(Ordering::SeqCst) {
                             break;
                         }
                         let _syn = batch(&mut stream);
-                        say(&mut stream, &[CLOSE, reason as u8]);
+                        if nth == 0 {
+                            say(&mut stream, &[CLOSE, reason as u8]);
+                        }
+                        unanswered.push(stream);
                     }
                 });
-                let (code, _refused) = open(mode, &locator(&at));
+                let (code, _refused) = open(mode, &locator(&at), within);
                 let told = record();
                 over.store(true, Ordering::SeqCst);
                 // The stand-in's last wait ends with a dial of the test's own.
@@ -332,12 +345,17 @@ pub(super) mod stand_ins {
                     (mode, CloseReason::MaxLinks, ZEXT_LINK_CAUSE_PEER_FULL),
                 ]
             })
+            .flat_map(|row| [(row, None), (row, Some(c"1500"))])
             .collect();
         let told: Vec<_> = (rows.iter())
-            .map(|&(mode, reason, _)| (mode, reason, told_of(mode, reason)))
+            .map(|&((mode, reason, _), within)| {
+                (mode, reason, within, told_of(mode, reason, within))
+            })
             .collect();
         let right: Vec<_> = (rows.iter())
-            .map(|&(mode, reason, kind)| (mode, reason, (kind, reason as i32, dialled())))
+            .map(|&((mode, reason, kind), within)| {
+                (mode, reason, within, (kind, reason as i32, dialled()))
+            })
             .collect();
         assert_eq!(told, right);
     }

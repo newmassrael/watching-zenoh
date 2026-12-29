@@ -85,12 +85,14 @@ fn an_open_of_another_key_or_name_tells_the_channel_that_was_not_made() {
     let mut told = Vec::new();
     for mode in stand_ins::MODES {
         for (key, name) in [(OTHER_KEY, NAME), (KEY, "wz-other")] {
-            let (code, _refused) = stand_ins::open(mode, &at(key, name));
-            told.push((mode, name, code != 0, record().kind));
+            for within in [None, Some(c"1500")] {
+                let (code, _refused) = stand_ins::open(mode, &at(key, name), within);
+                told.push((mode, name, within, code != 0, record().kind));
+            }
         }
     }
     let right: Vec<_> = (told.iter())
-        .map(|&(mode, name, _, _)| (mode, name, true, ZEXT_LINK_CAUSE_SECURE))
+        .map(|&(mode, name, within, _, _)| (mode, name, within, true, ZEXT_LINK_CAUSE_SECURE))
         .collect();
     assert_eq!(told, right);
 }
