@@ -14296,22 +14296,29 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// that comes up of the entities a session already holds. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
-    fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
-    where
+    fn ask_group(
+        &mut self,
+        at: usize,
+        names: wz_session_core::wire_id::RequestNames,
+        push: &group::GroupTx<SinkOf<L>, C>,
+    ) where
         C: Clone;
 
-    /// Ask the members of the group at place `at`, through `push`, for all they declared, as one of
-    /// them that was let go of at its lease was met again (`GroupFace::ask_returned`). Nothing on a
-    /// group the session asks nothing of (`GroupDeclarations::asks_for_liveliness`), whose
-    /// upstream answers no member's Interest there. The id it was asked by, turned to the
-    /// session's own on the group (`names`): `None` where nothing was.
+    /// Ask the members of the group at place `at`, through `push`, for all they declared, as what
+    /// one of them declared is owed (`GroupFace::ask_returned`), under an id turned to the
+    /// session's own on the group (`names`); or end the last ask, where no member owes it an answer
+    /// any more. An ask not ended is ended first. What the members declared is marked unheard as it
+    /// is asked, so what a member's answer leaves marked is what it undeclared where this node did
+    /// not hear. Nothing on a group the session asks nothing of
+    /// (`GroupDeclarations::asks_for_liveliness`), whose upstream answers no member's Interest
+    /// there. Whether it was asked.
     #[cfg(feature = "group")]
     fn ask_returned(
         &mut self,
         at: usize,
         names: wz_session_core::wire_id::RequestNames,
         push: &group::GroupTx<SinkOf<L>, C>,
-    ) -> Option<wz_session_core::wire_id::InterestId>
+    ) -> bool
     where
         C: Clone;
 
@@ -14532,16 +14539,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
-    where
+    fn ask_group(
+        &mut self,
+        at: usize,
+        names: wz_session_core::wire_id::RequestNames,
+        push: &group::GroupTx<SinkOf<L>, C>,
+    ) where
         C: Clone,
     {
+        // All its members declared before this session joined, their keyexprs with it.
+        let asked = self.ask_returned(at, names, push);
         let Some(group) = group_at(&self.faces, at) else {
             return;
         };
         #[cfg(not(wz_told_at_once))]
         let nth = group.nth();
-        if group.declarations().declares_keyexprs() {
+        if !asked && group.declarations().declares_keyexprs() {
             if let Some(interest_id) = tables_mut(&mut self.app).take_entity_id() {
                 group.ask_keyexprs(push, u64::from(interest_id));
             }
@@ -14558,15 +14571,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         names: wz_session_core::wire_id::RequestNames,
         push: &group::GroupTx<SinkOf<L>, C>,
-    ) -> Option<wz_session_core::wire_id::InterestId>
+    ) -> bool
     where
         C: Clone,
     {
         // Every member of a group is told in one dialect, the session's.
-        let group =
-            group_at(&self.faces, at).filter(|group| group.declarations().asks_for_liveliness())?;
-        let id = names.turned(tables_mut(&mut self.app).take_entity_id()?);
-        group.ask_returned(push, u64::from(id)).then_some(id)
+        let Some(group) =
+            group_at(&self.faces, at).filter(|group| group.declarations().asks_for_liveliness())
+        else {
+            return false;
+        };
+        if group.end_ask(push) {
+            return false;
+        }
+        let Some(id) = tables_mut(&mut self.app).take_entity_id() else {
+            return false;
+        };
+        let asked = group.ask_returned(push, names.turned(id));
+        #[cfg(feature = "declare")]
+        if asked {
+            if let Some(place) = self.faces.get_mut(at) {
+                place.row.peer.remote_mut().mark_unheard(true);
+            }
+        }
+        asked
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
