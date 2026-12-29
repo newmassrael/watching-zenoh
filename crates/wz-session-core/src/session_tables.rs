@@ -5964,9 +5964,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a row counted under `quota`, of which the open left `bound`, finds room: the one
-    /// reading of every kind's room, in either table. What counts under a quota, a row or a slot
-    /// kept past one, has a slot of its table, so a bound past every slot taken has room whatever
-    /// kinds took them, and no row is counted.
+    /// reading of every kind's room, in either table. A row that counts under a quota has a slot of
+    /// its table, so a bound past every slot taken has room whatever kinds took them, and no row is
+    /// counted.
     #[inline(always)]
     fn room(&self, quota: Quota, bound: usize) -> Result<(), RegisterError> {
         // Whether the table is full is read apart from the take of a slot only where a slot may be
@@ -5990,9 +5990,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::room`] where the slots taken reach the bound, or the table is `full`: the rows that
-    /// count under the quota are fewer than the bound with the slots kept past those that went
-    /// until their retractions are told, then the table has a slot. Tables that keep no row of a
-    /// kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    /// stand under the quota are fewer than the bound, then the table has a slot. A slot kept past
+    /// a row that went, until its retraction is told, counts under no quota: it holds a slot the
+    /// rows of another kind may find taken, and no row its own kind may declare. Tables that keep
+    /// no row of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
     ///
     /// A history cache's queryable takes one of the share of rows kept for caches while one is free
     /// there; past it, and for an application's, the queryables of the common rows,
@@ -6013,40 +6014,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let queryable = Self::QUERYABLE_ROWS
                 && matches!(quota, Quota::Queryables | Quota::HistoryQueryables);
             let cache = queryable && quota == Quota::HistoryQueryables;
-            let (caches, kept_caches) = match queryable {
+            let caches = match queryable {
                 true => self.counted_under(table, Quota::HistoryQueryables),
-                false => (0, 0),
+                false => 0,
             };
             let common = if cache { Quota::Queryables } else { quota };
-            let (held, kept) = self.counted_under(table, common);
+            let held = self.counted_under(table, common);
             let (_, share) = self.subscriber_bounds.history();
-            let fits = |caches: usize, held: usize| {
-                (cache && caches < share)
-                    || held.saturating_add(caches.saturating_sub(share)) < bound
-            };
-            if !fits(
-                caches.saturating_add(kept_caches),
-                held.saturating_add(kept),
-            ) {
-                // Refused as waiting on the retractions where the standing rows alone leave room.
-                return Err(match fits(caches, held) {
-                    true => RegisterError::RetractionsOwed,
-                    false => RegisterError::TableFull,
-                });
+            let fits = (cache && caches < share)
+                || held.saturating_add(caches.saturating_sub(share)) < bound;
+            if !fits {
+                return Err(RegisterError::TableFull);
             }
         }
         self.table_room(table, full)
     }
 
-    /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
-    /// stand, each under the quota its own facts name, and the slots kept past rows that went
-    /// until their retractions are told. The one count every kind's bound is judged by.
+    /// The rows that stand under `quota` in `table`, the entities' or the write filters', each under
+    /// the quota its own facts name: the one count every kind's bound is judged by.
     // Out of line: a quota known where it is asked would lay the walk of the whole table there again.
     #[inline(never)]
-    fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
+    fn counted_under(&self, table: ToldTable, quota: Quota) -> usize {
         #[cfg(test)]
         quota_counts::one();
-        let held = if table == ToldTable::Filters {
+        if table == ToldTable::Filters {
             self.kept_write_filter_rows()
                 .filter(|(_, row)| Quota::of_filter(row.plane, row.owner) == quota)
                 .count()
@@ -6056,8 +6047,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     Quota::of_entity(row.callback.kind(), row.stated.history) == quota
                 })
                 .count()
-        };
-        (held, self.kept_under(table, quota))
+        }
     }
 
     /// The rows the session's open kept for the queryables of history caches, the share of them
@@ -6067,9 +6057,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         HistoryQueryables {
             reserved,
             share,
-            declared: self
-                .counted_under(ToldTable::Entities, Quota::HistoryQueryables)
-                .0,
+            declared: self.counted_under(ToldTable::Entities, Quota::HistoryQueryables),
         }
     }
 

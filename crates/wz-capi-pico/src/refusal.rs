@@ -64,6 +64,11 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         Refusal::KeyRoleUndeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
         _ => {}
     }
+    // A state zenoh-pico has not: its undeclaration waits in the send until the peer's socket takes
+    // the retraction. The same declaration is taken once a peer read or its link ended.
+    if refusal == Refusal::RetractionsOwed {
+        return crate::result::ZEXT_ERR_BUSY;
+    }
     // An entity copies its key, which takes one more holder of the key's declaration, and pico
     // refuses that copy at every door with its code for a count past its bound
     // (`vendor/zenoh-pico/src/collections/refcount.c` @ `_Z_ERROR_RETURN(_Z_ERR_OVERFLOW);`).

@@ -417,7 +417,9 @@ pub const ZEXT_ERR_NOT_FOUND: ZResult = code(ResultKind::NotFound);
 
 /// What the call changes is in use and was left as it was: another thread changes it, or a write is
 /// still being sent with it. The same call is taken once that is over. And of a write that states
-/// a retry (`crate::publish_retry`): no link had room for it on any pass, so nothing took it.
+/// a retry (`crate::publish_retry`): no link had room for it on any pass, so nothing took it. And of
+/// a declaration: its bound has room for it, and every slot of its table waits for a peer to be told
+/// that an earlier entity went.
 pub const ZEXT_ERR_BUSY: ZResult = code(ResultKind::Busy);
 
 /// `zext_close` under `ZEXT_CLOSE_STAY_CLOSING` with a `timeout_ms`: the close's deadline passed

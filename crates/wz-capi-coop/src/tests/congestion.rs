@@ -3727,9 +3727,16 @@ mod stalled_link {
     #[cfg(not(wz_told_at_once))]
     #[test]
     fn a_full_set_of_subscribers_is_changed_at_once_beside_a_peer_that_reads_nothing() {
-        use wz_session_core::{caps::MAX_SUBSCRIPTIONS, session_tables::SUBSCRIBER_ROWS};
+        use wz_session_core::{caps::MAX_SUBSCRIPTIONS, limits::SessionLimits};
 
-        let changed = MAX_SUBSCRIPTIONS.min(SUBSCRIBER_ROWS - MAX_SUBSCRIPTIONS);
+        // The slots of the one table a session at its bound of subscribers leaves idle: those of
+        // each other kind the build keeps rows of.
+        let rows = crate::arena::table_rows(&SessionLimits::BUILD).expect("the build's own");
+        let idle = rows.queryable_rows()
+            + rows.tokens
+            + rows.liveliness_subscribers
+            + rows.matching_listeners;
+        let changed = MAX_SUBSCRIPTIONS.min(idle);
         assert_ne!(changed, 0, "CONTROL: the table has idle slots");
         each_seed(|seed| {
             let sim = Sim::new(seed);
