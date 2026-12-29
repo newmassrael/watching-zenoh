@@ -7024,9 +7024,10 @@ The bytes one advanced subscriber holds samples back in while what comes
 before them is on its way (a recovery or history get): the end of the place
 its session keeps the subscriber in, an arena in which each held sample is a
 block as long as its header, key, encoding schema, payload and attachment. The rows of the publishers past the sixteenth
-(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
-what its publisher holds goes on first, in order, with a miss reported for each
-hole given up, and then it. An open reserves the addresses of as many as the
+(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
+oldest wait given up for it: the hole that the publisher holding the most waits on
+is reported as a miss and what follows it goes on, in order, until there is room.
+An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
 reach them, and stay the place's for its next subscriber. On Windows, which
