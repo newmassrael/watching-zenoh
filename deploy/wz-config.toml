@@ -7089,6 +7089,8 @@ block as long as its header, key, encoding schema, payload and attachment. The r
 (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
 oldest wait given up for it: the hole that the publisher holding the most waits on
 is reported as a miss and what follows it goes on, in order, until there is room.
+A publisher whose history is still on its way gives up its newest samples
+instead, but for the last.
 An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
@@ -8050,8 +8052,8 @@ read = "snapshot"
 wire = "timing"
 help = '''
 How long, in microseconds, a message that may not be dropped (a blocking put, a
-get, a declaration, an answer made in its query's callback) waits for a peer that
-takes nothing before it is given up on that link, where the session's document states no
+get, a declaration, an answer made in its query's callback) waits for a peer whose
+host takes no byte before it is given up on that link, where the session's document states no
 transport/link/tx/queue/congestion_control/block/wait_before_close, which
 stands over this whichever layer states it; a link that states its own wait is
 waited for as long as that, and none longer than the session's lease leaves. 0
@@ -9977,6 +9979,9 @@ build without reader-never-waits, which ends in its call.
 # (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`).
 zenoh-pico = "on"
 
+[policy.basis]
+off = "use: A program whose callbacks must return at once has a reply that a slow peer left no room for refused where it is made, its thread held by no peer."
+
 [[policy]]
 id = "send-without-link"
 kind = "choice"
@@ -11223,7 +11228,9 @@ on waiting, under the deadline it already had: nothing a peer sends extends an
 establishment. The message the step awaits, refused for what it carries (that
 OpenSyn, an InitAck past what the InitSyn offered, or an Init whose stated
 batch size no Open fits in), ends the attempt under `ignore` too over a link
-that brings each message once (a stream), where its peer sends no other. Under
+that brings each message once (a stream), where its peer sends no other. An
+Init the step before took, brought again byte for byte by a link that may bring
+a message twice, says nothing new: `fail` drops it too. Under
 `ignore` an Init or Open that reaches an established session is dropped as well,
 and is not counted as a sign of the peer's life for the lease, nor does it change
 anything the session negotiated.
@@ -11326,12 +11333,14 @@ no declaration first; a key with a wildcard goes by an id only when the
 dictionary holds that exact pattern, a peer that announced itself a router is
 sent the declared form, and a reply on the key of a query that came by an id
 of the dictionary names it by that id and rest, its mapping bit turned. A node
-tells its peer in the handshake which dictionary it holds, and only where the
-peer told of the same one does `shared` name a key by it: to a peer that told of
-another, which the link's log says, or of none, the link is of `declared`. An id
-its peer declared no key by is read in the dictionary on the same links, whatever
-the node's own value; on any other the peer numbers keys of its own, and such an
-id names nothing.
+tells its peer in the handshake which dictionary it holds: to a peer that told
+of another, which the link's log says, a link of `shared` is of `declared`. A
+peer that told of none is taken at the word of `shared` to hold the same one,
+until it declares another key under an id of the dictionary: the link's log says
+so, and names every key whole from there on. An id its peer declared no key by
+is read in the dictionary where the peer told of the same one, whatever the
+node's own value, or is taken to hold it; any other peer numbers keys of its own,
+and such an id names nothing. State `declared` for the endpoint of such a peer.
 The value is the session's, and an endpoint the configuration dials or listens on may be stated a value of
 its own (zext/key-ids/links, zext_config_set_key_wire_form), which every link
 to or from that endpoint takes. A session opened with `shared`, for itself or an
@@ -13803,10 +13812,13 @@ that do not come up then close the session, a step, a read or a run of the
 program's answering what the open would have, and the time the config gives its
 connection counts from the first step: in zenoh-pico's API a client or a peer
 whose config states neither connect key dials without end, as no open waits for
-the node it dials, and one that states a connect timeout above 0 does too, that
-timeout being an open's to wait; one of 0 dials each endpoint once. A session never stepped, as one whose
-task is withdrawn before it runs, has no link, and its close has none to end.
-What the program declared meanwhile goes out in each link's first replay. A
+the node it dials. A connect timeout stated is each endpoint's at its first
+dial, whoever waits for it: one of 0 dials each once, and past a longer one a
+client, or a peer told to fail on its endpoints, that reached none closes, where
+another peer dials on, each endpoint given that time again at each dial until it
+reached one. A session never stepped, as one whose task is withdrawn
+before it runs, has no link, and its close has none to end. What the program
+declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
 dials, and as on one whose listener waits for a peer where it only listens. A
 get made before each of the session's first dials was answered or refused and its
@@ -13918,11 +13930,12 @@ member's JOIN gives the member its next sequence numbers and its lease, a member
 whose resolutions or batch size changed is one the group can no longer read, and
 the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
 is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
-conduits than its admission's is one the group can no longer read, another
-node's JOIN at a member's address replaces the member, a full table turns a new
-node away before its terms are read, a node that offers no per-priority
-conduits ignores a JOIN that does, and the group sends only its JOINs. What
-becomes of a member the group can no longer read is `known-peer-mismatch`.
+conduits than its admission's is one the group can no longer read, a full table
+turns a new node away before its terms are read, a node that offers no
+per-priority conduits ignores a JOIN that does, and the group sends only its
+JOINs. What becomes of a member the group can no longer read is
+`known-peer-mismatch`. Under either, another node's JOIN at a member's address
+that leaves the group running replaces the member.
 The library is built with one value, which no session or document chooses.
 '''
 

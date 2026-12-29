@@ -176,6 +176,22 @@ impl<P: Storage> PeerTables<P> {
         self.subscribers.least_alias(&self.keys, ids)
     }
 
+    /// Name by the ids of the member tagged `to` the keys the one tagged `from` declared: a node
+    /// met at another address of its group says its keys there again only where it numbers them
+    /// for each address, and then each id it declares there names the key it says.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub fn share_aliases(&mut self, from: u64, to: u64) {
+        self.subscribers.share_aliases(&self.keys, from, to);
+    }
+
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,
     /// which is overwritten without dropping what it held: the single list of fields, which
     /// [`Default`] shares. Of the lent policy the tables have no rows until
@@ -296,6 +312,19 @@ impl<P: Storage> PeerTables<P> {
     #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         self.subscribers.follow_link(event);
+    }
+
+    /// `read` of the id and the key `declare`, a key's Declare the tables took, declared: the key it
+    /// spells out whole, kept by the tables or not, or the one they hold under the id where it names
+    /// it by another. `None`, `read` not called, for a retraction, and for a key named by an id
+    /// that names none.
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-declare", wz_lent_records))]
+    pub fn key_declared<U>(
+        &self,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        read: impl FnOnce(crate::wire_id::ExprId, &str) -> U,
+    ) -> Option<U> {
+        self.subscribers.key_declared(&self.keys, declare, read)
     }
 
     /// Everything the peer declared to us, lent what the set lends: each kind's view.

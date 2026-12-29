@@ -887,6 +887,8 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	  (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
 	  oldest wait given up for it: the hole that the publisher holding the most waits on
 	  is reported as a miss and what follows it goes on, in order, until there is room.
+	  A publisher whose history is still on its way gives up its newest samples
+	  instead, but for the last.
 	  An open reserves the addresses of as many as the
 	  session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 	  and a declaration writes the first page alone: the others are taken as samples
@@ -1258,8 +1260,8 @@ config WZ_LIMIT_WAIT_BEFORE_CLOSE_US
 	default 5000000
 	help
 	  How long, in microseconds, a message that may not be dropped (a blocking put, a
-	  get, a declaration, an answer made in its query's callback) waits for a peer that
-	  takes nothing before it is given up on that link, where the session's document states no
+	  get, a declaration, an answer made in its query's callback) waits for a peer whose
+	  host takes no byte before it is given up on that link, where the session's document states no
 	  transport/link/tx/queue/congestion_control/block/wait_before_close, which
 	  stands over this whichever layer states it; a link that states its own wait is
 	  waited for as long as that, and none longer than the session's lease leaves. 0

@@ -866,6 +866,19 @@ pub enum LinkKey {
 }
 
 impl LinkKey {
+    /// The bytes the longest key any link is known to read is written in, whether the build reads it
+    /// or not: a length alone, so no byte of the image names a key the build leaves out.
+    pub const LONGEST: usize = {
+        let (mut rows, mut longest): (&[(Self, bool)], usize) = (&Self::DECLARED, 0);
+        while let [(key, _), rest @ ..] = rows {
+            if longest < key.name().len() {
+                longest = key.name().len();
+            }
+            rows = rest;
+        }
+        longest
+    };
+
     /// Every row, in the order a key is looked up, with whether the build reads it: the keys of
     /// zenoh-pico's `tcp/` and `udp/` links in every build (`tout`, `iface`, `join`:
     /// `vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @ `#define TCP_CONFIG_TOUT_KEY`,
@@ -1723,6 +1736,16 @@ pub fn config_extent(config: &str, keys: LinkKeys, rule: PairRule) -> ConfigExte
 }
 
 impl LinkKeys {
+    /// The bytes the longest key of the set the build reads is written in.
+    pub fn longest(self) -> usize {
+        let of_the_set = |(at, key): (usize, &LinkKey)| {
+            let name = if self.has(*key) { key_name_at(at) } else { "" };
+            name.len()
+        };
+        let keys = LinkKey::TABLE.iter().enumerate();
+        keys.map(of_the_set).max().unwrap_or(0)
+    }
+
     /// Whether `pair` of a config names a key of the set the build reads, or by the build's rule
     /// no pair at all, which refuses the config's form.
     pub fn reads(self, pair: &str) -> bool {
