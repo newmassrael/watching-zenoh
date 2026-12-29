@@ -28705,6 +28705,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(guard);
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
+        // A get still pending, or ended and not yet handed out, ends with its session as a
+        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
+        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
+        // for the callbacks in flight; from inside a delivery by the call that ends last. Before the
+        // waits for the peers below: no answer reaches it from here on, and a peer that reads no
+        // more would hold its end past the time it was asked with.
+        #[cfg(feature = "query")]
+        self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links();
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -28771,12 +28779,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.drop_by(LetGoBy::Close, handed);
         }
-        // A get still pending, or ended and not yet handed out, ends with its session as a
-        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
-        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
-        // for the callbacks in flight; from inside a delivery by the call that ends last.
-        #[cfg(feature = "query")]
-        self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
         self.let_go_of_rows(joins);
         // No Final leaves from here on, so what waits for one waits for nothing.
         #[cfg(feature = "replay-cache")]
