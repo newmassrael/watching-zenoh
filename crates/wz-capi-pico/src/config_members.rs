@@ -8,9 +8,9 @@
 //!
 //! One table, [`TOP`] and the objects below it, holds every name the reader walks: a member mapped
 //! to a key, with the form of its value; a member zenoh has and a pico session has no counterpart
-//! of, stepped over; and a member stated only by `null` (or the one text that states nothing),
-//! refused otherwise because a session would open on something else than it states. A name the
-//! table does not hold is refused, as zenoh's `Config` refuses one (`#[serde(deny_unknown_fields)]`,
+//! of, stepped over, `transport/unicast` with a warning in the log; and a member stated only by
+//! `null` (or the one text that states nothing), refused otherwise because a session would open on
+//! something else than it states. A name the table does not hold is refused, as zenoh's `Config` refuses one (`#[serde(deny_unknown_fields)]`,
 //! zenoh-config 1.10.2 `src/lib.rs`), and so is a member stated twice.
 //!
 //! zenoh's mode-dependent form, an object of `router`, `peer` and `client`, is read where zenoh
@@ -96,6 +96,9 @@ enum Leaf {
     Key { key: u8, form: Form, per_mode: bool },
     /// zenoh's, which a pico session has no counterpart of: stepped over.
     Over,
+    /// `transport/unicast`: stepped over as [`Self::Over`] is, and the log told, since it bounds the
+    /// sessions a listener admits, which a program that states it expects to have changed.
+    OverTold,
     /// A word or a whole number, handed to the document's rows ([`ReadsRows::take`]).
     Value(ValueForm),
     /// A value read into the document's rows by its form ([`ReadsRows::read_rows`]).
@@ -164,7 +167,7 @@ pub(crate) fn stating_members() -> Vec<String> {
             match member.node {
                 Node::Object(Names::Members(members), _) => below(&path, members, all),
                 Node::Object(Names::Ids(_), _) => all.push(path),
-                Node::Unset(_) | Node::Leaf(Leaf::Over) => {}
+                Node::Unset(_) | Node::Leaf(Leaf::Over | Leaf::OverTold) => {}
                 Node::Leaf(_) => all.push(path),
             }
         }
@@ -387,7 +390,7 @@ const TIMESTAMPING: &[Member] = &[
 ];
 
 const TRANSPORT: &[Member] = &[
-    member("unicast", OVER),
+    member("unicast", Node::Leaf(Leaf::OverTold)),
     member("multicast", OVER),
     member("link", object(LINK)),
     member("shared_memory", OVER),
@@ -1335,6 +1338,13 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 }
                 Read::Unset(text) => read_unset(text, lex)?,
                 Read::Leaf(Leaf::Over) => lex.skip_value(depth)?,
+                Read::Leaf(Leaf::OverTold) => {
+                    wz_session_core::diag_warn!(
+                        "config: the document states transport/unicast, which this library does not \
+                         read: its accept_pending and the members beside it change nothing"
+                    );
+                    lex.skip_value(depth)?;
+                }
                 Read::Leaf(Leaf::Key {
                     key,
                     form,
