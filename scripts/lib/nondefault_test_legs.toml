@@ -5488,6 +5488,7 @@
 "wz-capi-coop:tests::two_ways:::b3c07d15 listen" = ""
 "wz-capi-coop:tests::two_ways:::b3c07d15 push" = ""
 "wz-capi-coop:tests::two_ways:::b3c07d15 query" = ""
+"wz-capi-coop:tests::two_ways:::b3c07d15 queryable" = ""
 
 # A value a session says both on a link and through a group (`group-link-once`), handed once by the
 # policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
