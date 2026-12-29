@@ -21864,10 +21864,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that rests, the send's next pass finding it gone, and neither is a group's, which has no one
     /// peer.
     #[cfg(wz_peer_progress)]
-    #[cfg_attr(
-        not(any(wz_drop_rests, all(wz_owes_answers, wz_plans))),
-        allow(dead_code)
-    )]
     pub(super) fn progress_left_us(
         &self,
         at: usize,
