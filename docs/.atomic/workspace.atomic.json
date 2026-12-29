@@ -5151,6 +5151,31 @@
         "A KeepAlive of a group whose socket has no room is not owed again: the next due finds the group as quiet, an interval later. It was so before.",
         "Under tick two keep-alives a lease still leave a member silent for nearly the whole lease; refusing that at open is its own item."
       ]
+    },
+    "Round 8525": {
+      "decision_summary": "A replay cache's put passes over a link that is handed on as the put looks",
+      "changes_bullets": [
+        "A put of a replay cache reads the link node of the run under way before every other node. That node is the one its program lets go of without the table's lock, after the next node of the link said its number, so a node found let go of makes the next one's number visible (wz-session-core after_answer/link.rs, each_link)",
+        "Before, a put that began as a new answer of a link took over from the old one could find no number at the new node and the old one let go of. The value then went to the link at once and was kept for it too: it came before older values still kept, and when the kept copy was given up it was counted as given up though the link had it",
+        "No second handover falls into one walk: a node is let go of that way in its own run alone, and the next run begins only once this one ended, both with the table held",
+        "No new function, lock or word of memory"
+      ],
+      "verification_bullets": [
+        "With the walk as it was, a_put_passes_over_a_link_that_is_handed_on_as_it_looks fails: the put passes over link 4 and not link 3. It makes the handover fall between two nodes of the walk with no thread and no clock",
+        "With the fix the 18 tests of after_answer::link pass, with the feature replay-cache. a_link_is_handed_on_once_at_most_as_a_put_looks plays two handovers in a row and shows the second is refused",
+        "The proof that one walk sees one handover at most: let_go_here acts only for the thread begin_link wrote; begin_link, take_link, end_link, keep_link and let_go need the table mutably, so none runs during a walk; take_link gives no run while a run's node is in the list, which it is until end_link",
+        "wz-capi-pico compiles in release with the features the two deployed configurations name, multi-threaded and single-threaded, read from the configuration files by hand",
+        "Clippy with warnings refused: wz-session-core by default and with replay-cache. The landing preflight and 14 static gates answer 0",
+        "The cause was first seen in a run of a real door and four displays, 1 of 16 plays, with the bytes of the socket recorded",
+        "Not run at the time of writing: that program on this tip, the size verdict, Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Under replay-serve-holds-sends = on a frame held for every link and given up is counted once, however many links miss it",
+        "The scene with real threads that was written to look for this did not show it in 4,150 plays; it is not part of the tree"
+      ]
     }
   },
   "inventory_entries": {
