@@ -677,7 +677,15 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// The least id of `ids` a declaration of `kind` is held under.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     pub(crate) fn least_declared(
         &self,
         keys: &P::Keys,
