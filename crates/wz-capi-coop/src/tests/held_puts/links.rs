@@ -864,6 +864,8 @@ fn a_callbacks_reply_waits_for_no_room_beside_a_node_of_its_link() {
         for stands in [true, false] {
             let world = Dialled::new(seed);
             let (sim, engine) = (&world.sim, &world.engine);
+            // No callback of a step of the program's waits for room.
+            sim.reads_for_itself(true);
             let publisher = Publisher::on(engine, Door::Plain, CongestionControl::Drop);
             let program = Beside::on(engine, publisher);
             let node = program.node();

@@ -243,7 +243,8 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// (`Session::send_owed_at`), taken and set
 /// again as `ROW` is and apart from the debts, as nothing is held back for it any more. `PUTS` marks a put held back for an answer
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`):
-/// apart from the debts, as it is no answer. The bits above them say where the Finals kept beside the word
+/// apart from the debts, as it is no answer. `INPUT` marks input of the link the store keeps for its
+/// next steps (`parked::KeptRequests::keep_input`). The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
 ///
 /// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
@@ -373,6 +374,11 @@ const AHEAD: MarkWord = BEHIND_OLDER << 1;
 /// As in the build that owes answers: a low bit, which this one leaves free.
 #[cfg(all(feature = "listen", not(wz_owes_answers)))]
 const AHEAD: MarkWord = 16;
+/// The bit of a face's mark set while the store keeps input of its link, read on by a reply that
+/// waited in a callback and not taken back yet (`parked::KeptRequests::keep_input`). Apart from
+/// `OWES`: it is no answer, and waits for the read alone.
+#[cfg(wz_reads_on)]
+const INPUT: usize = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
 /// Every bit whose face the look for what the links are owed visits, counted while any is set.
 #[cfg(wz_owes_answers)]
 const LOOKED: usize = OWES | LATE | PUTS;
@@ -393,6 +399,8 @@ const LINKS_OWN: MarkWord = {
     let own = own | KEPT_OUT;
     #[cfg(feature = "listen")]
     let own = own | BEHIND_OLDER | AHEAD;
+    #[cfg(wz_reads_on)]
+    let own = own | INPUT;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
@@ -420,6 +428,8 @@ const SERVED: MarkWord = {
     let served = served | KEPT_OUT;
     #[cfg(feature = "listen")]
     let served = served | BEHIND_OLDER | AHEAD;
+    #[cfg(wz_reads_on)]
+    let served = served | INPUT;
     served
 };
 /// Every bit that says the face owes answers.
@@ -437,8 +447,10 @@ const fn owes_in(word: MarkWord) -> bool {
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32;
-/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`).
+const HEAD_SHIFT: u32 =
+    LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + cfg!(wz_reads_on) as u32;
+/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`), `INPUT` past
+/// them.
 #[cfg(wz_owes_answers)]
 const LINKS_SHIFT: u32 = AMID_SHIFT
     + cfg!(wz_holds_chains) as u32
@@ -471,7 +483,7 @@ const _: () = {
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
     // The count of the drops goes no further than its bits hold (`OwesMark::count_drop`).
-    assert!(DROPS_SHIFT + 3 <= usize::BITS);
+    assert!(DROPS_SHIFT + 2 <= usize::BITS);
 };
 
 /// What a face's mark said when it was read ([`OwesMark::word`]): a read of the face asks it of
@@ -660,6 +672,29 @@ impl Debts {
         self.0 & LEFT != 0
     }
 
+    /// Whether a step of the read takes one unit of the link's input and no more: it left a Request
+    /// ([`Self::leaves_one`]), or the store keeps input that goes before what the link's socket holds
+    /// ([`Self::keeps_input`]).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn reads_one(self) -> bool {
+        #[cfg(wz_reads_on)]
+        const ONE: usize = LEFT | INPUT;
+        #[cfg(not(wz_reads_on))]
+        const ONE: usize = LEFT;
+        self.0 & ONE != 0
+    }
+
+    /// Whether the store keeps input of the face's link ([`OwesMark::keep_input`]).
+    #[cfg(any(wz_reads_on, feature = "listen"))]
+    #[inline(always)]
+    pub(super) fn keeps_input(self) -> bool {
+        #[cfg(wz_reads_on)]
+        return self.0 & INPUT != 0;
+        #[cfg(not(wz_reads_on))]
+        false
+    }
+
     /// Whether the face was owed changes of the declarations ([`OwesMark::owes_told`]).
     #[cfg(not(wz_told_at_once))]
     #[inline(always)]
@@ -831,6 +866,20 @@ impl OwesMark {
     #[cfg(wz_owes_answers)]
     pub(super) fn keep_requests(&self) {
         self.note(KEPT);
+    }
+
+    /// Say the store keeps input of the face's link, by the holder of its read slot after the store took
+    /// it: whether nothing said so before.
+    #[cfg(wz_reads_on)]
+    pub(super) fn keep_input(&self) -> bool {
+        self.note(INPUT) & INPUT == 0
+    }
+
+    /// Say the store keeps no more input of the face's link, by the holder of its read slot, which
+    /// took it all back.
+    #[cfg(wz_reads_on)]
+    pub(super) fn took_input(&self) {
+        self.take(INPUT);
     }
 
     /// Say whether the read left a Request where its link holds it: by the read, at each Request it
@@ -2055,6 +2104,36 @@ mod tests {
         mark.tell_left(true);
         mark.ready_link();
         assert!(!mark.word().leaves_one(), "gone with its link");
+    }
+
+    /// Input kept of a link is no answer owed, ends a step's read behind one unit, moves none of the Finals
+    /// kept beside it, is served at a turn, and is cleared by the read that took it back and with the
+    /// link. The CONTROL is a new mark. Turned red by `INPUT` laid over another bit, or left out of
+    /// `SERVED`, `LINKS_OWN` or the bits a step reads one unit for.
+    #[cfg(wz_reads_on)]
+    #[test]
+    fn input_kept_of_a_link_is_a_bit_of_its_own_and_its_links() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().keeps_input() && !mark.word().reads_one(),
+            "CONTROL"
+        );
+        assert!(mark.keep_input() && !mark.keep_input(), "told anew once");
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        let word = mark.word();
+        assert!(word.keeps_input() && word.reads_one() && word.serves());
+        assert!(!word.owes() && !word.keeps_requests() && !word.leaves_one());
+        #[cfg(feature = "listen")]
+        assert!(!word.ahead() && !word.behind_older());
+        mark.took_input();
+        assert!(!mark.word().keeps_input() && !mark.word().reads_one());
+        mark.keep_input();
+        mark.ready_link();
+        assert!(!mark.word().keeps_input(), "gone with its link");
     }
 
     /// An answer left behind a get's call is no answer owed and no Request left, moves none of the Finals
