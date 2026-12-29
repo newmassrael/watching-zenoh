@@ -5743,6 +5743,10 @@ impl Drop for ReaderInside<'_> {
 /// writes the claims it makes and no others, where a list with a row for every face of the table,
 /// made in the read's frame at each pass, was written whole and then copied whole into the
 /// give-back.
+///
+/// Beside each claim lies the word of the thread that made it, where a reply waits in a callback: a
+/// wait there reads on the links whose faces its own thread claimed (`Session::read_on`), which a
+/// try of their slots cannot tell from another's.
 #[cfg(wz_leaders)]
 pub(super) struct ClaimRoom<L, C, Abi> {
     /// The first place, `rows` of them in a row.
@@ -5772,7 +5776,7 @@ unsafe impl<L, C, Abi> Sync for ClaimRoom<L, C, Abi> {}
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> ClaimRoom<L, C, Abi> {
     /// The bytes of the place of one claim, which a plan lays out a place of for each set of face
     /// tables (`crate::arena::claim_rows`).
-    pub(super) const CLAIM_BYTES: usize = core::mem::size_of::<Claim<'static, L, C, Abi>>();
+    pub(super) const CLAIM_BYTES: usize = core::mem::size_of::<ClaimPlace<'static, L, C, Abi>>();
 
     /// The places of the claims of `face_sets` sets (`crate::arena::claim_rows`), at `at` of
     /// `laid`, where the session's plan laid them out (`ArenaPlan::lay_claims`): the room takes
@@ -5789,27 +5793,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
     ) -> Self {
         const {
             assert!(
-                core::mem::align_of::<Claim<'static, L, C, Abi>>()
+                core::mem::align_of::<ClaimPlace<'static, L, C, Abi>>()
                     <= wz_session_core::bounded::ARENA_ALIGN,
                 "a claim asks for more alignment than an arena's spans start on"
             )
         };
         let rows = crate::arena::claim_rows(face_sets);
         Self {
-            places: laid.span(at, rows.saturating_mul(Self::CLAIM_BYTES)),
+            places: laid.zeroed_span(at, rows.saturating_mul(Self::CLAIM_BYTES)),
             rows,
             _claims: PhantomData,
         }
     }
 
     /// The place of the claim of the row `at`, `None` past the rows the room holds.
-    fn place<'s>(&'s self, at: usize) -> Option<NonNull<Claim<'s, L, C, Abi>>> {
+    fn place<'s>(&'s self, at: usize) -> Option<NonNull<ClaimPlace<'s, L, C, Abi>>> {
         if at >= self.rows {
             return None;
         }
-        // SAFETY: `at` is one of the room's `rows` places, laid out as an array of claims.
-        Some(unsafe { self.places.cast::<Claim<'s, L, C, Abi>>().add(at) })
+        // SAFETY: `at` is one of the room's `rows` places, laid out as an array of them.
+        Some(unsafe { self.places.cast::<ClaimPlace<'s, L, C, Abi>>().add(at) })
     }
+
+    /// The claim the place of the row `at` holds while a read claims it.
+    fn claim<'s>(&'s self, at: usize) -> Option<*mut Claim<'s, L, C, Abi>> {
+        // SAFETY: the field of a place of the room's, named and not read.
+        self.place(at)
+            .map(|place| unsafe { &raw mut (*place.as_ptr()).claim }.cast())
+    }
+
+    /// The word of the thread that claims the row `at`, zero while none does.
+    #[cfg(wz_replies_wait)]
+    fn claimed_by(&self, at: usize) -> Option<&AtomicUsize> {
+        // SAFETY: the word is reached by shared references alone, whichever thread holds the claim
+        // beside it, and lies in the arena, whose memory reads zero until it is written.
+        self.place(at).map(|place| unsafe { &(*place.as_ptr()).by })
+    }
+
+    /// Whether the calling thread claims the row `at`, whose read slot its claim then holds.
+    #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+    fn claimed_here(&self, at: usize) -> bool {
+        // Only this thread writes its own word here, and takes it out before it lets the slot go.
+        self.claimed_by(at)
+            .is_some_and(|by| by.load(Ordering::Relaxed) == super::seat::this_thread())
+    }
+}
+
+/// The place of one row's claim (`ClaimRoom`).
+#[cfg(wz_leaders)]
+struct ClaimPlace<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    claim: core::mem::MaybeUninit<Claim<'s, L, C, Abi>>,
+    /// The thread that claims the row, as a word, zero while none does.
+    #[cfg(wz_replies_wait)]
+    by: AtomicUsize,
 }
 
 /// The faces a read that led a pass claimed for its turns (`Session::lead`), made in the
@@ -5822,8 +5858,9 @@ struct Claims<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     room: &'s ClaimRoom<L, C, Abi>,
     /// The rows whose places hold a claim of this read's.
     rows: LentSet,
-    /// How many they are.
-    held: usize,
+    /// The read's thread, as a word.
+    #[cfg(wz_replies_wait)]
+    me: usize,
 }
 
 #[cfg(wz_leaders)]
@@ -5835,7 +5872,8 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         Self {
             room,
             rows: LentSet::new(),
-            held: 0,
+            #[cfg(wz_replies_wait)]
+            me: super::seat::this_thread(),
         }
     }
 
@@ -5843,21 +5881,31 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     /// row or this read holds a claim of it already.
     fn push(&mut self, claim: Claim<'s, L, C, Abi>) -> Result<(), Claim<'s, L, C, Abi>> {
         let at = claim.face.at();
-        let Some(place) = self.room.place(at).filter(|_| !self.rows.holds(at)) else {
+        let Some(place) = self.room.claim(at).filter(|_| !self.rows.holds(at)) else {
             return Err(claim);
         };
         // SAFETY: the place is empty: a claim of the row holds the face's read slot, which this
         // claim holds now, and this read holds none of it; no other thread reaches the place
         // while the slot is held.
-        unsafe { place.as_ptr().write(claim) };
+        unsafe { place.write(claim) };
+        #[cfg(wz_replies_wait)]
+        self.note(at, self.me);
         self.rows.lend(at);
-        self.held = self.held.saturating_add(1);
         Ok(())
+    }
+
+    /// Note beside the claim of the row `at` the thread whose it is, `by`, or that it is none's.
+    #[cfg(wz_replies_wait)]
+    #[inline(always)]
+    fn note(&self, at: usize, by: usize) {
+        if let Some(word) = self.room.claimed_by(at) {
+            word.store(by, Ordering::Relaxed);
+        }
     }
 
     /// Whether it holds no claim.
     fn is_empty(&self) -> bool {
-        self.held == 0
+        self.rows.none()
     }
 
     /// Its claims, in the order of their rows.
@@ -5866,7 +5914,7 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         self.rows.iter().filter_map(move |at| {
             // SAFETY: the place of a row this read holds a claim of, written by `Self::push` and
             // reached by this read alone until it is cleared.
-            room.place(at).map(|place| unsafe { &*place.as_ptr() })
+            room.claim(at).map(|place| unsafe { &*place })
         })
     }
 
@@ -5876,7 +5924,7 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         self.rows.iter().filter_map(move |at| {
             // SAFETY: as for `Self::iter`; each row is yielded once, so no two references reach
             // one place.
-            room.place(at).map(|place| unsafe { &mut *place.as_ptr() })
+            room.claim(at).map(|place| unsafe { &mut *place })
         })
     }
 
@@ -5884,14 +5932,16 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     fn clear(&mut self) {
         let room = self.room;
         for at in self.rows.iter() {
-            if let Some(place) = room.place(at) {
+            if let Some(place) = room.claim(at) {
+                // Before the slot goes: the next claim of the row notes its own thread.
+                #[cfg(wz_replies_wait)]
+                self.note(at, 0);
                 // SAFETY: the place holds this read's claim, dropped here once: its row is
                 // taken out of the read's rows below.
-                unsafe { place.as_ptr().drop_in_place() };
+                unsafe { place.drop_in_place() };
             }
         }
         self.rows = LentSet::new();
-        self.held = 0;
     }
 }
 
@@ -12623,10 +12673,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut claims = Claims::new(&self.claim_room);
         let claimed = claims.push(claim(face.try_slot()?)).is_ok();
-        let in_room = claims.iter().map(core::ptr::from_ref).eq(self
-            .claim_room
-            .place(at)
-            .map(|place| place.as_ptr().cast_const()));
+        let in_room = claims
+            .iter()
+            .map(core::ptr::from_ref)
+            .eq(self.claim_room.claim(at).map(|place| place.cast_const()));
         let held = face.try_slot().is_none();
         claims.clear();
         let cleared = face.try_slot().is_some();
@@ -22299,6 +22349,78 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_runtime_link_owes))]
         let _ = link;
         UNCOUNTED
+    }
+
+    /// Read on, while a reply of the link at place `at` waits on the thread that reads the session's
+    /// links, what no other thread reads meanwhile: that link always, whose peer may wait for the
+    /// reader of its own; where the thread is an owner, the others once every owner waits so
+    /// (`OwnerPool::none_left_to_read`); and where it is none, those no owner holds. What comes lies in
+    /// each link's buffer for the turn of its face, which hands it over once the callback returned, and
+    /// a link whose buffer is full is left to its stack. The KeepAlives due go out beside it.
+    #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+    pub(super) fn read_on(&self, at: usize) {
+        #[cfg(wz_owners)]
+        let (alone, owner) = (self.pool().none_left_to_read(), self.owner_turns_here());
+        #[cfg(wz_owners)]
+        let left = |row: usize| match self.owners.owner_of(row) {
+            None => !owner,
+            Some(member) => {
+                // A path's receive task reads its links whatever the pool's owners do.
+                #[cfg(wz_path_reads)]
+                if let Some(here) = self.path_task_here(member) {
+                    return here;
+                }
+                let _ = member;
+                alone
+            }
+        };
+        let mut moved = false;
+        for face in self.direct.walked() {
+            #[cfg(any(feature = "listen", feature = "group"))]
+            if face.words.read.marks.kind() != RowKind::Face {
+                continue;
+            }
+            let own = face.at() == at;
+            #[cfg(wz_owners)]
+            if !(own || left(face.at())) {
+                continue;
+            }
+            if self.read_face_on(face) {
+                moved = true;
+                // Another thread may wait on the link's stack, which holds the input no more.
+                if let Some(reader) = self.link_reader(face.at()).filter(|_| !own) {
+                    reader.wake_by_ref();
+                }
+            }
+        }
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if moved {
+            self.look_moved();
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = moved;
+        self.keep_links();
+    }
+
+    /// Read the link of `face` ahead where the calling thread holds the face's read, or takes it for
+    /// the look (`wz_runtime_coop::faces::read_row_ahead`): whether it holds input nobody was told of.
+    #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+    fn read_face_on(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        #[cfg(wz_leaders)]
+        let _slot = if self.sole_reader || self.claim_room.claimed_here(face.at()) {
+            None
+        } else {
+            let Some(slot) = face.try_slot() else {
+                return false;
+            };
+            Some(slot)
+        };
+        // Every slot is the sitter's where one reader keeps the seat through its turns.
+        #[cfg(wz_leaders)]
+        let sits = !self.sole_reader || self.seat.sits_here();
+        #[cfg(not(wz_leaders))]
+        let sits = self.seat.sits_here();
+        sits && wz_runtime_coop::faces::read_row_ahead(face)
     }
 
     /// Where the link at place `at` stopped for the replies that wait for its room

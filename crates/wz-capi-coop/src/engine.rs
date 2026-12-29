@@ -7044,7 +7044,10 @@ fn wait_owing<W: LinkWaits + ?Sized>(
 
 /// The longest a blocking send waits with nothing held between two looks of its own at its links
 /// (`Session::look_for_room`): a millisecond, a tick of the clocks the waits count in.
-#[cfg(wz_behind_waiters)]
+#[cfg(any(
+    wz_behind_waiters,
+    all(wz_replies_wait, wz_runtime_link_owes, feature = "threads")
+))]
 pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
 #[cfg(test)]
@@ -28857,7 +28860,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return true;
             };
-            let owing = core.0.engine.transport.links.owing_waits(&core.0.faces);
+            let owing = core
+                .0
+                .engine
+                .transport
+                .links
+                .owing_waits(&core.0.faces, None);
             #[cfg(any(feature = "listen", feature = "group"))]
             self.look_moved();
             drop(core);

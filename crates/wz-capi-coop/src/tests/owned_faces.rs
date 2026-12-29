@@ -220,66 +220,97 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
     });
 }
 
-/// A reply made in a callback on an owner, past what its link and the session hold, waits for the link's
-/// room where the pool has another owner to read the session's other face meanwhile, and is told sent; in
-/// a pool one owner wide it is refused at once, the clock standing. The CONTROL is that both faces are
-/// owned. Turned red by a wait in the last owner left (`OwnerPool::mark_here`), or by a reply refused
-/// though another could read.
-#[cfg(wz_replies_wait)]
+/// Replies made in a callback on an owner, past what its link and the session hold, wait for the link's
+/// room, in a pool two owners wide and in one the callback's own thread is all of: each is told sent.
+/// What the session's other peer puts meanwhile is taken off its link inside the wait, and handed to the
+/// program where another owner reads, or once the callback returned: in the order it was put, and by the
+/// one owner never inside the callback. The CONTROLS are that both faces are owned, that a wait was
+/// made, and that the puts lay on the other link as it was. Turned red by a reply refused at once in the
+/// last owner left (`OwnerPool::mark_here`), by a wait there that leaves the other link unread
+/// (`Session::read_on`), or by one that hands over what it reads.
+#[cfg(all(wz_replies_wait, wz_runtime_link_owes))]
 #[test]
-fn a_reply_waits_in_an_owners_callback_where_another_owner_is_left() {
+fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
     use super::get::{ask, remote_get};
     use super::queryable::{declare, reply_own};
+    use super::sim::{beside_the_next_withheld_room, unread_from};
     /// More than a link's batches and the session hold of replies this long.
     const REPLIES: usize = 48;
     const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    const PUTS: u8 = 3;
+    /// What the wait found: the puts' bytes as they were made, and as the next look for room began, and
+    /// the values the program heard by then.
+    type Found = Rc<Cell<Option<(usize, usize, usize)>>>;
     for width in [1, 2] {
         each_seed(|seed| {
             let of = format!("{width} wide, seed {seed:#x}");
             let sim = Sim::new(seed);
             let (listener, endpoint) = listening_team(&sim, width, ConcurrentReads::On);
             let near = world_client(&sim, &endpoint, 3, 0xd3);
-            let _far = world_client(&sim, &endpoint, 4, 0xd4);
+            let far = world_client(&sim, &endpoint, 4, 0xd4);
             sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+            let heard = Heard::by(&listener);
             let told: Arc<Mutex<Vec<bool>>> = Arc::default();
-            let into = told.clone();
-            declare(&listener.engine_hold(), KEY, move |engine, query, row| {
+            let before: Arc<AtomicUsize> = Arc::default();
+            let (into, at_end, values) = (told.clone(), before.clone(), heard.clone());
+            declare(&listener.engine_hold(), ASKED, move |engine, query, row| {
                 for _ in 0..REPLIES {
                     let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
                     into.lock().unwrap().push(went);
                 }
+                at_end.store(values.count(), Ordering::SeqCst);
             });
             sim.turns_to_rest();
             let at = endpoint
                 .trim_start_matches("tcp/")
                 .parse()
                 .expect("a tcp endpoint names an address");
-            let near_end = sim
-                .dialled_from(super::listen::host(3), at)
-                .expect("CONTROL: the near client dialled the session");
+            let end_of = |last| {
+                sim.dialled_from(super::listen::host(last), at)
+                    .expect("CONTROL: the client dialled the session")
+            };
+            let (near_end, far_end) = (end_of(3), end_of(4));
             sim.withhold_room(near_end);
-            let waited = Rc::new(Cell::new(false));
-            let waits = waited.clone();
+            let found = Found::default();
+            let (finds, puts, values) = (found.clone(), far.holder().clone(), heard.clone());
             sim.beside_withheld_room(move || {
-                waits.set(true);
-                room_again(near_end);
+                for number in 0..PUTS {
+                    put(&puts, KEY, &[number]);
+                }
+                let lay = unread_from(far_end);
+                beside_the_next_withheld_room(move || {
+                    finds.set(Some((lay, unread_from(far_end), values.count())));
+                    room_again(near_end);
+                });
             });
             let began = sim.clock().now_us();
             let opts = remote_get()
                 .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-            let (asked, leg) = ask(&*near, KEY, &opts, None);
+            let (asked, leg) = ask(&*near, ASKED, &opts, None);
             asked.expect("the near client's get is sent");
             sim.turns_until("the callback to return", || {
                 told.lock().unwrap().len() == REPLIES
             });
-            assert_eq!(sim.clock().now_us(), began, "{of}");
+            let waited_us = sim.clock().now_us() - began;
+            assert!(waited_us < 1_000_000, "{waited_us} us, {of}");
             let went = told.lock().unwrap().iter().filter(|went| **went).count();
-            let waits = width > 1;
-            assert_eq!((waited.get(), went == REPLIES), (waits, waits), "{of}");
+            assert_eq!(went, REPLIES, "{of}");
+            let (lay, left, inside) = found.get().expect("CONTROL: a wait was made");
+            assert!(lay > 0, "CONTROL: the puts lay on the other link, {of}");
+            if width == 1 {
+                assert_eq!((left, inside), (0, 0), "read, and handed to nobody, {of}");
+                assert_eq!(before.load(Ordering::SeqCst), 0, "{of}");
+            }
             sim.give_room(near_end);
             sim.turns_until("the get to end", || leg.lock().unwrap().ended);
-            let heard = leg.lock().unwrap().replies.len();
-            assert_eq!(heard, went + usize::from(!waits), "{of}");
+            assert_eq!(leg.lock().unwrap().replies.len(), REPLIES, "{of}");
+            sim.turns_until("every put to be heard", || {
+                heard.count() == usize::from(PUTS)
+            });
+            let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
+            assert_eq!(*heard.samples.lock().unwrap(), sent, "{of}");
+            assert_eq!(listener.faces_up(), 2, "{of}");
         });
     }
 }
