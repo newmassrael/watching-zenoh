@@ -164,9 +164,10 @@ pub(crate) struct Script {
     lone: AtomicBool,
     /// The nodes the session came to reach past the first, which it reaches while not `lone`.
     came: AtomicU32,
-    /// The nodes the links of the session's opening came to, each with the count it came as and its
-    /// name where the script tells one, and whether that opening stands.
-    opening: Mutex<(Vec<(u32, Option<SessionZid>)>, bool)>,
+    /// Whether the session's opening stands, and the nodes its links came to, each with the count it
+    /// came as and its name where the script tells one.
+    opens: AtomicBool,
+    opening: Mutex<Vec<(u32, Option<SessionZid>)>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
@@ -795,9 +796,9 @@ impl wz_capi_port::SessionApi for Script {
 
     fn opening_node_after(&self, since: u32) -> OpeningNode {
         let opening = self.opening.lock().unwrap();
-        match opening.0.iter().find(|(count, _)| *count > since) {
+        match opening.iter().find(|(count, _)| *count > since) {
             Some(&(count, node)) => OpeningNode::Came { count, node },
-            None if opening.1 => OpeningNode::Awaited,
+            None if self.opens.load(Ordering::SeqCst) => OpeningNode::Awaited,
             None => OpeningNode::Over,
         }
     }
@@ -3906,7 +3907,7 @@ fn a_node_back_before_the_cut_gets_end_is_asked_at_once() {
 /// opening stands on `script`, its startup get answered.
 fn declared_in_opening(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Recorded {
     script.tells_room.store(true, Ordering::SeqCst);
-    script.opening.lock().unwrap().1 = true;
+    script.opens.store(true, Ordering::SeqCst);
     let recorded = recording(script, options.with_history(HistoryConfig::new()));
     assert_eq!(keys_asked(script), ["demo/data/@adv/**"], "the startup get");
     script.end_leg(0, 0);
@@ -3927,7 +3928,7 @@ fn a_node_of_the_opening_is_asked_its_history_as_it_comes() {
     assert_eq!(script.get_count(), 1, "CONTROL: no node came");
     let comes = |count: u32| {
         let came = (count, Some(node(count as u8)));
-        script.opening.lock().unwrap().0.push(came);
+        script.opening.lock().unwrap().push(came);
         script.came.fetch_add(1, Ordering::SeqCst);
     };
     let addressed = |get: usize| {
@@ -3954,7 +3955,7 @@ fn a_node_of_the_opening_is_asked_its_history_as_it_comes() {
     comes(3);
     script.callback(0)(&sample(6, 16).record());
     assert_eq!(addressed(before), asked(3), "asked ahead of the sample");
-    script.opening.lock().unwrap().1 = false;
+    script.opens.store(false, Ordering::SeqCst);
     for get in script.gets_out().collect::<Vec<_>>() {
         script.end_leg(get, 0);
     }
@@ -3973,7 +3974,7 @@ fn a_node_of_the_opening_without_a_name_has_every_node_asked() {
         let script = Script::new(1);
         let options = AdvancedSubscriberOptions::new().with_get_locality(locality);
         let _recorded = declared_in_opening(&script, options);
-        script.opening.lock().unwrap().0.push((2, None));
+        script.opening.lock().unwrap().push((2, None));
         tell_room(&script, false);
         tell_room(&script, false);
         assert_eq!(script.get_count(), gets, "{locality:?}");
