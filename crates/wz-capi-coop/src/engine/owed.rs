@@ -233,6 +233,20 @@ const KEPT_OUT: MarkWord =
 /// As in the build that owes answers: a low bit, which this one leaves free.
 #[cfg(all(wz_close_waits_place, not(wz_owes_answers)))]
 const KEPT_OUT: MarkWord = 2;
+/// The bit of a face's mark set while its link, a new one of a peer another link of which holds
+/// input still, is read no further until that one ran dry (`Session::turn_behind_older`).
+#[cfg(all(feature = "listen", wz_owes_answers))]
+const BEHIND_OLDER: MarkWord = 1 << LINKS_SHIFT;
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(feature = "listen", not(wz_owes_answers)))]
+const BEHIND_OLDER: MarkWord = 8;
+/// The bit of a face's mark set while a new link of its peer waits for this one to run dry, taken by
+/// the step that finds it dry.
+#[cfg(all(feature = "listen", wz_owes_answers))]
+const AHEAD: MarkWord = BEHIND_OLDER << 1;
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(feature = "listen", not(wz_owes_answers)))]
+const AHEAD: MarkWord = 16;
 /// Every bit whose face the look for what the links are owed visits, counted while any is set.
 #[cfg(wz_owes_answers)]
 const LOOKED: usize = OWES | LATE | PUTS;
@@ -251,6 +265,8 @@ const LINKS_OWN: MarkWord = {
     let own = own | BEHIND;
     #[cfg(wz_close_waits_place)]
     let own = own | KEPT_OUT;
+    #[cfg(feature = "listen")]
+    let own = own | BEHIND_OLDER | AHEAD;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
@@ -261,7 +277,8 @@ const LINKS_OWN: MarkWord = {
     not(wz_told_at_once),
     feature = "interest-answer",
     wz_leaves_answers,
-    wz_close_waits_place
+    wz_close_waits_place,
+    feature = "listen"
 ))]
 const SERVED: MarkWord = {
     let served = 0;
@@ -275,6 +292,8 @@ const SERVED: MarkWord = {
     let served = served | BEHIND;
     #[cfg(wz_close_waits_place)]
     let served = served | KEPT_OUT;
+    #[cfg(feature = "listen")]
+    let served = served | BEHIND_OLDER | AHEAD;
     served
 };
 /// Every bit that says the face owes answers.
@@ -283,7 +302,10 @@ const OWES: usize = FINAL | REPLIES | ROW | ROOM;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = AMID_SHIFT
+const HEAD_SHIFT: u32 = LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32;
+/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`).
+#[cfg(wz_owes_answers)]
+const LINKS_SHIFT: u32 = AMID_SHIFT
     + cfg!(wz_holds_chains) as u32
     + cfg!(wz_leaves_answers) as u32
     + cfg!(wz_close_waits_place) as u32;
@@ -313,7 +335,8 @@ const _: () = {
             && TAIL_SHIFT >= HEAD_SHIFT + 3
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
-    assert!(DROPS_SHIFT + 4 <= usize::BITS);
+    // The count of the drops goes no further than its bits hold (`OwesMark::count_drop`).
+    assert!(DROPS_SHIFT + 3 <= usize::BITS);
 };
 
 /// What a face's mark said when it was read ([`OwesMark::word`]): a read of the face asks it of
@@ -350,7 +373,8 @@ impl Debts {
             not(wz_told_at_once),
             feature = "interest-answer",
             wz_leaves_answers,
-            wz_close_waits_place
+            wz_close_waits_place,
+            feature = "listen"
         ))]
         {
             self.0 & SERVED != 0
@@ -360,7 +384,8 @@ impl Debts {
             not(wz_told_at_once),
             feature = "interest-answer",
             wz_leaves_answers,
-            wz_close_waits_place
+            wz_close_waits_place,
+            feature = "listen"
         )))]
         {
             false
@@ -380,6 +405,21 @@ impl Debts {
     #[inline(always)]
     pub(super) fn kept_out(self) -> bool {
         self.0 & KEPT_OUT != 0
+    }
+
+    /// Whether the face's link is read behind an older one of its peer
+    /// ([`OwesMark::wait_older`]).
+    #[cfg(feature = "listen")]
+    #[inline(always)]
+    pub(super) fn behind_older(self) -> bool {
+        self.0 & BEHIND_OLDER != 0
+    }
+
+    /// Whether a new link of the peer waits for the face's to run dry ([`OwesMark::go_ahead`]).
+    #[cfg(feature = "listen")]
+    #[inline(always)]
+    pub(super) fn ahead(self) -> bool {
+        self.0 & AHEAD != 0
     }
 
     /// Whether the read owes a peer's Interest the rest of its answer
@@ -589,6 +629,31 @@ impl OwesMark {
     #[cfg(wz_leaves_answers)]
     pub(super) fn still_behind(&self) -> bool {
         self.note(0) & BEHIND != 0
+    }
+
+    /// Have the face's link read once every older one of its peer that goes ahead ran dry, by the
+    /// holder of the face's read slot.
+    #[cfg(feature = "listen")]
+    pub(super) fn wait_older(&self) {
+        self.note(BEHIND_OLDER);
+    }
+
+    /// The face's link waits for none of its peer's any more, by the holder of the read slot.
+    #[cfg(feature = "listen")]
+    pub(super) fn read_after_older(&self) {
+        self.take(BEHIND_OLDER);
+    }
+
+    /// Have the face's link tell once it ran dry, by the read of a new link of its peer.
+    #[cfg(feature = "listen")]
+    pub(super) fn go_ahead(&self) {
+        self.note(AHEAD);
+    }
+
+    /// The face's link ran dry after it was asked to go ahead, by the holder of its read slot.
+    #[cfg(feature = "listen")]
+    pub(super) fn ran_dry(&self) {
+        self.take(AHEAD);
     }
 
     /// Say another send's hold kept a write of the read's out, by the read.
@@ -1654,6 +1719,39 @@ mod tests {
         mark.leave_answer();
         mark.ready_link();
         assert!(!mark.word().behind(), "gone with its link");
+    }
+
+    /// The order of two links of one peer is no answer owed: each bit stands alone, has the row
+    /// served, moves none of the Finals kept beside it, and goes with the link. The CONTROL is a new
+    /// mark. Turned red by either bit laid over another, or left out of `SERVED` or `LINKS_OWN`.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_order_of_a_peers_links_is_two_bits_of_their_own_and_their_links() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().behind_older() && !mark.word().ahead(),
+            "CONTROL"
+        );
+        mark.wait_older();
+        assert!(mark.word().behind_older() && !mark.word().ahead() && mark.word().serves());
+        mark.go_ahead();
+        assert!(!mark.word().owes() && !mark.word().link_over() && !mark.word().looked_for());
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        mark.read_after_older();
+        assert!(!mark.word().behind_older() && mark.word().ahead() && mark.word().serves());
+        mark.ran_dry();
+        assert!(!mark.word().ahead() && !mark.word().serves());
+        mark.wait_older();
+        mark.go_ahead();
+        mark.ready_link();
+        assert!(
+            !mark.word().behind_older() && !mark.word().ahead(),
+            "gone with its link"
+        );
     }
 
     /// The end of the declarations a link owes has its Requests wait and is no answer owed: the
