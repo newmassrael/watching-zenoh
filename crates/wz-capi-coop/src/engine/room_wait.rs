@@ -162,7 +162,7 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
-    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+    #[cfg(all(feature = "push", wz_send_waits))]
     began: DropWait,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
@@ -229,16 +229,21 @@ pub(super) struct SendWait {
 
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
 /// however often it is asked: when it began, on the session's clock, zero before it did. A turn on a
-/// held send place is none of it (`Session::place_in_turn`): it ends with the write that holds the
-/// place, and not with what a peer takes.
-#[cfg(all(any(feature = "push", wz_face_writes), not(wz_one_link)))]
+/// held send place is of it too (`Session::place_in_turn`), so all a put is held for is one wait.
+#[cfg(all(
+    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    not(wz_one_link)
+))]
 pub(super) struct DropWait(core::cell::Cell<u64>);
 
 /// The one wait of a leg that may be dropped; `None` for one that may not be.
 #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
 pub(super) type Drops<'w> = Option<&'w DropWait>;
 
-#[cfg(all(any(feature = "push", wz_face_writes), not(wz_one_link)))]
+#[cfg(all(
+    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    not(wz_one_link)
+))]
 impl DropWait {
     /// A wait that has not begun.
     pub(super) const fn new() -> Self {
@@ -252,6 +257,15 @@ impl DropWait {
             self.0.set(now_us.max(1));
         }
         whole_us.saturating_sub(now_us.saturating_sub(self.0.get()))
+    }
+
+    /// What of `whole_us` a turn on a held send place may take at `now_us`: what is left of it, and
+    /// a look (`session_drive::LOOK_US`) where less is. The write that holds the place ends within
+    /// it, so a peer that takes what it is sent loses nothing to a wait spent on another.
+    #[cfg(all(wz_behind_waiters, wz_place_turns, not(wz_put_marks)))]
+    fn turn_us(&self, whole_us: u64, now_us: u64) -> u64 {
+        let look_us = wz_runtime_coop::session_drive::LOOK_US.min(whole_us);
+        self.left_us(whole_us, now_us).max(look_us)
     }
 
     /// When the wait began, or `now_us` where it has not: asked once, as the wait goes on by a
@@ -343,7 +357,7 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
-            #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+            #[cfg(all(feature = "push", wz_send_waits))]
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
@@ -402,7 +416,7 @@ impl SendWait {
 
     /// The wait of an answer where `answer`: one spent is refused alone, and leaves what the session
     /// holds for its link, each told its maker as sent, to the read (`Session::settle_unread`).
-    #[cfg(all(wz_behind_waiters, wz_replies_wait))]
+    #[cfg(all(wz_plans, wz_behind_waiters, wz_replies_wait))]
     pub(super) fn of_an_answer(self, answer: bool) -> Self {
         Self { answer, ..self }
     }
@@ -535,7 +549,7 @@ impl SendWait {
     }
 
     /// The message's one wait where it may be dropped, begun or not.
-    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+    #[cfg(all(feature = "push", any(wz_face_writes, wz_dial_alone)))]
     pub(super) const fn began(&self) -> &DropWait {
         &self.began
     }
@@ -1693,6 +1707,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         now_us.map_or(0, |now_us| wait.left_us(self.wait_before_drop_us, now_us))
     }
 
+    /// How long a message that may be dropped, whose one wait is `wait`, waits for its turn on the
+    /// held send place of the face at place `at` (`DropWait::turn_us`): no more than its link states.
+    #[cfg(all(wz_behind_waiters, wz_place_turns, not(wz_put_marks)))]
+    pub(super) fn turn_left_us(&self, at: usize, wait: &DropWait) -> u64 {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let now_us = Some(self.due.now_us());
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let now_us = self.live().map(|core| core.0.now_us());
+        let left_us = now_us.map_or(0, |now_us| wait.turn_us(self.wait_before_drop_us, now_us));
+        self.at_most_stated(Some(at), left_us)
+    }
+
     /// Whether a message that may be dropped is dropped on the face at place `at` for another's wait
     /// for its room (`BehindWaiters::drops`), asked with nothing of the session or the face held: at
     /// once where the link's peer is behind still with what it had as it was last waited for.
@@ -2401,6 +2427,22 @@ mod tests {
         assert_eq!(spent.left_us(100, 0), 100, "at the clock's start too");
         assert_eq!(spent.left_us(100, 101), 0);
         assert_eq!(spent.left_us(100, 9_000), 0);
+    }
+
+    /// A turn on a held place is of the message's one wait, and is a look where less of it is left:
+    /// none in a message that waits for nothing. Turned red by a turn of a whole wait of its own, or
+    /// by one that gives up beside a write that is ending.
+    #[cfg(all(feature = "push", wz_behind_waiters, wz_place_turns, not(wz_put_marks)))]
+    #[test]
+    fn a_turn_is_of_a_droppable_messages_one_wait() {
+        const LOOK_US: u64 = wz_runtime_coop::session_drive::LOOK_US;
+        let whole_us = 10 * LOOK_US;
+        let wait = super::DropWait::new();
+        assert_eq!(wait.turn_us(whole_us, 1_000), whole_us, "it begins");
+        assert_eq!(wait.turn_us(whole_us, 1_000 + 4 * LOOK_US), 6 * LOOK_US);
+        assert_eq!(wait.left_us(whole_us, 1_000 + 4 * LOOK_US), 6 * LOOK_US);
+        assert_eq!(wait.turn_us(whole_us, 1_000 + 20 * LOOK_US), LOOK_US);
+        assert_eq!(super::DropWait::new().turn_us(0, 1_000), 0);
     }
 
     /// Each send is given a name of its own, marked as one the count gave, in a build of one

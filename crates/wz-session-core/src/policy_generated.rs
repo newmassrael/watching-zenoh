@@ -1596,7 +1596,7 @@ impl HeldPublishDrop {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HELD_PUBLISH_DROP");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EveryFace)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::HeldFaces)
     }
 }
 
@@ -3282,8 +3282,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
         Original::Zenoh,
         "south-on-interest",
     ),
-    ("held-publish-drop", Original::ZenohC, "held-faces"),
-    ("held-publish-drop", Original::Zenoh, "held-faces"),
     ("write-filter-scope", Original::ZenohC, "peer-told"),
     ("write-filter-scope", Original::Zenoh, "peer-told"),
     ("querier-matching-includes", Original::ZenohC, "on"),
@@ -4151,7 +4149,6 @@ impl SessionPolicy {
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
-            held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
             write_filter_scope: Bound::inside(WriteFilterScope::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
@@ -4246,11 +4243,6 @@ impl SessionPolicy {
             self,
             Self::select_key_declaration_demand,
             KeyDeclarationDemand::STATED,
-        )?;
-        pick.select(
-            self,
-            Self::select_held_publish_drop,
-            HeldPublishDrop::STATED,
         )?;
         pick.select(
             self,
@@ -10109,20 +10101,10 @@ impl PolicyValue for HeldPublishDrop {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-        Self::HeldFaces as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-        Self::HeldFaces as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::EveryFace,
+        None => Self::HeldFaces,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -10137,35 +10119,8 @@ impl PolicyValue for HeldPublishDrop {
 
 impl HeldPublishDrop {
     /// Whether the build's environment states `held-publish-drop` (`WZ_POLICY_HELD_PUBLISH_DROP`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_HELD_PUBLISH_DROP").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::HeldFaces,
-            Original::Zenoh => Self::HeldFaces,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-            Original::Zenoh => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -12240,7 +12195,7 @@ impl TxHeldWait {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_HELD_WAIT");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-tx-held-wait"))
     }
 }
 
@@ -12282,7 +12237,7 @@ impl PolicyValue for TxHeldWait {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12307,6 +12262,12 @@ impl TxHeldWait {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl TxHeldWait {
+    /// Whether the build's environment states `tx-held-wait` (`WZ_POLICY_TX_HELD_WAIT`), which
+    /// then holds over the declared default.
+    pub const STATED: bool = option_env!("WZ_POLICY_TX_HELD_WAIT").is_some();
 }
 
 const _: () = assert!(
@@ -19981,7 +19942,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
-        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
         Statement::new("aggregate-filter-match", "equals"),
@@ -20009,7 +19970,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
         #[cfg(feature = "carries-handshake-sieve")]
@@ -20159,7 +20120,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
-        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
         Statement::new("aggregate-filter-match", "equals"),
@@ -21310,7 +21271,7 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21662,7 +21623,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -22029,7 +21990,7 @@ const OWN_ZENOH: [OwnValue; 119] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22381,7 +22342,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),

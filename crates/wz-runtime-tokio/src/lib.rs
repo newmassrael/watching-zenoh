@@ -1742,7 +1742,7 @@ pub(crate) mod iface_bind {
         not(any(target_os = "linux", target_os = "android"))
     ))]
     pub(crate) fn bind_socket_to_device<S>(_sock: &S, iface: &str) -> io::Result<()> {
-        log::warn!("wz: locator #iface={iface} ignored (SO_BINDTODEVICE is Linux/Android-only)");
+        log::warn!("locator #iface={iface} ignored (SO_BINDTODEVICE is Linux/Android-only)");
         Ok(())
     }
 
@@ -1751,7 +1751,7 @@ pub(crate) mod iface_bind {
     /// configured-but-unbound trap. Enable `locator-iface` to honour it.
     #[cfg(not(feature = "locator-iface"))]
     pub(crate) fn bind_socket_to_device<S>(_sock: &S, iface: &str) -> io::Result<()> {
-        log::warn!("wz: locator #iface={iface} ignored (build without the locator-iface feature)");
+        log::warn!("locator #iface={iface} ignored (build without the locator-iface feature)");
         Ok(())
     }
 

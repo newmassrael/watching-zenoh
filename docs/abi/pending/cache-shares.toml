@@ -1,12 +1,23 @@
 summary = '''
-The caches of a session's advanced publishers share its cache memory (`ADVANCED_CACHE_BYTES`) evenly,
-as many ways as caches are declared. A cache keeps more than its share while the memory has room; where
+The caches of a session's advanced publishers share its cache memory evenly, as many ways as caches are
+declared: `ADVANCED_CACHE_BYTES` and, once those are full, the bytes of each place the session has for an
+advanced subscriber (`ADVANCED_SUBSCRIBER_PENDING_BYTES`) while none is declared in it. A declaration
+takes the place's bytes back, and what the caches kept there moves to the bytes left. With no subscriber
+the caches of a session so keep up to 104 MiB together where a pointer is 64 bits (4 MiB and 100 places
+of 1 MiB, the defaults) and 36 MiB where it is 32 (32 places), if their `max_samples` ask for as much;
+before, a session's memory for them was 12 MiB. A sample longer than 1 MiB is kept in no place, only in
+the first 4 MiB. The pages samples have reached stay the session's until it closes, those of a cache
+that has since given bytes back among them. A cache keeps more than its share while the memory has room; where
 it has none, the cache furthest past its share lets its oldest samples go. Before, a full cache let go
 of its own samples alone, so once one had filled the memory a publisher declared later kept none, and
 answered a late subscriber's history with nothing. Now a cache may lose its oldest samples to another's
-put, though never one within its share. A publisher declared where the memory is full is no longer
-refused. The cache of a session with one alone, and one a program lent bytes of its own, are as before.
+put or to a subscriber's declaration, though never one within its share. One that has let its own go to keep to its share, and holds
+more than seven eighths of it, may let one more of its own go for its own put where the free room lies
+in pieces, and for a declaration the cache that keeps the most may, where it holds as much of its share. A sample longer than its cache's share, while the others are within theirs, is sent and not
+kept, and the log is told of it apart. The room of a put under way is in no share until it ends.
+A publisher or a subscriber declared where the memory is full of samples is not refused for it. A cache a
+program lent bytes of its own is as before.
 '''
 change = "meaning"
-reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a session's caches share its memory evenly, that one may borrow past its share, and that the one furthest past it gives first are the judgment of the owner's delegate, not of the owner.'''
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a session's caches share its memory evenly, that one may borrow past its share, that the one furthest past it gives first, and that together they borrow what no subscriber holds are the judgment of the owner's delegate, not of the owner.'''
 approved_by = "the owner's delegate, 2026-12-29"

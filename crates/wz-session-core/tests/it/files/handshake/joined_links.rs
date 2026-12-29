@@ -21,7 +21,8 @@ use wz_session_core::extqos::{
     encode_qos_ext, encode_qos_link_ext, qos_state_to_u64, QosLinkState,
 };
 use wz_session_core::link::{
-    BoxedLinkDriver, CloseWait, LinkKind, LinkSendOutcome, LinkSubject, TxSlot, TxSlotGrant,
+    BoxedLinkDriver, Carried, CloseWait, LinkKind, LinkSendOutcome, LinkSubject, TxSlot,
+    TxSlotGrant,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -140,7 +141,13 @@ impl BoxedLinkDriver for CountingLink {
         self.aborted.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn tx_offer_copied(&self, _: &[u8], _: Reliability, _: Priority) -> Option<LinkSendOutcome> {
+    fn tx_offer_copied(
+        &self,
+        _: &[u8],
+        _: Reliability,
+        _: Priority,
+        _: Carried,
+    ) -> Option<LinkSendOutcome> {
         (!self.busy.load(Ordering::SeqCst)).then(|| self.wrote())
     }
 }

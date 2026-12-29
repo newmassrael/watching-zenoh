@@ -249,6 +249,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_passes)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
@@ -704,8 +705,13 @@ fn main() {
     let send_legs = pushes || request_passes || request_after_take;
     // A get's issue that waits for its links' room with nothing of the session held, where a link
     // may be taken apart meanwhile, keeps the get standing by a leg of its own.
-    if (request_passes || request_after_take) && !in_place {
+    // The dial role's one face is told a request by the plan of the take that decides the get.
+    let request_planned = queries && dial_alone && plans && !in_place;
+    if ((request_passes || request_after_take) && !in_place) || request_planned {
         println!("cargo:rustc-cfg=wz_issue_waits");
+    }
+    if request_planned {
+        println!("cargo:rustc-cfg=wz_request_planned");
     }
     // A get's request is written to each face once the take that decided the get is let go of, as
     // a put's leg is, where another thread can stand behind the session's lock and each face's

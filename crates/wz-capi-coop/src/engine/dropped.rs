@@ -106,6 +106,69 @@ fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
     wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
 }
 
+/// Say in the log which nodes left owing an answer the gets of an owner's own that run out of their
+/// time by `now_us`, asked for replies on any key: an advanced subscriber's, of what the publishers
+/// hold. A line for each face that owes one its Final, read before the get ends, as the subscriber is
+/// told no more than that it did. A node behind a router is named by the router. A node that comes by
+/// a new link after that is asked again (`SessionApi::node_after`), and the program is told of nothing
+/// else that what one that stays silent holds may be missing.
+#[cfg(all(feature = "advanced", feature = "query"))]
+// Cold and out of line: only a get no node ended in its time comes here.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_unanswered<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &EngineState<L, C, Abi>,
+    now_us: u64,
+) {
+    let Some(gets) = core.app.tables.kept_pending_gets() else {
+        return;
+    };
+    let late = gets.iter().filter(|(_, row)| {
+        row.fate() == GetFate::Standing
+            && row.deadline() <= now_us
+            && row.gate().is_none()
+            && row.owner().is_some_and(|owner| !owner.is_querier())
+    });
+    for (_, row) in late {
+        let mut from = 0;
+        while let Some(at) = row.owed().next_owed(from) {
+            from = at.saturating_add(1);
+            #[cfg(feature = "group")]
+            if core.faces.kind(at) == Some(FaceKind::Group) {
+                let plan = group::NthGroup::at_place(at)
+                    .and_then(|nth| groups_of(&core.faces).plan(nth.row()));
+                let endpoint = plan.map_or("", |plan| plan.locator().endpoint());
+                say_unanswered(format_args!("a node of group {endpoint}"));
+                continue;
+            }
+            // The session's own queryables have a place past the faces', and are no node's.
+            let peer = (core.faces.face(at))
+                .and_then(|place| place.facts.get())
+                .and_then(|facts| facts.peer.as_ref());
+            if let Some(peer) = peer {
+                let mut nibbles = [b'0'; 32];
+                let node = hexadecimal(zid(peer), &mut nibbles);
+                say_unanswered(format_args!("node {node}"));
+            }
+        }
+    }
+}
+
+/// The one line of the log [`tell_unanswered`] writes of `node`.
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[cold]
+#[inline(never)]
+fn say_unanswered(node: core::fmt::Arguments<'_>) {
+    wz_session_core::diag_warn!(
+        "advanced subscriber: {node} was not done answering as its query timeout ran out: values it \
+         holds may be missing"
+    );
+}
+
 /// [`tell`] of `declare`, which the rows of face `face` refused.
 #[cfg(feature = "declare")]
 // Cold and out of line: no declaration the rows hold comes here.
