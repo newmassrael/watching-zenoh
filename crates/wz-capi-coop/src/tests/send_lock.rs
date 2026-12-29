@@ -55,6 +55,26 @@ fn a_read_that_finds_the_send_lock_held_is_told_by_its_holder_as_it_lets_go() {
     );
 }
 
+/// A look at the KeepAlives a read makes between two callbacks, while a send holds the lock the faces
+/// share, waits for no send and is made again at once. The CONTROL is a look that finds the lock free,
+/// whose next is due with a link's own tick. Turned red by a look that waits for the lock, which never
+/// returns, its holder being the test's own thread, or by one put off as if it had looked
+/// (`Session::send_keep_alives_due`).
+#[cfg(all(feature = "std", wz_keeps_between, wz_send_waits))]
+#[test]
+fn a_look_at_the_keep_alives_that_finds_the_send_lock_held_is_made_again_at_once() {
+    /// About a millisecond, the least a look lies ahead.
+    const AT_ONCE_US: u64 = 1_024;
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    assert!(
+        engine.keeps_beside_the_send_lock(false) > AT_ONCE_US,
+        "CONTROL"
+    );
+    assert_eq!(engine.keeps_beside_the_send_lock(true), AT_ONCE_US);
+    assert!(engine.keeps_beside_the_send_lock(false) > AT_ONCE_US);
+}
+
 /// A declaration made on another thread while the test's thread holds the session's send lock
 /// waits for it, and the session's own lock is free meanwhile: the holder takes it and lets it go.
 /// The test sees the declaring thread stand behind the lock (`is_awaited`) and finds nothing

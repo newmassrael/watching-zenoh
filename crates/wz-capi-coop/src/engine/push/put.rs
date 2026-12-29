@@ -740,7 +740,7 @@ fn kept_left_by(own: &KeptOwn<'_>) -> Option<wz_capi_port::LeftPut> {
 /// sends, as `LinkLeg::report`.
 #[cfg(all(wz_prepared_puts, wz_write_reports))]
 type KeptReport<'l> = Option<&'l link_report::ReportedLegs<'l>>;
-#[cfg(all(wz_prepared_puts, not(wz_write_reports)))]
+#[cfg(all(wz_prepared_puts, not(wz_write_reports), not(wz_keeps_puts)))]
 type KeptReport<'l> = core::marker::PhantomData<&'l ()>;
 
 /// [`KeptReport`], and the whole text of the put's key, which a leg kept for the end of a link's
@@ -3231,6 +3231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // anew.
         #[cfg(wz_kept_asks)]
         let reached = self.ask_of_kept(asked, reached, &mut narrowed)?;
+        #[cfg(not(wz_keeps_puts))]
         let beside = Self::kept_report(
             #[cfg(wz_kept_asks)]
             asked,
@@ -3238,7 +3239,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_keeps_puts)]
         let beside = KeptBeside {
             #[cfg(wz_write_reports)]
-            report: beside,
+            report: Self::kept_report(
+                #[cfg(wz_kept_asks)]
+                asked,
+            ),
             // SAFETY: as for the key above: the filter stands across its entity's put.
             text: unsafe { kept.text() },
         };
@@ -3281,7 +3285,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the legs of a write sent from its plan read beside it: the report it asks, if any.
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(wz_prepared_puts, any(wz_write_reports, not(wz_keeps_puts))))]
     #[inline(always)]
     fn kept_report<'l>(
         #[cfg(wz_kept_asks)] asked: Option<&'l direct::KeptAsks<'l>>,

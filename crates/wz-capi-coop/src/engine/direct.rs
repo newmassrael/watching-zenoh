@@ -1625,8 +1625,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// group's walk takes it again behind a call, to judge its members or to read what a member's
     /// row keeps (`EventSink::hold`), so unlike a link's its hold does not say that nothing was
     /// called: the KeepAlives are looked at, and the lock is let go of for one that may be due, as
-    /// none is sent under it.
-    #[cfg(all(wz_keeps_between, feature = "threads", feature = "group"))]
+    /// none is sent under it. So it is of a link's walk in the one-lock form, which takes the lock
+    /// again behind each call.
+    #[cfg(all(
+        wz_keeps_between,
+        feature = "threads",
+        any(feature = "group", wz_one_lock)
+    ))]
     fn goes_on_held(&mut self, now_ms: Option<u64>) {
         let due = &self.engine.due;
         if !due.keeps_in_read() {
@@ -3624,7 +3629,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // A build whose calls run on one thread has no program between the step and the look that follows
     // it, so its look alone brings the face up.
     #[cfg(all(feature = "listen", feature = "threads"))]
-    fn opens(&mut self, mut step: wz_session_core::thin_call::Step<'_>) {
+    fn opens(&mut self, step: wz_session_core::thin_call::Step<'_>) {
         let engine = self.engine;
         let face = engine.direct.get(self.records.face.at());
         #[cfg(not(feature = "group"))]
@@ -3640,15 +3645,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         #[cfg(wz_place_waits)]
-        self.sends(
-            true,
-            wz_session_core::thin_call::Step::new(&mut || {
-                if let Some(mut held) = engine.live() {
-                    engine.bring_up_ahead(&mut held.0, face, actions);
-                }
-                step.call();
-            }),
-        );
+        {
+            let mut step = step;
+            self.sends(
+                true,
+                wz_session_core::thin_call::Step::new(&mut || {
+                    if let Some(mut held) = engine.live() {
+                        engine.bring_up_ahead(&mut held.0, face, actions);
+                    }
+                    step.call();
+                }),
+            );
+        }
         #[cfg(wz_one_lock)]
         {
             self.take_again();
@@ -3871,8 +3879,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // that called nothing (`Self::held`), and a build of one thread knows whether a delivery ended.
     #[cfg(wz_keeps_between)]
     fn goes_on(&mut self, now_ms: Option<u64>) {
-        #[cfg(all(feature = "threads", feature = "group"))]
+        #[cfg(all(feature = "threads", feature = "group", not(wz_one_lock)))]
         if self.group.is_some() && self.held.is_some() {
+            self.goes_on_held(now_ms);
+            return;
+        }
+        #[cfg(wz_one_lock)]
+        if self.held.is_some() {
             self.goes_on_held(now_ms);
             return;
         }
@@ -14541,18 +14554,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left_us.min(self.due.keeps_left_us(now_us))
     }
 
+    /// How long after a look at the KeepAlives the next one is due, the look made while this thread holds
+    /// the session's send lock (`held`) or not.
+    #[cfg(all(test, feature = "std", wz_keeps_between, wz_send_lock))]
+    pub(crate) fn keeps_beside_the_send_lock(&self, held: bool) -> u64 {
+        let now_us = self.due.now_us();
+        let holder = held.then(|| self.send_held());
+        self.send_keep_alives_due(now_us);
+        drop(holder);
+        self.due.keeps_left_us(now_us)
+    }
+
     /// The turn of [`Self::keep_links`] whose time came: each established link's tick judged as its
     /// read's step judges it (`check_keepalive_deadline`), under the link's send place, and when
-    /// the first of them ends next held. A place another holds is tried at the next turn, which comes
-    /// at once: the read waits for no sender, whose own wait may be for what this read takes in.
+    /// the first of them ends next held. A place another holds, or what the form takes before one
+    /// (`Self::look_turn`), is tried at the next turn, which comes at once: the read waits for no
+    /// sender, whose own wait may be for what this read takes in.
     #[cfg(wz_keeps_between)]
     #[cold]
     #[inline(never)]
     fn send_keep_alives_due(&self, now_us: u64) {
         use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
+        let Some(_turn) = self.look_turn() else {
+            self.due.hold_keeps(now_us, 0);
+            return;
+        };
         let now_ms = self.pass_at(now_us, false, false).now_ms;
         #[cfg(wz_group_beside)]
-        let mut left_ms = self.keep_groups(now_ms, |_| now_ms).saturating_sub(now_ms);
+        let mut left_ms = self
+            .keep_groups(&_turn, now_ms, |_| now_ms)
+            .saturating_sub(now_ms);
         #[cfg(not(wz_group_beside))]
         let mut left_ms = u64::MAX;
         for face in self.direct.walked() {
@@ -14590,14 +14621,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the group waits behind them, and for the thread that sends the session's KeepAlives beside
     /// the read. When the first is due next, `u64::MAX` with none. A place another holds is passed
     /// over, as its holder may be a step that sends nothing, and is due as `held` says. What the
-    /// form takes before a place is taken first (`Self::place_turn`), as a send takes it: where the
+    /// form takes before a place is taken first, the caller's `turn`, as a send takes it: where the
     /// groups share the session's send lock, a send that has it finds no place held.
     #[cfg(wz_group_beside)]
-    fn keep_groups(&self, now_ms: u64, held: impl Fn(&DirectFace<L, C, Abi>) -> u64) -> u64 {
+    fn keep_groups(
+        &self,
+        turn: &row_site::PlaceTurn<'_, L, C, Abi>,
+        now_ms: u64,
+        held: impl Fn(&DirectFace<L, C, Abi>) -> u64,
+    ) -> u64 {
         if !self.joins_groups {
             return u64::MAX;
         }
-        let turn = self.place_turn();
         let mut due_ms = u64::MAX;
         for (_, face) in self.direct.group_rows() {
             due_ms = due_ms.min(match face.site.try_hold_send_under(turn.key()) {
@@ -14620,7 +14655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(feature = "lease-beside-read", feature = "paced-window")
     ))]
     pub(super) fn keep_groups_beside(&self, now_ms: u64) -> u64 {
-        self.keep_groups(now_ms, |face| {
+        self.keep_groups(&self.place_turn(), now_ms, |face| {
             #[cfg(wz_group_rings)]
             {
                 face.site.tell_reader_or_next();
@@ -14666,8 +14701,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A build whose read hands its records under a lock of the session's, or whose one face is the
-    /// dial role's, sends its KeepAlives at each step alone.
+    /// A build whose sends share a lock and end in their calls, or whose one face is the dial
+    /// role's, sends its KeepAlives at each step alone.
     #[cfg(not(wz_keeps_between))]
     #[inline(always)]
     #[allow(
@@ -24534,10 +24569,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_kept(face, &store) || told
     }
 
-    /// What a read of a link beside its steps takes before the link's send place, as every send takes
-    /// it: one that holds what the faces share finds no place held then. `None` while a send holds it,
-    /// which this read does not wait for.
-    #[cfg(wz_reads_on)]
+    /// What a read of a link beside its steps, and a KeepAlive sent beside them, takes before the link's
+    /// send place, as every send takes it: one that holds what the faces share finds no place held then.
+    /// `None` while a send holds it, which the read does not wait for.
+    #[cfg(any(wz_reads_on, wz_keeps_between))]
     #[inline(always)]
     fn look_turn(&self) -> Option<row_site::PlaceTurn<'_, L, C, Abi>> {
         #[cfg(wz_place_waits)]
