@@ -503,7 +503,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
 
     const UNREAD: &str = "{ adminspace: { enabled: true }, \
-                            transport: { unicast: { accept_pending: 4711 } } }";
+                            transport: { unicast: { accept_pending: 4711, bogus: 1 } } }";
     for session in 0..2 {
         assert_ne!(open(UNREAD, &[]), Z_OK, "the chain is refused");
         assert_eq!(handed.get(), session, "the document alone tells nothing");
@@ -514,7 +514,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
             Some(&(
                 ZEXT_LOG_LEVEL_WARN,
                 "z_open: the config's document states what this session does not read: \
-                 adminspace, transport/unicast"
+                 transport/unicast, adminspace/enabled, transport/unicast/accept_pending"
                     .to_owned()
             ))
         );
