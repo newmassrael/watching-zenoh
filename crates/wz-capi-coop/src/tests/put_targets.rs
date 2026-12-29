@@ -1300,7 +1300,7 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
 /// listener was told of the loss before the put wakes, and where the put's own write meets the reset
 /// first. CONTROL: the link was lost inside the wait, and
 /// told of there in the first order alone. Turned red by a wait on several links that tells the loss
-/// of one as a failure of a link unknown (`Session::note_went_at`), as one of the link that stood, or
+/// of one as a failure of a link unknown (`Session::note_went`), as one of the link that stood, or
 /// twice (`SendWait::told_lost`), and by an end kept for one link of the session alone.
 #[cfg(all(feature = "call-cause", not(wz_in_place)))]
 #[test]

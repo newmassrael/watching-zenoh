@@ -1675,8 +1675,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Note the links that went of those at the places `asked` a message of the calling thread's
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
-    /// gone, where others of them took the message or refused it. The sends of the pass noted `told`
-    /// of them as they failed: those are counted already, whichever they were.
+    /// gone, or says that it takes no more, where others of them took the message or refused it; and
+    /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
+    /// are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
@@ -1692,22 +1693,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
+        let mut unsaid = told == 0;
+        let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
             #[cfg(not(wz_dial_alone))]
             let went = alone || self.link_went(at, asked);
             #[cfg(wz_dial_alone)]
             let went = alone;
-            if went {
+            let lost = self.lost_at(at);
+            if went || lost.is_some() {
                 if told == 0 {
-                    self.note_went_at(at);
+                    self.note_link_at(at, lost.unwrap_or(unknown));
+                    unsaid = false;
                 } else {
                     told = told.saturating_sub(1);
                 }
             }
             match next(from) {
                 Some(then) => (at, from) = then,
-                None => return,
+                None => break,
             }
+        }
+        if unsaid {
+            wz_session_core::write_failure::on_link(None, unknown);
         }
     }
 
