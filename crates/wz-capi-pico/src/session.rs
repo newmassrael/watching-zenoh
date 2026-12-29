@@ -1312,8 +1312,42 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
 pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
     Some(match engine.shut()? {
         wz_capi_coop::Shut::Closed => Z_ERR_SESSION_CLOSED,
-        wz_capi_coop::Shut::InCall => Z_ERR_TRANSPORT_TX_FAILED,
+        wz_capi_coop::Shut::InCall => refused_in_call(),
     })
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a door on a thread inside a call the session's own
+/// transport makes into the program, told as the state the session is in.
+#[cfg(feature = "call-cause")]
+#[cold]
+#[inline(never)]
+pub(crate) fn refused_in_call() -> ZResult {
+    crate::call_cause::because(
+        Z_ERR_TRANSPORT_TX_FAILED,
+        crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState),
+    )
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a door on a thread inside a call the session's own
+/// transport makes into the program.
+#[cfg(not(feature = "call-cause"))]
+#[inline(always)]
+pub(crate) const fn refused_in_call() -> ZResult {
+    Z_ERR_TRANSPORT_TX_FAILED
+}
+
+/// `code`, what the undeclaration of an entity or a key on `engine` answers, told as
+/// [`refused_in_call`] where the thread is inside such a call, which leaves the row to the session's
+/// next step.
+#[inline(always)]
+pub(crate) fn undeclared(engine: &Engine, code: ZResult) -> ZResult {
+    if cfg!(feature = "call-cause")
+        && code == Z_ERR_TRANSPORT_TX_FAILED
+        && engine.is_in_program_call()
+    {
+        return refused_in_call();
+    }
+    code
 }
 
 /// `code`, what the engine's refusal of a door reads as, or `Z_ERR_TRANSPORT_TX_FAILED` where the
@@ -1324,7 +1358,7 @@ pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
 #[inline(always)]
 pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
     if engine.is_in_program_call() && code == Z_ERR_SESSION_CLOSED {
-        Z_ERR_TRANSPORT_TX_FAILED
+        refused_in_call()
     } else {
         code
     }
@@ -10344,7 +10378,7 @@ unsafe fn closing_handle<'a>(
     }
     // The close would wait for what the frames below this call hold.
     if engine_ref(handle).is_in_program_call() {
-        return Err(Z_ERR_TRANSPORT_TX_FAILED);
+        return Err(refused_in_call());
     }
     Ok(handle)
 }

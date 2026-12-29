@@ -581,12 +581,17 @@ impl DeclaredKeyexpr {
         // SAFETY: the key is let go of once, here, its own drop never run, and the engine it holds
         // stands until it is dropped below.
         let unsent = unsafe { key.let_go(key.engine.as_deref()) };
-        drop(key.engine.take());
-        if unsent {
+        let code = if unsent {
             Z_ERR_TRANSPORT_TX_FAILED
         } else {
             Z_OK
-        }
+        };
+        let told = key
+            .engine
+            .as_deref()
+            .map_or(code, |engine| crate::session::undeclared(engine, code));
+        drop(key.engine.take());
+        told
     }
 
     /// Give back the hold of the declaration and the text the key keeps, to `engine`, the engine
