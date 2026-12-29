@@ -1344,9 +1344,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
     /// (`parked`). It is kept in the room its walk took before it was read
     /// (`EventSink::leaves_request`), so none is refused for want of any. `held` handed back for a
-    /// Request dispatched now: one the link owes nothing before, one whose key does not
-    /// resolve, which its dispatch answers as it comes, and one that came to wait only since its walk
-    /// asked and that no room is left for, whose answer is owed as one owed during its dispatch is.
+    /// Request dispatched now, which goes before no Request kept: one the link owes nothing before, one
+    /// that came to wait only since its walk asked and that no room is left for, none being kept before
+    /// it, and one whose key names nothing, whose dispatch asks no queryable. One that stands behind
+    /// those kept and cannot be, read by a walk that leaves nothing where it lies (a lean link's), is
+    /// refused.
     // Out of line: the key's room lies in this frame alone, not in the frame of every Request's
     // hand.
     #[cfg(wz_owes_answers)]
@@ -1364,6 +1366,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return Some(held);
         }
         let Some(kept) = taken.or_else(|| self.engine.room_for_request(wire.len())) else {
+            if self.row.words.owes.word().keeps_requests() {
+                self.refuse_unread(held, record);
+                return None;
+            }
             return Some(held);
         };
         let from = super::parked::Origin {
@@ -1373,15 +1379,54 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             priority: record.priority(),
         };
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
-        let took = {
+        let past = {
             let mut hand = held.0.hand();
-            let key = hand.request_key(self.records.face, record, &mut room);
-            key.is_some_and(|key| kept.keep(from, key, wire))
+            match hand.request_key(self.records.face, record, (&mut room).into()) {
+                Some(key) => (!kept.keep(from, key, wire)).then_some(key.len()),
+                None => return self.keep_long(held, record, kept, from),
+            }
         };
-        if !took {
-            return Some(held);
+        match past {
+            Some(len) => self.refuse_long(held, record, len),
+            None => self.row.words.owes.keep_requests(),
         }
-        self.row.words.owes.keep_requests();
+        None
+    }
+
+    /// [`Self::keep_request`] of one whose key that body's room does not hold: composed in the longer
+    /// row of this frame. One past that too is refused (`Self::refuse_long`), as its dispatch would
+    /// go before the Requests kept, and one whose key names nothing is dispatched now.
+    // Cold and out of line, for the longer row's sake.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    fn keep_long(
+        &mut self,
+        mut held: LiveCore<'a, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+        kept: super::parked::Room<'_>,
+        from: super::parked::Origin,
+    ) -> Option<LiveCore<'a, L, C, Abi>> {
+        use wz_session_core::wireexpr_resolve::LongKeyexprRow;
+        let (Some(wire), Some(len)) = (
+            record.request_wire(),
+            self.request_key_len(&mut held, record),
+        ) else {
+            return Some(held);
+        };
+        let took = len <= LongKeyexprRow::CAPACITY && {
+            let mut room = LongKeyexprRow::new_static();
+            let mut hand = held.0.hand();
+            match hand.request_key(self.records.face, record, (&mut room).into()) {
+                Some(key) => kept.keep(from, key, wire),
+                None => return Some(held),
+            }
+        };
+        if took {
+            self.row.words.owes.keep_requests();
+        } else {
+            self.refuse_long(held, record, len);
+        }
         None
     }
 
@@ -2929,7 +2974,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn request_long(
         &mut self,
-        mut held: LiveCore<'_, L, C, Abi>,
+        held: LiveCore<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
         len: usize,
     ) -> bool {
@@ -2938,6 +2983,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let mut room = LongKeyexprRow::new_static();
             return self.request_in(held, record, AskedAt::Lent(Some((&mut room).into())));
         }
+        self.refuse_long(held, record, len);
+        false
+    }
+
+    /// Refuse the Request `record`, whose key of `len` bytes is past the longest the session composes,
+    /// under `held`: told in the log, and answered as `Self::refuse_unread` says.
+    #[cfg(feature = "queryable")]
+    #[cold]
+    fn refuse_long(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+        len: usize,
+    ) {
         super::dropped::tell(
             &mut held.0,
             self.records.face,
@@ -2945,13 +3004,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             self.sender(),
             wz_session_core::dropped::Dropped::KeyLength(len),
         );
+        self.refuse_unread(held, record);
+    }
+
+    /// Answer the Request `record`, which no queryable is asked, an Err before its Final, which alone
+    /// would read as an answer of nothing. `held` is let go of first.
+    #[cfg(feature = "queryable")]
+    #[cold]
+    fn refuse_unread(&self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         drop(held);
         if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
             let qos = self.engine.wire_dialect.final_qos(qos);
             self.records.leave_refused(rid, qos);
             self.records.refuse_with_err();
         }
-        false
     }
 
     /// The one body of [`Self::request`]: the query of `record` read off `at` under `held`, then
