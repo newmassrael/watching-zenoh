@@ -105,24 +105,33 @@ fn an_open_reads_each_answer_whenever_it_comes() {
 
 /// An open that waits over datagrams, one of whose handshake's four messages is lost, dials its peer
 /// again a second after it over a link of its own, and is made: whichever of the four was lost, and
-/// with no more than its one link up at the peer. CONTROL: with none lost the open spends none of its
-/// time. Turned red by an open that waits for one answer all of its time
-/// (`UnicastLink::ask_in_turns`), which ends unanswered.
+/// with no more than its one link up at the peer. A peer that runs one handshake of a taken link at a
+/// time holds the second dial on its port until the first handshake's second is over, and takes it
+/// in the step that ends that handshake. CONTROL: with none lost the open spends none of its time.
+/// Turned red by an open that waits for one answer all of its time (`UnicastLink::ask_in_turns`),
+/// which ends unanswered, and by ports let go only as the next wait is made
+/// (`Session::session_turn`), whose step answers that nothing is due with the peer in their book.
 #[cfg(feature = "udp-listen")]
 #[test]
 fn an_open_over_datagrams_dials_again_where_a_message_of_its_handshake_was_lost() {
     const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
     let listener = SocketAddr::new(SESSION_HOST, 7447);
     let dialler = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
-    for lost in [None, Some(0), Some(1), Some(2), Some(3)] {
+    let stated = client_config();
+    let (admitted, wait_ms) = (stated.accept_pending, u64::from(stated.idle_wait_ms));
+    let cells = [1, admitted]
+        .into_iter()
+        .flat_map(|pending| [None, Some(0), Some(1), Some(2), Some(3)].map(|at| (pending, at)));
+    for (pending, lost) in cells {
         let named = lost.map(|at: usize| HANDSHAKE[at]);
         each_seed(|seed| {
-            let cell = format!("seed {seed:#x}, lost {named:?}");
+            let cell = format!("seed {seed:#x}, {pending} at once, lost {named:?}");
             let sim = Sim::new(seed);
             let peer = sim.open_ip(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
+                        accept_pending: pending,
                         ..config
                     })
                     .listen(vec![format!("udp/{listener}")]),
@@ -161,7 +170,14 @@ fn an_open_over_datagrams_dials_again_where_a_message_of_its_handshake_was_lost(
             if lost.is_none() {
                 assert_eq!(spent_ms, 0, "CONTROL: {cell}");
             }
-            assert!(spent_ms <= 1_010, "{cell}: {spent_ms} ms");
+            // The first handshake is under way at the peer where it answered the InitSyn, or could
+            // have: it ends at the peer's first step past its second, one wait after it.
+            let waits_ms = if pending == 1 && matches!(lost, Some(1 | 2)) {
+                wait_ms
+            } else {
+                0
+            };
+            assert!(spent_ms <= 1_010 + waits_ms, "{cell}: {spent_ms} ms");
             drop(turned);
             sim.turns_to_rest();
             sim.reads_until(&peer, &cell, || peer.faces_up() == 1);

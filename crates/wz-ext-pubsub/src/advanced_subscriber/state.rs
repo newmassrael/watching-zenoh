@@ -4039,13 +4039,30 @@ impl State {
     /// [`Self::silent_every`] gives up every publisher's.
     #[cfg(feature = "engine-host")]
     pub(super) fn asks_silent(&mut self, tag: SourceTag) -> Option<AskedMore> {
-        let (source, state) = self.sources.tagged_mut(tag)?;
+        let (_, state) = self.sources.tagged_mut(tag)?;
         if state.pending_queries > 1 && state.attempt.step() == 0 {
             state.attempt.over();
             state.pending_queries = 0;
         }
         state.attempt.again();
         state.pending_queries += 1;
+        self.asked_more(tag)
+    }
+
+    /// What is asked again for the source `tag` names, a get of its own not having reached the node
+    /// that keeps it: none for what a subscriber that recovers nothing would ask as a hole.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn asks_unasked(&mut self, tag: SourceTag) -> Option<AskedMore> {
+        let recovers = self.retransmission;
+        self.asked_more(tag)
+            .filter(|asked| recovers || matches!(asked, AskedMore::History(_)))
+    }
+
+    /// What the source `tag` names lacks: what follows its last sample by its number, or its whole
+    /// history where nothing of it was handed on.
+    #[cfg(feature = "engine-host")]
+    fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
         Some(match source {
             SourceKey::Sequenced(source) if state.delivers => AskedMore::Hole(RecoveryRequest {
                 source: *source,

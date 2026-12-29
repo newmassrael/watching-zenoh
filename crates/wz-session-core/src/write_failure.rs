@@ -184,6 +184,13 @@ pub fn mark_noted() {
     ANY.store(true, Ordering::Relaxed);
 }
 
+/// Whether the calling thread's write noted a link that did not take it, which no door told yet.
+#[cold]
+#[inline(never)]
+pub fn noted() -> bool {
+    bits_of(FAILED.read()) != 0
+}
+
 /// What a thread's notes held as a callback of the program's began ([`set_aside`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Aside(u64);
@@ -253,8 +260,11 @@ mod tests {
         forget();
         assert_eq!(take(), None, "the write was answered as sent");
 
+        assert!(!noted());
         on_link(Some(0), ROOM);
+        assert!(noted());
         let before = set_aside();
+        assert!(!noted());
         assert_eq!(take(), None, "a callback starts with none");
         on_link(Some(9), RESET);
         put_back(before);

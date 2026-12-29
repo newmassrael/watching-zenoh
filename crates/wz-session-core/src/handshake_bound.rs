@@ -90,7 +90,16 @@ const SHM_COUNTERS: usize = 1 + 8 * U16;
 /// low latency, compression, the patch level and the region name
 /// (`commons/zenoh-protocol/src/transport/init.rs` @ `pub type RegionName = zextzbuf!(0x8, false);`,
 /// `commons/zenoh-protocol/src/core/region.rs` @ `pub const MAX_LEN: usize = 32;`).
-const INIT_EXTENSIONS: usize = UNIT + Z64 + UNIT + UNIT + Z64 + zbuf(MAX_REGION_NAME_LEN);
+const INIT_EXTENSIONS: usize =
+    UNIT + Z64 + UNIT + UNIT + Z64 + zbuf(MAX_REGION_NAME_LEN) + INIT_DICTIONARY;
+
+/// The digest of the key-id dictionary a wz node announces beside them, in a build that reads it
+/// (`crate::extkeytable`): wz's own, on no Init of the release.
+const INIT_DICTIONARY: usize = if cfg!(feature = "shared-key-ids") {
+    Z64
+} else {
+    0
+};
 
 /// The extensions every Open may carry beside its shared memory and multilink: QoS, low latency,
 /// compression and the remote bound
@@ -230,12 +239,17 @@ mod tests {
             "a body of 134, two length bytes"
         );
         assert_eq!(SHM_COUNTERS, 25);
-        assert_eq!(INIT_EXTENSIONS, 1 + 10 + 1 + 1 + 10 + 34);
+        let own = if cfg!(feature = "shared-key-ids") {
+            10
+        } else {
+            0
+        };
+        assert_eq!(INIT_EXTENSIONS, 1 + 10 + 1 + 1 + 10 + 34 + own);
         assert_eq!(OPEN_EXTENSIONS, 13);
-        assert_eq!(INIT_SYN_MAX_BYTES, 22 + 57 + 7 + 71);
+        assert_eq!(INIT_SYN_MAX_BYTES, 22 + 57 + own + 7 + 71);
         assert_eq!(
             INIT_ACK_MAX_BYTES,
-            22 + COOKIE + 57 + 16 + 137,
+            22 + COOKIE + 57 + own + 16 + 137,
             "the InitAck carries the cookie and the widest extensions"
         );
         assert_eq!(OPEN_SYN_MAX_BYTES, 15 + COOKIE + 13 + 36 + 67);

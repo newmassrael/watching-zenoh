@@ -432,6 +432,24 @@ mod tests {
         assert_eq!(GetsOwner::of_querier(&place), GetsOwner::of_querier(&place));
     }
 
+    /// The column at a place is an owner of its own, and the one that asks again. Turned red by a
+    /// name that folds a column and its place, or by any other owner that asks again.
+    #[test]
+    fn a_column_alone_asks_again() {
+        let place = 7u32;
+        let column = GetsOwner::of_column(&place);
+        assert_eq!(column, GetsOwner::of_column(&place));
+        assert_ne!(column, GetsOwner::of_place(&place));
+        assert!(column.asks_again() && !column.is_querier());
+        for other in [
+            GetsOwner::of_place(&place),
+            GetsOwner::of_querier(&place),
+            GetsOwner::of_filter(7),
+        ] {
+            assert!(!other.asks_again());
+        }
+    }
+
     /// Metadata read into parts and back is the metadata it was, slot for slot, apart from an
     /// unstated QoS, which the parts state as the default the wire leaves out.
     #[test]
