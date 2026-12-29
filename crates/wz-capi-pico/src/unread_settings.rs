@@ -16,7 +16,7 @@ use crate::config::{
     SCOUTING_TIMEOUT_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     Z_CONFIG_SESSION_ZID_KEY,
 };
-use crate::session::{names_no_link, OpenConfig, OpenReading, ReadEndpoints};
+use crate::session::{names_no_link, OpenReading};
 use crate::told_names::tell as tell_names;
 
 /// pico `Z_CONFIG_SCOUTING_WHAT_KEY`, which a build without scouting has no name of.
@@ -72,16 +72,7 @@ const NO_READER_RUNTIME_LIMITS: &[&str] = &[
 /// A config as its open read it, for the judgement of its keys.
 struct Read<'r, 'cfg> {
     cfg: &'r ConfigState,
-    open: &'r OpenConfig<'cfg>,
-    /// What a build with a TLS link judges its keys by.
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    endpoints: &'r ReadEndpoints<'cfg>,
-    /// Whether the open scouts for its node.
-    scouts: bool,
+    reading: &'r OpenReading<'r, 'cfg>,
 }
 
 impl<'r, 'cfg> Read<'r, 'cfg> {
@@ -97,15 +88,17 @@ impl<'r, 'cfg> Read<'r, 'cfg> {
             crate::protections::USER_KEY | crate::protections::PASSWORD_KEY => true,
             // A session that names a link scouts for none, which is what `false` asks.
             MULTICAST_SCOUTING_KEY => {
-                names_no_link(self.cfg, self.open) || self.cfg.get(key) == Some("false")
+                names_no_link(self.cfg, self.reading.open) || self.cfg.get(key) == Some("false")
             }
-            MULTICAST_LOCATOR_KEY | SCOUTING_TIMEOUT_KEY | SCOUTING_WHAT_KEY => self.scouts,
+            MULTICAST_LOCATOR_KEY | SCOUTING_TIMEOUT_KEY | SCOUTING_WHAT_KEY => self.reading.scouts,
             crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY
             | crate::config::Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY => {
-                self.scouts || self.open.dials() != 0
+                self.reading.scouts || self.reading.open.dials() != 0
             }
             crate::config::Z_CONFIG_LISTEN_TIMEOUT_KEY
-            | crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY => self.open.listen.is_some(),
+            | crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY => {
+                self.reading.open.listen.is_some()
+            }
             #[cfg(any(
                 feature = "tls-mbedtls",
                 feature = "transport-link-tls",
@@ -113,7 +106,12 @@ impl<'r, 'cfg> Read<'r, 'cfg> {
             ))]
             crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY
                 ..=crate::config::Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY => {
-                crate::tls_config::reads_session_key(self.cfg, self.open, self.endpoints, key)
+                crate::tls_config::reads_session_key(
+                    self.cfg,
+                    self.reading.open,
+                    self.reading.endpoints,
+                    key,
+                )
             }
             #[cfg(feature = "config-limits")]
             crate::config_limits::ZEXT_CONFIG_LIMITS_KEY => true,
@@ -130,7 +128,7 @@ impl<'r, 'cfg> Read<'r, 'cfg> {
     /// a peer whatever its mode says (`crate::session::open_config`).
     fn is_peer_for_its_listener(&self) -> bool {
         let mode = self.cfg.get(Z_CONFIG_MODE_KEY);
-        self.open.listen.is_some() && mode.is_some_and(|mode| mode != "peer")
+        self.reading.open.listen.is_some() && mode.is_some_and(|mode| mode != "peer")
     }
 }
 
@@ -141,17 +139,7 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
     #[cfg(feature = "config-document")]
     crate::protections::unread(cfg, reading.open)
         .tell("z_open: the config's document states what this session does not read: ");
-    let read = Read {
-        cfg,
-        open: reading.open,
-        #[cfg(any(
-            feature = "tls-mbedtls",
-            feature = "transport-link-tls",
-            feature = "transport-link-quic"
-        ))]
-        endpoints: reading.endpoints,
-        scouts: reading.scouts,
-    };
+    let read = Read { cfg, reading };
     let keys = read.unread_keys();
     tell_names(
         "z_open: the config holds keys this session does not read: ",
@@ -230,6 +218,7 @@ pub(crate) fn tell_task_attributes(door: &str) {
 mod tests {
     use super::*;
     use crate::result::Z_OK;
+    use crate::session::ReadEndpoints;
     use alloc::vec::Vec;
 
     fn config(keys: &[(u8, &str)]) -> ConfigState {
@@ -245,16 +234,12 @@ mod tests {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
         let mut endpoints = ReadEndpoints::unread();
         endpoints.fill(&open, None, false);
+        let mut reading = OpenReading::unasked(&open, &mut endpoints, None, cfg.policies.policy());
+        reading.scouts =
+            names_no_link(cfg, &open) && cfg.get(MULTICAST_SCOUTING_KEY) != Some("false");
         let read = Read {
             cfg,
-            open: &open,
-            #[cfg(any(
-                feature = "tls-mbedtls",
-                feature = "transport-link-tls",
-                feature = "transport-link-quic"
-            ))]
-            endpoints: &endpoints,
-            scouts: names_no_link(cfg, &open) && cfg.get(MULTICAST_SCOUTING_KEY) != Some("false"),
+            reading: &reading,
         };
         let mut keys: Vec<u8> = read.unread_keys().collect();
         keys.sort_unstable();
