@@ -3032,18 +3032,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// How long `put`, droppable where `droppable`, waits where the room it needs is an all-or-none
-    /// put's (`SessionLinkActions::room_is_anothers`), some of the link's room being `promised`:
-    /// the wait of its class, as its send waits for the link's room. `None` where it need not wait.
+    /// How long `message` waits where the room it needs is an all-or-none put's
+    /// (`SessionLinkActions::room_is_anothers`), some of the link's room being `promised`: the wait
+    /// of its class, as its send waits for the link's room. `None` where it need not wait.
     #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
-    pub(super) fn behind_whole_put_us(
-        &self,
-        put: &GroupPut<'_>,
-        droppable: bool,
-        promised: bool,
-    ) -> Option<u64> {
+    pub(super) fn behind_whole_put_us(&self, message: GroupMessage, promised: bool) -> Option<u64> {
         let queue = &self.actions.params.tx_queue;
-        let wait_us = if droppable {
+        let wait_us = if message.droppable {
             queue.wait_before_drop_us
         } else {
             queue.wait_before_close_us
@@ -3051,8 +3046,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         (self.is_live()
             && self
                 .actions
-                .room_is_anothers(put.reliable, put.priority, promised))
+                .room_is_anothers(message.reliable, message.priority, promised))
         .then_some(wait_us)
+    }
+
+    /// What a get's message to the group rides and waits as: its query of `qos`, or the Interest of
+    /// a get of tokens, which states none.
+    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "query"))]
+    pub(super) fn asked_as(&self, qos: Option<wz_session_core::sample::QosLevel>) -> GroupMessage {
+        let reliable = true;
+        let congestion = qos
+            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
+            .congestion();
+        GroupMessage {
+            reliable,
+            priority: qos.map_or(Priority::Control, |qos| qos.priority()),
+            droppable: self.actions.params.tx_queue.drops(reliable, congestion),
+        }
     }
 
     /// What the group, whose row lies at place `at`, answers a pass of the put of `leg` sent to
@@ -5349,6 +5359,28 @@ pub(super) fn gone_of<K: KeyBacking>(facts: &Retracting<K>) -> Gone<'_> {
         key: facts.key(),
         wire: facts.wire_form().into(),
     }
+}
+
+/// What a message to a group rides and waits as, for a sender that asks whether the room it needs
+/// is an all-or-none put's (`GroupTx::behind_whole_put_us`).
+#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
+#[derive(Clone, Copy)]
+pub(super) struct GroupMessage {
+    pub(super) reliable: bool,
+    pub(super) priority: Priority,
+    /// Whether it may be dropped for want of room (`TxQueueConf::drops`).
+    pub(super) droppable: bool,
+}
+
+#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, wz_plans))]
+impl GroupMessage {
+    /// What a plan's leg tells a group: declarations, retractions and Interests, on the Control
+    /// band. None of them is told again once lost, so the leg waits as one that may not be dropped.
+    pub(super) const TOLD: Self = Self {
+        reliable: true,
+        priority: Priority::Control,
+        droppable: false,
+    };
 }
 
 /// One publication the session puts on its groups.
