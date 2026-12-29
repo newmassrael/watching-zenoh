@@ -1077,6 +1077,8 @@ const JOIN_LEFT: usize = 8;
 const JOIN_AWAITED: usize = 16;
 /// A JOIN left that the member table is yet to be told of (`GroupHost::joined_beside`).
 const JOIN_UNTOLD: usize = 32;
+/// Beside [`JOIN_AWAITED`]: the next message takes the JOIN ahead however lately the last left.
+const JOIN_SOON: usize = 64;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1349,6 +1351,12 @@ impl RowCells {
     /// Owe `what` behind the JOIN a member met waits for.
     fn await_join(&self, what: usize) {
         self.awaits.fetch_or(what, Ordering::AcqRel);
+    }
+
+    /// A member met drops all this session sends until a JOIN of it, which the next message takes
+    /// ahead where `soon` (`MulticastDispatcher::tells_owed_join`).
+    fn member_awaits_join(&self, soon: bool) {
+        self.await_join(JOIN_AWAITED | if soon { JOIN_SOON } else { 0 });
     }
 
     /// Whether any of `what` is marked.
@@ -3233,17 +3241,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// [`Self::join_if_awaited`], where one is: not within `JOIN_APART_MS` of the last that answered
-    /// a member, so a program that sends without end beside members that open without end sends one
-    /// an interval. The beacon and the JOIN the session opened with answer none, and hold it back
-    /// from nothing.
+    /// [`Self::join_if_awaited`], where one is: at once for a member never met before, and for those
+    /// that open again and again not within `JOIN_APART_MS` of the last that answered a member, so a
+    /// program that sends without end beside them sends one an interval. The beacon and the JOIN the
+    /// session opened with answer none, and hold it back from nothing.
     #[cold]
     #[inline(never)]
     fn join_met(&self) {
         use wz_session_core::multicast_dispatch::JOIN_APART_MS;
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
         let answered_ms = self.steps.answered_ms.get();
-        if answered_ms.is_none_or(|last_ms| now_ms >= last_ms.saturating_add(JOIN_APART_MS)) {
+        if self.cells().awaits(JOIN_SOON)
+            || answered_ms.is_none_or(|last_ms| now_ms >= last_ms.saturating_add(JOIN_APART_MS))
+        {
             // The step's own JOIN, due later, is let go of and what waited behind this one goes.
             self.join_or_owe();
             self.arm_row();
@@ -3717,7 +3727,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// every frame of a node whose JOIN it has not heard.
     fn join_at_once(&self) -> bool {
         // A member met from here on may join the group behind it, and awaits another.
-        let met = self.cells().take_awaits(JOIN_AWAITED);
+        let met = self.cells().take_awaits(JOIN_AWAITED | JOIN_SOON);
         let sent = self.actions.send_join(self.row.params());
         if !sent {
             self.cells().await_join(met);
@@ -4479,8 +4489,8 @@ where
     // Every message of the session leaves by the row's send part (`GroupTx::join_if_awaited`).
     const JOINS_AHEAD: bool = true;
 
-    fn join_awaited(&mut self) {
-        self.shared.await_join(JOIN_AWAITED);
+    fn join_awaited(&mut self, soon: bool) {
+        self.shared.member_awaits_join(soon);
     }
 
     fn joined_beside(&mut self) -> Option<bool> {
@@ -5012,11 +5022,8 @@ impl<
     /// Whether a member met is still to hear a JOIN of this session, and drops all else it sends.
     /// Under the session's lock.
     pub(super) fn awaits_join(&self) -> bool {
-        if self
-            .member_table()
-            .is_some_and(MemberTable::tells_owed_join)
-        {
-            self.cells().await_join(JOIN_AWAITED);
+        if let Some(soon) = self.member_table().and_then(MemberTable::tells_owed_join) {
+            self.cells().member_awaits_join(soon);
         }
         self.cells().awaits(JOIN_AWAITED)
     }
