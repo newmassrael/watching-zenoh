@@ -769,11 +769,23 @@ pub(crate) fn family_of(at: &SocketAddr) -> c_int {
     }
 }
 
-/// A socket address as the kernel reads and writes it, of either family: a `sockaddr_storage`
-/// holding a `sockaddr_in` or a `sockaddr_in6`, and the length of the one it holds. The one
+/// Room for a socket address of either family, and for no other: a `sockaddr_storage` is four times
+/// as wide, and would lie so on the frame of each datagram sent.
+#[repr(C)]
+#[derive(Clone, Copy)]
+union EitherFamily {
+    v4: libc::sockaddr_in,
+    v6: libc::sockaddr_in6,
+}
+
+/// The length of the room, which a call that writes an address reads.
+const ROOM_LEN: libc::socklen_t = size_of::<EitherFamily>() as libc::socklen_t;
+
+/// A socket address as the kernel reads and writes it, of either family: the room for a
+/// `sockaddr_in` or a `sockaddr_in6` ([`EitherFamily`]), and the length of the one it holds. The one
 /// conversion between it and [`SocketAddr`], both ways.
 pub(crate) struct RawAddr {
-    storage: libc::sockaddr_storage,
+    storage: EitherFamily,
     len: libc::socklen_t,
 }
 
@@ -800,9 +812,7 @@ impl RawAddr {
                     },
                     sin_zero: [0; 8],
                 };
-                // SAFETY: `sockaddr_storage` is large and aligned enough for every socket address
-                // the kernel has, so a `sockaddr_in` written at its start is in bounds.
-                unsafe { core::ptr::write(this.as_mut_ptr().cast(), sin) };
+                this.storage.v4 = sin;
                 size_of::<libc::sockaddr_in>()
             }
             SocketAddr::V6(v6) => {
@@ -818,8 +828,7 @@ impl RawAddr {
                 sin6.sin6_flowinfo = v6.flowinfo();
                 sin6.sin6_addr.s6_addr = v6.ip().octets();
                 sin6.sin6_scope_id = v6.scope_id();
-                // SAFETY: as for the IPv4 form: the storage holds any socket address.
-                unsafe { core::ptr::write(this.as_mut_ptr().cast(), sin6) };
+                this.storage.v6 = sin6;
                 size_of::<libc::sockaddr_in6>()
             }
         };
@@ -827,26 +836,25 @@ impl RawAddr {
         this
     }
 
-    /// Room for any address, for a call that writes one (`recvfrom`, `getsockname`, `accept`).
-    // Out of line: the receive, `name_of` and `Self::of` each start from the room, and each
-    // inlined carried the zeroing of its own.
-    #[inline(never)]
+    /// Room for an address of either family, for a call that writes one (`recvfrom`,
+    /// `getsockname`, `accept`).
+    #[inline]
     pub(crate) fn empty() -> Self {
         Self {
-            // SAFETY: an all-zero `sockaddr_storage` is a valid value of it.
+            // SAFETY: all zeroes are a valid value of either family's form.
             storage: unsafe { core::mem::zeroed() },
-            len: size_of::<libc::sockaddr_storage>() as libc::socklen_t,
+            len: ROOM_LEN,
         }
     }
 
     /// The address, for a call that reads it.
     pub(crate) fn as_ptr(&self) -> *const libc::sockaddr {
-        (&self.storage as *const libc::sockaddr_storage).cast()
+        (&self.storage as *const EitherFamily).cast()
     }
 
     /// The address, for a call that writes it.
     pub(crate) fn as_mut_ptr(&mut self) -> *mut libc::sockaddr {
-        (&mut self.storage as *mut libc::sockaddr_storage).cast()
+        (&mut self.storage as *mut EitherFamily).cast()
     }
 
     /// The length a call reads.
@@ -1356,7 +1364,7 @@ impl<const N: usize> Rooms<N> {
                 iov_base: buf.as_mut_ptr().wrapping_add(at * width).cast(),
                 iov_len: width,
             };
-            *room.src.size_mut() = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            *room.src.size_mut() = ROOM_LEN;
             let msg = &mut header.msg_hdr;
             msg.msg_name = room.src.as_mut_ptr().cast();
             msg.msg_namelen = room.src.size();
@@ -1840,17 +1848,14 @@ mod tests {
     #[test]
     fn an_address_is_written_over_a_zeroed_room() {
         let bytes = |raw: &RawAddr| {
-            // SAFETY: the storage is a plain value of `sockaddr_storage`'s size, live for the read.
-            unsafe {
-                core::slice::from_raw_parts(
-                    raw.as_ptr().cast::<u8>(),
-                    size_of::<libc::sockaddr_storage>(),
-                )
-            }
-            .to_vec()
+            // SAFETY: the room is a plain value of that length, live for the read, whose bytes were
+            // each written as it was made.
+            unsafe { core::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), ROOM_LEN as usize) }
+                .to_vec()
         };
         let empty = RawAddr::empty();
-        assert_eq!(empty.size() as usize, size_of::<libc::sockaddr_storage>());
+        assert_eq!(empty.size(), ROOM_LEN);
+        assert!(ROOM_LEN as usize >= size_of::<libc::sockaddr_in6>());
         assert!(bytes(&empty).iter().all(|&byte| byte == 0));
         for at in [
             SocketAddr::from(([192, 168, 1, 50], 7447)),
