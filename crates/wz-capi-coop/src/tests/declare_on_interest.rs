@@ -18,10 +18,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::{SessionApi, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::{EntityKeyDeclaration, KeyDeclarationDemand, SessionPolicy};
+#[cfg(feature = "interest-answer")]
+use wz_session_core::policy::{EntityKeyDeclaration, InterestAnswer};
+use wz_session_core::policy::{KeyDeclarationDemand, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_actions::InterestAsk;
-use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
@@ -236,6 +237,7 @@ fn a_peer_tells_a_client_a_key_it_asked_for_just_before_its_first_put() {
 /// `zenoh-pico`'s value, whose rule the entity's own door states, the subscriber is named as its
 /// caller named it, whole. Turned red by an entity declared by its text with the policy not read
 /// (`KeyStated::ruled` in `Session::declare_entity_on_links`).
+#[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_is_told_the_key_an_entity_was_declared_on_before_the_link() {
     each_seed(|seed| {
@@ -244,6 +246,10 @@ fn a_client_that_asks_is_told_the_key_an_entity_was_declared_on_before_the_link(
             if policy.select_entity_key_declaration(keys).is_err() {
                 continue;
             }
+            // The peer tells the client what it asks for and nothing before, as zenoh's does.
+            policy
+                .select_interest_answer(InterestAnswer::On)
+                .expect("a build with interest-answer allows both values");
             let sim = Sim::new(seed);
             let listener = listener_of(&sim, policy);
             listener
@@ -253,7 +259,9 @@ fn a_client_that_asks_is_told_the_key_an_entity_was_declared_on_before_the_link(
                     None,
                     wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
-                        wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
                     ),
                 )
                 .expect("an open session declares a subscriber");
