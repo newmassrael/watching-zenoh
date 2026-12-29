@@ -348,10 +348,9 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 /// on that face: under zenoh's profile it asks that face alone for room and is dropped on it when
 /// it took none, a place no face holds naming no wait; under pico's it is dropped on the face at
 /// once, with no face asked. Turned red by `LinkRooms::for_held_place` reading the held place as
-/// a holder other than a send on its own face, or asking past the leg's face. A build whose faces
-/// share the session's lock as their one send place (`wz_one_send_place`) asks no held face place,
-/// nor does the one-lock form (`wz_one_lock`), whose sends are made under the session's lock.
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), wz_held_waits))]
+/// a holder other than a send on its own face, or asking past the leg's face. A build whose sends
+/// wait for no room with a face's place held asks no held face place (`wz_put_marks`).
+#[cfg(all(wz_put_marks, wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_held_face_place_answers_as_a_send_on_that_face() {
@@ -452,9 +451,9 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
 /// on that face at once under either profile, with no face asked for room, as zenoh-pico's try of
 /// a transport's transmit lock fails while another send holds it. Turned red by
 /// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
-/// a drop on the held face. A build whose faces share the session's lock as their one send place
-/// (`wz_one_send_place`) asks no held face place, nor does the one-lock form (`wz_one_lock`).
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), not(wz_held_waits)))]
+/// a drop on the held face. A build whose sends wait for no room with a face's place held asks no
+/// held face place (`wz_put_marks`).
+#[cfg(all(wz_put_marks, not(wz_held_waits)))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_a_held_face_place_drops_at_once() {
@@ -1282,7 +1281,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 }
 
 /// A droppable publish that finds the send place of the session's one face held by another holder
-/// is not held behind it: under the pico profile, which the tests' sessions open with, it is
+/// and has no wait for its turn there is not held behind it: under the pico profile, which the tests' sessions open with, it is
 /// dropped at once and its caller told, as pico's put fails when its try of the transmit lock
 /// finds it held. The place is held by the test's own thread, as a send holds it, and the publish
 /// is made inside that hold, so the one interleaving the test is about is the script's. A wait on
@@ -1291,8 +1290,8 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// The test runs where the bar is kept, a debug build on `std`'s thread-locals; a
 /// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
-/// Turned red by a droppable leg that waits for the place as a blocking one does
-/// (`Session::on_faces`). Run in the simulated world under each seed of its list.
+/// Turned red by a droppable leg that waits for the place past its own wait
+/// (`Session::place_in_turn`). Run in the simulated world under each seed of its list.
 #[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
@@ -1328,7 +1327,9 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let mut config = sim.config();
+        config.tx_queue.wait_before_drop_us = 0;
+        let engine = sim.open(config);
         assert!(
             publish(&engine).is_ok(),
             "CONTROL: with the place free the publish is sent"
@@ -1357,14 +1358,14 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 
 /// A droppable publish that finds the send place of the session's one face held by a hold of the
 /// session's own (a read's look or step, an operation), not a publish's, waits for the place,
-/// however long the hold, where behind a publish's send it is dropped at once
-/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once`). The place is
+/// however long the hold, within its own wait before a drop
+/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once` has none). The
+/// place is
 /// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
 /// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
 /// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
-/// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
-/// under each seed of its list.
+/// place (`Session::leg_place_of`). Run in the simulated world under each seed of its list.
 #[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {

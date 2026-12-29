@@ -2321,6 +2321,24 @@ unsafe impl Send for Reserved {}
 /// block of here: the splits keep one another out themselves (`crate::segment_sender`).
 static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
+/// Give the context and its pools back as the library's image is unloaded (`crate::unload`). What a
+/// program still holds of them it left, and none of it is dropped: a drop may call the program. The
+/// block stays where a program's functions gave it, which are not called under the loader's lock.
+///
+/// # Safety
+/// The image is being unloaded and no session is open: nothing reaches the context after.
+#[cfg(all(windows, feature = "os-host"))]
+pub(crate) unsafe fn let_go_at_unload() {
+    #[cfg(feature = "memory-provider")]
+    if crate::memory_provider::OBJECT_POOLS.is_provided() {
+        return;
+    }
+    if let Some(context) = RESERVED.with(|reserved| reserved.context.take()) {
+        // SAFETY: held, so laid, and held by nothing after the take.
+        unsafe { Context::let_go(context) }
+    }
+}
+
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
 /// reserved, every object is refused and the next asks again.

@@ -4363,6 +4363,129 @@ fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_o
     }
 }
 
+/// A program with no read task steps its session and puts from one thread: a blocking put made
+/// while its link is owed a query's answers writes them itself and follows them, where the link has
+/// room at once and where it has it only later in the put's wait. CONTROL: the link owed its
+/// answers when the put was made. Turned red by a put that sleeps until the session's reader has
+/// written them (`Session::unread_debts`), which is this thread: it leaves once its whole wait is
+/// spent, and ahead of them.
+#[cfg(all(wz_owes_answers, wz_behind_waiters, feature = "push"))]
+#[test]
+fn a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind() {
+    a_put_behind_owed_answers(|_, put| put());
+}
+
+/// [`a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind`] of a session a driver of the
+/// program's turns, on the driver's own thread between two turns. Turned red by a driven read taken
+/// for one another thread makes (`Session::is_read_elsewhere`).
+#[cfg(all(
+    wz_owes_answers,
+    wz_behind_waiters,
+    feature = "push",
+    feature = "driven-reader"
+))]
+#[test]
+fn a_put_between_the_turns_of_a_driven_read_writes_the_answers_it_waits_behind() {
+    a_put_behind_owed_answers(|engine, put| {
+        let run = engine.arm_driven_reader().expect("armed");
+        put();
+        engine.end_driven_reader(run);
+    });
+}
+
+/// The body of [`a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind`], its put made
+/// inside `around`.
+#[cfg(all(wz_owes_answers, wz_behind_waiters, feature = "push"))]
+fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut dyn FnMut())) {
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// The put's whole wait for room, well inside the session's lease.
+    const WAIT_US: u64 = 1_000_000;
+    /// What the put may take past the room: a few looks.
+    const LOOKS_US: u64 = 10_000;
+    for later_us in [0, 200_000] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xfa),
+                        tx_queue: TxQueueConf {
+                            // The one frame a link of the arena keeps, kept by a lane of its own too.
+                            sizes: [1; wz_session_core::qos::Priority::NUM],
+                            wait_before_close_us: WAIT_US,
+                            ..config.tx_queue
+                        },
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
+            declare(&engine, "demo/alone/**", move |engine, query, row| {
+                let _ = reply_own(engine, query, row, b"one");
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            let mut asked = 0;
+            while !engine.owes_answers_room() {
+                assert!(asked < 8192, "a link of no room owes its answers");
+                asked += 1;
+                router.send(Command::Query(asked, "demo/alone/a"));
+                sim.turn();
+                sim.steps_until(&engine, 0, "the query to be read", || {
+                    sim.waiting_for_the_session() == 0 || engine.owes_answers_room()
+                });
+            }
+            let clock = sim.clock();
+            let from_us = clock.now_us();
+            if later_us == 0 {
+                sim.give_room(STAND_IN_AT);
+            } else {
+                sim.room_again_at(STAND_IN_AT, from_us + later_us);
+            }
+            assert!(engine.owes_answers_room(), "CONTROL: the answers are owed");
+            let options = wz_session_core::publish_options::PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(wz_session_core::qos::CongestionControl::Block);
+            let mut sent = None;
+            around(&engine, &mut || {
+                sent = Some(engine.publish_on_wire_all(
+                    "demo/alone/put",
+                    &WireKey::literal(),
+                    b"put",
+                    &options,
+                ));
+            });
+            let took_us = clock.now_us() - from_us;
+            assert!(
+                matches!(sent, Some(Ok(_))),
+                "the put is sent: {sent:?} (seed {seed:#x})"
+            );
+            assert!(
+                took_us <= later_us + LOOKS_US,
+                "the put took {took_us} us, its link's room back at {later_us} (seed {seed:#x})"
+            );
+            assert!(
+                !engine.owes_answers_room(),
+                "the answers left before the put (seed {seed:#x})"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                router.seen(|s| s.answers.clone()),
+                ["reply", "final"].repeat(asked as usize),
+                "each query is answered whole"
+            );
+            assert_eq!(
+                router.seen(|s| s.samples.iter().filter(|(_, p)| p == b"put").count()),
+                1,
+                "the put reaches the router once"
+            );
+        });
+    }
+}
+
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its

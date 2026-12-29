@@ -4167,9 +4167,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
     /// together, `Err` of what the put answers where that judgement drops it. Under `every-face`
-    /// the first pass of a put that may be dropped judges every face before any is sent, the first
-    /// by the try its own leg is sent under (`Self::held_past_first`), and sends to none where one
-    /// drops it. Once none does, each further face's place is waited for, so no face drops it
+    /// the first pass of a put that may be dropped is dropped on every face where a send waits for
+    /// room on any (`Self::dropped_before_any`), and on none sent where its turn on the first face
+    /// drops it. Once neither does, each further face's place is waited for, so no face drops it
     /// behind a sender that took a place since. Only a first pass judges so, and the passes after
     /// it never do.
     #[cfg(wz_face_places)]
@@ -4179,8 +4179,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let whole = legs.droppable && self.drops_whole();
         #[cfg(wz_drops_whole)]
         if whole {
-            if let Some(told) = self.held_past_first(legs.reached) {
-                return Err(told.then_some(FanoutError::HeldConduit));
+            if self.dropped_before_any() {
+                return Err(Some(FanoutError::HeldConduit));
             }
             #[cfg(all(test, feature = "std"))]
             self.judged_whole();
@@ -5193,7 +5193,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rest.insert(at);
                 return true;
             }
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            let _sending = SendingOn::enter(
+                &self.sending_on,
+                Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+            );
             let sent = leg.send_under_promise_at(actions, at, promises, pass, rest, false);
             if sent.is_err() {
                 outcome = sent;
@@ -5573,8 +5576,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg.settle_offer(at, None, None);
                     return true;
                 };
-                let _sending =
-                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                let _sending = SendingOn::enter(
+                    &self.sending_on,
+                    Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+                );
                 let (sent, offered) = leg.offer_to(actions, ask);
                 #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
                 leg.settle_offer(at, offered, sent.err());
@@ -6249,7 +6254,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((at, wire)) = core.up_wires_on(leg.put.reach).next() else {
             return Ok(0);
         };
-        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        let _sending = SendingOn::enter(
+            &self.sending_on,
+            Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+        );
         #[cfg(all(test, feature = "std"))]
         self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
@@ -6361,7 +6369,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 }
             }
-            let place = mark_of_place(at);
+            let place = wz_session_core::face_send::mark_of_place(at);
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
