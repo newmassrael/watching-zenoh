@@ -628,7 +628,7 @@ mod keep_alive {
     use wz_runtime_coop::ClockSource;
     use wz_session_core::limits::SessionLimits;
 
-    use super::super::sim::{each_seed, Sim, SESSION_HOST, STAND_IN_AT};
+    use super::super::sim::{each_seed, Sim, SESSION_HOST};
     use super::eventually;
 
     /// Sends that hold the send lock one after another with no gap between them, as a program that
@@ -1139,14 +1139,10 @@ mod prepared {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use wz_capi_port::{
-        FilterId, FilteredPut, FilteredWrite, KeyHold, SessionDrive, SubscriberSink, WireKey,
-    };
+    use wz_capi_port::{FilterId, FilteredPut, FilteredWrite, KeyHold, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
-    use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
     use wz_session_core::qos::CongestionControl;
-    use wz_session_core::sink::SampleRef;
 
     use wz_session_core::WhatAmI;
 
