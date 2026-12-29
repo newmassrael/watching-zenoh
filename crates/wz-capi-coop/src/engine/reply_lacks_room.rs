@@ -71,6 +71,8 @@ where
                 let others = |kept| names_an_answer(kept) && kept != mine && Some(kept) != held;
                 self.give_chain_on(answer.generation, &others, 0);
             }
+            #[cfg(wz_replies_in_line)]
+            reply.waits.set(true);
             let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
                 // The room the link makes is that of what goes ahead of this one in its line: another's
                 // send, or the answers held for the link before it.
