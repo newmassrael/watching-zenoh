@@ -276,7 +276,7 @@ pub enum RelaySend {
     /// upstream drops such a message when it is received.
     Dropped,
     /// The face's link refused the message.
-    Failed,
+    Failed(wz_session_core::send_wire_error::SendWireError),
 }
 
 impl<L: RouterLocks> ShmRelay<L> {
@@ -340,7 +340,7 @@ impl<L: RouterLocks> ShmRelay<L> {
         match actions.send_network_message_relayed(msg, reliable, express, priority, holds) {
             Ok(true) => RelaySend::Sent,
             Ok(false) => RelaySend::Dropped,
-            Err(_) => RelaySend::Failed,
+            Err(error) => RelaySend::Failed(error),
         }
     }
 }

@@ -1454,9 +1454,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
     /// descriptor, any other its bytes, as the session's own legs send it without the router. The
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
-    /// so the router is asked for the faces alone. Refused when
-    /// the router cannot build the put or it is past what a face may be sent whole, a bound every
-    /// face shares. A put addressed to one node, by its options or by its publisher's row (`node`),
+    /// so the router is asked for the faces alone. Answered as
+    /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
+    /// build it. A put addressed to one node, by its options or by its publisher's row (`node`),
     /// is sent to that node's face alone, where that node declared its key.
     pub(super) fn route_own_put(
         &self,
@@ -1464,9 +1464,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         put: &PutOn<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
+        droppable: bool,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
         #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
-    ) -> Result<(), FanoutError> {
+    ) -> Result<usize, FanoutError> {
+        let answer = |sends| self.routed_answer(put, droppable, sends);
         let payload = put.payload;
         #[cfg(feature = "transport-shm")]
         let shm = put.shm;
@@ -1486,11 +1488,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(buffer) = shm {
                 return router
                     .publish_shm_gated(keyexpr, buffer.clone(), &remote, to, &goes)
-                    .map_err(|_| FanoutError::ExceedsCapacity);
+                    .map_err(|_| FanoutError::ExceedsCapacity)
+                    .and_then(answer);
             }
             return router
                 .publish_gated(keyexpr, payload, &remote, to, &goes)
-                .map_err(|_| FanoutError::ExceedsCapacity);
+                .map_err(|_| FanoutError::ExceedsCapacity)
+                .and_then(answer);
         }
         // A put addressed to one node goes to that node's face alone, and only where that node
         // declared its key (`FaceRouter::publish_to`).
@@ -1500,21 +1504,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(buffer) = shm {
                 return router
                     .publish_shm_to(keyexpr, buffer.clone(), &remote, node.as_slice())
-                    .map_err(|_| FanoutError::ExceedsCapacity);
+                    .map_err(|_| FanoutError::ExceedsCapacity)
+                    .and_then(answer);
             }
             return router
                 .publish_to(keyexpr, payload, &remote, node.as_slice())
-                .map_err(|_| FanoutError::ExceedsCapacity);
+                .map_err(|_| FanoutError::ExceedsCapacity)
+                .and_then(answer);
         }
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm {
             return router
                 .publish_shm_with(keyexpr, buffer.clone(), &remote)
-                .map_err(|_| FanoutError::ExceedsCapacity);
+                .map_err(|_| FanoutError::ExceedsCapacity)
+                .and_then(answer);
         }
         router
             .publish_with(keyexpr, payload, &remote)
             .map_err(|_| FanoutError::ExceedsCapacity)
+            .and_then(answer)
     }
 
     /// Hand out what the router handed the subscribers it hosts for the session, oldest first,

@@ -36,15 +36,20 @@
 //! lock. A droppable push is owed as well: a chain of one waits between its fragments as a
 //! blocking one does, and no send of the node waits inside the tables.
 //!
+//! What each send came to is the publisher's to know ([`PublishSends`]): it is the one that can send
+//! again, and no one else says that a destination never got the push.
+//!
 //! A push whose payload is in shared memory keeps the send it had, as the relay's mapping of the
 //! payload for the destination cannot be undone and retried.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::Priority;
+use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::Unsent;
 
 use super::Tables;
@@ -52,6 +57,42 @@ use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
 use crate::router_locks::RouterLocks;
 use crate::tables_hold::TablesHold;
+
+/// What a publish of the node's own session came to on the links of its faces, the sends that
+/// waited for room included. Told of a publish that may not be dropped: one that may is also sent
+/// as the fan-out's shared bytes, which note nothing here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PublishSends {
+    /// Whether a face's link took it.
+    pub took: bool,
+    /// What a link that did not take it answered: the first that says more than that no link was
+    /// there.
+    pub failed: Option<SendWireError>,
+}
+
+impl PublishSends {
+    /// One more link answered `sent`.
+    pub(super) fn note(&mut self, sent: Result<(), SendWireError>) {
+        let Err(error) = sent else {
+            self.took = true;
+            return;
+        };
+        let says_more = |kept| PublishError::from(kept) != PublishError::TransportUnavailable;
+        if !self.failed.is_some_and(says_more) {
+            self.failed = Some(error);
+        }
+    }
+
+    /// What the links of a look made after the route came to as well.
+    pub(super) fn join(&mut self, later: Self) {
+        if later.took {
+            self.note(Ok(()));
+        }
+        if let Some(error) = later.failed {
+            self.note(Err(error));
+        }
+    }
+}
 
 /// What the publisher still owes, in the order the route produced it.
 pub(super) enum Owed<F: FaceIo> {
@@ -70,9 +111,9 @@ pub(super) struct WaitingPush<F: FaceIo> {
 }
 
 impl<F: FaceIo> WaitingPush<F> {
-    /// Make the send, waiting for room as long as the message's congestion control allows; how
-    /// long it waited is read on `clock`, the router's.
-    pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) {
+    /// Make the send, waiting for room as long as the message's congestion control allows, and
+    /// what the link answered; how long it waited is read on `clock`, the router's.
+    pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) -> Result<(), SendWireError> {
         let began = clock();
         let sent = self.actions.send_network_message_qos(
             self.msg,
@@ -80,9 +121,8 @@ impl<F: FaceIo> WaitingPush<F> {
             self.express,
             self.priority,
         );
-        // What it answers is not reported to the publisher: a put does not report a destination
-        // that closed. The wait is what backpressure on a publisher costs it, which is worth a
-        // line when it was long, and a refusal is worth one at any length.
+        // The wait is what backpressure on a publisher costs it, which is worth a line when it was
+        // long, and a refusal is worth one at any length.
         let took = super::between(began, clock());
         if took >= super::SLOW_TABLES_WAIT || sent.is_err() {
             wz_session_core::diag_debug!(
@@ -90,6 +130,7 @@ impl<F: FaceIo> WaitingPush<F> {
                 if sent.is_ok() { "sent" } else { "refused" }
             );
         }
+        sent
     }
 }
 
@@ -111,6 +152,9 @@ thread_local! {
     /// type `F` of the router that owes it. A thread-local cannot be generic, so the list is held
     /// as `Any`, made on the first send owed so that a publish that owes none allocates nothing.
     static OWED: RefCell<Option<Option<Box<dyn Any>>>> = const { RefCell::new(None) };
+    /// What the sends the route running on this thread made at once came to, or `None` outside a
+    /// [`Scope`].
+    static SENDS: Cell<Option<PublishSends>> = const { Cell::new(None) };
     /// The deliveries to the node's own subscribers that the route running on this thread owes, or
     /// `None` outside a [`DeliveryScope`]: inside one, `None` until the first is owed, then the
     /// router's `Vec<OwedDelivery<L>>` for the lock family `L` of the router that owes them, held
@@ -257,29 +301,35 @@ impl Scope {
             let outermost = owed.is_none();
             if outermost {
                 *owed = Some(None);
+                SENDS.set(Some(PublishSends::default()));
             }
             Self { outermost }
         })
     }
 
-    /// Close the span and hand over what it owes, to be sent with the tables released. A scope
-    /// that joined another owes nothing: the outer one holds it.
-    pub(super) fn finish<F: FaceIo>(self) -> Vec<Owed<F>> {
+    /// Hand over what the span owes so far, to be sent with the tables released, and what the
+    /// sends made in it came to, the span left open with neither. A scope that joined another owes
+    /// nothing and made nothing: the outer one holds it.
+    pub(super) fn take<F: FaceIo>(&self) -> (Vec<Owed<F>>, PublishSends) {
         if !self.outermost {
-            return Vec::new();
+            return (Vec::new(), PublishSends::default());
         }
-        OWED.with(|owed| owed.borrow_mut().take())
+        let owed = OWED
+            .with(|owed| owed.replace(Some(None)))
             .flatten()
             .and_then(|owed| owed.downcast::<Vec<Owed<F>>>().ok())
-            .map_or_else(Vec::new, |owed| *owed)
+            .map_or_else(Vec::new, |owed| *owed);
+        let sends = SENDS.replace(Some(PublishSends::default()));
+        (owed, sends.unwrap_or_default())
     }
 }
 
 impl Drop for Scope {
-    /// A publish that unwinds leaves no span open on the thread.
+    /// The span ends with its scope, a publish that unwinds leaving none open on the thread.
     fn drop(&mut self) {
         if self.outermost {
             OWED.with(|owed| *owed.borrow_mut() = None);
+            SENDS.set(None);
         }
     }
 }
@@ -303,6 +353,14 @@ pub(super) fn defers(msg: &NetworkMessage) -> bool {
     }
 }
 
+/// A link answered `sent` to a push sent inside the span open on this thread, if one is.
+pub(super) fn note(sent: Result<(), SendWireError>) {
+    if let Some(mut sends) = SENDS.get() {
+        sends.note(sent);
+        SENDS.set(Some(sends));
+    }
+}
+
 /// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when
 /// it finds no room. Whether it was sent or is owed. A send made here, waiting, is timed on
 /// `clock`, the router's.
@@ -315,7 +373,10 @@ pub(super) fn send_or_owe<F: FaceIo>(
     clock: &(dyn Fn() -> u64 + Send + Sync),
 ) -> bool {
     match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
-        Ok(()) => true,
+        Ok(()) => {
+            note(Ok(()));
+            true
+        }
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
         Err(Unsent::NoRoom | Unsent::Chain) => {
@@ -329,11 +390,14 @@ pub(super) fn send_or_owe<F: FaceIo>(
             // Given back where the span was opened by a router over faces of another type, whose
             // list cannot hold this send: it is made here, waiting, as before a span owed any.
             if let Some(Owed::Send(send)) = push_owed(owed) {
-                send.send(clock);
+                note(send.send(clock));
             }
             true
         }
-        Err(Unsent::Failed(_)) => false,
+        Err(Unsent::Failed(error)) => {
+            note(Err(error));
+            false
+        }
     }
 }
 

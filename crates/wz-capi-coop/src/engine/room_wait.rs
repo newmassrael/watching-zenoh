@@ -684,6 +684,16 @@ impl SendWait {
         !drops
     }
 
+    /// The wait of a message that may not be dropped and that the session's router sent, whose links
+    /// `took` it on one of them at least: its passes are the router's, done before it is read.
+    #[cfg(feature = "router")]
+    pub(super) fn of_routes(took: bool) -> Self {
+        Self {
+            took: core::cell::Cell::new(took),
+            ..Self::of(false)
+        }
+    }
+
     /// Wait as a `first` message, one sent block-first: a link with no room keeps the one that asks
     /// first and lets its sender go on, so a send still waiting has another of its priority before
     /// it, and waits for that one's place as long as a message that may be dropped does

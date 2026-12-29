@@ -168,7 +168,16 @@ pub(super) fn established_face(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     peer: Zid,
 ) -> Arc<SessionLinkActions> {
-    let actions = super::test_session::established_actions(driver, fixture_session_init_params());
+    established_with(driver, peer, fixture_session_init_params())
+}
+
+/// [`established_face`] of a session opened with `params`.
+fn established_with(
+    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    peer: Zid,
+    params: wz_session_core::session_init_params::SessionInitParams,
+) -> Arc<SessionLinkActions> {
+    let actions = super::test_session::established_actions(driver, params);
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
             wz_session_core::session_zid::SessionZid::new(peer.as_slice())
@@ -1884,6 +1893,89 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
         rig.link.sent() > rig.baseline,
         "a link with room is given the put before the call returns"
     );
+}
+
+/// A face of the peer `peer` over a link that has no room and never makes any, its session kept
+/// through a put it could not take, that subscribes to `demo/x`.
+fn add_blocked_destination(fwd: &RouterForwarder, face: FaceId, peer: Zid) {
+    let link = RoomLink::new(false);
+    let mut params = fixture_session_init_params();
+    params.tx_queue.expiry_keeps_session = true;
+    fwd.register(face, &established_with(link.clone(), peer, params));
+    subscribe(fwd, face);
+    link.set_full(true);
+}
+
+/// What the links of its destinations made of a put that may not be dropped comes back to the
+/// publisher, the sends that waited included: no one else says that one of them never got it.
+/// Turned red by `WaitingPush::send` keeping its link's answer to itself, and by the sends that left
+/// inside the route left out.
+#[test]
+fn a_blocking_local_put_tells_what_its_destinations_links_made_of_it() {
+    use wz_session_core::send_wire_error::SendWireError;
+
+    let mut options = PublishOptions::put();
+    options.qos = Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block));
+    let expired = Some(SendWireError::Expired);
+    for (open, blocked, took, failed) in [
+        (false, false, false, None),
+        (true, false, true, None),
+        (false, true, false, expired),
+        (true, true, true, expired),
+    ] {
+        let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+        let fwd = RouterForwarder::with_clock_keyed(
+            zid(0x01),
+            clock_at(now),
+            crate::route_cache::TEST_KEYS,
+        );
+        if blocked {
+            add_blocked_destination(&fwd, FaceId(1), zid(0xCC));
+        }
+        if open {
+            fwd.register(FaceId(2), &client_over(&RoomLink::new(false), zid(0xCD)));
+            subscribe(&fwd, FaceId(2));
+        }
+        assert_eq!(
+            fwd.publish_with("demo/x", b"told", &options),
+            Ok(PublishSends { took, failed }),
+            "open {open}, blocked {blocked}"
+        );
+    }
+}
+
+/// A put its session's own subscriber makes as it is called is no send of the put it was called
+/// for: that one tells what its own destinations' links made of it. Turned red by what a route
+/// owes and tells taken once the callbacks ran (`FaceRouter::publishing`).
+#[test]
+fn a_put_made_in_a_callback_is_no_send_of_the_put_that_called_it() {
+    let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+    let fwd = Arc::new(RouterForwarder::with_clock_keyed(
+        zid(0x01),
+        clock_at(now),
+        crate::route_cache::TEST_KEYS,
+    ));
+    add_blocked_destination(&fwd, FaceId(1), zid(0xCC));
+    let mut options = PublishOptions::put();
+    options.qos = Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block));
+    let (node, inside) = (Arc::downgrade(&fwd), options.clone());
+    let called = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&called);
+    fwd.register_local_subscriber(
+        1,
+        "demo/outer",
+        Box::new(move |_: &SampleRef<'_>| {
+            let node = node.upgrade().expect("the node calls its callback");
+            let _ = node.publish_with("demo/x", b"inside", &inside);
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    assert_eq!(
+        fwd.publish_with("demo/outer", b"outer", &options),
+        Ok(PublishSends::default()),
+        "no face heard the outer put"
+    );
+    assert_eq!(called.load(Ordering::SeqCst), 1);
 }
 
 /// The face whose frame is being routed belongs to the call that routes it and to the thread that

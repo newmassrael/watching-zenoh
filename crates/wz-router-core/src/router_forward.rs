@@ -558,6 +558,7 @@ use crate::router_engine::RouterEngine;
 use crate::router_locks::{LockCell, RouterLocks};
 use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
+pub use local_publish::PublishSends;
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
 pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, ToldBefore};
@@ -5494,35 +5495,55 @@ router_entry_points! { shared on_tables:
 /// wait for room with the tables held: the route is made with the tables read, and what the route
 /// found no room for is sent once they are released (`local_publish`, a private module).
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
-    /// Route a publish with the tables read, then make the sends it owes with them released.
-    fn publishing<R>(&self, publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> R) -> R {
+    /// Route a publish with the tables read, then make the sends it owes with them released. What
+    /// the links of its faces made of it, unless the route refused it: a publish made inside
+    /// another's callback is told nothing, its sends being made as the outer one ends.
+    fn publishing<E>(
+        &self,
+        publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> Result<(), E>,
+    ) -> Result<PublishSends, E> {
         let scope = local_publish::Scope::enter();
         // Declared before the tables are taken, so that it ends after they are let go.
         let deliveries = local_publish::DeliveryScope::enter(self);
         let result = publish(self.on_tables());
+        // Taken before the callbacks run: what publishes inside one is no send of this publish.
+        let (owed, mut sends) = scope.take::<F>();
         // The subscribers of the node's own session are handed what they were owed first: they
         // are the program's callbacks, which may use the session, and no send that waits for room
         // holds them up.
         deliveries.finish();
-        for owed in scope.finish::<F>() {
+        let (owed_inside, _) = scope.take::<F>();
+        drop(scope);
+        sends.join(self.send_owed(owed));
+        let _ = self.send_owed(owed_inside);
+        result.map(|()| sends)
+    }
+
+    /// Make the sends of `owed`, waiting, in order. What their links answered.
+    fn send_owed(&self, owed: Vec<local_publish::Owed<F>>) -> PublishSends {
+        let mut sends = PublishSends::default();
+        for owed in owed {
             match owed {
-                local_publish::Owed::Send(send) => send.send(&*self.clock),
-                local_publish::Owed::LeftOut(left) => self.look_again(left),
+                local_publish::Owed::Send(send) => sends.note(send.send(&*self.clock)),
+                local_publish::Owed::LeftOut(left) => sends.join(self.look_again(left)),
             }
         }
-        result
+        sends
     }
 
     /// Route the put of `left` to its gateway where that is not left out now, the sends that went
     /// before it made, and make the send it owes with the tables released.
-    fn look_again(&self, left: handing_over::PassedGateway) {
+    fn look_again(&self, left: handing_over::PassedGateway) -> PublishSends {
         let scope = local_publish::Scope::enter();
         self.on_tables().look_at_left_out(left);
-        for owed in scope.finish::<F>() {
+        let (owed, mut sends) = scope.take::<F>();
+        drop(scope);
+        for owed in owed {
             if let local_publish::Owed::Send(send) = owed {
-                send.send(&*self.clock);
+                sends.note(send.send(&*self.clock));
             }
         }
+        sends
     }
 
     /// Call the subscribers and the queryables of the node's own session with what a route owed
@@ -5675,7 +5696,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 
     /// The router's `publish`, with the sends it must wait for made after its tables are released.
-    pub fn publish(&self, keyexpr: &str, payload: &[u8]) -> Result<(), PublishError> {
+    pub fn publish(&self, keyexpr: &str, payload: &[u8]) -> Result<PublishSends, PublishError> {
         self.publishing(|on| on.publish(keyexpr, payload))
     }
 
@@ -5686,7 +5707,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         keyexpr: &str,
         payload: &[u8],
         options: &PublishOptions,
-    ) -> Result<(), PublishError> {
+    ) -> Result<PublishSends, PublishError> {
         self.publishing(|on| on.publish_with(keyexpr, payload, options))
     }
 
@@ -5698,7 +5719,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         payload: &[u8],
         options: &PublishOptions,
         node: &[u8],
-    ) -> Result<(), PublishError> {
+    ) -> Result<PublishSends, PublishError> {
         self.publishing(|on| on.publish_to(keyexpr, payload, options, node))
     }
 
@@ -5711,7 +5732,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
         node: &[u8],
-    ) -> Result<(), CodecError> {
+    ) -> Result<PublishSends, CodecError> {
         self.publishing(|on| on.publish_shm_to(keyexpr, payload, options, node))
     }
 
@@ -5723,7 +5744,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         keyexpr: &str,
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
-    ) -> Result<(), CodecError> {
+    ) -> Result<PublishSends, CodecError> {
         self.publishing(|on| on.publish_shm_with(keyexpr, payload, options))
     }
 
@@ -5738,7 +5759,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         options: &PublishOptions,
         to: Option<&[u8]>,
         goes: &dyn Fn(FaceId) -> bool,
-    ) -> Result<(), PublishError> {
+    ) -> Result<PublishSends, PublishError> {
         let held_back = held_back::HeldBack::unless(goes);
         self.publishing(|on| on.publish_own(keyexpr, payload, options, to, held_back))
     }
@@ -5752,7 +5773,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         options: &PublishOptions,
         to: Option<&[u8]>,
         goes: &dyn Fn(FaceId) -> bool,
-    ) -> Result<(), CodecError> {
+    ) -> Result<PublishSends, CodecError> {
         let held_back = held_back::HeldBack::unless(goes);
         self.publishing(|on| on.publish_shm_own(keyexpr, payload, options, to, held_back))
     }
@@ -5765,14 +5786,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         payload: &[u8],
         priority: Priority,
         express: bool,
-    ) -> Result<(), PublishError> {
+    ) -> Result<PublishSends, PublishError> {
         self.publishing(|on| on.publish_qos(keyexpr, payload, priority, express))
     }
 
     /// The router's `publish_delete`, with the sends it must wait for made after its tables are
     /// released.
     #[cfg(feature = "pubsub-delete")]
-    pub fn publish_delete(&self, keyexpr: &str) -> Result<(), PublishError> {
+    pub fn publish_delete(&self, keyexpr: &str) -> Result<PublishSends, PublishError> {
         self.publishing(|on| on.publish_delete(keyexpr))
     }
 }
@@ -7120,26 +7141,25 @@ impl<
         priority: Priority,
     ) -> bool {
         #[cfg(feature = "transport-shm")]
-        {
+        let sent = {
             use crate::shm_relay::RelaySend;
             match self
                 .shm_relay
                 .send(actions, msg, reliable, express, priority)
             {
-                RelaySend::Sent => true,
+                RelaySend::Sent => Ok(()),
                 RelaySend::Dropped => {
                     self.shm_relay_dropped.bump();
-                    false
+                    return false;
                 }
-                RelaySend::Failed => false,
+                RelaySend::Failed(error) => Err(error),
             }
-        }
+        };
         #[cfg(not(feature = "transport-shm"))]
-        {
-            actions
-                .send_network_message_qos(msg, reliable, express, priority)
-                .is_ok()
-        }
+        let sent = actions.send_network_message_qos(msg, reliable, express, priority);
+        // A put in shared memory of the node's own session is sent here, inside its route.
+        local_publish::note(sent);
+        sent.is_ok()
     }
 
     /// C4 double-delivery guard witness — the number of local-client deliveries a
@@ -14318,8 +14338,8 @@ impl<
     /// a face sends a message past its batch as a fragment chain, as upstream's pipeline cuts
     /// what does not fit a batch (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `// too large for the current batch size: we need to fragment.`), and a receiver that
-    /// cannot stage the chain drops it. What a face does with a message it was handed is not
-    /// reported here, as upstream's routed put reports none.
+    /// cannot stage the chain drops it. What the faces' links made of it is told by
+    /// [`FaceRouter::publish_with`], once every send is made.
     pub fn publish_with(
         &self,
         keyexpr: &str,
