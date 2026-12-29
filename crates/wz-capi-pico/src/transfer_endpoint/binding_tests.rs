@@ -877,7 +877,7 @@ fn a_message_put_to_the_key_reaches_both_receivers() {
 /// A piece put to the key that one of two links had no room for is put again to the node that
 /// missed it: both receivers have the message, whether its pieces say their place or not, and
 /// whether a program of the session may name a node or not. Turned red by a put some links took read
-/// as one all of them did, or, with the policy off, by `put_alone` asking it.
+/// as one all of them did, or, with the policy off, by the policy asked of that put.
 #[test]
 fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
     for kind in [&STREAMED, &ARRIVED] {
@@ -894,7 +894,7 @@ fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
 /// A node whose link has no room for a piece for the stall time is given up: it is handed nothing,
 /// though it reads again after, the other has the message, and the sender is told, whether a program
 /// of the session may name a node or not. Turned red by the pieces that follow put to it, or, with
-/// the policy off, by `put_alone` asking it.
+/// the policy off, by the policy asked of that put.
 #[test]
 fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
     for kind in [&STREAMED, &ARRIVED] {

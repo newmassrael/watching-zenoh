@@ -72,7 +72,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 15
+#define ZEXT_INTERFACE_MINOR 16
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query; both but the first added in minor version 12. */
