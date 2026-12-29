@@ -2916,6 +2916,19 @@
 "wz-capi-coop:tests::filter_scope:::4980712b listen" = ""
 "wz-capi-coop:tests::filter_scope:::4980712b publish-target" = ""
 
+# A link's own rule for the write filters (`link-write-filter`): each way a put is made, a
+# querier's get, the links a filter answers, a group and the open of a session that routes.
+"wz-capi-coop:tests::filter_scope:::58cddb3c" = "wz-capi-coop|hook|tests::filter_scope::|"
+"wz-capi-coop:tests::filter_scope:::58cddb3c app-transport" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c filter-links" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c group" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c key-matching-listener" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c link-write-filter" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c listen" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c query" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c queryable" = ""
+"wz-capi-coop:tests::filter_scope:::58cddb3c router" = ""
+
 # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
 # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
 "wz-capi-coop:tests::filter_scope:::da050f60" = "wz-capi-coop|hook|tests::filter_scope::|"
@@ -6991,6 +7004,17 @@
 "wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a model" = ""
 "wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a object-pool" = ""
 
+# Why a link went, told each end through the program's transport (`link-event-cause`), by the kinds
+# that fit (`call-cause`) and with a receive past the place its stack was lent (`app-transport-lend`),
+# under the model checker's schedules of the sessions' threads (`model`).
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7" = "wz-capi-pico|hook|files::app_transport_doors::link_cause::|"
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 app-transport" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 app-transport-lend" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 call-cause" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 link-event-cause" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 model" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::06a1c9e7 object-pool" = ""
+
 # A sample with no attachment after one with an attachment, between two sessions of the
 # simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's
 # transport, the time base and the drive doors, beside the default build.
@@ -7113,8 +7137,10 @@
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 time-base" = ""
 
 # Two sessions through the C symbols over `dtls/` (`link-dtls`): a put each way, another
-# key opens nothing, and an endpoint of no key is refused at the open.
+# key opens nothing, an endpoint of no key is refused at the open, and each end reads the
+# dialler's address as its link names it (`connectivity`).
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 connectivity" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 time-base" = ""
@@ -7946,6 +7972,7 @@
 "wz-capi-pico:link_settings:::b81a045f config-policy" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
 "wz-capi-pico:link_settings:::b81a045f link-times" = ""
+"wz-capi-pico:link_settings:::b81a045f link-write-filter" = ""
 "wz-capi-pico:link_settings:::b81a045f object-pool" = ""
 "wz-capi-pico:link_settings:::b81a045f session-step" = ""
 "wz-capi-pico:link_settings:::b81a045f time-base" = ""
@@ -9855,6 +9882,13 @@
 "wz-runtime-coop:stream_link::tests:::561b2707" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::561b2707 room-promises" = ""
 
+# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
+# inside a unit is told apart from one that ends between two.
+"wz-runtime-coop:stream_link::tests:::a8a471df" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::a8a471df alloc" = ""
+"wz-runtime-coop:stream_link::tests:::a8a471df session-unicast" = ""
+"wz-runtime-coop:stream_link::tests:::a8a471df wz-session-core/call-cause" = ""
+
 # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
 # reads each batch behind a length of four bytes, and a length past its buffer ends it.
 "wz-runtime-coop:stream_link::tests:::c4578ed0" = "wz-runtime-coop|hook|stream_link::tests::|"
@@ -10794,6 +10828,12 @@
 "wz-session-core:after_answer::tests:::397137e2 model" = ""
 "wz-session-core:after_answer::tests:::397137e2 replay-cache" = ""
 
+# The table where a link's end is told by the kinds that fit it (`call-cause`), with a place of a
+# stream's storage lent: a commit or a send past what was handed out is told as this side's finding.
+"wz-session-core:app_link_table:::2cafb46d" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::2cafb46d app-link-lend" = ""
+"wz-session-core:app_link_table:::2cafb46d call-cause" = ""
+
 # The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
 # in its hold, the waker kept by its side until a wait or the release, and counted as every other.
 "wz-session-core:app_link_table:::72ce76f8" = "wz-session-core|hook|app_link_table::|"
@@ -11278,6 +11318,11 @@
 "wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
 "wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
 
+# Why a link was lost where its end is told by the kinds that fit it (`call-cause`): an end inside
+# a unit apart from one between two, and what each lets a session do with its peer.
+"wz-session-core:link::tests:::d4da4fcd" = "wz-session-core|hook|link::tests::|"
+"wz-session-core:link::tests:::d4da4fcd call-cause" = ""
+
 # The kind of wz's own DTLS link (`link-dtls`): its row of the kind table and the protocol a
 # rule names it by.
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1" = "wz-session-core|hook|link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule|"
@@ -11357,6 +11402,7 @@
 "wz-session-core:link_settings:::9102cf10 link-loss-count" = ""
 "wz-session-core:link_settings:::9102cf10 link-settings" = ""
 "wz-session-core:link_settings:::9102cf10 link-times" = ""
+"wz-session-core:link_settings:::9102cf10 link-write-filter" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
 
 # The shares of a listen list's port rows, a listener entry's budget of handshakes or the
@@ -11783,6 +11829,14 @@
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 declare-token" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 rx-in-place" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 session-unicast" = ""
+
+# What a link states of the write filters (`link-write-filter`), told to its actions before the
+# handshake and kept by a reopen.
+"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16" = "wz-session-core|hook|session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen|"
+"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 link-write-filter" = ""
+"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 session-unicast" = ""
 
 # The same build form as the rows of `c2f259c3` below, which has no `tcp-mss-batch` (a default
 # left out with the others): the batch a TCP link is advertised with is the configured one, as
@@ -12616,6 +12670,7 @@
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-queryable" = ""
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-subscriber" = ""
 "wz-session-core:session_tables::tests:::2ca7426a declaration-aggregation" = ""
+"wz-session-core:session_tables::tests:::2ca7426a link-write-filter" = ""
 
 # The tables of a build of no feature: no allocator, no plan of a key and no wild card read, so a
 # test that states what a wild row meets states it of this build too.
