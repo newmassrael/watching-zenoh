@@ -30018,9 +30018,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn awaits_node_after(&self, since: u32) -> bool {
-        self.live()
-            .is_some_and(|mut held| held.0.engine.get_room.awaits_node_after(since))
+    pub(crate) fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        self.live().is_some_and(|mut held| {
+            let engine = &mut held.0.engine;
+            let waits = engine.get_room.awaits_node_after(since);
+            if let Some(by_ms) = by_ms.filter(|_| waits) {
+                engine.get_refused(Some(by_ms.saturating_mul(1000)));
+            }
+            waits
+        })
     }
 
     /// The session's [`SessionApi::opening_node_after`]: the first of the faces whose links came up
@@ -31416,8 +31422,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[inline(always)]
-    fn awaits_node_after(&self, since: u32) -> bool {
-        Session::awaits_node_after(self, since)
+    fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        Session::awaits_node_after(self, since, by_ms)
     }
 
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
