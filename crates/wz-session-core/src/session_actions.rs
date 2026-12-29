@@ -12252,6 +12252,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             cause.kind,
             LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
         );
+        // An end inside a frame is the peer's end of its stream too.
+        #[cfg(feature = "call-cause")]
+        let left = left || matches!(cause.kind, LinkCauseKind::MidFrame);
         if first.is_ok() && left {
             if let Some(link) = self.link.tx.hold() {
                 link.peer_gone();
