@@ -359,7 +359,7 @@ pub(crate) use parked::KEPT_REQUEST_BYTES;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the forms
 // a build lays out at the open.
 #[cfg(feature = "queryable")]
-pub(crate) use query::FinalHold;
+pub(crate) use query::{FinalHold, RefusedReplies};
 
 #[cfg(feature = "group")]
 mod group;

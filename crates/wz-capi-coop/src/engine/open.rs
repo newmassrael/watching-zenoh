@@ -420,9 +420,12 @@ unsafe fn state_parts<
     // The queries the session's queryables are asked wait for their callbacks here, and the
     // Finals of them are held here, in rows the plan counts.
     #[cfg(feature = "queryable")]
-    let PlacedTables { held_finals } = tables;
+    let PlacedTables {
+        held_finals,
+        refused_replies,
+    } = tables;
     #[cfg(feature = "queryable")]
-    let mut final_holds = query::FinalHolds::over(held_finals);
+    let mut final_holds = query::FinalHolds::over(held_finals, refused_replies);
     // Each Final is owed in the ABI's dialect: zenoh-pico's carries no QoS of its query's.
     #[cfg(feature = "queryable")]
     final_holds.write_finals_in(config.wire_dialect);
