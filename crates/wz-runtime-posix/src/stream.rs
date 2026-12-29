@@ -477,10 +477,6 @@ pub struct PosixTcpListener {
 }
 
 impl PosixTcpListener {
-    /// The connections that may queue on the port before the kernel refuses new ones: a node
-    /// takes them off in its next loop pass, so a handful covers clients arriving together.
-    const BACKLOG: c_int = 8;
-
     /// Listen on `at`, over a socket of its family (port 0: the kernel picks one, read back with
     /// [`StreamListen::local`]).
     pub fn bind(at: SocketAddr) -> Result<Self, PosixNetError> {
@@ -521,7 +517,7 @@ impl PosixTcpListener {
         set_flag(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR).map_err(PosixNetError::ReuseAddr)?;
         call_at(fd, at, libc::bind).map_err(PosixNetError::Bind)?;
         // SAFETY: plain system call with value arguments.
-        if unsafe { libc::listen(fd, Self::BACKLOG) } != 0 {
+        if unsafe { libc::listen(fd, crate::LISTEN_BACKLOG) } != 0 {
             return Err(PosixNetError::Listen(errno()));
         }
         Ok(this)

@@ -8,6 +8,10 @@
 //! [`UNSENT_ROWS`] replies laid one after another in the order they came, and none where no
 //! reply may be held. A reply let go of moves those after it down, so the free bytes are always the
 //! tail.
+//!
+//! An engine whose links are owed other messages beside the replies, each to leave in the order it
+//! was made, states what its writers say of either ([`HeldMessage`]) and how many rows and bytes it
+//! holds them in.
 
 use crate::bounded::{BoundedVec, Static};
 use crate::caps;
@@ -19,17 +23,24 @@ use crate::session_actions::WrittenReply;
 /// the replies its own gets hold back has.
 pub const UNSENT_ROWS: usize = crate::reply_hold::HELD_ROWS;
 
-/// The bytes every reply held shares, storage only the build can size, so its length reads the
-/// build's bounds: the most one held reply takes as its link is handed it, a payload of
-/// `MAX_REPLY_PAYLOAD_BYTES` and the head beside it, its key, its encoding's schema, and the rest
-/// of the message's fields and their extensions' headers.
-type SharedBytes = [u8; {
+/// The bytes of the head of one held message, storage only the build can size, so its length reads the
+/// build's bounds: its key, its encoding's schema, and the rest of the message's fields and their
+/// extensions' headers.
+type HeadBytes = [u8; {
     // The bounds named in the length's own block, where a reader of limits sees them size the
     // array and nothing else.
+    caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128
+}];
+
+/// The most a message's head takes beside its payload in the bytes that hold it.
+pub const MESSAGE_HEAD: usize = core::mem::size_of::<HeadBytes>();
+
+/// The bytes every reply held shares, sized by the build as [`HeadBytes`] is: the most one held reply
+/// takes as its link is handed it, a payload of `MAX_REPLY_PAYLOAD_BYTES` and the head beside it.
+type SharedBytes = [u8; {
     let pending = UNSENT_ROWS;
     let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
-    let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
-    shared_bytes(pending, payload + head)
+    shared_bytes(pending, payload + MESSAGE_HEAD)
 }];
 
 /// The bytes the replies held share.
@@ -45,28 +56,94 @@ const fn shared_bytes(pending: usize, one_reply: usize) -> usize {
     }
 }
 
+/// What the writer of a held message said of it, as far as the store reads it.
+pub trait HeldMessage: Copy {
+    /// How many bytes it is.
+    fn written_len(&self) -> usize;
+
+    /// Whether it answers the query its row names, which that query's Final then waits for.
+    fn answers(&self) -> bool;
+}
+
+impl HeldMessage for WrittenReply {
+    fn written_len(&self) -> usize {
+        self.len
+    }
+
+    fn answers(&self) -> bool {
+        true
+    }
+}
+
 /// What one held reply is beside its bytes, a row of the store's: where it goes, and what its writer
 /// said of it, its length among it.
 #[derive(Clone, Copy)]
-pub struct UnsentReply {
+pub struct UnsentReply<W = WrittenReply> {
     to: UnsentFinal,
-    written: WrittenReply,
+    written: W,
 }
 
 /// The replies held, in the store itself: the rows name them, the oldest first, and their bytes lie
 /// end to end in that order from the start of `bytes`, `used` of it. Memory of all zero bytes is a
 /// store that holds none, so stores laid out side by side are made by writing nothing.
-pub struct UnsentReplies {
-    rows: BoundedVec<UnsentReply, UNSENT_ROWS, Static>,
-    /// None until the first reply is held, which writes them whole (`Self::bytes_mut`): most
+pub struct UnsentReplies<
+    W = WrittenReply,
+    const ROWS: usize = UNSENT_ROWS,
+    const BYTES: usize = UNSENT_BYTES,
+> {
+    rows: BoundedVec<UnsentReply<W>, ROWS, Static>,
+    /// Written as far as a held reply was handed them ([`FreeRoom`]), none until the first: most
     /// sessions hold no reply, and a store that wrote its bytes as it was made paid for every one.
-    bytes: BoundedVec<u8, UNSENT_BYTES, Static>,
+    bytes: BoundedVec<u8, BYTES, Static>,
     used: usize,
 }
 
-crate::zero_empty!(UnsentReplies { rows, bytes, used });
+// SAFETY: the fields the pattern below names are all the store has, and each is `ZeroEmpty` itself:
+// rows and bytes of none, and a count of zero.
+unsafe impl<W: HeldMessage, const ROWS: usize, const BYTES: usize> crate::bounded::ZeroEmpty
+    for UnsentReplies<W, ROWS, BYTES>
+{
+}
 
-impl UnsentReplies {
+/// The store's fields, each held to be empty at zero: what its `ZeroEmpty` relies on.
+const _: fn(&UnsentReplies) = |store| {
+    let UnsentReplies { rows, bytes, used } = store;
+    crate::bounded::zero_empty_field(rows);
+    crate::bounded::zero_empty_field(bytes);
+    crate::bounded::zero_empty_field(used);
+};
+
+/// The free bytes of a store past those it holds, lent to the writer of a message it is to hold
+/// ([`UnsentReplies::hold_beside`]).
+pub struct FreeRoom<'s, const BYTES: usize> {
+    bytes: &'s mut BoundedVec<u8, BYTES, Static>,
+    used: usize,
+    /// How many of them the message may take.
+    most: usize,
+}
+
+impl<'s, const BYTES: usize> FreeRoom<'s, BYTES> {
+    /// `len` of them to write, `None` where the message may take fewer.
+    pub fn of(self, len: usize) -> Option<&'s mut [u8]> {
+        if len > self.most.min(BYTES.saturating_sub(self.used)) {
+            return None;
+        }
+        self.at_most(len)
+    }
+
+    /// `most` of them at most to write: those no writer was handed before are written zero here.
+    fn at_most(self, most: usize) -> Option<&'s mut [u8]> {
+        let end = self.used.saturating_add(most).min(BYTES);
+        let more = end.saturating_sub(self.bytes.len());
+        if more != 0 {
+            // Never refused: the end is within the bytes' own rows.
+            let _ = self.bytes.grow_for_fill(more);
+        }
+        self.bytes.get_mut(self.used..end)
+    }
+}
+
+impl<W: HeldMessage, const ROWS: usize, const BYTES: usize> UnsentReplies<W, ROWS, BYTES> {
     /// No reply held: the bytes are not written here.
     pub const fn none_held() -> Self {
         Self {
@@ -82,28 +159,98 @@ impl UnsentReplies {
     pub fn hold(
         &mut self,
         to: UnsentFinal,
-        write: impl FnOnce(&mut [u8]) -> Result<WrittenReply, ReplyError>,
+        write: impl FnOnce(&mut [u8]) -> Result<W, ReplyError>,
+    ) -> Result<(), ReplyError> {
+        self.hold_in(to, BYTES, |room| {
+            write(room.at_most(BYTES).ok_or(ReplyError::NoRoom)?)
+        })
+    }
+
+    /// [`Self::hold`] of a reply in a store that holds other messages beside the replies, which have
+    /// [`UNSENT_ROWS`] of the rows and [`UNSENT_BYTES`] of the bytes among them whatever else is
+    /// held, as they have in a store of their own.
+    pub fn hold_in_share(
+        &mut self,
+        to: UnsentFinal,
+        write: impl FnOnce(&mut [u8]) -> Result<W, ReplyError>,
+    ) -> Result<(), ReplyError> {
+        let (rows, bytes) = self.taken(true);
+        if rows >= UNSENT_ROWS {
+            return Err(ReplyError::NoRoom);
+        }
+        let most = UNSENT_BYTES.saturating_sub(bytes);
+        self.hold_in(to, most, |room| {
+            let free = room.at_most(most).ok_or(ReplyError::NoRoom)?;
+            let room = free.len();
+            let written = write(free)?;
+            if written.written_len() > room {
+                return Err(ReplyError::NoRoom);
+            }
+            Ok(written)
+        })
+    }
+
+    /// [`Self::hold`] of a message that answers no query, whose writer learns its length as it writes
+    /// it and takes that many of the free bytes itself: those messages have among them the rows and
+    /// bytes past the replies' own ([`Self::hold_in_share`]).
+    pub fn hold_beside(
+        &mut self,
+        to: UnsentFinal,
+        write: impl FnOnce(FreeRoom<'_, BYTES>) -> Result<W, ReplyError>,
+    ) -> Result<(), ReplyError> {
+        let (rows, bytes) = self.taken(false);
+        if rows >= ROWS.saturating_sub(UNSENT_ROWS) {
+            return Err(ReplyError::NoRoom);
+        }
+        let share = BYTES.saturating_sub(UNSENT_BYTES);
+        self.hold_in(to, share.saturating_sub(bytes), write)
+    }
+
+    /// The rows and bytes the messages held take that answer a query, or that answer none.
+    fn taken(&self, answers: bool) -> (usize, usize) {
+        let held = self.rows.iter().map(|row| &row.written);
+        held.filter(|written| written.answers() == answers).fold(
+            (0, 0),
+            |(rows, bytes): (usize, usize), written| {
+                (
+                    rows.saturating_add(1),
+                    bytes.saturating_add(written.written_len()),
+                )
+            },
+        )
+    }
+
+    /// Hold a message of `most` bytes at most, which `write` writes into those it takes.
+    fn hold_in(
+        &mut self,
+        to: UnsentFinal,
+        most: usize,
+        write: impl FnOnce(FreeRoom<'_, BYTES>) -> Result<W, ReplyError>,
     ) -> Result<(), ReplyError> {
         if self.rows.free_slots() == 0 {
             return Err(ReplyError::NoRoom);
         }
         let used = self.used;
-        let free = self.bytes_mut().get_mut(used..).ok_or(ReplyError::NoRoom)?;
-        let room = free.len();
-        let written = write(free)?;
-        if written.len > room {
+        let written = write(FreeRoom {
+            bytes: &mut self.bytes,
+            used,
+            most,
+        })?;
+        let end = used.saturating_add(written.written_len());
+        if end > self.bytes.len() {
             return Err(ReplyError::NoRoom);
         }
-        self.rows
-            .push(UnsentReply { to, written })
-            .map_err(|_| ReplyError::NoRoom)?;
-        self.used = used.saturating_add(written.len);
+        // Never refused: a row is free, asked first.
+        let _ = self.rows.push(UnsentReply { to, written });
+        self.used = end;
         Ok(())
     }
 
     /// Whether a reply of the query `of` names is held.
     pub fn holds_for(&self, of: &UnsentFinal) -> bool {
-        self.rows.iter().any(|row| row.to.same_query(of))
+        self.rows
+            .iter()
+            .any(|row| row.written.answers() && row.to.same_query(of))
     }
 
     /// How many replies are held for place `at`.
@@ -113,10 +260,10 @@ impl UnsentReplies {
 
     /// The oldest reply held for place `at`: the query it answers, what its writer said of it and
     /// its bytes.
-    pub fn first_at(&self, at: usize) -> Option<(&UnsentFinal, &WrittenReply, &[u8])> {
+    pub fn first_at(&self, at: usize) -> Option<(&UnsentFinal, &W, &[u8])> {
         let (index, start) = self.oldest_at(at)?;
         let row = self.rows.get(index)?;
-        let end = start.saturating_add(row.written.len);
+        let end = start.saturating_add(row.written.written_len());
         let bytes = self.bytes.get(start..end).unwrap_or_default();
         Some((&row.to, &row.written, bytes))
     }
@@ -127,21 +274,12 @@ impl UnsentReplies {
         if let Some((index, start)) = self.oldest_at(at) {
             if let Some(row) = self.rows.take(index) {
                 let used = self.used;
-                let end = start.saturating_add(row.written.len).min(used);
-                self.bytes_mut().copy_within(end..used, start);
+                let end = start.saturating_add(row.written.written_len()).min(used);
+                self.bytes.copy_within(end..used, start);
                 self.used = used.saturating_sub(end.saturating_sub(start));
             }
         }
         self.oldest_at(at).is_some()
-    }
-
-    /// The bytes the replies held lie in, to write: written whole the first time.
-    fn bytes_mut(&mut self) -> &mut [u8] {
-        if self.bytes.is_empty() {
-            // Never refused: the bytes' own rows are as many.
-            let _ = self.bytes.grow_for_fill(UNSENT_BYTES);
-        }
-        &mut self.bytes
     }
 
     /// The index of the oldest reply held for place `at`, and where its bytes start.
@@ -151,7 +289,7 @@ impl UnsentReplies {
             if row.to.place() == at {
                 return Some((index, start));
             }
-            start = start.saturating_add(row.written.len);
+            start = start.saturating_add(row.written.written_len());
         }
         None
     }
@@ -226,6 +364,84 @@ mod tests {
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         assert!(held.hold(to, reply(UNSENT_BYTES, 1)).is_ok());
         assert_eq!(held.bytes.len(), UNSENT_BYTES);
+    }
+
+    /// What a store of an engine's own holds: a reply, or a message that answers no query.
+    #[derive(Clone, Copy)]
+    enum Either {
+        Reply(usize),
+        Other(usize),
+    }
+
+    impl HeldMessage for Either {
+        fn written_len(&self) -> usize {
+            match self {
+                Self::Reply(len) | Self::Other(len) => *len,
+            }
+        }
+
+        fn answers(&self) -> bool {
+            matches!(self, Self::Reply(_))
+        }
+    }
+
+    /// A store of an engine's own rows and bytes hands a writer as many of the free ones as it asks,
+    /// writes no more of them than that, and none to one that asks for more than are free; a message
+    /// that answers no query is not one of the query its row names, and leaves in its turn; and the
+    /// replies beside it have the bytes and rows of a store of their own and no more, whatever else is
+    /// held. Turned red by a writer handed bytes of a message held, by bytes written past what was
+    /// asked, by a message that holds a query's Final back, or by either kind that takes of the
+    /// other's share.
+    #[test]
+    fn a_wider_store_hands_out_what_is_asked_and_holds_what_answers_none() {
+        const ROWS: usize = UNSENT_ROWS + 2;
+        const BYTES: usize = UNSENT_BYTES + 40;
+        type Wide = UnsentReplies<Either, ROWS, BYTES>;
+        let mut held = Wide::none_held();
+        let to = UnsentFinal::of(1, 0, 3, QosLevel::DEFAULT);
+        let put = |held: &mut Wide, len: usize, byte: u8| {
+            held.hold_beside(to, |room| {
+                room.of(len).ok_or(ReplyError::NoRoom)?.fill(byte);
+                Ok(Either::Other(len))
+            })
+        };
+        let answer = |held: &mut Wide, len: usize, byte: u8| {
+            held.hold_in_share(to, |out| {
+                out.get_mut(..len).ok_or(ReplyError::NoRoom)?.fill(byte);
+                Ok(Either::Reply(len))
+            })
+        };
+        assert_eq!(put(&mut held, 30, 1), Ok(()));
+        assert_eq!(held.bytes.len(), 30, "no more written than asked");
+        assert_eq!(put(&mut held, 11, 2), Err(ReplyError::NoRoom), "a reply's");
+        assert!(!held.holds_for(&to), "it answers no query");
+        assert_eq!(
+            answer(&mut held, UNSENT_BYTES, 3),
+            Ok(()),
+            "all of its share"
+        );
+        assert!(held.holds_for(&to));
+        assert_eq!(answer(&mut held, 1, 9), Err(ReplyError::NoRoom), "past it");
+        assert_eq!(put(&mut held, 10, 4), Ok(()), "the last free bytes");
+        for (len, byte) in [(30, 1), (UNSENT_BYTES, 3), (10, 4)] {
+            let (_, _, bytes) = held.first_at(3).expect("held");
+            assert_eq!(bytes.len(), len, "in the order held");
+            assert!(bytes.iter().all(|held| *held == byte), "{byte}'s own bytes");
+            held.let_go_first_at(3);
+        }
+        for index in 0..UNSENT_ROWS {
+            assert_eq!(answer(&mut held, 1, 5), Ok(()), "row {index}");
+        }
+        assert_eq!(answer(&mut held, 1, 5), Err(ReplyError::NoRoom));
+        for index in UNSENT_ROWS..ROWS {
+            assert_eq!(put(&mut held, 1, 6), Ok(()), "row {index}");
+        }
+        assert_eq!(put(&mut held, 1, 6), Err(ReplyError::NoRoom));
+        while held.let_go_first_at(3) {}
+        for index in UNSENT_ROWS..ROWS {
+            assert_eq!(put(&mut held, 1, 7), Ok(()), "row {index}");
+        }
+        assert_eq!(put(&mut held, 1, 7), Err(ReplyError::NoRoom), "a reply's");
     }
 
     /// Replies share the bytes in the order held: one let go of from the middle moves those after it
