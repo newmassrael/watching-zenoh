@@ -28,8 +28,6 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::replay_pacing::ReplayPacing;
-#[cfg(not(feature = "threads"))]
-use wz_session_core::session_init_params::KeepAliveConf;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -878,12 +876,7 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
         assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
         let took_ms = (world.sim.clock().now_us() - started) / 1_000;
         assert!(took_ms > LEASE_MS, "CONTROL: {took_ms} ms");
-        let interval_us = KeepAliveConf::PICO.interval_ms(LEASE_MS) * 1_000;
-        let silent_us = world.sim.longest_silence_us(0, started);
-        assert!(
-            silent_us <= interval_us + Sim::KEEP_LATE_US,
-            "seed {seed:#x}: {silent_us} us"
-        );
+        world.sim.keeps_alive(0, started, LEASE_MS);
         world.sim.rest(&world.engine);
         world.judged();
         let puts = [long];

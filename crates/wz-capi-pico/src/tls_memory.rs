@@ -4,7 +4,7 @@
 //! The memory the TLS library's arena lies in (`zext.h`, the TLS memory doors).
 //!
 //! The first `tls/` link of the process starts Mbed TLS on an arena, by default a block of
-//! `wz_capi_coop::tls::HOST_ARENA` bytes of the heap. A program that places all of its memory
+//! the host's pages (`wz_capi_coop::tls::HOST_ROOM`). A program that places all of its memory
 //! hands the library its own block first (`zext_tls_memory_place`), and can take it back while
 //! the library has not started on it (`zext_tls_memory_release`); a place and its release are a
 //! pair, so a place over placed memory and a release of none are refused. Once the library started
@@ -30,7 +30,7 @@ fn code_of(refused: ArenaRefused) -> ZResult {
 }
 
 /// Hand the TLS library the `len` bytes at `base` for its arena: the first `tls/` link of the
-/// process starts the library on them in place of the heap's block. `Z_OK`; `Z_ERR_NULL` for a
+/// process starts the library on them in place of a block of its own. `Z_OK`; `Z_ERR_NULL` for a
 /// NULL `base`; `Z_EINVAL` for a `len` of 0, while memory is placed (a release gives it back
 /// first), or once the library has started; nothing is taken on a refusal.
 ///

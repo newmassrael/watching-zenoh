@@ -554,6 +554,14 @@ pub trait SessionDatagramLink: LinkReadiness {
         Some(false)
     }
 
+    /// Whether what either end sends over the link may be lost on its way with nothing told to
+    /// either, as a datagram socket's is: a dial of the endpoint is then not left to wait for an
+    /// answer that may never come (`UnicastLink::ask_in_turns`). The provided form says it is not: a
+    /// stream carries what it took or ends.
+    fn loses_untold(&self) -> bool {
+        false
+    }
+
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
@@ -1457,6 +1465,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).read_ahead()
     }
 
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
     }
@@ -1588,6 +1600,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).read_ahead()
     }
 
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
     }
@@ -1717,6 +1733,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         (**self).read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -6628,6 +6648,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         self.0.read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        self.0.loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

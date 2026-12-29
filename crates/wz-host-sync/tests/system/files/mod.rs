@@ -7,5 +7,11 @@ mod lengths;
 mod outside;
 #[cfg(unix)]
 mod pairs;
+#[cfg(all(
+    any(unix, windows),
+    feature = "thread-stacks",
+    not(feature = "one-thread")
+))]
+mod stacks;
 #[cfg(all(any(unix, windows), not(feature = "one-thread")))]
 mod waits;
