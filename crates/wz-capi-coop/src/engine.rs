@@ -25782,8 +25782,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have `node` run once more (`wz_capi_port::SessionApi::link_again`), here where nothing else of
     /// its kind runs. One that waits for its link's room has the links looked at here as the session's
-    /// reader does (`Self::send_answers_owed`), where no other thread is that reader: a write alone, so
-    /// nothing is read and no callback is made for what a peer sent.
+    /// reader does (`Self::send_answers_owed`), where no other thread is that reader
+    /// (`Self::is_read_by_a_thread`): a write alone, so nothing is read and no callback is made for what
+    /// a peer sent.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub fn link_again(
         &self,
@@ -25792,11 +25793,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answered.run_again(node)?;
         // Not inside a run or a callback of this thread: each run asks for the others, so two whose links
         // are full would look for each other without an end.
-        if !Session::read_task_is_running(self) && !self.deliveries.delivers_here() {
+        if !self.is_read_by_a_thread() && !self.deliveries.delivers_here() {
             self.send_answers_owed();
         }
         self.run_answered(None);
         Ok(())
+    }
+
+    /// Whether a thread steps the session as its read task: none does for a task that is armed and not
+    /// run, though that refuses the program's own steps (`Self::read_task_is_running`). Read as one that
+    /// does while the task starts or stops, whose lock is tried and never waited for: a stop holds it
+    /// until the task's callbacks are over.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    fn is_read_by_a_thread(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            Session::read_task_is_running(self)
+                && self
+                    .reader
+                    .try_lock()
+                    .is_none_or(|task| task.as_ref().is_some_and(|task| task.thread_id().is_some()))
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            false
+        }
     }
 
     /// Let go of `node` from outside its run (`wz_capi_port::SessionApi::let_go_of_link`).
