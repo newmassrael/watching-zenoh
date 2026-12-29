@@ -14591,9 +14591,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Leave the steps after this one what its wait of no time found, the first `found` of `own`'s
     /// rows ready: the bits of everything the entries name (`SessionWaits::MARKED`) and, where no row
     /// holds input, the look itself (`Self::quiet`). Until when it stands, `stands_us`, or 0 where
-    /// nothing is left: a port or a dial's answer came, a link waits for room, which no mark stands
-    /// for, an entry is marked in no word, or a timer of a link's own stack is among the dues, which
-    /// moves with no word of it.
+    /// nothing is left: a port or a dial's answer came, a link or a group waits for room beside its
+    /// input, which no mark stands for, an entry is marked in no word, or a timer of a link's own
+    /// stack is among the dues, which moves with no word of it.
     ///
     /// No input is lost between two steps that find nothing: a link's mark stands from the input
     /// until a read leaves the link with none, so what this look came too early for the next one
@@ -14618,7 +14618,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(bit) = waits.mark_of(entry.on) else {
                 return 0;
             };
-            if row && entry.room || !row && ready {
+            if entry.input && entry.room || !row && ready {
                 return 0;
             }
             brings |= ready;
@@ -25008,6 +25008,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn group_row_due_us(&self) -> Option<u64> {
         let (_, face) = self.direct.group_rows().next()?;
         Some(face.words.read.due.earliest_us())
+    }
+
+    /// What a read's wait is given for each group whose session runs (`group::GroupFace::input`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "multicast-send-hold",
+        feature = "push",
+        any(feature = "listen", feature = "threads")
+    ))]
+    pub(crate) fn group_waits(&self) -> Vec<LinkWait> {
+        self.live()
+            .map(|held| {
+                groups_of(&held.0.faces)
+                    .joins()
+                    .filter_map(GroupFace::input)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The rows of the read slots' table whose slot holds a group's session, and the places of the
