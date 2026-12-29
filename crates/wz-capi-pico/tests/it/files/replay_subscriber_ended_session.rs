@@ -3,8 +3,9 @@
 
 //! A replay subscriber dropped once a step ended its session, through the exported symbols as a C
 //! program drives them: the session is driven by the program on a time base of its own, over a
-//! transport the program supplies whose one dial is up and never answered, so the program's time
-//! moved past the handshake's deadline ends the session at the next step.
+//! transport the program supplies whose one dial is up and never answered, and which its config states
+//! is dialled once, so the program's time moved past the handshake's deadline ends the session at the
+//! next step.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
@@ -31,6 +32,7 @@ use wz_capi_pico::closures::{
     zext_closure_replay_sample, zext_closure_replay_sample_move,
     zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
 };
+use wz_capi_pico::config::Z_CONFIG_CONNECT_TIMEOUT_KEY;
 use wz_capi_pico::config_policy::zext_config_set_policy;
 use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::e2e_receiver::{
@@ -104,10 +106,10 @@ unsafe extern "C" fn closed(_context: *mut c_void, _link: zext_link_t) {}
 
 /// A replay subscriber made on a session driven by the program on a time base of its own, whose
 /// open only began its dial, read, and dropped once the program's time moved on far past the
-/// handshake's deadline and a step ended the session (its one endpoint never answered): the
-/// drop returns, having run the program's `drop(context)` once. The CONTROLS are a step before
-/// the end, with no link up, and the step's answer after it, the session closed. The drop is the
-/// program's, on the drive thread. Turned red by an undeclare of the subscriber's declaration watch
+/// handshake's deadline and a step ended the session (its one endpoint, which its config states is
+/// dialled once, never answered): the drop returns, having run the program's `drop(context)` once. The
+/// CONTROLS are a step before the end, with no link up, and the step's answer after it, the session
+/// closed. The drop is the program's, on the drive thread. Turned red by an undeclare of the subscriber's declaration watch
 /// that reaches only a live session (`Session::undeclare_decl_watch` reading `live`), which leaves
 /// the watch's callback to the close the program has not made: the drop waits for it for good.
 #[test]
@@ -168,6 +170,11 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
         let loaned = z_config_loan_mut(&mut config);
         assert_eq!(
             zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, c"tcp/192.0.2.1:7447".as_ptr()),
+            Z_OK
+        );
+        // The open does not wait for its dial, which is made again and again unless told otherwise.
+        assert_eq!(
+            zp_config_insert(loaned, Z_CONFIG_CONNECT_TIMEOUT_KEY, c"0".as_ptr()),
             Z_OK
         );
         assert_eq!(
