@@ -28221,12 +28221,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Self::filter_active_in(&core.0, id)
     }
 
-    /// The session's [`SessionApi::write_filter_holds_back`].
+    /// The session's [`SessionApi::write_filter_holds_back`]. A querier's get is not held back
+    /// where a get of the session is told that a node is ahead ([`Self::tells_links_ahead`]): the
+    /// filter judges by the peers it has, and one that is to come may match, so the get goes on to
+    /// the issue that tells it.
     pub fn write_filter_holds_back(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
             return false;
         };
-        Self::holds_back_in(&core.0, self.published(), id)
+        let core = &core.0;
+        if !Self::holds_back_in(core, self.published(), id) {
+            return false;
+        }
+        #[cfg(feature = "query")]
+        if self.tells_links_ahead(core)
+            && Self::filter_row(core, Some(id))
+                .is_some_and(|row| matches!(row.plane(), Plane::Queryables { .. }))
+        {
+            return false;
+        }
+        true
     }
 
     /// The session's [`SessionApi::undeclare_write_filter`].

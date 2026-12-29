@@ -492,7 +492,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
     /// still to say it told all it holds, as one on a link that may lose a declaration unseen (udp)
-    /// always is, and the session has no group a write must reach regardless.
+    /// always is, and the session has no group a write must reach regardless. A querier's holds no
+    /// get back that a get of the session would be told of, its links being still to be opened.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
