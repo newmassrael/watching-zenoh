@@ -6126,7 +6126,9 @@ impl<
         wrote
     }
 
-    /// Each face's link that owes its stack the rest of a frame, the dial role's first.
+    /// Each face's link that owes its stack the rest of a frame, the dial role's first. Not one whose
+    /// stack failed its write: it writes nothing more, and a wait for its room ends at once, again and
+    /// again, until the read that ends the link.
     #[cfg(wz_link_owes)]
     fn owing<'f, P: FacePlaces<K, N>>(
         &self,
@@ -6139,7 +6141,7 @@ impl<
         faces
             .placed()
             .filter_map(|(_, place)| place.link.wire())
-            .filter(|wire| wire.owes_write())
+            .filter(|wire| wire.owes_write() && wire.write_owed_now().is_ok())
     }
 
     /// What a publish that waits for an outbound slot waits on where its look is one link's: the

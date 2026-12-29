@@ -2183,6 +2183,10 @@ fn lend_token<Abi: EngineCallbacks>(
             room.lent = TokenLent::Token { interest_id, get };
             return false;
         }
+        // An alive token whose key cannot be read is an answer lost.
+        if record.of_alive_token() {
+            super::tables_mut(app).lose_reply(get, GetKind::Snapshot, at, None);
+        }
         asks.claimed = named;
         return false;
     }

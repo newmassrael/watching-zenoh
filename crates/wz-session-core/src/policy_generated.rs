@@ -1614,24 +1614,25 @@ impl Default for HeldPublishDrop {
 /// every link. A peer that has not said it told all it holds of what the filter asks may
 /// have a match on its way, so until its answer ended the write is sent, and it is held
 /// back for want of a match from then on; a matching status counts what was declared alone.
-/// `link` adds an answer per link: a unicast link is sent the write only when its peer
-/// declared a matching subscriber (for a querier, a matching queryable) or has not ended
-/// its answer, and a group whose members are told the session's declarations only when a
-/// member of that group did; a group whose members declare nothing is always sent the
-/// write, and it alone. The filter's answer for the whole session, which a matching status
-/// reports, is the same under every value. `off` asks no peer what it declared and holds no
-/// write back: every write goes to every link its entity may use, for a deployment whose
-/// peers declare nothing. A session that routes for other nodes sends its own writes so
-/// too, and what another node sends it goes on where a declaration asks for it. `peer-told`
-/// is zenoh's: the filter holds writes back as under `session`, and every put and delete, a
-/// publisher's or not, passes over a unicast link whose peer said it wants none of it. Two
-/// peers tell each other all they hold and then that this was all, so once that end came a
-/// subscriber not declared is not there; a peer that never sends the end, a router, a
-/// client and every group are sent the write. A get is sent as under `session`. It is a
-/// value here and not a policy of its own, because one rule says where a write goes: what a
-/// publisher's filter read of its peers and what a link's peer told are the same
-/// declarations. The tokio engine routes a put so under every value, and reads `peer-told`
-/// as `session`.
+/// A peer on a link that may lose a declaration with neither end told, as a `udp` one,
+/// never counts as having told all it holds, so no write is held back from it. `link` adds
+/// an answer per link: a unicast link is sent the write only when its peer declared a
+/// matching subscriber (for a querier, a matching queryable) or has not ended its answer,
+/// and a group whose members are told the session's declarations only when a member of that
+/// group did; a group whose members declare nothing is always sent the write, and it alone.
+/// The filter's answer for the whole session, which a matching status reports, is the same
+/// under every value. `off` asks no peer what it declared and holds no write back: every
+/// write goes to every link its entity may use, for a deployment whose peers declare
+/// nothing. A session that routes for other nodes sends its own writes so too, and what
+/// another node sends it goes on where a declaration asks for it. `peer-told` is zenoh's:
+/// the filter holds writes back as under `session`, and every put and delete, a publisher's
+/// or not, passes over a unicast link whose peer said it wants none of it. Two peers tell
+/// each other all they hold and then that this was all, so once that end came a subscriber
+/// not declared is not there; a peer that never sends the end, a router, a client and every
+/// group are sent the write. A get is sent as under `session`. It is a value here and not a
+/// policy of its own, because one rule says where a write goes: what a publisher's filter
+/// read of its peers and what a link's peer told are the same declarations. The tokio
+/// engine routes a put so under every value, and reads `peer-told` as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
@@ -3160,12 +3161,13 @@ impl Default for PeerEndsAsksOnPeers {
 /// `keep-alive-pace`: When a link sends a KeepAlive to keep its peer's lease of it. tick:
 /// at the end of each keep-alive interval the link sent nothing in, as zenoh-pico does, so
 /// a link that sent just after an interval began is silent for up to two intervals; that
-/// stays within the peer's lease where the lease holds more than two. after-last-send: one
-/// interval after the link last sent anything, as zenoh does, so the link is never silent
-/// for longer than an interval, whatever the lease's division. A blocking send waits for a
-/// full link within what the lease leaves past that silence, and at least one interval:
-/// where the pace alone uses the lease up, a wait of nothing would keep no lease and only
-/// fail the send. A build without the keep-alive-after-send capability has only tick.
+/// stays within the peer's lease where the lease holds more than two, and an open refuses a
+/// count of keepalives that divides it by two or less. after-last-send: one interval after
+/// the link last sent anything, as zenoh does, so the link is never silent for longer than
+/// an interval, whatever the lease's division. A blocking send waits for a full link within
+/// what the lease leaves past that silence, and at least one interval: where the pace alone
+/// uses the lease up, a wait of nothing would keep no lease and only fail the send. A build
+/// without the keep-alive-after-send capability has only tick.
 /// Upstream: zenoh's link writer restarts its keep-alive at each batch it writes and sends
 /// a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval.
