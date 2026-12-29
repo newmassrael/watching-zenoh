@@ -573,6 +573,45 @@ pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option
     unsafe { spawn_with(arg, Lent::bound, stack_bytes) }
 }
 
+/// A thread-local place of the process, zero in every thread: its number, or `None` where the
+/// system gives none.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) fn make_thread_place() -> Option<usize> {
+    // SAFETY: no argument.
+    let made = unsafe { TlsAlloc() };
+    (made != TLS_OUT_OF_INDEXES).then_some(made as usize)
+}
+
+/// Give a thread-local place back.
+///
+/// # Safety
+/// `place` is a number [`make_thread_place`] answered, given back once and named by no thread after.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn free_thread_place(place: usize) {
+    // SAFETY: the caller's.
+    unsafe { TlsFree(place as u32) };
+}
+
+/// The calling thread's word in `place`.
+///
+/// # Safety
+/// `place` is a number [`make_thread_place`] answered, not given back.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn thread_word(place: usize) -> usize {
+    // SAFETY: the caller's.
+    unsafe { TlsGetValue(place as u32) as usize }
+}
+
+/// Write the calling thread's word in `place`: `false` where the system has no memory for it.
+///
+/// # Safety
+/// As [`thread_word`].
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn set_thread_word(place: usize, word: usize) -> bool {
+    // SAFETY: the caller's. The system keeps the word as it is and reaches nothing through it.
+    unsafe { TlsSetValue(place as u32, word as *const c_void) != 0 }
+}
+
 pub(crate) fn current_thread() -> usize {
     // SAFETY: no argument; any thread.
     unsafe { GetCurrentThreadId() as usize }
