@@ -118,7 +118,7 @@ use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, Tables};
 use crate::counter::{Counter, Gauge};
 use crate::face::FaceId;
-use crate::face_io::FaceIo;
+use crate::face_io::{FaceIo, Offer};
 use crate::face_marks::FaceMark;
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use crate::router_engine::RouterEngine;
@@ -439,6 +439,14 @@ impl Lane {
         match msg {
             NetworkMessage::Oam(_) => Self::Control,
             _ => Self::Data,
+        }
+    }
+
+    /// How a message the lane holds, or is to hold where the link has no room, is offered.
+    fn offer(self) -> Offer {
+        match self {
+            Self::Data => Offer::DataAgain,
+            Self::Control => Offer::ControlAgain,
         }
     }
 
@@ -927,10 +935,13 @@ impl<
             );
             return Credited::Held;
         }
-        match face
-            .actions
-            .try_send_network_message_qos(&msg, reliable, express, priority)
-        {
+        match face.actions.try_send_network_message_qos(
+            &msg,
+            reliable,
+            express,
+            priority,
+            Lane::of(&msg).offer(),
+        ) {
             Ok(()) => Credited::Sent,
             Err(Unsent::NoRoom) => {
                 self.hold_and_recheck(
@@ -1003,10 +1014,13 @@ impl<
             };
             return self.credited_send(dest, face, msg, reliable, express, priority);
         };
-        let unsent = match face
-            .actions
-            .try_send_encoded_push_qos(spliced, reliable, express, priority)
-        {
+        let unsent = match face.actions.try_send_encoded_push_qos(
+            spliced,
+            reliable,
+            express,
+            priority,
+            Lane::Data.offer(),
+        ) {
             Ok(()) => return Credited::Sent,
             Err(unsent) => unsent,
         };
@@ -1050,10 +1064,13 @@ impl<
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
         let spliced = carrier.spliced_to(encoded, face, || self.note_named_head())?;
-        match face
-            .actions
-            .try_send_encoded_push_qos(spliced, reliable, express, priority)
-        {
+        match face.actions.try_send_encoded_push_qos(
+            spliced,
+            reliable,
+            express,
+            priority,
+            Offer::Once,
+        ) {
             Ok(()) => Some(true),
             Err(UnsentShared::Failed(_)) => Some(false),
             Err(_) => None,
@@ -1398,7 +1415,7 @@ impl<
                 cost,
             } = held;
             let was_push = body.is_push();
-            match self.offer(face, body, reliable, express, priority) {
+            match self.offer(face, lane, body, reliable, express, priority) {
                 Offered::Sent => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
@@ -1446,13 +1463,14 @@ impl<
         lessened
     }
 
-    /// Offer one held entry the room its destination has now, without waiting. A share of a
+    /// Offer one entry held in `lane` the room its destination has now, without waiting. A share of a
     /// fan-out's bytes is framed from them, as the path where the link has room frames them, and
     /// is made a message of the destination's own only where its session cannot be sent the bytes
     /// (a chain of fragments, a payload of shared memory), as that path makes one.
     fn offer(
         &self,
         face: &FaceRuntime<F, L>,
+        lane: Lane,
         body: HeldBody,
         reliable: bool,
         express: bool,
@@ -1465,6 +1483,7 @@ impl<
                 reliable,
                 express,
                 priority,
+                lane.offer(),
             ) {
                 Ok(()) => return Offered::Sent,
                 Err(UnsentShared::NoRoom) => return Offered::NoRoom(HeldBody::Shared(share)),
@@ -1475,9 +1494,10 @@ impl<
                 },
             },
         };
+        let offer = lane.offer();
         match face
             .actions
-            .try_send_network_message_qos(&msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, express, priority, offer)
         {
             Ok(()) => Offered::Sent,
             Err(Unsent::NoRoom) => Offered::NoRoom(HeldBody::Message(msg)),

@@ -34,7 +34,6 @@ mod becomes;
 mod own_put;
 
 use super::push::PutOn;
-use super::room_wait::{ROUTED_DATA, ROUTED_LINKS};
 use super::*;
 use alloc::sync::Arc;
 use core::convert::Infallible;
@@ -42,7 +41,7 @@ use core::ptr::NonNull;
 use core::time::Duration;
 
 use wz_router_core::face::FaceId as RouterFaceId;
-use wz_router_core::face_io::FaceIo;
+use wz_router_core::face_io::{FaceIo, Offer};
 #[cfg(feature = "gossip")]
 use wz_router_core::host_router::{HostDial, HostDialQueue};
 use wz_router_core::host_router::{HostRouter, HostSide, HostWake};
@@ -56,7 +55,7 @@ use wz_session_core::extregion::RegionName;
 use wz_session_core::face::{EndNames, FaceLinkRow, FaceSnapshot};
 use wz_session_core::link::LinkSubject;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 use wz_session_core::session_zid::SessionZid;
@@ -611,15 +610,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         reliable: bool,
         express: bool,
         priority: Priority,
+        offer: Offer,
     ) -> Result<(), Unsent> {
-        let lane = match msg {
-            NetworkMessage::Oam(_) => ROUTED_LINKS,
-            _ => ROUTED_DATA,
-        };
-        self.send_as(lane, |actions| {
+        let send = |actions: &LinkHandle<C, SinkOf<L>>| {
             actions.try_send_network_message_qos(msg, reliable, express, priority)
-        })
-        .unwrap_or(Err(Unsent::Failed(SendWireError::TransportUnavailable)))
+        };
+        self.send_as(offer.chain_sender(), send)
+            .unwrap_or(Err(Unsent::Failed(SendWireError::TransportUnavailable)))
     }
 
     // The session makes each of these once the router let go of its tables
@@ -640,18 +637,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         reliable: bool,
         express: bool,
         priority: Priority,
+        offer: Offer,
     ) -> Result<(), UnsentShared> {
-        // One the router may drop it does not come back with.
-        let lane = match push.encoded().qos().congestion() {
-            CongestionControl::Drop => 0,
-            _ => ROUTED_DATA,
-        };
-        self.send_as(lane, |actions| {
+        let send = |actions: &LinkHandle<C, SinkOf<L>>| {
             actions.try_send_encoded_push_qos(push, reliable, express, priority)
-        })
-        .unwrap_or(Err(UnsentShared::Failed(
-            SendWireError::TransportUnavailable,
-        )))
+        };
+        self.send_as(offer.chain_sender(), send)
+            .unwrap_or(Err(UnsentShared::Failed(
+                SendWireError::TransportUnavailable,
+            )))
     }
 
     fn hold_replies(&self) -> bool {
