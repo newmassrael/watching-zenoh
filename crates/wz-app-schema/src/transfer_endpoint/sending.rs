@@ -444,7 +444,7 @@ impl<'w> Endpoint<'_, 'w> {
             }
             Some(Owed::Piece(on, to)) => on == at && to.is_none_or(|to| to == of),
             Some(Owed::Rest(on, _)) => on == at,
-            Some(Owed::Reply) | None => false,
+            Some(Owed::Reply(_) | Owed::Word(..)) | None => false,
         };
         let never_put = match receiver.peer.state() {
             PeerState::Offering => receiver.asked == 0 && receiver.owed.has(Peer::SEND_OFFER),

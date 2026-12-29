@@ -985,10 +985,11 @@ fn a_piece_after_its_transfer_failed_takes_nothing_up_again() {
     let plan = plan(ASKED);
     let mut receiver = endpoint(plan, options(2), 0, (1, 200));
     let from = Some(node(1));
+    let mut answered = Vec::new();
     for _ in 0..2 {
         assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+        answered.extend(answers(&plan, &mut receiver));
     }
-    let answered = answers(&plan, &mut receiver);
     let taken =
         |put: &(Class, Option<u64>, Option<u64>)| (put.0, put.1) == (Class::Answer, Some(1));
     assert_eq!(answered.len(), 2, "taken, and offered again: {answered:?}");
@@ -2703,6 +2704,359 @@ fn answers(
         put.push((message.class, role(Role::Result), role(Role::RetryMs)));
     }
     put
+}
+
+/// A message of ASKED's protocol of `class` about the transfer `id` from 1 to 2.
+fn about(plan: &TransferPlan<'_>, class: Class, id: u64) -> Vec<u8> {
+    let given = [(Role::Id, id), (Role::Sender, 1), (Role::Receiver, 2)];
+    said(plan, class, &given, &[])
+}
+
+/// The classes and results of what `endpoint` puts now, each as often as it does.
+fn answered(plan: &TransferPlan<'_>, endpoint: &mut Endpoint<'_, '_>) -> Vec<(Class, u64)> {
+    let put = answers(plan, endpoint).into_iter();
+    let mut put: Vec<_> = put
+        .map(|(class, result, _)| (class, result.unwrap_or(0)))
+        .collect();
+    put.sort_unstable();
+    put
+}
+
+/// `takes` of what `count` times `answer` and then `rest` times `other` say.
+fn both(answer: (Class, u64), count: usize, other: (Class, u64), rest: usize) -> Vec<(Class, u64)> {
+    [vec![answer; count], vec![other; rest]].concat()
+}
+
+/// However many offers come between two drives, each is answered: as many taken as there are places,
+/// the rest told the receiver is busy, up to every id of the protocol. Turned red by the answers of
+/// a fixed number of slots, whose ninth was dropped.
+#[test]
+fn every_offer_of_one_turn_is_answered() {
+    for (offers, places) in [(9, 1), (10, 1), (10, 10), (16, 4), (16, 15), (16, 16)] {
+        let plan = plan(ASKED);
+        let mut receiver = endpoint(plan, options(2), 0, (places, 200));
+        for id in 0..offers {
+            let offer = offered(&plan, id);
+            assert_eq!(receiver.receive(0, &offer, Some(node(1)), 0), Ok(()));
+        }
+        let busy = usize::try_from(offers).expect("a count") - places;
+        let wanted = both((Class::Answer, 1), places, (Class::Answer, 2), busy);
+        let put = answered(&plan, &mut receiver);
+        assert_eq!(put, wanted, "{offers} offers, {places} places");
+    }
+}
+
+/// Every transfer given up in one turn is said so to its sender, whoever gave it up: the program,
+/// its silence, a piece that breaks the protocol, the sender itself; and so is each taken, refused
+/// or kept by the program's word. Turned red as the offers' test is.
+#[test]
+fn every_word_of_one_turn_on_a_transfer_is_said() {
+    let plan = plan(ASKED);
+    let from = Some(node(1));
+    let taken = |options| {
+        let mut receiver = endpoint(plan, options, 0, (16, 200));
+        for id in 0..16 {
+            assert_eq!(receiver.receive(0, &offered(&plan, id), from, 0), Ok(()));
+        }
+        receiver
+    };
+    let mut receiver = taken(options(2));
+    assert_eq!(answered(&plan, &mut receiver), [(Class::Answer, 1); 16]);
+    for id in 0..16 {
+        assert!(receiver.cancel_received(id, Some(1), 7, 0));
+    }
+    assert_eq!(answered(&plan, &mut receiver), [(Class::Abort, 0); 16]);
+
+    let mut receiver = taken(options(2));
+    assert_eq!(answered(&plan, &mut receiver).len(), 16);
+    receiver.poll(5_000);
+    assert_eq!(answered(&plan, &mut receiver), [(Class::Abort, 0); 16]);
+
+    let mut receiver = taken(options(2));
+    assert_eq!(answered(&plan, &mut receiver).len(), 16);
+    for id in 0..16 {
+        // The second piece, which the first is before.
+        let given = [(Role::Id, id), (Role::Index, 1)];
+        let piece = said(&plan, Class::Piece, &given, &[0; 10]);
+        assert_eq!(receiver.receive(1, &piece, from, 0), Ok(()));
+    }
+    assert_eq!(answered(&plan, &mut receiver), [(Class::Abort, 0); 16]);
+
+    let mut receiver = taken(options(2));
+    for id in 0..16 {
+        let abort = about(&plan, Class::Abort, id);
+        assert_eq!(receiver.receive(0, &abort, from, 0), Ok(()));
+    }
+    let wanted = both((Class::Answer, 1), 16, (Class::AbortAnswer, 0), 16);
+    assert_eq!(answered(&plan, &mut receiver), wanted);
+
+    let decides = Options {
+        decides: true,
+        ..options(2)
+    };
+    let mut receiver = taken(decides);
+    let mut refuse = false;
+    while let Some(Event::Offered { place, .. }) = receiver.next_event() {
+        let admission = match refuse {
+            true => Admission::Refuse(Refusal::NoRoom { room: 1 }),
+            false => Admission::Take,
+        };
+        refuse = !refuse;
+        assert!(receiver.admit(place, admission, 0));
+    }
+    let wanted = both((Class::Answer, 1), 8, (Class::Answer, 3), 8);
+    assert_eq!(answered(&plan, &mut receiver), wanted);
+}
+
+/// Of messages sent at once to one receiver, each end driven every `every` ms and the samples of a
+/// turn handed over together, as many are received whole as there are places, and the sender of each
+/// other one hears that the receiver is busy: none goes unanswered. Turned red as the offers' test
+/// is, whose ninth answer is the one that takes the message where there is one place.
+#[test]
+fn messages_sent_at_once_are_received_or_told_the_receiver_is_busy() {
+    for (messages, places, every) in [
+        (9, 1, 1),
+        (9, 1, 10),
+        (9, 1, 50),
+        (10, 1, 10),
+        (10, 10, 1),
+        (10, 10, 10),
+        (10, 10, 50),
+        (16, 9, 10),
+    ] {
+        let plan = plan(ASKED);
+        let asks_once = Options {
+            offers: 1,
+            busy_retries: 0,
+            ..options(1)
+        };
+        let mut sender = endpoint(plan, asks_once, messages, (0, 0));
+        let mut receiver = endpoint(plan, options(2), 0, (places, 200));
+        for _ in 0..messages {
+            sender
+                .send(whole(100), 5, None, &receivers(&[2]))
+                .expect("sent");
+        }
+        let (mut ends, mut now) = (Vec::new(), 0);
+        while ends.len() < messages {
+            assert!(now < 20_000, "{messages}, {places}, {every}: {ends:?}");
+            sender.poll(now);
+            hand_over(&mut sender, &mut receiver, 1, now);
+            receiver.poll(now);
+            hand_over(&mut receiver, &mut sender, 2, now);
+            while let Some(event) = receiver.next_event() {
+                if let Event::Received { place, .. } = event {
+                    assert_eq!(receiver.whole(place), Some(whole(100)));
+                    assert!(receiver.give_back(place, now));
+                }
+            }
+            while let Some(event) = sender.next_event() {
+                if let Event::ReceiverEnded { end, answer, .. } = event {
+                    ends.push((end, answer));
+                }
+            }
+            now += every;
+        }
+        let of = |end, answer| ends.iter().filter(|e| **e == (end, Some(answer))).count();
+        assert_eq!(
+            (
+                of(End::Released, OfferResult::Accepted),
+                of(End::Refused, OfferResult::Busy)
+            ),
+            (places, messages - places),
+            "{messages}, {places}, {every}: {ends:?}"
+        );
+    }
+}
+
+/// Everything `from`, the node known by `number`, puts now, handed to `to`.
+fn hand_over(from: &mut Endpoint<'_, '_>, to: &mut Endpoint<'_, '_>, number: u64, now: u64) {
+    let mut out = [0; 1400];
+    while let Some(put) = from.pending(&mut out) {
+        let read = to.receive(put.channel, put.bytes, Some(node(number)), now);
+        assert_eq!(read, Ok(()));
+        from.settle(Outcome::Sent, now);
+    }
+}
+
+/// An answer the session had no room for is put again after the next poll, one a place owes and one
+/// of no place alike, and once: it is not lost, and the endpoint says when to poll it for them.
+/// Turned red by `settle` letting go of an answer whatever came of it.
+#[test]
+fn an_answer_the_session_had_no_room_for_is_put_again() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    for id in [1, 2, 3] {
+        assert_eq!(
+            receiver.receive(0, &offered(&plan, id), Some(node(1)), 0),
+            Ok(())
+        );
+    }
+    let mut out = [0; 1400];
+    for turn in 0..3 {
+        receiver.poll(turn);
+        let mut held_up = 0;
+        while receiver.pending(&mut out).is_some() {
+            receiver.settle(Outcome::Later, turn);
+            held_up += 1;
+        }
+        assert_eq!(held_up, 3, "each is tried once a turn");
+        assert_eq!(receiver.next_due_ms(), Some(turn + 10));
+    }
+    receiver.poll(3);
+    let wanted = both((Class::Answer, 1), 1, (Class::Answer, 2), 2);
+    assert_eq!(answered(&plan, &mut receiver), wanted);
+    receiver.poll(4);
+    assert_eq!(answered(&plan, &mut receiver), []);
+}
+
+/// The words a place owes are put in the order they came to be owed, the later of two answers to one
+/// question alone, and one owed again while its put is on its way is put again. Turned red by an
+/// answer kept for each time the end is asked for.
+#[test]
+fn the_words_of_a_place_are_said_in_their_order() {
+    let plan = plan(ASKED);
+    let from = Some(node(1));
+    let classes = |receiver: &mut Endpoint<'_, '_>| {
+        let put = answers(&plan, receiver).into_iter();
+        put.map(|(class, ..)| class).collect::<Vec<_>>()
+    };
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert!(receiver.cancel_received(1, Some(1), 7, 0));
+    let end = about(&plan, Class::End, 1);
+    for _ in 0..2 {
+        assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    }
+    assert_eq!(
+        classes(&mut receiver),
+        [Class::Answer, Class::Abort, Class::EndAnswer]
+    );
+
+    let mut out = [0; 1400];
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert!(receiver.pending(&mut out).is_some());
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    receiver.settle(Outcome::Sent, 0);
+    assert_eq!(classes(&mut receiver), [Class::Answer]);
+    assert_eq!(classes(&mut receiver), []);
+}
+
+/// A place given to another transfer before the word it owed was put still has it said, of the
+/// transfer it was of.
+#[test]
+fn a_place_taken_over_still_says_what_it_owed() {
+    let (plan, mut receiver) = judging(1);
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    let Some(Event::Offered { place, .. }) = receiver.next_event() else {
+        panic!("an offer to judge");
+    };
+    let refused = Admission::Refuse(Refusal::NoRoom { room: 1 });
+    assert!(receiver.admit(place, refused, 0));
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 0), Ok(()));
+    assert!(matches!(
+        receiver.next_event(),
+        Some(Event::Offered { offer, .. }) if offer.id == 2
+    ));
+    assert!(receiver.admit(place, Admission::Take, 0));
+    let mut out = [0; 1400];
+    let mut put = Vec::new();
+    while let Some(sample) = receiver.pending(&mut out) {
+        let message = transfer_message::read(&plan, sample.channel, sample.bytes);
+        let message = message.expect("a message");
+        put.push((message.role(Role::Id), message.role(Role::Result)));
+        receiver.settle(Outcome::Sent, 0);
+    }
+    assert_eq!(put, [(Some(1), Some(3)), (Some(2), Some(1))]);
+}
+
+/// Offers that come faster than they are answered break no transfer a place names: its pieces and
+/// its end are taken with no room left for an answer, and it is received whole and told so. Each
+/// offer of the flood is told the receiver is busy, or counted as one that no answer was put to.
+#[test]
+fn a_flood_of_offers_breaks_no_transfer_a_place_names() {
+    let plan = plan(edited(ASKED, &[(r#""width":4"#, r#""width":16"#)]));
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let hand = |receiver: &mut Endpoint<'_, '_>, channel, bytes: &[u8]| {
+        let read = receiver.receive(channel, bytes, Some(node(1)), 0);
+        assert_eq!(read, Ok(()));
+    };
+    hand(&mut receiver, 0, &offered(&plan, 1));
+    assert_eq!(answered(&plan, &mut receiver), [(Class::Answer, 1)]);
+    let mut offers = 0;
+    let mut flood = |receiver: &mut Endpoint<'_, '_>| {
+        for _ in 0..200 {
+            offers += 1;
+            hand(receiver, 0, &offered(&plan, 1 + offers));
+        }
+    };
+    flood(&mut receiver);
+    for (index, chunk) in whole(30).chunks(10).enumerate() {
+        assert!(receiver.answers_full());
+        let last = u64::from(index == 2);
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index as u64),
+            (Role::Last, last),
+        ];
+        hand(&mut receiver, 1, &said(&plan, Class::Piece, &given, chunk));
+        flood(&mut receiver);
+    }
+    hand(&mut receiver, 0, &about(&plan, Class::End, 1));
+    let Some(Event::Received { place, .. }) = receiver.next_event() else {
+        panic!("the message, whole");
+    };
+    assert_eq!(receiver.whole(place), Some(whole(30)));
+    assert!(
+        receiver.answers_lost > 0,
+        "more offers than there is room for"
+    );
+    let busy = offers as usize - receiver.answers_lost as usize;
+    let wanted = both((Class::Answer, 2), busy, (Class::EndAnswer, 1), 1);
+    assert_eq!(answered(&plan, &mut receiver), wanted);
+}
+
+/// More answers of no place than the endpoint has room for are none of them lost to a caller that
+/// puts one at once each time there may be no room for the next. Turned red by `answers_full`
+/// never saying so.
+#[test]
+fn answers_past_the_room_for_them_are_put_as_they_come() {
+    let wide = edited(ASKED, &[(r#""width":4"#, r#""width":16"#)]);
+    let plan = plan(wide);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let mut out = [0; 1400];
+    let (mut put, mut at_once) = (Vec::new(), 0);
+    let id_of = |sample: &Put<'_>| {
+        let message = transfer_message::read(&plan, sample.channel, sample.bytes);
+        message.expect("a message").role(Role::Id)
+    };
+    for id in 0..300 {
+        assert_eq!(
+            receiver.receive(0, &offered(&plan, id), Some(node(1)), 0),
+            Ok(())
+        );
+        if receiver.answers_full() {
+            // A put of the drive's on its way: it is not the one taken out.
+            let first = receiver.pending(&mut out).map(|sample| id_of(&sample));
+            let last = receiver.answer_now(&mut out).map(|sample| id_of(&sample));
+            assert!(last.is_some() && last != first);
+            put.extend(last);
+            at_once += 1;
+        }
+        assert!(!receiver.answers_full());
+    }
+    assert!((1..300).contains(&at_once), "{at_once} of 300");
+    assert_eq!(receiver.answers_lost, 0);
+    while let Some(sample) = receiver.pending(&mut out) {
+        put.push(id_of(&sample));
+        receiver.settle(Outcome::Sent, 0);
+    }
+    assert_eq!(receiver.answer_now(&mut out).map(|put| put.class), None);
+    put.sort_unstable();
+    let every: Vec<_> = (0..300).map(Some).collect();
+    assert_eq!(put, every);
 }
 
 /// A transfer offered where the program judges holds its place and is answered only once the
