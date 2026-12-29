@@ -23,7 +23,8 @@
 //! the state and reached by the engine and the observers by handles that count nothing: the open
 //! takes nothing of a heap for it. An event with no room is
 //! counted for each watch it would reach and told as the loss of that many ahead of the watch's
-//! next event ([`DeclWatchEvent::Lost`]). A watch is told what the peers hold when it is declared,
+//! next event ([`DeclWatchEvent::Lost`]): one a read could not leave where its link holds it
+//! (docs/design/reader-stops-for-room.md, section 9). A watch is told what the peers hold when it is declared,
 //! and no live event until then, which its catch-up, read off the peers' tables as they stand then,
 //! holds. The read walks the catch-up a declaration at a time once the room is handed out, before
 //! the link is read again ([`DeclWatches::next_behind`]), so a watch declared from inside a callback is
@@ -69,7 +70,8 @@ use crate::form::{CoopForm, LockForm, StateGuard, StateLock};
 /// has out, which it reads where the room holds it, and the one the dispatch of a message makes at
 /// most, so the dispatch of a lent record, which is one message, finds room beside a call. A
 /// `Declare` carries one body: a declaration, a retraction, or the final that ends the peer's
-/// initial declarations.
+/// initial declarations. A read beside a call that finds none leaves the Declare where its link holds
+/// it (`DirectSink::leaves_declare`), in a build whose threads read beside each other's calls.
 const HEARD_EVENTS: usize = 2;
 
 /// Whether this build hears what a peer declares of `plane`: subscribers in every build, whose
@@ -165,6 +167,9 @@ const BEHIND: u8 = 1 << 2;
 /// A call is out: its caller reads its sink where the row holds it, and its event where the room
 /// does. Above every other mark, so taking it off the word leaves them as they are.
 const CALLING: u8 = 1 << 7;
+/// The read of a link stands before a Declare the room had no place for
+/// ([`DeclWatches::leave_link`]): it is read on once a call ended.
+const LINKS_LEFT: u8 = 1 << 5;
 /// The watch of the call that is out went: its sink is let go of after the call. Of no meaning where
 /// no call is out, and taken off as the next is claimed.
 const LEFT: u8 = 1 << 3;
@@ -496,6 +501,12 @@ struct Out {
     place: usize,
 }
 
+/// The place of the room the call that is out reads, by `marks` read under the lock of `table`.
+#[inline]
+fn read_place(table: &Table, marks: u8) -> Option<usize> {
+    (marks & CALLING != 0).then_some(table.out.place)
+}
+
 /// The bits of a watch's id its number within its session takes; the session's floor lies above
 /// them, so a watch of a session its engine's row held before names none of a later one's, as an
 /// entity's word does (`SessionTables::entity_word`).
@@ -687,7 +698,7 @@ impl<W> DeclWatches<W> {
         keyexpr: &str,
         peer: Option<SessionZid>,
     ) -> bool {
-        let read = (self.marks.now() & CALLING != 0).then_some(table.out.place);
+        let read = read_place(table, self.marks.now());
         // SAFETY: the table's lock is held, and it says which place the call that is out reads.
         let took = unsafe {
             (self.room).hold(&mut table.owed, read, reached, |told| {
@@ -1173,7 +1184,51 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     #[inline]
     pub(super) fn owes(&self) -> bool {
         let marks = self.marks.now();
-        marks & (HEARD | BEHIND) != 0 && marks & CALLING == 0
+        marks & (HEARD | BEHIND | LINKS_LEFT) != 0 && marks & CALLING == 0
+    }
+
+    /// Whether a watch is declared, read with no lock.
+    #[cfg(wz_leaves_declares)]
+    #[inline(always)]
+    pub(super) fn watched(&self) -> bool {
+        self.marks.now() & WATCHED != 0
+    }
+
+    /// Whether the room has a place for the one event the next Declare may make. Asked under the
+    /// session's lock, which every event is held under, the answer stands until that lock is let go
+    /// of: a call that ends meanwhile only frees a place.
+    #[cfg(wz_leaves_declares)]
+    pub(super) fn has_place(&self) -> bool {
+        self.places_left(&self.table(), self.marks.now())
+    }
+
+    /// Note that a link's read left a Declare the room has no place for, its row marked first, so
+    /// the caller of the call that frees one has the link read on ([`Self::take_links_left`]).
+    /// `false` where a place came free since the read asked: the call that freed it may have looked
+    /// for a link left before this one was noted.
+    #[cfg(wz_leaves_declares)]
+    pub(super) fn leave_link(&self) -> bool {
+        let table = self.table();
+        let marks = self.marks.set(LINKS_LEFT);
+        !self.places_left(&table, marks)
+    }
+
+    /// Whether a link's read left a Declare since this was asked last.
+    #[cfg(wz_leaves_declares)]
+    #[inline]
+    pub(super) fn take_links_left(&self) -> bool {
+        if self.marks.now() & LINKS_LEFT == 0 {
+            return false;
+        }
+        let _table = self.table();
+        self.marks.clear(LINKS_LEFT);
+        true
+    }
+
+    /// Whether the room takes another event, by `marks` read under the lock of `table`, this one's.
+    #[cfg(wz_leaves_declares)]
+    fn places_left(&self, table: &Table, marks: u8) -> bool {
+        self.room.has_place(&table.owed, read_place(table, marks))
     }
 
     /// Claim the call of the row at `row`, whose sink lies in `sink`, on the event `told`, which lies

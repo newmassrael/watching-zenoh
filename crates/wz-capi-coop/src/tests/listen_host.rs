@@ -2451,6 +2451,96 @@ fn no_reply_of_two_peers_is_lost_to_a_callback_slower_than_their_links() {
     }
 }
 
+/// What three peers declare at once is told a declaration watch whole while its first call runs: of
+/// the links read beside that call, the one whose Declare the watches' room has no place for is left
+/// at it, and read on at a call's end, so each peer's queryables come once and in the order declared,
+/// none counted lost. The first call returns once a link was left, or once every one was read, which
+/// a read that leaves none comes to. CONTROL: a link was left. Turned red by a read that asks for no place
+/// (`DirectSink::leaves_declare`), and by an end that reads no link on
+/// (`Session::read_left_declares`), whose last declarations never come.
+#[cfg(all(wz_leaders, feature = "read-team", wz_leaves_declares))]
+#[test]
+fn no_declaration_of_three_peers_is_lost_to_a_watch_slower_than_their_links() {
+    use wz_capi_port::DeclWatchSink;
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    const PEERS: [u8; 3] = [0xc1, 0xc2, 0xc3];
+    const EACH: usize = 4;
+
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = PEERS.len();
+        config.lease_ms = 60_000;
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let peers = PEERS.map(|id| client(&endpoint, id));
+    until("every peer's face", || listener.faces_up() == PEERS.len());
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (into, session) = (told.clone(), EngineHold::downgrade(&listener.0));
+    listener
+        .declare_decl_watch(
+            DeclPlane::Queryables,
+            DeclWatchKey::default(),
+            DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
+                let first = {
+                    let mut told = into.lock().unwrap();
+                    told.push(match event {
+                        DeclWatchEvent::Declared { keyexpr, .. } => keyexpr.to_owned(),
+                        DeclWatchEvent::Lost { count } => format!("lost {count}"),
+                        _ => return,
+                    });
+                    told.len() == 1
+                };
+                if let Some(engine) = session.upgrade().filter(|_| first) {
+                    let last = format!("demo/late/*/{}", EACH - 1);
+                    until("a link to be left, or every one read", || {
+                        engine.links_behind() > 0 || engine.peers_answering(&last) == PEERS.len()
+                    });
+                }
+            }),
+        )
+        .expect("a watch of a kind this build hears");
+    std::thread::scope(|threads| {
+        for (id, peer) in PEERS.iter().zip(&peers) {
+            threads.spawn(move || {
+                for number in 0..EACH {
+                    peer.declare_entity_on_wire(
+                        &format!("demo/late/{id}/{number}"),
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                        ),
+                    )
+                    .expect("the peer declares the queryable");
+                }
+            });
+        }
+    });
+    until("every declaration told, or counted lost", || {
+        let told = told.lock().unwrap();
+        told.len() == PEERS.len() * EACH || told.iter().any(|one| one.starts_with("lost"))
+    });
+    let told = told.lock().unwrap();
+    for id in PEERS {
+        let of_peer = format!("demo/late/{id}/");
+        assert!(
+            told.iter()
+                .filter(|key| key.starts_with(&of_peer))
+                .cloned()
+                .eq((0..EACH).map(|number| format!("{of_peer}{number}"))),
+            "peer {id}'s, each once and in order: {told:?}"
+        );
+    }
+    assert!(
+        listener.takes.declares_left.load(Ordering::SeqCst) > 0,
+        "CONTROL: a link was left"
+    );
+    drop(peers);
+}
+
 /// A link left behind a get's running call keeps neither the session nor its own sends: a put made
 /// meanwhile, which takes both, reaches both peers before the call returns, as the KeepAlives of every
 /// link do. CONTROL: the link is left as the put is made. Turned red by a read that keeps either while

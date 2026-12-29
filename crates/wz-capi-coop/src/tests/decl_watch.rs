@@ -364,6 +364,78 @@ mod watched {
         });
     }
 
+    /// What a peer declares while a call of a watch runs on another thread is told once, in order, and
+    /// none lost, every schedule of the two: the call is the watch's own of what the peer held, made
+    /// where it was declared, and the read of the link leaves the Declare the room has no place for
+    /// where the link holds it till that call ended. CONTROL: one was left in some schedule. Turned red
+    /// by a read that asks for no place (`DirectSink::leaves_declare`), whose third is told as a loss,
+    /// and by a call whose end reads no link on (`Session::read_left_declares`).
+    #[cfg(all(wz_leaves_declares, feature = "model"))]
+    #[test]
+    fn declarations_read_beside_a_call_are_each_told_once_and_none_lost() {
+        use super::super::sim::every_schedule;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wz_host_sync::model::{scope, switch_point};
+
+        const HELD: (wz_session_core::wire_id::EntityId, &str) = (1, "demo/w/a");
+        const LIVE: [(wz_session_core::wire_id::EntityId, &str); 4] = [
+            (2, "demo/w/b"),
+            (3, "demo/w/c"),
+            (4, "demo/w/d"),
+            (5, "demo/w/e"),
+        ];
+        let left = Arc::new(AtomicUsize::new(0));
+        let ever = Arc::clone(&left);
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            router.send(Command::DeclareSubscriber(HELD.0, HELD.1));
+            sim.rest(&engine);
+            router.send(Command::DeclareSubscriberBatch(&LIVE));
+            sim.turns_until("the declarations to wait in the link", || {
+                sim.waiting_for_the_session() > 0
+            });
+            let told = Log::new();
+            let into = Arc::clone(&told.sink);
+            let slow: SharedCall = Arc::new(move |event: DeclWatchEvent<'_>| {
+                switch_point();
+                into(event);
+            });
+            let session: &IpEngine = &engine;
+            scope(|threads| {
+                let watching = threads.spawn(move || {
+                    session
+                        .declare_decl_watch(
+                            DeclPlane::Subscribers,
+                            DeclWatchKey::default(),
+                            DeclWatchSink::Shared(slow),
+                        )
+                        .expect("a watch of a kind this build hears");
+                });
+                let mut reads = 0;
+                sim.reads_until(session, "a few reads beside the declaration", || {
+                    reads += 1;
+                    reads > 4
+                });
+                watching.join();
+            });
+            sim.reads_until(&engine, "every declaration", || {
+                told.events().len() > LIVE.len()
+            });
+            sim.rest(&engine);
+            let sent: Vec<Seen> = core::iter::once(&HELD)
+                .chain(&LIVE)
+                .map(|&(id, key)| Seen::Declared(u64::from(id), key.to_owned()))
+                .collect();
+            assert_eq!(told.events(), sent);
+            ever.fetch_add(
+                engine.takes.declares_left.load(Ordering::SeqCst),
+                Ordering::SeqCst,
+            );
+        });
+        assert!(left.load(Ordering::SeqCst) > 0, "CONTROL: one was left");
+    }
+
     /// A watch of queryables is told the router's queryable live, with the router as its peer; a
     /// second watch declared after is told it first, from what the router holds; both are told the
     /// next one and its retraction; a watch of subscribers is told none of it.

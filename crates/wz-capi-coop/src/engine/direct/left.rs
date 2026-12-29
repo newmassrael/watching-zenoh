@@ -12,6 +12,10 @@
 //! read, counted or admitted, and held till it is handed (`FaceRecords::taken`): the call of its get,
 //! or a place to wait in. So no answer of another link comes between.
 //!
+//! A Declare is left the same way where the declaration watches' room has no place for what it tells
+//! them, a call of one of them running on another thread, and read on once that call ended
+//! (`DirectSink::leaves_declare`).
+//!
 //! What waited is handed one reply at a time, its room given to one of the links left after each, by a
 //! thread that holds the read of no link: the one whose step found that something waits, once the
 //! step let go of its link (`Session::hand_waited`), whose links another thread reads meanwhile.
@@ -19,6 +23,8 @@
 use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
+#[cfg(wz_leaves_declares)]
+use wz_session_core::network_message::declares;
 use wz_session_core::network_message::{answered_by, Answered};
 use wz_session_core::session_tables::{AnswerPlace, GetKind, Reserved};
 
@@ -147,6 +153,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         full
     }
 
+    /// Whether the message that begins with `head` is a Declare left where the link holds it: a watch
+    /// is declared, and the room of the watches has no place for one event more. A call of a watch
+    /// runs on another thread, or below on this one's stack, and what other links' reads told since
+    /// waits behind it. No key is read for it, so a Declare that reaches no watch is left too.
+    #[cfg(wz_leaves_declares)]
+    #[inline(always)]
+    pub(super) fn leaves_declare(&mut self, head: &[u8]) -> bool {
+        declares(head) && self.engine.decl_watches.watched() && self.left_for_watches()
+    }
+
+    /// [`Self::leaves_declare`] where a watch is declared. The hold the room is asked under is kept for
+    /// the Declare's own dispatch, which takes it over (`Self::take_session`), so no other link's event
+    /// comes between the answer and this one's. A group's read never stops: what finds no place of a
+    /// group's is told no one.
+    #[cfg(wz_leaves_declares)]
+    #[inline(never)]
+    fn left_for_watches(&mut self) -> bool {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return false;
+        }
+        self.let_go_answer();
+        if self.held.is_none() {
+            let Some(held) = self.engine.live() else {
+                return false;
+            };
+            self.held = Some(held.into_guard());
+            self.quiet = true;
+        }
+        let engine = self.engine;
+        if engine.decl_watches.has_place() {
+            return false;
+        }
+        let owes = &self.turned_row().words.owes;
+        owes.leave_answer();
+        if !engine.decl_watches.leave_link() {
+            owes.take_behind();
+            return false;
+        }
+        self.records.answers.left = true;
+        #[cfg(test)]
+        engine.takes.declares_left.fetch_add(1, Ordering::Relaxed);
+        #[cfg(not(wz_one_lock))]
+        self.let_go();
+        true
+    }
+
     /// Let go of what was taken for an answer and not used, with the session's lock let go of first.
     #[inline(always)]
     fn let_go_answer(&mut self) {
@@ -220,6 +273,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if face.words.owes.take_behind() {
                 self.wake_face(face);
             }
+        }
+    }
+
+    /// Have each link whose read left a Declare read on from it: a call of a declaration watch ended,
+    /// which frees a place of their room. The links left behind a get are asked again too, and left
+    /// again where their answer still has no place.
+    #[cfg(wz_leaves_declares)]
+    #[inline(always)]
+    pub(in crate::engine) fn read_left_declares(&self) {
+        if self.decl_watches.take_links_left() {
+            cold_path();
+            self.read_each_left();
         }
     }
 

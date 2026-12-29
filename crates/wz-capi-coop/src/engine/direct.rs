@@ -3473,11 +3473,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leaves
     }
 
-    // An answer that may have to wait for the running call of its get, with no room to: left where
-    // its link holds it (`left`).
+    // An answer that may have to wait for the running call of its get, or a Declare for that of a
+    // declaration watch, with no room to: left where its link holds it (`left`).
     #[cfg(wz_leaves_answers)]
     #[inline(always)]
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        #[cfg(wz_leaves_declares)]
+        if self.leaves_declare(head) {
+            cold_path();
+            return true;
+        }
         self.leaves_behind(head, wire)
     }
 
