@@ -135,8 +135,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let plans = match (put.by, row) {
                 (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
-                        && (cfg!(wz_prepared_puts)
-                            || key.matching.is_none() && link_sets::states_no_set(row.links()))
+                        && (cfg!(wz_prepared_puts) || link_sets::states_no_set(row.links()))
                         && key.ungated() =>
                 {
                     #[cfg(feature = "group")]
@@ -223,6 +222,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        PutGoes::Sent(put.decided(key, facts, planned, plans))
+        // A plan that stands was made of a put no face was asked about, and what makes one asked
+        // moves the plan or is the session's for good, so a planned put asks none.
+        let matching = match planned {
+            Some(_) => None,
+            None => Self::put_match(core, row, key.keyexpr, put.destination()),
+        };
+        let plans = plans && (cfg!(wz_prepared_puts) || matching.is_none());
+        PutGoes::Sent(put.decided(key, matching, facts, planned, plans))
     }
 }

@@ -373,8 +373,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
 /* How many tasks session runs, in out: its read task, its own lease task where
- * its lease-beside-read policy is on, and its paths' receive, lease and
- * dispatch tasks, or 0 when the application drives it. */
+ * its lease-beside-read policy is on, as it is in a library that carries it
+ * where nothing states another, and its paths' receive, lease and dispatch
+ * tasks, or 0 when the application drives it. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_get_task_count(
     const z_loaned_session_t *session, size_t *out);
 
@@ -500,7 +501,7 @@ typedef struct zext_task_attributes_t {
  * task-deadlines or on a platform that keeps none, and any attributes in a
  * library that runs every session on a thread of its own; Z_EINVAL for a
  * deadline stated of a path's task. A refused call changes nothing.
- * Requires: task-attributes. Unstable. */
+ * Requires: task-attributes. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
     const z_loaned_session_t *session, size_t index,
     const zext_task_attributes_t *attributes);
