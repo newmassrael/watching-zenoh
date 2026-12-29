@@ -491,7 +491,9 @@ pub struct FacePlane<K: LockFamily, L: FaceListeners = ()> {
 
 /// The place of a plane with the seats of its queue beside it, `SEATS` of them: the room an owner
 /// that fixes the cells of its faces reserves for its plane, made there as the plane is
-/// ([`Self::init_at`]). The seats are the plane's alone, lent to its queue.
+/// ([`Self::init_at`]). The seats are the plane's alone, lent to its queue, and lie last
+/// (`repr(C)`): a plane made writes none of them.
+#[repr(C)]
 pub struct SeatedPlace<K: LockFamily, L: FaceListeners, const SEATS: usize> {
     plane: MaybeUninit<FacePlane<K, L>>,
     seats: [MaybeUninit<Seat>; SEATS],

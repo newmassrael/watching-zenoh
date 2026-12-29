@@ -194,6 +194,11 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
     #[cfg(all(test, feature = "std", wz_rows_apart))]
     pub(crate) const REGISTRY_AT: usize = core::mem::offset_of!(Self, registry);
 
+    /// How far into a region the places of the state's own values lie.
+    #[cfg(all(test, feature = "std", wz_rows_apart, feature = "connectivity"))]
+    pub(crate) const PLACES_AT: usize =
+        core::mem::offset_of!(Self, ahead) + core::mem::offset_of!(Ahead<Rec, Abi>, places);
+
     /// Where the places of the state's own values in the region at `region` lie.
     ///
     /// # Safety
