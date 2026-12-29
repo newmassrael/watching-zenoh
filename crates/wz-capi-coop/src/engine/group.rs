@@ -3599,12 +3599,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         kept.next.join_ms.min(kept.next.alive_ms)
     }
 
-    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
-    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks
-    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
-    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
-    /// answer behind it. One the socket has no room for is asked of the session's next step,
-    /// which comes before the answer is written again.
+    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, where none
+    /// left since a member was met (`MulticastDispatcher::take_owed_join`): a member that has not
+    /// admitted this session yet admits it from the JOIN, and so takes the answer behind it.
+    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks and whoever
+    /// heard it before (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `// Push a join in case it's a new node`), so the members that open together, each asking the
+    /// group, would call for as many JOINs of each as there are asks. One the socket has no room for
+    /// is asked of the session's next step, which comes before the answer is written again.
     pub(super) fn join_ahead(&self) {
         let _ = self.join_or_owe();
     }

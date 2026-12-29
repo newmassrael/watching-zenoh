@@ -15,7 +15,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{DatagramFragmentPacing, SessionPolicy};
 
 use super::sim::SimIpLinks;
-use crate::engine::admit_fragment_pacing;
+use crate::engine::{admit_fragment_pacing, stack_holds};
 use crate::{OpenError, PacingRefused};
 
 /// The policies of the build's defaults with `datagram-fragment-pacing` at `pacing`.
@@ -52,7 +52,10 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
     let off = under(DatagramFragmentPacing::Off);
     let on = under(DatagramFragmentPacing::On);
     let stated = stating(4, 1_000);
-    assert_eq!(admit_fragment_pacing::<SimIpLinks>(&off, &stated), Ok(()));
+    assert_eq!(
+        admit_fragment_pacing(stack_holds::<SimIpLinks>(), &off, &stated),
+        Ok(())
+    );
     let lend_only = Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
     let holding = if wz_session_core::tx_buf::TX_LEND_ONLY {
         lend_only.clone()
@@ -60,7 +63,7 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
         Ok(())
     };
     assert_eq!(
-        admit_fragment_pacing::<SimIpLinks>(&on, &stated),
+        admit_fragment_pacing(stack_holds::<SimIpLinks>(), &on, &stated),
         holding,
         "the world's sockets hold"
     );
@@ -73,11 +76,11 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
             Err(OpenError::FragmentPacing(PacingRefused::NoHold))
         };
         assert_eq!(
-            admit_fragment_pacing::<super::AppLinks>(&off, &stated),
+            admit_fragment_pacing(stack_holds::<super::AppLinks>(), &off, &stated),
             Ok(())
         );
         assert_eq!(
-            admit_fragment_pacing::<super::AppLinks>(&on, &stated),
+            admit_fragment_pacing(stack_holds::<super::AppLinks>(), &on, &stated),
             not_holding,
             "the program's socket holds no sender"
         );
@@ -97,27 +100,31 @@ fn an_open_under_pacing_that_states_no_burst_or_gap_is_refused_by_its_name() {
         Err(OpenError::FragmentPacing(PacingRefused::Unstated(which)))
     };
     assert_eq!(
-        admit_fragment_pacing::<SimIpLinks>(&on, &stating(4, 1_000)),
+        admit_fragment_pacing(stack_holds::<SimIpLinks>(), &on, &stating(4, 1_000)),
         Ok(()),
         "CONTROL: both stated"
     );
     assert_eq!(
-        admit_fragment_pacing::<SimIpLinks>(&on, &stating(0, 1_000)),
+        admit_fragment_pacing(stack_holds::<SimIpLinks>(), &on, &stating(0, 1_000)),
         unstated(PacingUnstated::Burst)
     );
     assert_eq!(
-        admit_fragment_pacing::<SimIpLinks>(&on, &stating(4, 0)),
+        admit_fragment_pacing(stack_holds::<SimIpLinks>(), &on, &stating(4, 0)),
         unstated(PacingUnstated::Gap)
     );
     if option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST").is_none() {
         assert_eq!(
-            admit_fragment_pacing::<SimIpLinks>(&on, &SessionLimits::defaults()),
+            admit_fragment_pacing(stack_holds::<SimIpLinks>(), &on, &SessionLimits::defaults()),
             unstated(PacingUnstated::Burst),
             "the build's defaults state no burst"
         );
     }
     assert_eq!(
-        admit_fragment_pacing::<SimIpLinks>(&off, &SessionLimits::defaults()),
+        admit_fragment_pacing(
+            stack_holds::<SimIpLinks>(),
+            &off,
+            &SessionLimits::defaults()
+        ),
         Ok(())
     );
 }
