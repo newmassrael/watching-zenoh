@@ -493,6 +493,20 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     laid
 }
 
+/// What an open writes of the image past its first page is one run, the registry its first part, and
+/// the run starts a page whatever lies ahead of it comes to: the pages it takes are its own bytes'.
+/// The CONTROL is the state, which starts inside a page, past the block's count. Turned red by a
+/// field laid ahead of the registry the count of the bytes to its page does not read.
+#[cfg(wz_rows_apart)]
+#[test]
+fn the_registry_starts_a_page_of_the_block() {
+    let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
+    assert_ne!(state_at % PAGE, 0, "CONTROL");
+    let registry_at = state_at + Own::REGISTRY_AT;
+    assert!(registry_at > PAGE, "the seats lie ahead of it");
+    assert_eq!(registry_at % PAGE, 0, "at {registry_at} of the block");
+}
+
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
 /// rows come to: their rows are the arena's (`table_rows`). The one set of faces a put held back for
 /// an answer stands on is no table of rows: a bit for each face the build holds, counted apart. Turned
