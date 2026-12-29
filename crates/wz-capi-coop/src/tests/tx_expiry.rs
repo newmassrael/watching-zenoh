@@ -459,11 +459,11 @@ fn a_peer_that_speaks_and_takes_nothing_past_the_stated_bound_loses_its_link() {
                 .with(|config| CoopConfig {
                     zid: config_zid(0xbe),
                     tx_queue: keeping(None),
-                    limits: super::entity_tables::lowered(|limits| {
-                        limits.select_link_tx_no_progress_ms(BOUND_MS as usize)
-                    }),
                     ..config
                 })
+                .under(super::entity_tables::lowered(|limits| {
+                    limits.select_link_tx_no_progress_ms(BOUND_MS as usize)
+                }))
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         sim.rest(&publisher);
