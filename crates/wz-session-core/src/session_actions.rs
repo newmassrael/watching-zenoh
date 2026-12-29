@@ -3311,10 +3311,21 @@ enum PushForm<'a> {
     Plain(core::marker::PhantomData<&'a ()>),
     /// A Put or a Del written with its metadata's fields.
     #[cfg(feature = "transport-tx-lend")]
-    Publication(
-        crate::sample::SampleKind,
-        &'a crate::metadata::PushMetadata<'a>,
-    ),
+    Publication(crate::sample::SampleKind, crate::metadata::SentMeta<'a>),
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl<'a> PushForm<'a> {
+    /// The form of a Push of `kind` one way sends with `sent` ([`PushParts::form`]).
+    fn of(kind: crate::sample::SampleKind, sent: crate::metadata::SentMeta<'a>) -> Option<Self> {
+        if kind == crate::sample::SampleKind::Put && sent.is_plain_apart_from_qos() {
+            return Some(Self::Plain(core::marker::PhantomData));
+        }
+        #[cfg(feature = "transport-tx-lend")]
+        return Some(Self::Publication(kind, sent));
+        #[cfg(not(feature = "transport-tx-lend"))]
+        None
+    }
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -3323,13 +3334,7 @@ impl PushParts<'_> {
     /// fields for the rest. `None` where the build writes no publication from its parts (no
     /// `transport-tx-lend`), which its sender then sends as the owned message.
     fn form(&self) -> Option<PushForm<'_>> {
-        if self.kind == crate::sample::SampleKind::Put && self.meta.is_plain_apart_from_qos() {
-            return Some(PushForm::Plain(core::marker::PhantomData));
-        }
-        #[cfg(feature = "transport-tx-lend")]
-        return Some(PushForm::Publication(self.kind, self.meta));
-        #[cfg(not(feature = "transport-tx-lend"))]
-        None
+        PushForm::of(self.kind, self.meta.into())
     }
 
     /// The head kept for every write of a publisher on `key`, as the links it reaches name it,
@@ -16526,20 +16531,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => (parts, send),
         };
         #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
-        let mut bare = None;
-        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
-        let parts = PushParts {
-            meta: self.numbered_meta(
+        let numbered = self
+            .numbered_meta(
                 (key.wire().id(), key.wire().suffix()),
                 parts.kind,
                 &parts.value,
                 parts.meta,
                 send.reliable,
-                &mut bare,
-            ),
-            ..parts
-        };
-        let form = parts.form()?;
+            )
+            .is_numbered();
+        self.put_sent(
+            key,
+            &parts,
+            (send, ask),
+            #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+            numbered,
+        )
+    }
+
+    /// [`Self::put_by`] of a Push the gate judged, its number left in where `numbered`.
+    // Out of line where the number of a Push sent both ways is judged first: that is over with before
+    // the send, whose frames would lie on what it worked with. Its arguments lie in registers, so the
+    // judge's frame is gone as this is called.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[cfg_attr(
+        all(feature = "group-link-once", feature = "storage-profile"),
+        inline(never)
+    )]
+    #[cfg_attr(
+        not(all(feature = "group-link-once", feature = "storage-profile")),
+        inline(always)
+    )]
+    fn put_sent(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &PushParts<'_>,
+        (send, ask): (SendAs, PutAsk),
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))] numbered: bool,
+    ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let sent = crate::metadata::SentMeta::of(parts.meta, numbered);
+        #[cfg(not(all(feature = "group-link-once", feature = "storage-profile")))]
+        let sent = parts.meta.into();
+        let form = PushForm::of(parts.kind, sent)?;
         if self.rewrites_originated_keys() {
             return None;
         }
@@ -16591,17 +16625,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         value: &crate::byte_run::RunRef<'_>,
         meta: &'p crate::metadata::PushMetadata<'p>,
         reliable: bool,
-        bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
-    ) -> &'p crate::metadata::PushMetadata<'p> {
+    ) -> crate::metadata::SentMeta<'p> {
         if meta.way_number.is_none() {
-            return meta;
+            return meta.into();
         }
         let class = crate::reliability::Reliability::from_reliable_bool(reliable);
         match self.negotiated_tx_limits_for(class) {
             Some((mtu, _)) => {
-                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu, bare)
+                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu)
             }
-            None => meta,
+            None => meta.into(),
         }
     }
 
@@ -16794,24 +16827,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         #[cfg(feature = "group-link-once")]
-        let mut bare = None;
-        #[cfg(feature = "group-link-once")]
-        let parts = PushParts {
-            meta: self.numbered_meta(
-                (0, Some(key.text())),
-                parts.kind,
-                &parts.value,
-                parts.meta,
-                send.reliable,
-                &mut bare,
-            ),
-            ..parts
-        };
+        let sent = self.numbered_meta(
+            (0, Some(key.text())),
+            parts.kind,
+            &parts.value,
+            parts.meta,
+            send.reliable,
+        );
+        #[cfg(not(feature = "group-link-once"))]
+        let sent = parts.meta.into();
         let write = PushWire {
             named: (0, Some(key.text())),
             value: &parts.value,
             qos: push_qos(parts.meta.qos),
-            form: parts.form()?,
+            form: PushForm::of(parts.kind, sent)?,
         };
         let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
         let out = room(crate::tx_buf::encoded_len(encode))?;

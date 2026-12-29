@@ -164,23 +164,28 @@ pub fn multicast_tx_request<R>(
 /// `reliable`. One its writer refuses, as `LengthOutOfRange` (a key, a payload or a field past its
 /// bound, which the owned builders refuse alike), is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
-pub fn multicast_tx_publication<R>(
+pub fn multicast_tx_publication<'m, R>(
     key: crate::declare_form::GroupKey<'_>,
     kind: crate::sample::SampleKind,
     value: &[u8],
-    meta: &crate::metadata::PushMetadata,
+    meta: impl Into<crate::metadata::SentMeta<'m>>,
     reliable: bool,
     priority: Priority,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
+    let sent = meta.into();
+    #[cfg(any(feature = "pubsub-qos", feature = "transport-stats"))]
+    let meta = sent.whole();
     #[cfg(feature = "pubsub-qos")]
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
     #[cfg(not(feature = "pubsub-qos"))]
     let qos = crate::sample::QosLevel::DEFAULT;
     let crate::declare_form::GroupKey { mapping_id, suffix } = key;
     let run = crate::byte_run::RunRef::of(value);
-    let body = |out: &mut crate::tx_buf::Layout<'_>| {
-        crate::lent_push::write_publication(out, mapping_id, suffix, kind, &run, meta)
+    // Holding the parts themselves: this frame lies under the send of every group's put, and would
+    // hold a reference to each beside them.
+    let body = move |out: &mut crate::tx_buf::Layout<'_>| {
+        crate::lent_push::write_publication(out, mapping_id, suffix, kind, &run, sent)
     };
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::publication_stats_class(
@@ -200,7 +205,7 @@ pub fn multicast_tx_publication<R>(
         // A publication with no body field has its length worked out from its parts, so its writer
         // runs once, into the frame; one a field rides is counted by a run of the writer.
         crate::transport_tx::size_hint(|| {
-            crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta).unwrap_or_else(
+            crate::lent_push::publication_len(mapping_id, suffix, kind, &run, sent).unwrap_or_else(
                 || crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&body)),
             )
         }),
