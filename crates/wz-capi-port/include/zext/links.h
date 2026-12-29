@@ -28,6 +28,50 @@
 extern "C" {
 #endif
 
+/* ================================ endpoints of a pre-shared key */
+
+/* A tls/ or a dtls/ endpoint whose two ends prove one pre-shared key in place
+ * of certificates states it in its own locator, after the '#', as key=value
+ * pairs parted by ';', and nowhere else:
+ *   psk              the key, 16 to 32 bytes as hexadecimal digits
+ *   psk_identity     the name both ends know the key by, 1 to 128 bytes. It
+ *                    crosses the network unencrypted and is no secret
+ *   transport        of a tls/ endpoint: tls, a stream over TCP (the default),
+ *                    or dtls, datagrams over UDP
+ *   min_tls_version  of a tls/ stream: 1.3 (the default), or 1.2 to take a peer
+ *                    that speaks no TLS 1.3 as well
+ *
+ * dtls/HOST:PORT#... and tls/HOST:PORT#...;transport=dtls name the same link,
+ * which reads back as dtls/HOST:PORT. Prefer dtls/: what it runs over shows
+ * in the locator. A dtls/ link is DTLS 1.2.
+ *
+ * min_tls_version=1.2 never lowers a link both of whose ends speak TLS 1.3:
+ * they run 1.3 whatever either states. A link met on TLS 1.2, a dtls/ one
+ * among them, has no forward secrecy: who learns the key later can read what
+ * was recorded before. Such an endpoint still offers TLS 1.3, so its key is
+ * used with both versions, which RFC 8446 (Appendix E.7) neither forbids nor
+ * finds analysed enough and answers by not reusing a key between them: give an
+ * endpoint of min_tls_version=1.2 a key no other endpoint has. A key is for one
+ * pair of nodes, one that dials and one that listens (RFC 9257, section 6), and
+ * is made of at least 128 bits of randomness, never of a password.
+ *
+ * z_open answers _Z_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
+ * psk_identity without the other; for either beside a certificate, a private
+ * key or enable_mtls of the same locator; for a dtls/ endpoint with no key; for
+ * a value outside the ones above; and for min_tls_version without a key, of a
+ * dtls/ link, or of 1.2 in a library without link-tls-psk-legacy-suite. A
+ * transport of dtls in a library without link-dtls is
+ * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
+ *
+ * A peer of another key, or of another identity, is refused at once by a tls/
+ * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
+ * peer that is not there, until the open's own timeout.
+ *
+ * zp_config_get hands back an endpoint as the program wrote it, its psk
+ * included. No log line, report or locator told to a peer holds the key.
+ * Requires: link-tls-psk; a dtls link: link-dtls; min_tls_version=1.2:
+ * link-tls-psk-legacy-suite. */
+
 /* ================================================ constants */
 
 /* The width of the sequence numbers a link offers (zext_link_settings_t). The
