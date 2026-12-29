@@ -939,12 +939,11 @@ fn a_snapshot_ends_with_its_link() {
 
 /// Snapshots asked of a link beside a group stand through what the group's members say to one
 /// another: a member that asks the group for its tokens draws its Interest's id from a count of its
-/// own, which gives the ids the snapshots were drawn, and the member that answers names no more than
-/// that id in its token and its DeclFinal. Each snapshot takes the members' answers to its own
-/// Interest, asked in the session's own names on the group, and stands on the link's peer's. The
-/// CONTROLs are the token, which the member that asked was told, and the ids, one of which its
-/// Interest was asked under. Turned red by a token or a DeclFinal of a group's member read by its id
-/// as it came (`registry::own_interest`).
+/// own, and the member that answers names no more than that id in its token and its DeclFinal. Each
+/// snapshot takes the members' answers to its own Interest alone, and stands on the link's peer's.
+/// The CONTROL is the token, which the member that asked was told. Turned red by members that count
+/// their ids alike (`wz_session_core::wire_id::RequestNames::entities_from`): the member then asks
+/// under the id of a snapshot, which takes its answer too.
 #[cfg(all(
     feature = "liveliness",
     feature = "group",
@@ -963,7 +962,8 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
     use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
-    /// More ids than the member that asks spends before its Interest's.
+    /// More ids than the member that asks spends before its Interest's, so one of the snapshots'
+    /// would be the member's too where both counted from one place.
     const ASKED: usize = 4;
 
     each_seed(|seed| {
@@ -1021,8 +1021,8 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
             .entity_id_of(watching.id)
             .expect("a subscriber is asked under its entity's id");
         assert!(
-            router.seen(|s| s.interest_ids[before..].contains(&u64::from(theirs))),
-            "CONTROL: the member's Interest carries the id of a snapshot"
+            router.seen(|s| !s.interest_ids[before..].contains(&u64::from(theirs))),
+            "the member's Interest carries the id of no snapshot"
         );
         sim.turns_until("CONTROL: the member that asked to hear the token", || {
             heard

@@ -95,7 +95,9 @@ ring = "0.17"
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
 # The cooperative engine, listening and dialling over the channel: two sessions of it meet over
 # `tls/` (`tests/engine_tls.rs`). It names no secure channel itself; the links it is given do.
-wz-capi-coop = { path = "../wz-capi-coop", features = ["listen", "runtime-plan"] }
+# A `dtls/` port is told the address each peer reached, as in a build that listens on every one
+# (`udp-listen`), which the port's own tests hold what it sends to.
+wz-capi-coop = { path = "../wz-capi-coop", features = ["listen", "runtime-plan", "udp-listen"] }
 # The test's subscriber is its own closure (`shared-sinks`).
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # A key that signs what the `es256` tests verify, made by another implementation than the one

@@ -246,8 +246,16 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// space, which outlives the half. `rows` are [`app_row_bytes`] bytes on
     /// [`ARENA_ALIGN`](wz_session_core::bounded::ARENA_ALIGN), zero or not (a column writes each
     /// row before it reads it), of the provenance of the memory they lie in, reached by nothing but
-    /// the half and neither moved nor given back while it stands.
-    pub(crate) unsafe fn open(at: NonNull<Self>, keys: KeySpace, rows: NonNull<u8>) {
+    /// the half and neither moved nor given back while it stands. `sets` are of all zero bytes,
+    /// reached by nothing but the half and neither moved nor given back while it stands.
+    pub(crate) unsafe fn open(
+        at: NonNull<Self>,
+        keys: KeySpace,
+        #[cfg(all(wz_rows_apart, not(wz_told_at_once)))] sets: NonNull<
+            wz_session_core::session_tables::told::RowSets,
+        >,
+        rows: NonNull<u8>,
+    ) {
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null.
         let half = unsafe { addr_of_mut!((*at.as_ptr()).app).cast::<u8>() };
         // SAFETY: the caller's contract: the half is empty at its zero bytes, each write is folded
@@ -258,10 +266,12 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
             write_laid_out(NonNull::new_unchecked(half), Self::APP_LAID, rows);
         }
         // SAFETY: the caller's contract: the half's tables are empty, lent their rows, and are
-        // referenced alone, their rows lying apart from them.
+        // referenced alone, their rows and the sets of them lying apart from them.
         unsafe {
             let app = &mut *half.cast::<AppHold<Abi>>();
             app.tables.keep_keys_in(LentKeys::from(keys));
+            #[cfg(all(wz_rows_apart, not(wz_told_at_once)))]
+            app.tables.keep_row_sets_at(sets);
         }
     }
 
