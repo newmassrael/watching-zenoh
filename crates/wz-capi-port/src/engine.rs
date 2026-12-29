@@ -1141,6 +1141,24 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         NextNode::Over
     }
 
+    /// How long, in milliseconds, an answer to a get of this session may say nothing before the
+    /// machine that asked takes it for silent and asks once more for what is missing, or zero where
+    /// none falls silent: a link that carries every datagram loses no Final, and a get over it ends
+    /// with its answer. Over a group each may be lost, and the time is a piece of a member's lease,
+    /// the session's keep-alive interval, in which a member that lives is heard. The provided answer
+    /// is zero.
+    fn silence_ms(&self) -> u32 {
+        0
+    }
+
+    /// Tell the machines held as columns by `by_ms`, an instant of [`Self::now_ms`], as of room for
+    /// a get ([`crate::column::Entry::GetRoom`]) whether or not one left: what a machine whose get
+    /// may fall silent ([`Self::silence_ms`]) is walked by where no answer comes. The earliest instant
+    /// asked for is kept, and told once. The provided answer tells nothing.
+    fn tells_by(&self, by_ms: u64) {
+        let _ = by_ms;
+    }
+
     /// A number that moves as a link of the session comes up or goes, or a node it did not reach
     /// comes, by which [`Self::may_declare`] is asked.
     fn links_moved(&self) -> u64 {
