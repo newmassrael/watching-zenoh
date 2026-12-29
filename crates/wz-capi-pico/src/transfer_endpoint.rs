@@ -481,13 +481,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_find_channel(
 
 /// Take `payload`, a sample received at `now_ms` on the key of the channel at `channel`, which
 /// the node `from` put (null: a node the program does not know). An offer the endpoint has room
-/// for is taken; one it has none for is answered busy.
+/// for is taken; one it has none for is answered busy, or not at all while the endpoint keeps as
+/// many such answers for its next puts as it has room for.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null payload with a length;
 /// `Z_EINVAL` for a channel the protocol does not have, or an endpoint bound to a session; `ZEXT_ERR_PAYLOAD_WIRE` for a payload that
-/// is no message of the channel, nothing moved; `Z_ERR_OVERFLOW` while the endpoint keeps as many
-/// answers to transfers it has no place for as it has room for, nothing taken: the sample is handed
-/// again once its puts were asked for; `Z_OK` otherwise, a message for another node among them.
+/// is no message of the channel, nothing moved; `Z_OK` otherwise, a message for another node among
+/// them.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `payload` is readable for `len` bytes; `from` is null
@@ -1211,46 +1211,38 @@ mod tests {
         }
     }
 
-    /// A receiver nobody puts for refuses the offer whose answer it would have no room for, nothing
-    /// of it taken, and hears it once its puts were asked for: none of the answers is lost.
+    /// Offers that come faster than the program asks for the puts break no transfer that has a place:
+    /// every sample is taken, its message is received whole, and no code tells the program to hold
+    /// one back.
     #[test]
-    fn an_offer_past_the_room_for_answers_is_refused_until_the_puts_are_asked_for() {
-        const OFFERS: u8 = 200;
+    fn a_flood_of_offers_breaks_no_message_being_received() {
         let from = zid(1);
-        let (mut refused, mut answered) = (0, [0usize; 2]);
+        let whole = message(50);
         // SAFETY: the peer's own endpoint, dropped below, and live locals.
         unsafe {
             let mut receiver = Peer::new(2, 0, 1);
-            let hand = |n: u8| {
-                // An id of the protocol has 4 bits; the first is the one taken.
-                let id = if n == 0 { 1 } else { 2 + n % 14 };
-                let offer = [1, 0, id, 0, 1, 0, 2, 0, 5, 0, 0, 0, 50, 0, 0, 0];
-                zext_transfer_endpoint_receive(receiver.loan(), 0, offer.as_ptr(), 16, &from, 0)
+            let hand = |channel: usize, bytes: &[u8]| {
+                let (at, len) = (bytes.as_ptr(), bytes.len());
+                let code =
+                    zext_transfer_endpoint_receive(receiver.loan(), channel, at, len, &from, 0);
+                assert_eq!(code, Z_OK);
             };
-            let put = |answered: &mut [usize; 2]| {
-                let mut put = zext_transfer_put_t::default();
-                while zext_transfer_endpoint_next_put(receiver.loan(), &mut put) == Z_OK {
-                    let word = *put.bytes.add(13);
-                    answered[usize::from(word) - 1] += 1;
-                    let sent = ZEXT_TRANSFER_PUT_SENT;
-                    let settled = zext_transfer_endpoint_settle(receiver.loan(), sent, 0);
-                    assert_eq!(settled, Z_OK);
+            let offer = |id: u8| hand(0, &[1, 0, id, 0, 1, 0, 2, 0, 5, 0, 0, 0, 50, 0, 0, 0]);
+            // An id of the protocol has 4 bits; the first is the one taken.
+            offer(1);
+            for (index, chunk) in (0u8..).zip(whole.chunks(10)) {
+                for n in 0..200 {
+                    offer(2 + n % 14);
                 }
-            };
-            for n in 0..OFFERS {
-                let code = hand(n);
-                if code != Z_OK {
-                    assert_eq!(code, Z_ERR_OVERFLOW);
-                    refused += 1;
-                    put(&mut answered);
-                    assert_eq!(hand(n), Z_OK);
-                }
+                let head = [0, 1, 0, index, u8::from(index == 4)];
+                hand(1, &[&head[..], chunk].concat());
             }
-            put(&mut answered);
+            let mut event = zext_transfer_endpoint_event_t::default();
+            let told = zext_transfer_endpoint_next_event(receiver.loan(), &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_RECEIVED));
+            assert_eq!(bytes_arg(event.whole, event.whole_len), whole);
             dropped(&mut receiver.this);
         }
-        assert!(refused > 0, "more offers than answers are kept for");
-        assert_eq!(answered, [1, usize::from(OFFERS) - 1], "taken and busy");
     }
 
     /// Two endpoints on a link of the test's: the low end, known by 1, sends; the high end, known

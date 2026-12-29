@@ -587,18 +587,18 @@ fn offer(id: u8) -> [u8; 16] {
     [1, 0, id, 0, 1, 0, 2, 0, TARGET as u8, 0, 0, 0, 50, 0, 0, 0]
 }
 
-/// Every offer a bound receiver of one place hears between two of its drives is answered: one is
-/// taken, and each other told the receiver is busy, those past the room for answers from the
-/// callback that hears the next.
+/// A bound receiver of one place answers every offer it hears between two of its drives, those past
+/// the room for answers from the callback that hears them, and the message it is receiving
+/// meanwhile comes whole: its offer is taken, and each of the flood told the receiver is busy.
 #[test]
-fn a_bound_receiver_answers_every_offer_it_hears_between_two_drives() {
+fn a_flood_of_offers_breaks_no_message_a_bound_receiver_is_receiving() {
     const OFFERS: usize = 150;
     let world = Sim::new();
     let heard = Heard::default();
     // SAFETY: every endpoint, subscriber and session is let go of before the world ends, and
     // `heard` outlives the subscriber.
     unsafe {
-        let sender = End::of(&STREAMED, &world, open(&world, true, c"on", 4), 1);
+        let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
         // Its program drives it, so its puts wait for no room, and are put again at the drives.
         let driven = zext_internal_sim_world_driven;
         let receiver = End::bound(&world, open_by(&world, driven, c"on", 4, false), 2);
@@ -614,22 +614,43 @@ fn a_bound_receiver_answers_every_offer_it_hears_between_two_drives() {
             put_bytes(z_session_loan(receiver.session), CONTROL, b"x");
             heard.others.load(Ordering::SeqCst) > 0
         });
+        let whole = message(50);
+        sender.send(&whole, &receiver);
+        sender.drive();
+        world.turns_until(c"the offer taken", || {
+            receiver.drive();
+            heard.both() == [1, 0]
+        });
         let mut offered = 0;
         world.turns_until(c"answers past the room", || {
             // Few a turn, so that no put waits for the room the world's next turn makes.
-            for n in offered..OFFERS.min(offered + 5) {
-                // An id of the protocol has 4 bits; the first is the one taken.
-                let id = if n == 0 { 1 } else { 2 + (n % 14) as u8 };
-                assert_eq!(put_bytes(own, CONTROL, &offer(id)), Z_OK);
-                offered += 1;
+            for n in (offered..OFFERS).take(5) {
+                // An id of the protocol has 4 bits, and the message sent has the first.
+                assert_eq!(put_bytes(own, CONTROL, &offer(2 + (n % 14) as u8)), Z_OK);
+            }
+            offered = OFFERS.min(offered + 5);
+            if offered > OFFERS / 2 {
+                sender.drive();
             }
             heard.both()[1] >= 40 && offered == OFFERS
         });
-        world.turns_until(c"every answer", || {
+        // The link keeps the order, so every offer was heard while the message had the place.
+        ready(&world, &sender, &receiver);
+        let (mut received, mut over) = (Vec::new(), false);
+        world.turns_until(c"every answer and the message", || {
+            sender.drive();
             receiver.drive();
-            heard.both().iter().sum::<usize>() >= OFFERS
+            for (event, bytes) in receiver.events() {
+                if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                    received.push(bytes);
+                }
+            }
+            let mut events = sender.events().into_iter();
+            over |= events.any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER);
+            over && heard.both().iter().sum::<usize>() > OFFERS
         });
-        assert_eq!(heard.both(), [1, OFFERS - 1]);
+        assert_eq!(heard.both(), [1, OFFERS]);
+        assert_eq!(received, [whole]);
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
         sender.end(&world);
         receiver.end(&world);

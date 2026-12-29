@@ -601,8 +601,7 @@ fn offer_of(numbers: &Numbers) -> Offer {
 
 impl Endpoint<'_, '_> {
     /// Put a message of `class` to `node` behind the other answers: what `numbers` say, and what
-    /// this side `says` of their transfer. Lost where there is no room, which whoever hands the
-    /// endpoint a sample sees to first ([`Endpoint::answers_full`]).
+    /// this side `says` of their transfer. Counted lost where there is no room.
     // Out of line: three answers are put so, and each inlined copy carried the encoding.
     #[inline(never)]
     pub(super) fn reply(&mut self, class: Class, node: Option<Node>, numbers: Numbers, says: Says) {
@@ -615,7 +614,9 @@ impl Endpoint<'_, '_> {
     #[inline(never)]
     fn queue(&mut self, reply: &Reply) {
         if let Some(row) = self.plan.class(reply.class) {
-            let _ = self.answers.push(reply, row.roles);
+            if self.answers.push(reply, row.roles).is_none() {
+                self.answer_lost();
+            }
         }
     }
 
@@ -682,16 +683,29 @@ impl Endpoint<'_, '_> {
         Some((reply.class, reply.node, len))
     }
 
+    /// Count an answer no one is put, as there was no room for it: its sender asks again, or gives
+    /// up as it would where the network lost it. The log tells of the first and of each doubling.
+    #[cold]
+    pub fn answer_lost(&mut self) {
+        self.answers_lost = self.answers_lost.saturating_add(1);
+        if self.answers_lost.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "transfer: {} answers found no room and were not put",
+                self.answers_lost
+            );
+        }
+    }
+
     /// Whether what answers one more message of a transfer no place names, an offer there is no
     /// place for among them, may find no room until an answer is put: by [`Self::pending`], or by
-    /// [`Self::answer_now`].
+    /// [`Self::answer_now`]. A message of a transfer a place names needs none.
     #[inline]
     pub fn answers_full(&self) -> bool {
         self.answers.is_full()
     }
 
     /// Write the last such answer into `out` and be done with it, whatever comes of its put: for a
-    /// caller with a sample to hand on while [`Self::answers_full`]. `None` when there is none, or
+    /// caller that can put it at once while [`Self::answers_full`]. `None` when there is none, or
     /// it cannot be put.
     #[inline(never)]
     pub fn answer_now<'b>(&mut self, out: &'b mut [u8]) -> Option<Put<'b>> {

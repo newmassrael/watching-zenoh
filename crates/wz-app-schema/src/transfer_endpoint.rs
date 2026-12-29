@@ -451,6 +451,8 @@ pub struct Endpoint<'s, 'w> {
     /// How many bytes a sample it puts has at most.
     sample_bytes: usize,
     answers: Answers,
+    /// How many answers there was no room for.
+    answers_lost: u32,
     /// Whether a place may owe a word that may be put now.
     places_owe: bool,
     /// When answers the session had no room for are to be put again.
@@ -576,6 +578,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 piece_bytes: _,
                 sample_bytes: _,
                 answers: _,
+                answers_lost: _,
                 places_owe: _,
                 held_up_until: _,
                 written: _,
@@ -606,6 +609,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             addr_of_mut!((*at).piece_bytes).write(fit.piece_bytes);
             addr_of_mut!((*at).sample_bytes).write(fit.sample_bytes);
             Answers::begin(addr_of_mut!((*at).answers));
+            addr_of_mut!((*at).answers_lost).write(0);
             addr_of_mut!((*at).places_owe).write(false);
             addr_of_mut!((*at).held_up_until).write(None);
             addr_of_mut!((*at).written).write(None);
@@ -635,7 +639,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
-    /// caller knows. Not to be called while [`Self::answers_full`]: what answers it is lost then.
+    /// caller knows. It is taken whether or not there is room for what answers it: where
+    /// [`Self::answers_full`], an answer of a transfer no place names may be lost, and is counted.
     #[inline]
     pub fn receive(
         &mut self,

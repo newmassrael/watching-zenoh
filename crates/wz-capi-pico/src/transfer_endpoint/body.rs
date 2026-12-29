@@ -1083,9 +1083,6 @@ pub(super) unsafe fn receive(
         if bound(&state) || channel >= state.held.protocol().channels().len() {
             return INVALID;
         }
-        if state.endpoint.answers_full() {
-            return FULL;
-        }
         let payload = bytes_arg(payload, len);
         match state.endpoint.receive(channel, payload, from, now_ms) {
             Ok(()) => OK,

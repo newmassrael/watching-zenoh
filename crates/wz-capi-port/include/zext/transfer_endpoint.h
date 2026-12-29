@@ -472,16 +472,15 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
  * endpoint has room for is taken; one it has none for is answered busy, and
- * an endpoint of no places answers every one unsupported.
+ * an endpoint of no places answers every one unsupported. While the endpoint
+ * keeps as many such answers for its next puts as it has room for, one more is
+ * not answered, as if the network had lost it.
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
  * the protocol does not have, or an endpoint bound to a session;
  * ZEXT_ERR_PAYLOAD_WIRE for a payload that is no
- * message of the channel, nothing moved; ZEXT_ERR_OVERFLOW while the endpoint
- * keeps as many answers to transfers it has no place for as it has room for,
- * nothing taken: ask it for its puts (zext_transfer_endpoint_next_put) and
- * hand it the same sample again. */
+ * message of the channel, nothing moved. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_receive(
     const zext_loaned_transfer_endpoint_t *this_, size_t channel,
     const uint8_t *payload, size_t len, const z_id_t *from, uint64_t now_ms);

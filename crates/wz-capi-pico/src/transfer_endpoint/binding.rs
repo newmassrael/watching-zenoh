@@ -160,9 +160,9 @@ impl Shared {
         unsafe { put(&self.session, key, bytes, node) }
     }
 
-    /// Put one answer from the callback that needs its room: more transfers no place names were
-    /// heard of since the last drive than the endpoint keeps answers for. One its link has no room
-    /// for either is lost, as the network loses one, and the log says so.
+    /// Put one answer from the callback that left no room for the next: more transfers no place
+    /// names were heard of since the last drive than the endpoint keeps answers for. One its link
+    /// has no room for either is lost, as the network loses one, and counted.
     // Out of line: its frame is no other callback's.
     #[inline(never)]
     fn answer_now(&self) {
@@ -177,9 +177,7 @@ impl Shared {
         if let Some((channel, len, node)) = answer {
             let bytes = out.get(..len).unwrap_or_default();
             if self.put(channel, bytes, node.map(zid_of)) == Outcome::Later {
-                wz_session_core::diag_warn!(
-                    "transfer: an answer is lost, the endpoint and its link being full of them"
-                );
+                self.with_state(|state, _| state.endpoint.answer_lost());
             }
         }
     }
@@ -261,19 +259,14 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
         let Some(payload) = payload(sample) else {
             return;
         };
-        let from = Some(node_of(&peer));
-        loop {
-            let mut full = false;
-            channel.shared.with_state(|state, now_ms| {
-                full = state.endpoint.answers_full();
-                if !full {
-                    // A sample that is no message of the channel is not the endpoint's to answer.
-                    let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
-                }
-            });
-            if !full {
-                break;
-            }
+        let mut full = false;
+        channel.shared.with_state(|state, now_ms| {
+            // A sample that is no message of the channel is not the endpoint's to answer.
+            let from = Some(node_of(&peer));
+            let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
+            full = state.endpoint.answers_full();
+        });
+        if full {
             channel.shared.answer_now();
         }
     });

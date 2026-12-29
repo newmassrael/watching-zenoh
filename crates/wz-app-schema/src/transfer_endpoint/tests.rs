@@ -2690,9 +2690,55 @@ fn a_place_taken_over_still_says_what_it_owed() {
     assert_eq!(put, [(Some(1), Some(3)), (Some(2), Some(1))]);
 }
 
+/// Offers that come faster than they are answered break no transfer a place names: its pieces and
+/// its end are taken with no room left for an answer, and it is received whole and told so. Each
+/// offer of the flood is told the receiver is busy, or counted as one that no answer was put to.
+#[test]
+fn a_flood_of_offers_breaks_no_transfer_a_place_names() {
+    let plan = plan(edited(ASKED, &[(r#""width":4"#, r#""width":16"#)]));
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let hand = |receiver: &mut Endpoint<'_, '_>, channel, bytes: &[u8]| {
+        let read = receiver.receive(channel, bytes, Some(node(1)), 0);
+        assert_eq!(read, Ok(()));
+    };
+    hand(&mut receiver, 0, &offered(&plan, 1));
+    assert_eq!(answered(&plan, &mut receiver), [(Class::Answer, 1)]);
+    let mut offers = 0;
+    let mut flood = |receiver: &mut Endpoint<'_, '_>| {
+        for _ in 0..200 {
+            offers += 1;
+            hand(receiver, 0, &offered(&plan, 1 + offers));
+        }
+    };
+    flood(&mut receiver);
+    for (index, chunk) in whole(30).chunks(10).enumerate() {
+        assert!(receiver.answers_full());
+        let last = u64::from(index == 2);
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index as u64),
+            (Role::Last, last),
+        ];
+        hand(&mut receiver, 1, &said(&plan, Class::Piece, &given, chunk));
+        flood(&mut receiver);
+    }
+    hand(&mut receiver, 0, &about(&plan, Class::End, 1));
+    let Some(Event::Received { place, .. }) = receiver.next_event() else {
+        panic!("the message, whole");
+    };
+    assert_eq!(receiver.whole(place), Some(whole(30)));
+    assert!(
+        receiver.answers_lost > 0,
+        "more offers than there is room for"
+    );
+    let busy = offers as usize - receiver.answers_lost as usize;
+    let wanted = both((Class::Answer, 2), busy, (Class::EndAnswer, 1), 1);
+    assert_eq!(answered(&plan, &mut receiver), wanted);
+}
+
 /// More answers of no place than the endpoint has room for are none of them lost to a caller that
-/// asks first: it puts one at once and hands the sample on, and each is said, whatever was on its
-/// way meanwhile. Turned red by `answers_full` never saying so.
+/// puts one at once each time there may be no room for the next. Turned red by `answers_full`
+/// never saying so.
 #[test]
 fn answers_past_the_room_for_them_are_put_as_they_come() {
     let wide = edited(ASKED, &[(r#""width":4"#, r#""width":16"#)]);
@@ -2705,6 +2751,10 @@ fn answers_past_the_room_for_them_are_put_as_they_come() {
         message.expect("a message").role(Role::Id)
     };
     for id in 0..300 {
+        assert_eq!(
+            receiver.receive(0, &offered(&plan, id), Some(node(1)), 0),
+            Ok(())
+        );
         if receiver.answers_full() {
             // A put of the drive's on its way: it is not the one taken out.
             let first = receiver.pending(&mut out).map(|sample| id_of(&sample));
@@ -2714,12 +2764,9 @@ fn answers_past_the_room_for_them_are_put_as_they_come() {
             at_once += 1;
         }
         assert!(!receiver.answers_full());
-        assert_eq!(
-            receiver.receive(0, &offered(&plan, id), Some(node(1)), 0),
-            Ok(())
-        );
     }
     assert!((1..300).contains(&at_once), "{at_once} of 300");
+    assert_eq!(receiver.answers_lost, 0);
     while let Some(sample) = receiver.pending(&mut out) {
         put.push(id_of(&sample));
         receiver.settle(Outcome::Sent, 0);
