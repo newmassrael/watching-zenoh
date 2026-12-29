@@ -16,6 +16,10 @@
 //! names: a peer hat's face tells all its peer holds, so what is not told is not there, and before
 //! the end it may be on its way.
 //!
+//! A link may state a rule of its own (`link-write-filter`, `FaceRow::write_filter`): each face of
+//! such a session is asked by what its link says, and by the session's scope where it says nothing
+//! ([`EachLink`]). A group is sent every write under each, as no member speaks for the others.
+//!
 //! A peer on a link that may lose a message unseen, a datagram's, has under no value told all it
 //! holds (`FaceRow::loses_unseen`), so no write is held back from it; a matching status counts what
 //! was declared alone, over every link.
@@ -61,9 +65,11 @@ pub(super) type GroupPlaces = wz_session_core::handed::FaceSlots<{ crate::arena:
 pub(super) const LINK_SCOPE_ALLOWED: bool = allows(WriteFilterScope::Link);
 
 /// Whether the build's domain of `write-filter-scope` holds a value under which a write asks what
-/// a face's peer declared. Where it holds none, a reach reads no matching ([`Reach::asked`]), and
+/// a face's peer declared, or a link of the build may state that it does. Where it holds none, a reach reads no matching ([`Reach::asked`]), and
 /// none of what it would ask is in the image.
-const ASKS_FACES: bool = allows(WriteFilterScope::Link) || allows(WriteFilterScope::PeerTold);
+const ASKS_FACES: bool = allows(WriteFilterScope::Link)
+    || allows(WriteFilterScope::PeerTold)
+    || cfg!(feature = "link-write-filter");
 
 /// Whether the build's domain of `write-filter-scope` holds `scope`.
 const fn allows(scope: WriteFilterScope) -> bool {
@@ -81,6 +87,26 @@ enum HeardOut {
     /// What the write filter of the write's entity is told by (`SessionTables::told_all`).
     #[cfg(wz_row_reaches)]
     Filter(ToldAll),
+    /// What each face's own link states, and the session's scope where it states nothing: of a
+    /// session a link of which states a rule.
+    #[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+    EachLink(EachLink),
+}
+
+/// What a write asks the faces of a session a link of which states a rule for the write filters
+/// (`FaceRow::write_filter`): each is asked what its own link says.
+#[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EachLink {
+    /// The session's `write-filter-scope`, which a face whose link states nothing goes by:
+    /// `peer-told` only where this node meets its peers as the peer hat does.
+    pub(super) scope: WriteFilterScope,
+    /// Whether the session's one answer lets the write through, read without the links that open
+    /// the filter for themselves alone (`SessionTables::session_lets_through`).
+    pub(super) open: bool,
+    /// What the write filter of the write's entity is told by, `None` for a write no filter may
+    /// hold back.
+    pub(super) told_all: Option<ToldAll>,
 }
 
 /// What the faces' peers are asked on a write's or a get's key (`Self::under`).
@@ -126,6 +152,8 @@ impl<'k> FilterMatch<'k> {
             HeardOut::PeerHat => true,
             #[cfg(wz_row_reaches)]
             HeardOut::Filter(_) => false,
+            #[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+            HeardOut::EachLink(_) => false,
         }
     }
 
@@ -142,12 +170,72 @@ impl<'k> FilterMatch<'k> {
         }
     }
 
+    /// What a write on `keyexpr` that `plane` receives asks each face by its own link, in a session a
+    /// link of which states a rule.
+    #[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+    pub(super) fn each_link(plane: Plane, keyexpr: &'k str, asks: EachLink) -> Self {
+        Self {
+            plane,
+            keyexpr,
+            heard_out: HeardOut::EachLink(asks),
+        }
+    }
+
+    /// This of a get the session's one answer does not hold back.
+    #[cfg(all(feature = "link-write-filter", feature = "query"))]
+    pub(super) fn let_through(self) -> Self {
+        match self.heard_out {
+            HeardOut::EachLink(asks) => Self {
+                heard_out: HeardOut::EachLink(EachLink { open: true, ..asks }),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    /// Whether a write that asks each face by its own link goes to the face at place `at`, whose row
+    /// is `row`: always on a link that states no write is held back from it; by what its own peer
+    /// declared on one that states so, as every face is asked under `link`; else as the session's
+    /// scope says.
+    // Out of line: a session no link of which states a rule never enters it.
+    #[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+    #[inline(never)]
+    fn link_takes(
+        self,
+        asks: EachLink,
+        row: &FaceRow,
+        at: usize,
+        peer_hat: impl FnOnce() -> bool,
+    ) -> bool {
+        use wz_session_core::link_settings::LinkWriteFilter;
+        let by_own_peer = |told_all: Option<ToldAll>| {
+            told_all
+                .is_none_or(|told_all| !face_told_all(row, at, told_all) || self.declared_on(row))
+        };
+        match row.write_filter {
+            Some(LinkWriteFilter::Off) => true,
+            Some(LinkWriteFilter::On) => by_own_peer(asks.told_all),
+            None => match wz_session_core::policy_binding::in_build(asks.scope) {
+                WriteFilterScope::Off => true,
+                WriteFilterScope::Link => by_own_peer(asks.told_all),
+                WriteFilterScope::PeerTold if self.plane == Plane::Subscribers => {
+                    asks.open && (!peer_hat() || by_own_peer(Some(ToldAll::Initial)))
+                }
+                _ => asks.open,
+            },
+        }
+    }
+
     /// Whether a write goes to the face at place `at`, whose row is `row`: where its peer declared what
     /// the write is received by, or did not say it told all it holds.
     /// `peer_hat` reads whether this node and that peer meet as the peer hat's two north-bound
     /// ends, which tell each other all they hold.
     #[inline(always)]
     fn takes(self, row: &FaceRow, at: usize, peer_hat: impl FnOnce() -> bool) -> bool {
+        #[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+        if let HeardOut::EachLink(asks) = self.heard_out {
+            return self.link_takes(asks, row, at, peer_hat);
+        }
         !self.told_all(row, at, peer_hat) || self.declared_on(row)
     }
 
@@ -164,6 +252,11 @@ impl<'k> FilterMatch<'k> {
             HeardOut::PeerHat => peer_hat() && face_told_all(row, at, ToldAll::Initial),
             #[cfg(wz_row_reaches)]
             HeardOut::Filter(told_all) => face_told_all(row, at, told_all),
+            // Each asked by `Self::takes` before this.
+            #[cfg(all(feature = "link-write-filter", wz_row_reaches))]
+            HeardOut::EachLink(asks) => asks
+                .told_all
+                .is_some_and(|told_all| face_told_all(row, at, told_all)),
         }
     }
 
