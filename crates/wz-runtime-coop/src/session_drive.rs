@@ -4410,6 +4410,22 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_group(endpoint, group, options, joined)
     }
 
+    /// Name in `group` the interface it is joined on, where its endpoint leaves it to the joiner
+    /// ([`GroupJoiner::choose_interface`](crate::group_transport::GroupJoiner::choose_interface)),
+    /// by the stack a link stated to ride `carrier` rides (`link-settings`): whether one was named.
+    /// The provided form names none; a stack that wraps another asks that one.
+    #[cfg(feature = "alloc")]
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        #[cfg(feature = "link-settings")]
+        let _ = carrier;
+        let _ = group;
+        false
+    }
+
     /// By what the groups these links join are told apart on a port they share
     /// ([`GroupJoiner::groups_apart`](crate::group_transport::GroupJoiner::groups_apart)): what lets
     /// a session join them. Not provided: a stack that wraps another answers what that one does,
@@ -9822,6 +9838,28 @@ pub(crate) mod listen_row_tests {
         ) -> Result<Self::Listener, LinkOpenError> {
             Err(answer(endpoint, row))
         }
+    }
+
+    /// What a stand-in names the interface a group's endpoint leaves open.
+    pub(crate) fn names_beside(group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
+        group.name_iface("beside0")
+    }
+
+    /// The interface a group's endpoint leaves open is named by the stack beside `links`, whose
+    /// stand-in names it with [`names_beside`].
+    pub(crate) fn the_stack_beside_names_the_interface(links: &impl SessionLinks) {
+        let mut group = wz_session_core::group_locator::parse_group_locator(
+            "udp/239.1.2.3:7447#iface=auto",
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group");
+        let group = group.udp_mut().expect("a UDP group");
+        assert!(links.choose_group_interface(
+            group,
+            #[cfg(feature = "link-settings")]
+            wz_session_core::link_settings::LinkCarrier::Config,
+        ));
+        assert_eq!(group.iface(), Some("beside0"));
     }
 
     /// The stack beside `links` is handed the endpoint's text and its row, and neither for a port

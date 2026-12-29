@@ -48,6 +48,10 @@ use crate::locator_grammar::{
 /// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
 /// one to dial is dialled from it ([`udp_link`]).
 pub const IFACE_KEY: &str = "iface";
+/// `iface=auto`, of a group: the first interface of the host a group is heard and sent on, chosen as
+/// the group is first joined, whose name the endpoint names from then on ([`UdpGroup::name_iface`]).
+/// An interface that has this name is the one it names.
+pub const IFACE_AUTO: &str = "auto";
 /// `join=<group>|<group>...` (zenoh `UDP_MULTICAST_JOIN`): one list, the value the reader takes.
 const JOIN_KEY: &str = "join";
 /// `ttl=<n>` (zenoh `UDP_MULTICAST_TTL`).
@@ -94,6 +98,16 @@ impl GroupLocator {
         }
     }
 
+    /// The UDP group this names, to be given its interface's name ([`UdpGroup::name_iface`]); `None`
+    /// for a group of another kind.
+    pub fn udp_mut(&mut self) -> Option<&mut UdpGroup> {
+        match self {
+            Self::Udp(group) => Some(group),
+            #[cfg(feature = "transport-link-raweth")]
+            Self::RawEth(_) => None,
+        }
+    }
+
     /// The raw Ethernet group this names, `None` for a group of another kind.
     #[cfg(feature = "transport-link-raweth")]
     pub fn raweth(&self) -> Option<&crate::raweth_link::RethLocator> {
@@ -133,7 +147,8 @@ pub struct SendKeys {
 /// [`parse_group_locator`], so each extra group and the bound address are of the group's family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdpGroup {
-    /// The endpoint as written, the one copy of its text: `iface` is a view of it.
+    /// The endpoint as written, its interface's name in place of `auto` once one was chosen
+    /// ([`Self::name_iface`]): the one copy of its text, which `iface` is a view of.
     endpoint: heapless::String<MAX_GROUP_ENDPOINT_LEN>,
     group: SocketAddr,
     /// Where `iface=`'s value lies in `endpoint`: empty when the endpoint names no interface, as
@@ -145,7 +160,8 @@ pub struct UdpGroup {
 }
 
 impl UdpGroup {
-    /// The endpoint the group was read from, as written.
+    /// The endpoint the group was read from, as written but for a chosen interface's name
+    /// ([`Self::name_iface`]).
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
@@ -160,6 +176,40 @@ impl UdpGroup {
     pub fn iface(&self) -> Option<&str> {
         let iface = span_text(&self.endpoint, self.iface);
         (!iface.is_empty()).then_some(iface)
+    }
+
+    /// Whether the endpoint leaves its interface to the joiner ([`IFACE_AUTO`]).
+    pub fn iface_is_auto(&self) -> bool {
+        self.iface() == Some(IFACE_AUTO)
+    }
+
+    /// Name `name` where the endpoint names its interface, in its text as in [`Self::iface`]: whether
+    /// it does. An endpoint that names none, and one whose text has no room for the name, stays as it
+    /// was.
+    pub fn name_iface(&mut self, name: &str) -> bool {
+        let (start, end) = self.iface;
+        let (Some(head), Some(tail)) = (
+            self.endpoint.get(..usize::from(start)),
+            self.endpoint.get(usize::from(end)..),
+        ) else {
+            return false;
+        };
+        let named = u16::try_from(name.len())
+            .ok()
+            .and_then(|len| start.checked_add(len));
+        let Some(named) = named.filter(|_| start != end) else {
+            return false;
+        };
+        let mut text = heapless::String::new();
+        if [head, name, tail]
+            .into_iter()
+            .any(|part| push_text(&mut text, part).is_err())
+        {
+            return false;
+        }
+        self.endpoint = text;
+        self.iface = (start, named);
+        true
     }
 
     /// Every group of the `join=` list, in the order written, each of the group's family: joined
@@ -969,6 +1019,63 @@ mod tests {
             read_udp_endpoint("tcp/224.0.0.224:7446", PairRule::PICO),
             Err(GroupLocatorError::NotAGroup)
         );
+    }
+
+    /// An endpoint that leaves its interface to the joiner is named the one chosen, in its text and
+    /// in what is read of it, whatever stands beside the key, and the word is written back as it was.
+    /// CONTROLS: another word, an address and an endpoint without the key leave nothing to the
+    /// joiner. Turned red by a name that does not move the view of it, or that takes a byte of what
+    /// lies beside it.
+    #[test]
+    fn a_chosen_interface_is_named_where_the_endpoint_left_it_open() {
+        let read = |endpoint: &str| {
+            let read = parse_group_locator(endpoint, PairRule::OF_THE_BUILD).expect("a group");
+            read.udp().expect("a UDP group").clone()
+        };
+        for (head, tail) in [
+            ("udp/239.1.2.3:7447#iface=", ""),
+            ("udp/239.1.2.3:7447#iface=", ";join=239.1.2.4"),
+            ("udp/[ff05::7]:7447#join=ff02::1;iface=", ""),
+        ] {
+            let written = alloc::format!("{head}auto{tail}");
+            let mut group = read(&written);
+            assert!(group.iface_is_auto(), "{written}");
+            for name in ["enp0s31f6", "e0", "{6B29FC40-CA47-1067-B31D-00DD010662DA}"] {
+                assert!(group.name_iface(name));
+                assert_eq!(group.endpoint(), alloc::format!("{head}{name}{tail}"));
+                assert_eq!(group.iface(), Some(name));
+                assert!(!group.iface_is_auto());
+                assert_eq!(group, read(group.endpoint()), "read as if written so");
+            }
+            assert!(group.name_iface(IFACE_AUTO));
+            assert_eq!(group, read(&written));
+        }
+        for other in [
+            "#iface=auto0",
+            "#iface=Auto",
+            "#iface=10.0.0.1",
+            "#iface=",
+            "",
+        ] {
+            assert!(!read(&alloc::format!("udp/239.1.2.3:7447{other}")).iface_is_auto());
+        }
+        let mut unnamed = read("udp/239.1.2.3:7447");
+        assert!(!unnamed.name_iface("eth0"), "nothing to name");
+        assert_eq!(unnamed.endpoint(), "udp/239.1.2.3:7447");
+    }
+
+    /// A name an endpoint's text has no room for leaves the endpoint as it was, and one that fills
+    /// it to its bound is named. Turned red by a name cut short.
+    #[test]
+    fn a_chosen_interface_past_the_bound_of_the_text_is_not_named() {
+        let written = "udp/239.1.2.3:7447#iface=auto";
+        let mut group = parse_group_locator(written, PairRule::OF_THE_BUILD).expect("a group");
+        let group = group.udp_mut().expect("a UDP group");
+        let room = MAX_GROUP_ENDPOINT_LEN - (written.len() - IFACE_AUTO.len());
+        assert!(!group.name_iface(&"x".repeat(room + 1)));
+        assert_eq!((group.endpoint(), group.iface()), (written, Some("auto")));
+        assert!(group.name_iface(&"x".repeat(room)));
+        assert_eq!(group.endpoint().len(), MAX_GROUP_ENDPOINT_LEN);
     }
 
     /// An endpoint of `MAX_GROUP_ENDPOINT_LEN` bytes is read and one a byte longer is refused by
