@@ -684,6 +684,20 @@ fn waits_for_buffer<L: ?Sized + SessionDatagramLink>(link: &L) -> bool {
     }
 }
 
+/// Whether `link` put an end to another of its peer's at the same address, which is not gone yet
+/// (`SessionDatagramLink::behind_another`): never in a build that only dials.
+pub fn behind_another<L: ?Sized + SessionDatagramLink>(link: &L) -> bool {
+    #[cfg(feature = "session-unicast-accept")]
+    {
+        link.behind_another()
+    }
+    #[cfg(not(feature = "session-unicast-accept"))]
+    {
+        let _ = link;
+        false
+    }
+}
+
 /// A face's link through which the session's half of the link is lent to a send, by a try of the
 /// place that holds it apart from the session's state ([`SiteWire`]), which is never waited for.
 pub trait LendsSession: FaceWire {

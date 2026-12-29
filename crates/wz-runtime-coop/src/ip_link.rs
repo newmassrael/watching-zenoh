@@ -616,6 +616,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        self.0.behind_another()
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         self.0.owes_write()

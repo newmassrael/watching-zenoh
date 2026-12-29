@@ -7545,7 +7545,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
                 facts.tell_crossing(actions.stated_crossing());
             }
         }
-        told.established = actions.handshake_completed();
+        // A link that put an end to its peer's old one at the same address stands once that one is
+        // gone, so its end, and what it declared, is told before this one is up.
+        told.established =
+            actions.handshake_completed() && !wz_runtime_coop::faces::behind_another(link);
         told.close_word = actions.close_reason_word();
         // Read only where the build may take a peer's Close as final: elsewhere no life asks it.
         let loss = actions.handshake_loss();

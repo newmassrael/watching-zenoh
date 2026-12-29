@@ -6605,6 +6605,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn behind_another(&self) -> bool {
+        #[cfg(feature = "udp-listen")]
+        let behind = self.datagram().is_some() && self.datagram_socket().behind_another();
+        #[cfg(not(feature = "udp-listen"))]
+        let behind = false;
+        behind
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
         let starved = self.starved();
         // A source the read took off a socket the link shares with its port waits for the port,
