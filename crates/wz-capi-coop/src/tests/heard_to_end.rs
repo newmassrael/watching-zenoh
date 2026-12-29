@@ -796,7 +796,7 @@ fn a_datagram_that_arrives_twice_costs_no_other_value() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let engine = doubled_listener(&sim, crate::engine::resolve_policy);
-        doubled_values_are_handed_once(&sim, &engine, seed, || sim.rest(&engine));
+        doubled_values_are_handed_once(&sim, &engine, seed, Reads::Test);
     });
 }
 
@@ -807,7 +807,7 @@ fn a_datagram_that_arrives_twice_costs_no_other_value_beside_other_reads() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let engine = doubled_listener(&sim, reading_beside);
-        doubled_values_are_handed_once(&sim, &engine, seed, || sim.rest(&engine));
+        doubled_values_are_handed_once(&sim, &engine, seed, Reads::Test);
     });
 }
 
@@ -830,8 +830,19 @@ fn a_datagram_that_arrives_twice_costs_no_other_value_read_by_a_team() {
             policy
         });
         let team = sim.hand_team(engine, 2);
-        doubled_values_are_handed_once(&sim, &team, seed, || sim.turns_to_rest());
+        doubled_values_are_handed_once(&sim, &team, seed, Reads::Team);
     });
+}
+
+/// Who reads the session of a test of a network that doubles.
+#[cfg(feature = "udp-listen")]
+#[derive(Clone, Copy)]
+enum Reads {
+    /// The test, on its own thread.
+    Test,
+    /// A team the world turns (`Sim::hand_team`).
+    #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+    Team,
 }
 
 /// The `udp/` port of the tests of a network that doubles.
@@ -861,19 +872,29 @@ fn doubled_listener(
     .expect("the session opens")
 }
 
-/// The run of [`a_datagram_that_arrives_twice_costs_no_other_value`] on `engine`, read by `rest` until
-/// nothing waits.
+/// The run of [`a_datagram_that_arrives_twice_costs_no_other_value`] on `engine`.
 #[cfg(feature = "udp-listen")]
-fn doubled_values_are_handed_once(sim: &Sim, engine: &IpEngine, seed: u64, rest: impl Fn()) {
+fn doubled_values_are_handed_once(sim: &Sim, engine: &IpEngine, seed: u64, reads: Reads) {
     use std::net::{IpAddr, Ipv4Addr};
     use wz_session_core::{caps, WhatAmI};
 
     const { assert!(4 * MOST > caps::UDP_PORT_SLOTS) };
+    let rest = || match reads {
+        Reads::Test => sim.rest(engine),
+        #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+        Reads::Team => sim.turns_to_rest(),
+    };
     let peers = [(3, 0xc1, "demo/heard/a"), (4, 0xc2, "demo/heard/b")].map(|(last, zid, key)| {
         let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
         let peer = sim.udp_stand_in_dialling(host, DOUBLED_PORT, zid, WhatAmI::Client);
-        rest();
-        assert!(peer.established(), "CONTROL: a link (seed {seed:#x})");
+        let linked = || peer.established();
+        match reads {
+            Reads::Test => {
+                sim.reads_until(engine, "the peer's link", linked);
+            }
+            #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+            Reads::Team => sim.turns_until("the peer's link", linked),
+        }
         let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
         let into = Arc::clone(&taken);
         engine
