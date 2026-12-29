@@ -1521,6 +1521,10 @@ link-facts = [
     "wz-session-mcu?/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
+# Which links did not take a write and why the first did not, noted for the thread that made it as each
+# fails it (`wz-session-core`'s `write_failure`), with the number the link's stack gave
+# (`wz-runtime-coop`'s `call-cause`). Off by default: a build without it notes nothing.
+call-cause = ["wz-session-core/call-cause", "wz-runtime-coop/call-cause"]
 # What a session counted since its open, read with no callback (`Session::session_counts`): the
 # transport counters of every link it held and every join of a group, those up and those let go of
 # (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and

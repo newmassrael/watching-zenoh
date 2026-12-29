@@ -1398,9 +1398,11 @@ app-link-lend = ["app-link", "wz-own/threads-let-go"]
 # call-cause (why a link ended, told apart where it is told as another cause's otherwise) — a stream
 # that ended inside a frame, a program's transport that said more bytes than it was given, what the
 # peer answered the handshake with refused, and this side's own record of a link found broken
-# (`link::LostCause::found`, `link::LostCause::inside`). Without it each is told as before: the peer's
+# (`link::LostCause::found`, `link::LostCause::inside`), and which links did not take a write, and why
+# the first did not, kept for the thread that made it in the platform's words of a thread
+# (`write_failure`, `wz-platform`). Without it each is told as before: the peer's
 # close, or a failure with no number.
-call-cause = []
+call-cause = ["dep:wz-platform"]
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,

@@ -636,6 +636,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// and the session's next read finds the link lost (`StreamFlow::lost`).
     pub(super) fn send_datagram(&self, peer: &DatagramPeer, bytes: &[u8]) -> LinkSendOutcome {
         let Some(to) = peer.binding.peer() else {
+            // Said for the write, which would otherwise read what refused another.
+            #[cfg(feature = "call-cause")]
+            wz_session_core::write_failure::send_refused(wz_session_core::link::LinkCause::new(
+                wz_session_core::link::LinkCauseKind::Other,
+                0,
+            ));
             return LinkSendOutcome::Dropped(LinkDropCause::Refused);
         };
         let Err(fault) = self.datagram_socket().send_to(to, bytes) else {
@@ -644,6 +650,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         LinkSendOutcome::Dropped(match fault.lost_datagram {
             Some(loss) => loss.drop_cause(),
             None => {
+                #[cfg(feature = "call-cause")]
+                if let Some(lost) = fault.lost {
+                    wz_session_core::write_failure::send_refused(lost.link_cause());
+                }
                 self.error.set(fault);
                 LinkDropCause::WriterGone
             }

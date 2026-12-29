@@ -183,6 +183,17 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
                 Err(FanoutError::HeldConduit),
                 "errno {errno}"
             );
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                wz_session_core::write_failure::take(),
+                Some(super::listen::refused_by(
+                    errno,
+                    wz_session_core::link_restriction::LinkSlot::group(0)
+                        .filter(|_| cfg!(feature = "link-sets"))
+                        .map(wz_session_core::link_restriction::LinkSlot::get)
+                )),
+                "errno {errno}: told of the group that lost it"
+            );
             assert!(
                 !sim.owes_a_refusal(SESSION_HOST),
                 "CONTROL: the put met the refusal"
