@@ -474,7 +474,12 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  closed for a new one, over which the peer says its keys again, and the node that
 	  dialled it dials it again for a lease, whatever `reconnect` says. Closed so again
 	  and again it waits first, from one KeepAlive interval up to the lease, and after
-	  the sixth in a row the link stands, the peer read as above. `always` treats every forward jump
+	  four in a row at that pace the link stands, the peer read as above. A frame lost
+	  with nothing behind it shows as well: under every value but `off`, a KeepAlive
+	  over such a link repeats the number of the declarations' last frame, 2 bytes or
+	  more where a plain one is 1. A zenoh-pico peer says no number while it is quiet
+	  and answers no such ask, so a subscriber it took back in a datagram that was lost
+	  stays declared until its link ends. `always` treats every forward jump
 	  on the reliable channel as a lost link. The frame that showed the jump is
 	  dropped, and the supervisor of a reconnecting session opens the session again
 	  and redoes the declaration sync. One number left out
@@ -3468,7 +3473,9 @@ config WZ_POLICY_GROUP_LINK_ONCE
 	  node the session hears both ways it hands on the copy that comes first and
 	  passes over the other, known by its number. Nothing is passed over on a guess: a
 	  copy whose other never came, whatever kept it, is handed on, and so is one more
-	  than 64 numbers behind the other way, which is then handed on twice. The number
+	  than 64 numbers behind the other way, which is then handed on twice. A value that
+	  came while a callback of the other way's still ran, on another thread, may be
+	  heard once more: the value heard last is the one put last. The number
 	  is left out where it would cost a message another fragment. Both sessions have it
 	  on, and a session of links alone or of groups alone sends and hears as with it
 	  off. A get that reaches a node both ways is still answered by it twice, and its
@@ -4525,12 +4532,15 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  that came while the callback ran for another had no room to be kept, and came by
 	  no link whose read could stop before it: of the session's own queryables or
 	  tokens, of a member of a group, or passed on by a router; or where a reply was
-	  longer than the longest message the session rejoins, and "Not linked yet" where
+	  longer than the longest message the session rejoins, or named its key by an id
+	  the session holds no key of, and "Not linked yet" where
 	  the get was made while the session's links were still to be opened, as an open
 	  that returned before them leaves them (`link-activation`): until its first dials
 	  were answered or refused, and after that where no link or group was there to ask
-	  and an endpoint that never answered is still dialled. One is told: the
-	  deadline's where it ended the get, else the first of the other four that came.
+	  and an endpoint that never answered is still dialled, and in each case only of a
+	  get nobody answered, the session's own queryables and tokens among them. One is
+	  told: the deadline's where it ended the get, else the first of "Link lost", "Link
+	  full" and "Reply lost" that came, else "Not linked yet".
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a
 	  whole one. A get the program ended itself, by its cancellation token, its

@@ -1600,6 +1600,19 @@ impl Pools {
             || self.lies_in_payloads(place)
     }
 
+    /// Whether `place` lies in the pool of `kind`.
+    #[cfg(all(feature = "query", not(feature = "multi-thread")))]
+    fn lies_in_pool_of(&self, kind: Kind, place: NonNull<u8>) -> bool {
+        let pool = kind as usize;
+        let bytes = self
+            .table
+            .size(pool)
+            .saturating_mul(self.table.capacity(pool));
+        self.table.class_start(pool).is_some_and(|start| {
+            (place.as_ptr() as usize).wrapping_sub(start.as_ptr() as usize) < bytes
+        })
+    }
+
     /// Whether `place` lies in the payload arena.
     #[cfg(any(test, feature = "config-document"))]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
@@ -2942,6 +2955,16 @@ mod test_runner {
 #[cfg(any(test, feature = "config-document"))]
 pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| reserved.pools().is_some_and(|pools| pools.lies_in(place)))
+}
+
+/// Whether an object of `kind` lies at `place`: whether that is in the pool of the kind reserved now.
+#[cfg(all(feature = "query", not(feature = "multi-thread")))]
+pub(crate) fn holds_one_of(kind: Kind, place: NonNull<u8>) -> bool {
+    RESERVED.with(|reserved| {
+        reserved
+            .pools()
+            .is_some_and(|pools| pools.lies_in_pool_of(kind, place))
+    })
 }
 
 /// Whether `place` lies in the payload arena reserved now.

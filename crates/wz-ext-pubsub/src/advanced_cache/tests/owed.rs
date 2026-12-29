@@ -360,7 +360,10 @@ fn an_answer_goes_on_after_the_samples_were_moved_together() {
     assert_eq!(went, Answer::Owed(row(1)));
     // The oldest goes for it, and leaves its block free before the others.
     put(&rows, &mut span, 3);
-    assert!(records::gather(span.table()), "CONTROL: a sample moved");
+    assert!(
+        records::tests::gather(span.table()),
+        "CONTROL: a sample moved"
+    );
     out.room = 9;
     assert_eq!(
         go_on(&rows, &mut span, 1, &mut out, true),

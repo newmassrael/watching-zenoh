@@ -667,14 +667,27 @@ fn hears<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<Mutex<Vec
 /// report passes over, and by one asked only where its owner waits (`StreamFlow::input_held`).
 #[test]
 fn a_step_report_is_due_at_once_while_a_links_queue_holds_what_the_next_step_reads() {
+    /// What the most of the puts below come to on the wire, and more.
+    const QUEUE: usize = 64 * 1024;
+    /// More than a put's key and headers add to its payload.
+    const HEAD: usize = 64;
+    // A build whose links queue one batch, as zenoh-pico's do, is stated the queue the puts need,
+    // and one that keeps its own bound is asked for the puts that fit it.
+    let mut limits = client_config().limits;
+    let mut queue = wz_session_core::caps::APP_LINK_QUEUE_BYTES;
+    if queue < QUEUE
+        && limits
+            .select_app_link_queue_bytes(wz_session_core::limit_binding::Quota::at_most(QUEUE))
+            .is_ok()
+    {
+        queue = QUEUE;
+    }
     for owner_waits in [true, false] {
         for (puts, bytes) in [(16_usize, 1_400_usize), (4, 20), (40, 1_400)] {
-            let world = World::new(
-                1,
-                client_config().limits,
-                SessionPolicy::defaults(),
-                owner_waits,
-            );
+            if puts * (bytes + HEAD) > queue {
+                continue;
+            }
+            let world = World::new(1, limits, SessionPolicy::defaults(), owner_waits);
             let heard = world.subscribed();
             assert_ne!(world.subject.step(), 0, "CONTROL: nothing is held at rest");
             for at in 0..puts {
@@ -1387,6 +1400,8 @@ fn a_step_of_a_quiet_session_turns_no_row_though_its_clock_moved_on() {
         || Some(time.clone()),
     );
     let heard = world.subscribed();
+    looks_stand(&world.subject);
+    looks_stand(&world.peers[0]);
     let mut turned = Vec::new();
     let mut quiet = |what: &'static str| {
         for (who, session) in [
@@ -1496,6 +1511,18 @@ fn short(session: &Driven, steps: usize) -> [usize; 2] {
     }
     let after = read();
     core::array::from_fn(|at| after[at] - before[at])
+}
+
+/// Step `session` until a step asks nothing: a link that came up owes its session a look for the
+/// port held through its handshake and let go of after it (`Links::hold_ports`), in a build that
+/// takes one handshake at once, and the wait gathered anew. No more than [`LOOKS`], or the
+/// session never rests.
+fn looks_stand(session: &Driven) {
+    const LOOKS: usize = 4;
+    assert!(
+        (0..=LOOKS).any(|_| short(session, 1) == [1, 0]),
+        "a session at rest looks again at each of {LOOKS} steps"
+    );
 }
 
 /// A token of `engine` on [`KEY`], the row its undeclaration names.
@@ -2130,7 +2157,7 @@ fn a_short_step_ends_at_a_read_task_begun_and_at_the_sessions_close() {
     // What the peer sent as the session last stepped is read before the steps are counted.
     world.settles("what the peer sent to be read", |world| !world.queued());
     let engine = &world.subject.engine;
-    let _ = world.subject.step();
+    looks_stand(&world.subject);
     assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
     engine.arm_program_reader().expect("the task is armed");
     assert_eq!(
@@ -2457,6 +2484,14 @@ mod two_stacks {
         (subject, peers)
     }
 
+    /// Those of `counts`, handshakes at once, that the build admits: one alone at zenoh-pico's
+    /// preset, over which a session is refused its open.
+    fn admitted<const N: usize>(counts: [usize; N]) -> impl Iterator<Item = usize> {
+        counts
+            .into_iter()
+            .filter(|count| *count <= wz_session_core::caps::MAX_ACCEPT_PENDING)
+    }
+
     /// Step the listener and its peers in turn, `pass_ms` between two rounds, until every peer is a
     /// face of the listener's: the rounds it took, `None` where [`STEPS`] of them did not do.
     fn rounds_to_attach(
@@ -2482,7 +2517,7 @@ mod two_stacks {
     #[test]
     fn as_many_as_a_listener_holds_attach_when_they_dial_at_once() {
         for faces in [2_u8, 9, 10] {
-            for pending in [1, usize::from(faces) / 2, usize::from(faces)] {
+            for pending in admitted([1, usize::from(faces) / 2, usize::from(faces)]) {
                 for pass_ms in [0, 1, 40] {
                     let sim = Sim::new(SEED);
                     let (subject, peers) = dialled_at_once(&sim, faces, pending);
@@ -2509,7 +2544,7 @@ mod two_stacks {
     #[test]
     fn from_every_order_of_the_first_steps_each_that_dials_attaches() {
         const FIRST_STEPS: u32 = 6;
-        for pending in [1, 2] {
+        for pending in admitted([1, 2]) {
             for order in 0..3_usize.pow(FIRST_STEPS) {
                 let sim = Sim::new(SEED);
                 let (subject, peers) = dialled_at_once(&sim, 2, pending);

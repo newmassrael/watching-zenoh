@@ -29,6 +29,8 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
+#[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+use wz_runtime_coop::group_transport::{on_one_port, GroupsApart};
 use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
@@ -526,6 +528,18 @@ pub(super) type GroupPlaces<K, C, G, Abi> = Strided<GroupSlot<K, C, G, Abi>>;
 /// (`Groups::group_judged`).
 pub(super) type ReadJoin = GroupJoin<Result<GroupPlan, super::Refusal>>;
 
+/// Say in the log that the session does not join its group `endpoint`, for `why`, and tries it no
+/// more.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_not_joined(endpoint: &str, why: super::Refusal) {
+    crate::host_refusal::tell(
+        format_args!("group {endpoint}"),
+        "the session does not join it",
+        format_args!("{}; not tried again", why.told()),
+    );
+}
+
 /// The groups an open joins, each read where its row lies ([`Self::read_into`]): the joins as the
 /// open was handed them and what `statements` makes for each, held by reference, so no group's plan
 /// is a value of the frame that makes the rows.
@@ -556,14 +570,21 @@ impl<'a> JoinsToRead<'a> {
         #[cfg(not(feature = "link-settings"))]
         let _ = row;
         join.with_endpoint(|endpoint| {
-            GroupPlan::read(
+            let read = GroupPlan::read(
                 endpoint,
                 wz_runtime_coop::group_transport::GroupOptions {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
                 self.statements.of(Some(super::EndpointAt::Group(row))),
-            )
+            );
+            // Told here, as no row keeps the text of an endpoint that names no group.
+            if wz_session_core::diag::Doublings::TELLS {
+                if let Err(why) = &read {
+                    tell_not_joined(endpoint, *why);
+                }
+            }
+            read
         })
     }
 
@@ -914,6 +935,21 @@ impl<
             .filter_map(move |at| self.at(at))
             .filter_map(|slot| Some((slot.udp()?, slot.port.get()?)));
         Some(JoinedGroup::read(slot.udp(), &slot.port, kept))
+    }
+
+    /// The first of the config's groups that is on the port of a group before it which links that
+    /// give `apart` cannot tell it from: what refuses the config before any of them is joined, by
+    /// the verdict a join reads of the groups joined before it ([`JoinedGroup::port_of`]).
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+    pub(super) fn shares_a_port(self, apart: GroupsApart) -> Option<usize> {
+        let udp = move |at| self.at(at).and_then(GroupSlot::udp);
+        (0..self.rows()).find(|row| {
+            udp(*row).is_some_and(|group| {
+                (0..*row).filter_map(udp).any(|before| {
+                    on_one_port(group, before) && !apart.parts(GroupsApart::of_pair(group, before))
+                })
+            })
+        })
     }
 
     /// The handle on the row of the config's group `row`; `None` past the rows.
@@ -3107,12 +3143,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn publish(&self, put: &GroupPut<'_>) -> GroupsSent {
         let sent = if self.is_live() {
             let sent = self.write_put(put);
+            // A put the link lost or dropped was noted as it was (`Self::dropped_put`).
+            #[cfg(feature = "call-cause")]
+            if let Err(failed @ FanoutError::ExceedsCapacity) = sent {
+                self.note_unsent(failed);
+            }
             GroupsSent::row(sent, sent.is_ok())
         } else {
             GroupsSent::NONE
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
+            // A send that met the loss was noted by what its stack said.
+            #[cfg(feature = "call-cause")]
+            if !sent.failed() {
+                self.actions
+                    .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
+            }
             GroupsSent::row(Err(FanoutError::LinkLost), false)
         } else {
             sent
@@ -3275,6 +3322,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// whose link went with it is answered so by the caller.
     fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
         if matches!(sent, PushOutcome::Lost) {
+            #[cfg(feature = "call-cause")]
+            self.actions
+                .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             return Err(FanoutError::HeldConduit);
         }
         let dropped = matches!(
@@ -3283,11 +3333,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         );
         if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
             Ok(0)
-        } else if droppable {
-            Err(FanoutError::HeldConduit)
         } else {
-            Err(FanoutError::Expired)
+            let failed = if droppable {
+                FanoutError::HeldConduit
+            } else {
+                FanoutError::Expired
+            };
+            #[cfg(feature = "call-cause")]
+            self.note_unsent(failed);
+            Err(failed)
         }
+    }
+
+    /// The group's link did not take the calling thread's put, which came to `failed` on it.
+    #[cfg(feature = "call-cause")]
+    fn note_unsent(&self, failed: FanoutError) {
+        super::room_wait::note_leg(&self.actions, failed);
     }
 
     /// How long `message` waits where the room it needs is an all-or-none put's
@@ -3341,6 +3402,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         promises: &mut atomic::Promises,
     ) -> Result<LegRoom, FanoutError> {
         if lost::<C, K>(&self.actions) {
+            #[cfg(feature = "call-cause")]
+            self.actions
+                .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             return Err(FanoutError::LinkLost);
         }
         if !self.is_live() {
@@ -3424,6 +3488,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         if lost::<C, K>(&self.actions) {
             self.arm_row();
+            #[cfg(feature = "call-cause")]
+            if sent.is_ok() {
+                self.actions
+                    .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
+            }
             return Err(FanoutError::LinkLost);
         }
         sent
@@ -3566,12 +3635,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         kept.next.join_ms.min(kept.next.alive_ms)
     }
 
-    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
-    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks
-    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
-    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
-    /// answer behind it. One the socket has no room for is asked of the session's next step,
-    /// which comes before the answer is written again.
+    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, where none
+    /// left since a member was met (`MulticastDispatcher::take_owed_join`): a member that has not
+    /// admitted this session yet admits it from the JOIN, and so takes the answer behind it.
+    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks and whoever
+    /// heard it before (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `// Push a join in case it's a new node`), so the members that open together, each asking the
+    /// group, would call for as many JOINs of each as there are asks. One the socket has no room for
+    /// is asked of the session's next step, which comes before the answer is written again.
     pub(super) fn join_ahead(&self) {
         let _ = self.join_or_owe();
     }
