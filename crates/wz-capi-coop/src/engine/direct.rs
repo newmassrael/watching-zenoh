@@ -17756,7 +17756,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a face owes its link answers it had no room for (`Self::next_owed_place`): what a test
     /// that fills a link of its answers waits for, however many of them its buffers take first.
-    #[cfg(all(test, feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
+    #[cfg(all(
+        test,
+        wz_owes_answers,
+        any(
+            all(feature = "grow-with-peers", not(wz_one_lock)),
+            all(feature = "push", wz_behind_waiters)
+        )
+    ))]
     pub(crate) fn owes_answers_room(&self) -> bool {
         self.next_owed_place(0).is_some()
     }
