@@ -429,7 +429,10 @@ fn a_full_dtls_listener_under_fin_says_only_that_the_channel_ends() {
         ] {
             let sim = Sim::new(seed);
             sim.spend_idle_waits();
-            let policy = super::listen::refusing(&client_config(), value);
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_link_refusal(value)
+                .expect("a test build's domain keeps every value");
             let (listener, endpoint) = listening_for(&sim, "dtls", policy, 1);
             let _listens = sim.beside(&listener);
             let held = dialling(&sim, &endpoint, (KEY, NAME))
