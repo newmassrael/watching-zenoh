@@ -4966,6 +4966,25 @@ fn still_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.take_room_refused() && !(cfg!(wz_links_wait) && ask == RoomAsk::Spent)
 }
 
+/// Count lost the `replies` made for the link of place `at`, which went before them: of the session's
+/// totals, and of the lives of the face where it stands with no link.
+#[cfg(all(wz_owes_answers, feature = "link-facts"))]
+#[cold]
+#[inline(never)]
+fn count_gone<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    at: usize,
+    replies: u32,
+) {
+    let links = &mut core.engine.transport.links;
+    #[cfg(feature = "session-counts")]
+    links.retire_lost(replies as usize);
+    let face = links.face_mut(&mut core.faces, at);
+    if let Some(face) = face.filter(|face| face.facts.standing().is_none()) {
+        face.lost = face.lost.saturating_add(replies.into());
+    }
+}
+
 /// Send what a store holds for its link's room, a reply or a put, as it was written, `written` and its
 /// `bytes`, over `actions`, asking as `ask` says. Under the face's send place the caller holds.
 #[cfg(wz_owes_answers)]
@@ -11684,6 +11703,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
+            #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+            let generation = self.face.generation();
             #[cfg(feature = "queryable")]
             self.face.words.generation.store(0, Ordering::Relaxed);
             state.lose_face_link(at, id, cause, closed_whole_of(self.slot));
@@ -11703,6 +11724,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .put_link(&mut state.faces, at, Link::Idle);
+            // What the link's queries were refused is made again by nobody.
+            #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+            {
+                let plane = &self.engine.plane;
+                let refused = plane.with_holds(|holds| holds.refused_lost_with(generation));
+                if refused != 0 {
+                    count_gone(state, at, refused);
+                }
+            }
         }
         self.face.drop_recorded_link(
             state,
@@ -21396,22 +21426,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Count lost the `replies` held for the link of place `at` that went before them: of the
-    /// session's totals, and of the lives of the face where it stands with no link.
+    /// Count lost the `replies` held for the link of place `at` that went before them
+    /// ([`count_gone`]).
     #[cfg(all(wz_owes_answers, feature = "link-facts"))]
     #[cold]
     #[inline(never)]
     fn replies_gone(&self, at: usize, replies: u32) {
-        let Some(mut core) = self.live() else {
-            return;
-        };
-        let core = &mut core.0;
-        let links = &mut core.engine.transport.links;
-        #[cfg(feature = "session-counts")]
-        links.retire_lost(replies as usize);
-        let face = links.face_mut(&mut core.faces, at);
-        if let Some(face) = face.filter(|face| face.facts.standing().is_none()) {
-            face.lost = face.lost.saturating_add(replies.into());
+        if let Some(mut core) = self.live() {
+            count_gone(&mut core.0, at, replies);
         }
     }
 
@@ -21812,8 +21834,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let on = on.as_ref().filter(|_| answered);
             // Their makers make the replies they were refused no more.
             #[cfg(feature = "link-facts")]
-            if let (1.., Some(OwedOn::Link(actions))) = (owed.unsaid, on) {
-                actions.count_refused_lost(owed.unsaid);
+            if owed.unsaid != 0 {
+                match on {
+                    Some(OwedOn::Link(actions)) => actions.count_refused_lost(owed.unsaid),
+                    // One refused as its link ended, past the count that end makes.
+                    None => gone.set(gone.get().saturating_add(owed.unsaid)),
+                    #[cfg(feature = "group")]
+                    Some(OwedOn::Group(_)) => {}
+                }
                 self.plane.with_holds(|holds| holds.refused_said(&of));
             }
             let in_row = reply.is_none() && kept.is_none();
