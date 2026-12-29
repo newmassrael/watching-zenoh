@@ -1258,7 +1258,7 @@ impl PosixUdpSocket {
         ))]
         let to = if Destination::KEPT {
             // SAFETY: the kernel filled `msg`, whose control buffer is live.
-            Destination::told(unsafe { wz_dgram_dest::destination_told(&msg) }.0)
+            Destination::told(unsafe { wz_dgram_dest::answer_address(&msg) })
         } else {
             Destination::UNTOLD
         };
@@ -1526,6 +1526,28 @@ impl DatagramSocket for PosixUdpSocket {
             return Ok(());
         }
         Err(PosixNetError::Send(sent, code))
+    }
+
+    // A port's socket alone sends so, and it is connected to none.
+    #[cfg(all(
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn send_from(
+        &self,
+        own: core::net::IpAddr,
+        to: SocketAddr,
+        bytes: &[u8],
+    ) -> Result<(), PosixNetError> {
+        let dest = RawAddr::of(to);
+        // SAFETY: `dest` is live for the call and of the length it gives, and a link's two ends are
+        // of its socket's family.
+        let sent =
+            unsafe { wz_dgram_dest::send_from(self.fd, own, dest.as_ptr(), dest.size(), bytes) };
+        if sent == bytes.len() as isize {
+            return Ok(());
+        }
+        Err(PosixNetError::Send(sent, errno()))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
