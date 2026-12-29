@@ -314,6 +314,53 @@ fn a_watch_is_told_an_answer_goes_with_its_interest() {
     assert_eq!(told.lock().unwrap().len(), 2, "told once");
 }
 
+/// A token that answers a snapshot after the snapshot ended is no declaration: zenoh answers an
+/// Interest for what is alive now under the id `0`
+/// (`zenoh/src/net/routing/hat/broker/interests.rs` @ `TokenId::default()`) and tells nothing of the
+/// token after, so nothing would take it back. The CONTROL is one under an id, which its peer
+/// retracts by it. Turned red by a late answer bound as a token that stands
+/// (`registry::lend_token`).
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_token_that_answers_an_ended_snapshot_is_no_declaration() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{GetOf, GetOrder, ListenerAsk, LivelinessSink, ReplyCallback};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    for (id, stands) in [(0, false), (9, true)] {
+        let world = World::new();
+        let ended = Arc::new(());
+        let held = Arc::clone(&ended);
+        let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+            let _ = &held;
+        });
+        let wire = WireKey::literal();
+        let order = GetOrder::plain(KEY, &wire, GetOf::tokens(50));
+        assert_eq!(world.engine.issue_get(&order, None, callback), Ok(1));
+        world.sim.rest(&world.engine);
+        let interest = world.router.seen(|seen| seen.interest_ids.last().copied());
+        let interest = interest.expect("the snapshot's Interest arrived");
+        world.sim.advance_ms(60);
+        world.sim.rest(&world.engine);
+        assert_eq!(Arc::strong_count(&ended), 1, "the snapshot ended");
+        let token = fx::declare(fx::decl_token(id, 0, Some(KEY)));
+        world.tells(fx::answering(token, interest));
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = Arc::clone(&told);
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            into.lock().unwrap().push(sample.keyexpr.to_owned());
+        });
+        let ask = ListenerAsk::liveliness_subscriber(true, sink);
+        world
+            .engine
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+            .expect("the session declares its liveliness subscriber");
+        world.sim.rest(&world.engine);
+        assert_eq!(told.lock().unwrap().len(), usize::from(stands), "id {id}");
+    }
+}
+
 /// A token said in answer to a liveliness subscriber's Interest stands past it: the peer goes on
 /// retracting it, by its id and no key (`zenoh/src/net/routing/hat/peer/token.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), so a later subscriber is told it went. Turned red by a
