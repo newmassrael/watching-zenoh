@@ -742,8 +742,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, or, where `to` declared
     /// another key by that id, one of the two under an id it declares nothing by, both marked as not said
     /// again. The rows of a key `to` declared by that id itself, of a token its node took back, and,
-    /// where the node said all it declares since (`whole`), of what it did not say in that, stay. Whether
-    /// what `to` holds then is to be asked for. No key's reach changes, so nothing is told.
+    /// where the node said all it declares since (`whole`), of what it did not say in that, stay. Whether any
+    /// went over, which is then to be asked for. No key's reach changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -757,7 +757,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64, whole: bool) -> bool {
         use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
-        let mut doubt = false;
+        let mut handed = false;
         for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
             let end = sender_entity_id(from, u64::MAX);
             let mut next = sender_entity_id(from, 0);
@@ -795,7 +795,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                     }
                 };
                 let both = own.is_some();
-                doubt |= both || !whole;
+                handed = true;
                 // The application is told its end under the id it was told it by.
                 #[cfg(feature = "declaration-repeats-once")]
                 if kind.repeats().is_some() {
@@ -816,7 +816,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 }
             }
         }
-        doubt
+        handed
     }
 
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
@@ -1594,7 +1594,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
     /// a node that stood at the address of each stands at the second alone, and said all it declares
-    /// there or at another since where `whole`. Whether what it holds is to be asked for.
+    /// there or at another since where `whole`. Whether anything went over: it is held till the node
+    /// is asked.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",

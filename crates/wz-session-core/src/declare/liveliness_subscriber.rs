@@ -629,6 +629,14 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
+    /// Whether the token `id` is held as one its peer took back over another link (`take_back`).
+    #[cfg(feature = "storage-profile")]
+    pub fn taken_back(self, id: u64) -> bool {
+        let (table, keys) = self.parts();
+        let row = table.tokens(keys).find(id);
+        row.is_some_and(|row| row.said.taken_back())
+    }
+
     /// Whether the token `id` is held as its peer said it last: neither taken back over another link
     /// (`take_back`) nor waiting to be said again.
     #[cfg(feature = "storage-profile")]

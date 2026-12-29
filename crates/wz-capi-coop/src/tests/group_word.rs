@@ -82,8 +82,9 @@ struct Node {
     loses: bool,
     /// Whether its address ended while it stood, and nothing of it was heard since.
     unheard: bool,
-    /// The ids of the tokens it holds the session heard.
+    /// The ids of the tokens it holds the session heard, and those it heard in this event.
     heard: Vec<u64>,
+    fresh: Vec<u64>,
     /// Whether it opened where it stood, by a JOIN the session did not hear, and none was since: the
     /// session reads each number it says again as one more copy of the datagram that bore it.
     hidden: bool,
@@ -183,7 +184,7 @@ impl Group {
             && self.whose[at] == Some(node)
             && u64::from(self.nodes[node].next) >= self.waits_for(at);
         if heard {
-            self.nodes[node].heard.push(id);
+            self.nodes[node].fresh.push(id);
         }
         self.declares(node, token(id, key, asked));
     }
@@ -396,6 +397,10 @@ impl Group {
             }
         }
         self.judges(own)?;
+        for node in &mut self.nodes {
+            let fresh = core::mem::take(&mut node.fresh);
+            node.heard.extend(fresh);
+        }
         for (at, node) in self.nodes.iter().enumerate() {
             let stands = node.at.is_some_and(|here| self.whose[here] == Some(at));
             let untold = |t: &&(u64, usize)| node.heard.contains(&t.0) && !self.alive[t.1];
