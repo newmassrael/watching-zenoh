@@ -22,6 +22,8 @@
 //! A member leaves the group by closing its receiver: the system drops the membership with the
 //! socket on this host, where Zephyr's interface holds it.
 
+#[cfg(feature = "host-multicast")]
+wz_runtime_coop::with_heap_link_seams! { use core::ffi::c_int; }
 use core::fmt;
 use core::net::{IpAddr, SocketAddr};
 
@@ -237,6 +239,30 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     fn make_receive_wait(&self) -> bool {
         false
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        /// The number the host knows this socket by, which another may be put under
+        /// ([`Self::take_number`]). `None`, the provided answer, on a host that puts no socket under
+        /// the number of another.
+        #[cfg(feature = "host-multicast")]
+        fn number(&self) -> Option<c_int> {
+            None
+        }
+
+        /// Put this socket under `number`, in the place of the one there, which is closed, its mode
+        /// of waiting kept: whoever sends, reads or waits by the number does so on this one from
+        /// here on. A wait begun before is still on the one closed, and a set that held that one
+        /// holds neither. `false`, the one there untouched, where the host refused.
+        ///
+        /// # Safety
+        ///
+        /// `number` is of a socket of this type that is open and stays so for the call.
+        #[cfg(feature = "host-multicast")]
+        unsafe fn take_number(self, number: c_int) -> bool {
+            let _ = number;
+            false
+        }
     }
 
     /// Whether this host's other members of a group observe what the socket sends, in the option
@@ -548,6 +574,19 @@ impl MulticastSocket for PosixUdpSocket {
     #[cfg(all(feature = "host-multicast", unix))]
     fn make_receive_wait(&self) -> bool {
         PosixUdpSocket::make_receive_wait(self)
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        #[cfg(feature = "host-multicast")]
+        fn number(&self) -> Option<c_int> {
+            Some(PosixUdpSocket::number(self))
+        }
+
+        #[cfg(feature = "host-multicast")]
+        unsafe fn take_number(self, number: c_int) -> bool {
+            // SAFETY: the caller's.
+            unsafe { PosixUdpSocket::take_number(self, number) }
+        }
     }
 
     fn set_multicast_loopback(&self, on: bool) -> Result<(), PosixNetError> {
