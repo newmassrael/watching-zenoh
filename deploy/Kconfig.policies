@@ -1925,7 +1925,9 @@ choice WZ_POLICY_KEY_WIRE_FORM
 	  until it declares another key under an id of the dictionary, which the link's log
 	  says. Such a peer is declared each entry of the dictionary once, before the first
 	  message that names a key by it, and no other key: a key outside the dictionary,
-	  and one whose entry the link has no room to declare, goes whole. An id its peer
+	  and one whose entry the link has no room to declare, goes whole. Over a link that
+	  may lose a message, as a datagram's may, it is declared none and named every key
+	  whole. An id its peer
 	  declared no key by is read in the dictionary where the peer told of the same one,
 	  whatever the node's own value, or is taken to hold it; any other peer numbers
 	  keys of its own, and such an id names nothing.
