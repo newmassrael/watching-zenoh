@@ -5325,13 +5325,24 @@ impl<
         self.moved();
     }
 
-    /// Tell each port whether it is held now ([`LinkListener::hold`]).
+    /// Tell each port whether it is held now ([`LinkListener::hold`]). A port let go of with a
+    /// source in its book is asked from this step on ([`Self::ports_to_ask`]): its links' reads took
+    /// the source off the socket while it was held, so the wait it was last named by finds none.
     #[cfg(all(feature = "listen", feature = "udp-listen"))]
-    fn tell_holds(&self) {
-        let held = self.ports.held();
-        for listening in self.held_ports() {
-            if let Some(listener) = listening.listener.as_ref() {
-                listener.hold(listening.held_by(held));
+    fn tell_holds(&mut self) {
+        let mut ports = self.ports.edit();
+        let held = ports.held();
+        for port in ports.rows().iter_mut() {
+            let PortRow::Held(listening) = port else {
+                continue;
+            };
+            let held = listening.held_by(held);
+            let Some(listener) = listening.listener.as_ref() else {
+                continue;
+            };
+            listener.hold(held);
+            if !held && !listener.asked_when_ready() {
+                listening.on = None;
             }
         }
     }
