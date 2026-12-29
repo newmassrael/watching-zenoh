@@ -1021,7 +1021,7 @@ fn assert_gone_index(tables: &Tables, when: &str) {
                     .is_some_and(|(_, told)| told.went() != 0)
             })
             .collect();
-        let indexed: std::vec::Vec<usize> = tables.told.gone.places_of(table).collect();
+        let indexed: std::vec::Vec<usize> = tables.told.gone().places_of(table).collect();
         assert_eq!(indexed, marked, "{when}: {table:?}");
     }
 }
@@ -1913,16 +1913,16 @@ fn a_key_retraction_names_the_id_its_slots_head_keeps() {
 #[test]
 fn no_retraction_is_owed_by_tables_whose_rows_gone_were_all_taken() {
     let mut tables = faces_up();
-    assert!(tables.told.gone.is_empty());
+    assert!(tables.told.gone().is_empty());
     assert_eq!(owed_to(&tables, 0), None);
     let sub = subscribe(&mut tables, "demo/gone/a");
     tell_all(&mut tables, 0);
     let gone = retract(&mut tables, &sub);
-    assert!(!tables.told.gone.is_empty());
+    assert!(!tables.told.gone().is_empty());
     assert_eq!(owed_to(&tables, 0), Some(gone), "CONTROL");
     assert_eq!(owed_to(&tables, 1), None, "face 1 was never told it");
     assert_eq!(tell_all(&mut tables, 0), [gone]);
-    assert!(tables.told.gone.is_empty(), "the retraction was taken");
+    assert!(tables.told.gone().is_empty(), "the retraction was taken");
     assert_eq!(owed_to(&tables, 0), None);
 }
 
