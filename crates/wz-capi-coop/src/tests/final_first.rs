@@ -260,6 +260,16 @@ impl<L: CoopLinks + 'static> Late<L> {
     /// dials again, was lost and came back: that peer is the late one now, `declared` declarations
     /// told over its new link before the end, the first of them told.
     fn returned(self, seed: u64, declared: usize) -> Self {
+        let world = self.link_back(declared);
+        assert!(
+            world.late.seen(|seen| seen.initial_finals.is_empty()),
+            "CONTROL: seed {seed:#x}"
+        );
+        world
+    }
+
+    /// [`Self::returned`] at any pace: a peer told at once was told the end by then too.
+    fn link_back(self, declared: usize) -> Self {
         let Self {
             sim,
             told,
@@ -275,12 +285,8 @@ impl<L: CoopLinks + 'static> Late<L> {
         let back =
             sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::Held);
         sim.steps_with_time(&engine, 1, "the first declaration again", || {
-            back.seen(|seen| seen.declares) == 1
+            back.seen(|seen| seen.declares) >= 1
         });
-        assert!(
-            back.seen(|seen| seen.initial_finals.is_empty()),
-            "CONTROL: seed {seed:#x}"
-        );
         Self {
             sim,
             told: Some(late),
@@ -703,6 +709,49 @@ fn a_long_put_goes_whole_behind_the_end_of_a_link_that_came_back() {
             assert!(world.heard(&puts, &puts), "{case}");
             #[cfg(feature = "link-facts")]
             assert_eq!(world.lost(), Some(0), "{case}");
+        }
+    });
+}
+
+/// What holds a long put back from a peer whose link came back is the pace the declarations are told
+/// at and nothing else: the caller stands for the turns left, a hundred at an interval of 10 ms as at
+/// one of 1 ms, and for no time where they are told at once, whichever its congestion control.
+/// Turned red by a put that waits for more than the end (`Session::rest_a_look`), or by one that
+/// waits where nothing is paced.
+#[test]
+fn a_long_put_stands_for_the_turns_left_and_not_where_none_are_paced() {
+    const QUERYABLES: usize = 97;
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            for interval_ms in [Some(INTERVAL_MS), Some(1), None] {
+                let case = format!("seed {seed:#x}: {congestion:?}, {interval_ms:?} ms");
+                let world = late(seed, scene(2));
+                world.to_the_end();
+                for n in 0..QUERYABLES {
+                    declare(&world.engine, &format!("demo/q/{n}"), |_, _, _| {});
+                }
+                world.sim.rest(&world.engine);
+                world
+                    .engine
+                    .set_replay_pacing(interval_ms.and_then(|ms| ReplayPacing::new(1, ms)))
+                    .expect("CONTROL: a test build reaches a pace");
+                let declared = world.declared + QUERYABLES;
+                let world = world.link_back(declared);
+                let started = world.sim.clock().now_us();
+                let long = payload(LONG);
+                assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
+                let took_us = world.sim.clock().now_us() - started;
+                let turns_us = interval_ms.map_or(0, |ms| (declared as u64 - 1) * ms * 1_000);
+                let most_us = turns_us + interval_ms.map_or(0, |ms| ms * 1_000 + 2_000);
+                assert!(
+                    (turns_us..=most_us).contains(&took_us),
+                    "{case}: {took_us} us for {turns_us} us of turns"
+                );
+                world.sim.rest(&world.engine);
+                world.judged();
+                let puts = [long];
+                assert!(world.heard(&puts, &puts), "{case}");
+            }
         }
     });
 }
