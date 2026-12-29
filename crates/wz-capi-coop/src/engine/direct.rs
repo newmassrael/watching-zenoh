@@ -3610,7 +3610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // A build whose calls run on one thread has no program between the step and the look that follows
     // it, so its look alone brings the face up.
     #[cfg(all(feature = "listen", feature = "threads"))]
-    fn opens(&mut self, mut step: wz_session_core::thin_call::Step<'_>) {
+    fn opens(&mut self, step: wz_session_core::thin_call::Step<'_>) {
         let engine = self.engine;
         let face = engine.direct.get(self.records.face.at());
         #[cfg(not(feature = "group"))]
@@ -3626,15 +3626,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         #[cfg(wz_place_waits)]
-        self.sends(
-            true,
-            wz_session_core::thin_call::Step::new(&mut || {
-                if let Some(mut held) = engine.live() {
-                    engine.bring_up_ahead(&mut held.0, face, actions);
-                }
-                step.call();
-            }),
-        );
+        {
+            let mut step = step;
+            self.sends(
+                true,
+                wz_session_core::thin_call::Step::new(&mut || {
+                    if let Some(mut held) = engine.live() {
+                        engine.bring_up_ahead(&mut held.0, face, actions);
+                    }
+                    step.call();
+                }),
+            );
+        }
         #[cfg(wz_one_lock)]
         {
             self.take_again();
