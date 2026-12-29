@@ -2522,6 +2522,23 @@ fn give_way_in_a_wait() {
     wz_host_sync::yield_now();
 }
 
+/// [`give_way_in_a_wait`] of a wait that sleeps `us`: for that long on the search's clock where the
+/// test has such waits sleep (`Sim::waits_sleep`).
+fn sleep_in_a_wait(us: u64) {
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "lease-beside-read",
+        feature = "model"
+    ))]
+    if us != u64::MAX && WORLD.with(|world| world.sleeps.get()) {
+        wz_host_sync::sleep_us(us);
+        return;
+    }
+    let _ = us;
+    give_way_in_a_wait();
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -2959,7 +2976,7 @@ impl SimWaits {
                 run();
                 continue;
             }
-            give_way_in_a_wait();
+            sleep_in_a_wait(timeout_us);
             let ready = self.found_ready(on);
             if ready > 0 {
                 WORLD.with(|world| world.waited(true));
@@ -4175,6 +4192,14 @@ struct World {
     clock_moved: Cell<Option<u64>>,
     /// Whether a wait the test's thread makes blocks as a host's does (`Sim::waits_block`).
     blocks: Cell<bool>,
+    /// Whether such a wait sleeps its bound on the search's clock too (`Sim::waits_sleep`).
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "lease-beside-read",
+        feature = "model"
+    ))]
+    sleeps: Cell<bool>,
     /// How many datagrams the world's links lent (`Sim::lends`).
     lends: Cell<usize>,
     /// Whether a session holds a datagram of a link of the world now (`link_lends`).
@@ -4642,6 +4667,13 @@ impl Sim {
             #[cfg(all(feature = "push", feature = "listen"))]
             world.clock_moved.set(None);
             world.blocks.set(false);
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                feature = "lease-beside-read",
+                feature = "model"
+            ))]
+            world.sleeps.set(false);
             world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
@@ -6747,6 +6779,22 @@ impl Sim {
     /// each wait of a read on the test's thread is one a read task on a host makes.
     pub(super) fn waits_block(&self) {
         WORLD.with(|world| world.blocks.set(true));
+    }
+
+    /// [`Self::waits_block`], each such wait asleep for its bound on the search's clock before the
+    /// session's passes: that clock moves only once every other thread of the run sleeps, so a
+    /// thread the schedule took in the middle of a write ends it, as it does on a host whose read
+    /// sleeps. With a bare turn given up, a bound of the session's clock passes for each point
+    /// another thread goes on by, and a lease runs out while that thread holds a link's place.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "lease-beside-read",
+        feature = "model"
+    ))]
+    pub(super) fn waits_sleep(&self) {
+        self.waits_block();
+        WORLD.with(|world| world.sleeps.set(true));
     }
 
     /// Read `session` as its read task reads it (`Session::read_as_task`), on the test's thread,
