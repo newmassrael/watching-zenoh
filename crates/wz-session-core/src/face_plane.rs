@@ -593,13 +593,14 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
         })
     }
 
-    /// Stop watcher `id`: `true` when one was registered under it.
+    /// Stop watcher `id`: `true` when one was registered under it. Its sink is let go of with no
+    /// lock of the plane held, as a close lets go of each.
     pub fn unwatch(&self, id: u64) -> bool {
-        K::with(&self.watchers, |watchers| {
-            let before = watchers.sinks.len();
-            watchers.sinks.retain(|(held, _)| *held != id);
-            watchers.sinks.len() != before
-        })
+        let stopped = K::with(&self.watchers, |watchers| {
+            let at = watchers.sinks.iter().position(|(held, _)| *held == id)?;
+            Some(watchers.sinks.remove(at))
+        });
+        stopped.is_some()
     }
 
     /// Close the plane with its session: every watcher is stopped, as zenoh's close takes its
@@ -1712,6 +1713,62 @@ mod tests {
         );
         plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(told.load(Ordering::Relaxed), 0, "no watcher is told");
+    }
+
+    /// A stopped watcher's sink is let go of with no lock of the plane held, so a sink whose end
+    /// reaches back into the plane finds it free, and finds the watcher already stopped. The lock
+    /// is taken without waiting, so a sink let go of under it fails here rather than wait on
+    /// itself. Turned red by a watcher taken out and dropped inside the lock ([`FacePlane::unwatch`]).
+    #[test]
+    fn a_stopped_watchers_sink_is_let_go_of_with_no_lock_held() {
+        /// The host's mutex, which nothing here waits for: a lock taken twice is a fault.
+        enum NeverWaited {}
+        impl LockFamily for NeverWaited {
+            type Lock<T> = Mutex<T>;
+
+            unsafe fn init_at<T>(
+                place: NonNull<Mutex<T>>,
+                make: impl FnOnce(&mut core::mem::MaybeUninit<T>) -> &mut T,
+            ) {
+                // SAFETY: `place` is valid for writes of the lock (the caller's contract).
+                unsafe {
+                    place
+                        .as_ptr()
+                        .write(Mutex::new(crate::plane_lock::made_value(make)))
+                }
+            }
+
+            fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+                f(&mut lock.try_lock().expect("no lock is taken inside itself"))
+            }
+        }
+
+        /// Reads, as it ends, whether anything still watches the plane.
+        struct ReachesBack {
+            plane: std::sync::Weak<FacePlane<NeverWaited>>,
+            read: Arc<Mutex<Vec<bool>>>,
+        }
+        impl Drop for ReachesBack {
+            fn drop(&mut self) {
+                let plane = self.plane.upgrade().expect("the plane outlives its sinks");
+                self.read.lock().unwrap().push(plane.watched());
+            }
+        }
+
+        let plane = Arc::<FacePlane<NeverWaited>>::from(plane::<NeverWaited>());
+        let read = Arc::default();
+        let back = ReachesBack {
+            plane: Arc::downgrade(&plane),
+            read: Arc::clone(&read),
+        };
+        let id = plane
+            .watch(shared_sink(move |_, _| {
+                let _held = &back;
+            }))
+            .unwrap();
+        assert!(plane.watched(), "CONTROL: watched");
+        assert!(plane.unwatch(id));
+        assert_eq!(*read.lock().unwrap(), [false], "its end read the plane");
     }
 
     /// A plane dropped unclosed lets go of each sink it holds as it drops, by its close: the sinks
