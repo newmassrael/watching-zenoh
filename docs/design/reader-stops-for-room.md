@@ -105,8 +105,8 @@ walk reads on, and the face is waited on for its input or its room.
   an Err that says the answer was cut, so its requester does not take what came for the whole. A
   reply made inside the program's own transport is refused as one with no room, and marks the row
   alike. The mark is taken back by each reply refused, made again and gone (`FinalHolds::reply_went`):
-  the row knows them by a digest of the key and all else each states (`ReplyParts::digest`), so a
-  program that asks for the room and lets the query go, or makes another reply in the place of one,
+  the table knows them by a print of 128 bits of the key and all else each states
+  (`ReplyParts::print`), kept apart from the row (`RefusedReplies`), so a program that asks for the room and lets the query go, or makes another reply in the place of one,
   leaves the Err. A row keeps a few of them (`REFUSED_KEPT`), as each of the queryables that answer one
   query may be refused one at once; one refused past those leaves the Err though all go, which says too
   much and loses nothing. Two refused replies of the same bytes are read as one made twice. A cache that
