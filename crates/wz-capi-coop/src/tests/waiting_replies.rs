@@ -244,6 +244,147 @@ fn a_session_told_so_refuses_a_callbacks_reply_at_once() {
     });
 }
 
+/// A cache that answers a query with [`Self::VALUES`] values, oldest first, and goes on by itself from the
+/// one its link had no room for, in the runs of a node that waits for the room.
+#[cfg(feature = "replay-cache")]
+struct Cache {
+    session: std::sync::OnceLock<crate::engine::EngineHandle<IpEngine>>,
+    node: std::sync::atomic::AtomicPtr<wz_capi_port::AfterAnswer>,
+    /// The query it owes the values from `next` on.
+    row: Mutex<Option<wz_capi_port::QueryRow>>,
+    next: std::sync::atomic::AtomicUsize,
+    /// How often its link had no room.
+    stops: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "replay-cache")]
+impl Cache {
+    const KEY: &'static str = "demo/cache/a";
+    const VALUES: usize = 600;
+
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            session: std::sync::OnceLock::new(),
+            node: std::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
+            row: Mutex::new(None),
+            next: std::sync::atomic::AtomicUsize::new(0),
+            stops: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// The value `number`, of more bytes than a batch of the link takes.
+    fn value(number: usize) -> Vec<u8> {
+        (number as u64).to_le_bytes().repeat(200)
+    }
+
+    /// Answer the query `row` names as far as its link has room: whether the last value went.
+    fn sends(&self, engine: &IpEngine, row: wz_capi_port::QueryRow) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
+        for number in self.next.load(Relaxed)..Self::VALUES {
+            let value = Self::value(number);
+            let parts = AnswerParts::keyed(Self::KEY, &value);
+            let from = ReplyFrom {
+                goes_on: true,
+                ..ReplyFrom::default()
+            };
+            if let Err(refused) = engine.reply_query(row, Self::KEY, &(&parts).into(), from) {
+                assert_eq!(refused, ReplyError::NoRoom);
+                self.stops.fetch_add(1, Relaxed);
+                return false;
+            }
+            self.next.store(number + 1, Relaxed);
+        }
+        true
+    }
+
+    /// Have the node run once the link of the kept query `row` names has room.
+    fn waits(&self, engine: &IpEngine, row: wz_capi_port::QueryRow) {
+        let node = self.node.load(std::sync::atomic::Ordering::Relaxed);
+        let node = core::ptr::NonNull::new(node).expect("the test's node");
+        *self.row.lock().unwrap() = Some(row);
+        // SAFETY: the test's node, which outlives its session.
+        let kept = unsafe { wz_capi_port::SessionApi::after_answer(engine, row, node) };
+        assert_eq!(kept, Ok(()));
+    }
+
+    unsafe extern "C" fn run(context: *mut core::ffi::c_void) {
+        use wz_capi_port::SessionApi;
+        // SAFETY: the cache of a test, which outlives its session, as its node does.
+        let this = unsafe { &*context.cast::<Self>() };
+        let engine = this.session.get().and_then(|session| session.upgrade());
+        let row = this.row.lock().unwrap().take();
+        let (Some(engine), Some(row)) = (engine, row) else {
+            return;
+        };
+        let engine: &IpEngine = &engine;
+        let mut over = false;
+        SessionApi::answer_kept(engine, row, &mut || over = this.sends(engine, row));
+        if over {
+            SessionApi::release_query(engine, row);
+        } else {
+            this.waits(engine, row);
+        }
+    }
+}
+
+/// A cache that answers with far more values than its link takes, and goes on by itself from each its link
+/// had no room for, is held up in no reply: its callback returns with the link full, no run of it waits
+/// either, and the slow asker is told every value once and in order, the Final after them and no Err. The
+/// CONTROLS are that the callback was stopped before its last value and that its runs were stopped too.
+/// Turned red by a wait made for such a reply (`Session::reply_waits`), which its maker would make with its
+/// memory's lock held, or by a value passed over for want of room.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn a_cache_that_goes_on_by_itself_waits_in_none_of_its_replies() {
+    use std::sync::atomic::Ordering::Relaxed;
+    each_seed(|seed| {
+        let cache = Cache::new();
+        let context = Arc::as_ptr(&cache).cast_mut().cast();
+        let mut node =
+            wz_capi_port::AfterAnswer::awaiting(Cache::run, context, wz_capi_port::Awaited::Room);
+        cache.node.store(&raw mut node, Relaxed);
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let (engine, _) = answering_with(0, &sim, &[STAND_IN_AT]);
+        let handed = cache.session.set(EngineHold::downgrade(&engine));
+        assert!(handed.is_ok(), "the cache is of one session");
+        let answers = cache.clone();
+        declare(&engine, "demo/cache/**", move |engine, _query, row| {
+            assert!(!answers.sends(engine, row), "CONTROL: its link filled");
+            let kept = wz_capi_port::SessionApi::keep_query(&**engine, row);
+            let row = kept.expect("room to keep the query");
+            answers.waits(engine, row.expect("a query of a link"));
+        });
+        sim.steps_until(&engine, 0, "the router to see both queryables", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        sim.rest(&engine);
+        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+        let waits = waited.clone();
+        sim.beside_withheld_room(move || waits.set(true));
+        sim.withhold_room(STAND_IN_AT);
+        let began = sim.clock().now_us();
+        router.send(Command::Query(RID, Cache::KEY));
+        sim.steps_until(&engine, 0, "the callback to return", || {
+            cache.row.lock().unwrap().is_some()
+        });
+        assert_eq!(cache.stops.load(Relaxed), 1, "seed {seed:#x}");
+        sim.steps_until(&engine, 0, "the whole answer", || {
+            room_for_one_write(STAND_IN_AT);
+            heard_of(&router, RID).2 == 1
+        });
+        assert!(!waited.get(), "no wait was made, seed {seed:#x}");
+        assert_eq!(sim.clock().now_us(), began, "nor any time spent");
+        assert!(cache.stops.load(Relaxed) > 1, "CONTROL: its runs stopped");
+        assert_eq!(heard_of(&router, RID), (Cache::VALUES, 0, 1));
+        let values = (0..Cache::VALUES).map(Cache::value);
+        assert!(heard(&router).into_iter().eq(values), "seed {seed:#x}");
+        #[cfg(feature = "session-counts")]
+        assert_eq!(lost(&engine), 0, "a link took each, seed {seed:#x}");
+    });
+}
+
 /// Where the session has another link and no thread but the one in the callback to read it, a reply
 /// waits all the same and reads that link meanwhile: every reply is told sent, and what the other peer
 /// asked during the wait is answered once the callback returned, never inside it. The CONTROLS are that
