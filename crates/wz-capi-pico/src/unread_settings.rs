@@ -22,7 +22,7 @@ use crate::config::{
     SCOUTING_TIMEOUT_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     Z_CONFIG_SESSION_ZID_KEY,
 };
-use crate::session::{names_no_link, OpenConfig, OpenReading, ReadEndpoints};
+use crate::session::{names_no_link, OpenReading};
 use crate::told_names::Told;
 
 /// pico `Z_CONFIG_SCOUTING_WHAT_KEY`, which a build without scouting has no name of.
@@ -191,15 +191,15 @@ impl Read<'_, '_> {
     fn keys_read(&self) -> u32 {
         let mut read = READ_BY_ALL;
         // A session that names a link scouts for none, which is what `false` asks.
-        if names_no_link(self.cfg, self.open)
+        if names_no_link(self.cfg, self.reading.open)
             || self.cfg.get(MULTICAST_SCOUTING_KEY) == Some("false")
         {
             read |= key_bit(MULTICAST_SCOUTING_KEY);
         }
         for (reads, keys) in [
-            (self.scouts, READ_BY_A_SCOUT),
-            (self.open.dials() != 0, READ_BY_A_DIAL),
-            (self.open.listen.is_some(), READ_BY_A_LISTENER),
+            (self.reading.scouts, READ_BY_A_SCOUT),
+            (self.reading.open.dials() != 0, READ_BY_A_DIAL),
+            (self.reading.open.listen.is_some(), READ_BY_A_LISTENER),
         ] {
             if reads {
                 read |= keys;
@@ -226,7 +226,12 @@ impl Read<'_, '_> {
         feature = "transport-link-quic"
     ))]
     fn tls_keys_read(&self, tells: bool) -> u16 {
-        crate::tls_config::session_keys_read(self.cfg, self.open, self.endpoints, tells)
+        crate::tls_config::session_keys_read(
+            self.cfg,
+            self.reading.open,
+            self.reading.endpoints,
+            tells,
+        )
     }
 
     /// Whether `key` is one of `read`, or the limits' own, which a build that reads it alone admits.
@@ -273,17 +278,7 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
     #[cfg(feature = "config-document")]
     crate::protections::unread(cfg, reading.open)
         .tell("z_open: the config's document states what this session does not read: ");
-    let read = Read {
-        cfg,
-        open: reading.open,
-        #[cfg(any(
-            feature = "tls-mbedtls",
-            feature = "transport-link-tls",
-            feature = "transport-link-quic"
-        ))]
-        endpoints: reading.endpoints,
-        scouts: reading.scouts,
-    };
+    let read = Read { cfg, reading };
     read.tell_unread_keys();
     if read.is_peer_for_its_listener() {
         wz_session_core::diag_warn!(
