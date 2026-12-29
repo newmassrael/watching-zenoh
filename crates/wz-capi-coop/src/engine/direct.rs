@@ -16546,7 +16546,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A turn of a session that stands closed, on the clock of its close.
     #[cfg(wz_reads_out_beside)]
     pub(super) fn read_out_standing(&self, waits: bool) -> bool {
-        let now_us = self.reading_out.now_us(self.due.now_us());
+        // What a wait would be for comes of the program's own calls, which this one keeps it from.
+        let now_us = if waits && self.program_drives() {
+            u64::MAX
+        } else {
+            self.reading_out.now_us(self.due.now_us())
+        };
         self.read_out_round(now_us, waits, &mut HoldersWait::none())
             .1
     }
