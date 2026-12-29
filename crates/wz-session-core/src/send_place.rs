@@ -2798,7 +2798,9 @@ impl PlaceState {
     /// nothing took meanwhile. Its sender back with another message cuts it, with its stop
     /// fragment, and that message is sent as any; an answer's, which comes back with the message it
     /// was refused alone, lost it (`tx_deadline::answer_sender`). A chain no one comes back for goes
-    /// on with its message too, where a sender of many messages brings it. Another sender is answered
+    /// on with its message too, where a sender of many messages brings it, and gives way to every
+    /// other message, whoever sends it on whichever channel, as one does whose sender may not come back
+    /// (`tx_deadline::waits_for_no_maker`). Another sender is answered
     /// congested, as a sender behind a chain is answered by the link that holds its fragments, and
     /// is the caller's to send again. Two other senders cut the kept chain with its stop fragment
     /// and are sent: a blocking one whose wait was spent (`PushDeadline::waited_out`), which
@@ -2806,7 +2808,7 @@ impl PlaceState {
     /// `reserved`), whose room was promised and is not to be refused, where upstream's sender
     /// would wait for the stage lock the chain's pusher holds: no such wait is made under the
     /// place, so the chain gives way, and its sender, finding nothing kept, sends its message
-    /// whole again, which loses nothing upstream's wait would not. Neither cuts a chain that goes
+    /// whole again, which loses nothing upstream's wait would not. None cuts a chain that goes
     /// to its end (`PushDeadline::to_the_end`): its other links were sent the message on the
     /// promise that this one takes it whole, and no room is promised behind it
     /// (`Self::room_is_owed`). A message that would cut the chain and holds no promise of room
@@ -2835,7 +2837,7 @@ impl PlaceState {
         let on_lane = kept.lane == lane;
         // A sender that names none is not the one that gave the chain up.
         let given_up =
-            kept.sender == NO_SENDER || crate::tx_deadline::names_no_ones_answer(kept.sender);
+            kept.sender == NO_SENDER || crate::tx_deadline::waits_for_no_maker(kept.sender);
         let its_sender = !given_up && same_sender(kept.sender, sender) && on_lane;
         let comes_back = if given_up {
             sender & MANY_MESSAGES != 0
@@ -5010,6 +5012,83 @@ mod tests {
             #[cfg(feature = "link-loss-count")]
             assert_eq!(socket.lost.get(), 0, "its program was told");
         }
+    }
+
+    /// A chain kept of a session its program drives holds no message up, whichever channel it rides and
+    /// whoever sends it: with room the message leaves behind the chain's cut, and with none the chain is
+    /// kept, which the program's own message goes on with then. The CONTROL is a chain a sender that comes
+    /// back for it keeps, which holds each of them up. Turned red by a chain that gives way to its own
+    /// channel alone (`tx_deadline::waits_for_no_maker`), or by one cut for a message that is not sent.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_driving_programs_chain_gives_way_to_every_message_with_room() {
+        use crate::tx_deadline::{of_many_messages, PROGRAM_SENDER};
+        let conf = waits(0);
+        let named = |sender| PushDeadline::probe(false, &conf).of_sender(sender);
+        for (keeper, gives_way) in [(PROGRAM_SENDER, true), (of_many_messages(9), false)] {
+            for back in [super::NO_SENDER, 7, of_many_messages(8), PROGRAM_SENDER] {
+                for reliable in [true, false] {
+                    let of = (keeper, back, reliable);
+                    let socket = Socket::with_room(64);
+                    let mut place = place(24, false);
+                    keep_a_chain_within(&mut place, &socket, named(keeper));
+                    let mut other = || {
+                        let message = message(reliable, false);
+                        push_by(&mut place, &socket, message, b"other", named(back))
+                    };
+                    if !gives_way {
+                        assert_eq!(other(), Ok(PushOutcome::Congested), "CONTROL: {of:x?}");
+                        continue;
+                    }
+                    socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+                    assert_eq!(other(), Ok(PushOutcome::Congested), "no room: {of:x?}");
+                    assert_eq!(socket.seen().len(), 1, "nothing written: {of:x?}");
+                    assert_eq!(other(), Ok(PushOutcome::Pushed), "{of:x?}");
+                    assert!(!place.keeps_chain_for(keeper), "{of:x?}");
+                    let seen = socket.seen();
+                    assert!(seen.last().is_some_and(|last| last.ends_with(b"other")));
+                }
+            }
+        }
+    }
+
+    /// A chain of a session its program drives that goes to its end gives way to no message, the
+    /// program's own on its lane among them: its other links were sent the message on that promise. It
+    /// goes on with its own alone. Turned red by a chain to its end that gives way as one the program
+    /// may not come back for (`tx_deadline::waits_for_no_maker`).
+    #[cfg(wz_chain_to_end)]
+    #[test]
+    fn a_driving_programs_chain_to_its_end_gives_way_to_none() {
+        use crate::tx_deadline::PROGRAM_SENDER;
+        let conf = waits(0);
+        let to_its_end = || PushDeadline::to_the_end(false, &conf, false).of_sender(PROGRAM_SENDER);
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        keep_a_chain_within(&mut place, &socket, to_its_end());
+        for back in [7, PROGRAM_SENDER] {
+            for reliable in [true, false] {
+                let named = PushDeadline::probe(false, &conf).of_sender(back);
+                let other = push_by(
+                    &mut place,
+                    &socket,
+                    message(reliable, false),
+                    b"other",
+                    named,
+                );
+                assert_eq!(other, Ok(PushOutcome::Congested), "{back:x} {reliable}");
+                assert!(place.room_is_owed(), "{back:x} {reliable}");
+            }
+        }
+        assert_eq!(socket.seen().len(), 1, "nothing written");
+        let own = push_by(
+            &mut place,
+            &socket,
+            message(true, false),
+            LONG,
+            to_its_end(),
+        );
+        assert_eq!(own, Ok(PushOutcome::Pushed));
+        assert!(!place.room_is_owed());
     }
 
     /// An answer that comes back with another reply than the one it was refused has it sent whole, the
