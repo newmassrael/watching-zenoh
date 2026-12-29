@@ -129,13 +129,15 @@ pub(super) const DIAL_FACE: FaceId = 1 << 62;
 const LEG_PLACES: usize = FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
-/// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, and, in a build
+/// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, in a build whose
+/// subscribers' columns ask again, the links that had no room ([`ROOM_PLACE`]), and, in a build
 /// that joins groups or whose request waits for its links' room, the get's own issue
 /// ([`ISSUE_PLACE`]).
 #[cfg(feature = "query")]
 pub(super) const LEG_FACES: usize = LEG_PLACES
     + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize
     + cfg!(feature = "router") as usize
+    + cfg!(wz_asks_again) as usize
     + cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the router the engine owns (`router`): one past the session's own,
@@ -151,6 +153,12 @@ pub(super) const ROUTER_PLACE: usize =
 /// alone. The last place of the column, which no face takes, so no loss ends the leg.
 #[cfg(all(feature = "query", any(feature = "group", wz_issue_waits)))]
 pub(super) const ISSUE_PLACE: usize = LEG_FACES - 1;
+
+/// The place of the leg a column's get is owed by the links that had no room for it, until one of
+/// them has some or is lost (`unasked`): before the issue's own, which no face takes.
+#[cfg(wz_asks_again)]
+pub(super) const ROOM_PLACE: usize =
+    LEG_FACES - 1 - cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the session itself in the get's column, a query's on its own
 /// queryables and a snapshot's on its own tokens: one past every place of the face table, which no
@@ -210,28 +218,6 @@ fn routed_get_of<Abi: EngineCallbacks>(
     use wz_session_core::get_legs::LegColumn;
     let (get, row) = tables.pending_get(rid)?;
     row.owed().owes(ROUTER_PLACE).then_some(get)
-}
-
-/// The Interest id of the session's own that `id`, which a declaration of `sender`
-/// (`LentDeclare::sender`) names, answers: as the session drew it on a link, and in the own names of
-/// the session of `zid` on a group (`RequestNames`), whose members hear the answers to each other's
-/// Interests too, so what one says to another's names no snapshot of this session's.
-#[cfg(feature = "liveliness-get")]
-#[inline(always)]
-fn own_interest(
-    sender: u64,
-    id: u64,
-    #[cfg(feature = "group")] zid: &SessionZid,
-) -> wz_session_core::wire_id::InterestId {
-    let id = wz_session_core::wire_id::interest_id_as_read(id);
-    #[cfg(feature = "group")]
-    if sender != 0 {
-        core::hint::cold_path();
-        return wz_session_core::wire_id::RequestNames::on_group(zid.as_slice()).turned(id);
-    }
-    #[cfg(not(feature = "group"))]
-    let _ = sender;
-    id
 }
 
 /// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
@@ -1932,7 +1918,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
-        #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
     ) -> wz_session_core::declare::remote::DeclareCame {
         use wz_session_core::declare::remote::DeclareCame;
         #[cfg(feature = "declarations-synced-event")]
@@ -1968,8 +1953,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     (face.at(), &mut *asks),
                     declare,
                     token,
-                    #[cfg(all(feature = "group", feature = "liveliness-get"))]
-                    zid,
                 );
                 miss_number(set, declare, read);
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
@@ -2003,12 +1986,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         #[cfg(feature = "liveliness-get")]
         if let Some(interest_id) = ended {
             core::hint::cold_path();
-            let interest_id = own_interest(
-                declare.sender(),
-                interest_id,
-                #[cfg(feature = "group")]
-                zid,
-            );
+            let interest_id = wz_session_core::wire_id::interest_id_as_read(interest_id);
             self.end_snapshot_leg(face, interest_id);
             // The last leg ends the get, which the hold's end hands out.
             came = came | DeclareCame::MOVED;
@@ -2184,7 +2162,7 @@ fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDecl
     let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
     let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
     if reask.hears(named, ends, unnumbered) {
-        set.peer.remote_mut().mark_unheard(false);
+        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
     }
 }
 
@@ -2211,7 +2189,7 @@ fn miss_number(
         .first_mut()
         .is_some_and(|reask| reask.unknown_number(named))
     {
-        set.peer.remote_mut().mark_unheard(false);
+        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
     }
 }
 
@@ -2233,7 +2211,6 @@ fn lend_token<Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
-    #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
 ) -> wz_session_core::declare::remote::DeclareCame {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
@@ -2261,12 +2238,7 @@ fn lend_token<Abi: EngineCallbacks>(
     if let Some((interest_id, get)) = named.and_then(|id| {
         // A token the peer declares names no interest; one an Interest or a get asked for does.
         core::hint::cold_path();
-        let own = own_interest(
-            record.sender(),
-            id,
-            #[cfg(feature = "group")]
-            zid,
-        );
+        let own = wz_session_core::wire_id::interest_id_as_read(id);
         Some((own, snapshot_asked_of(&app.tables, own, at)?))
     }) {
         // The engine reads no count of keys past the room; the claim needs one to write to.
@@ -2910,7 +2882,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     app.miss_declarations_among(&mut set.peer, &others);
                     // The answer of an ask under way may be what was lost: it lets go of nothing.
                     if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
-                        set.peer.remote_mut().mark_unheard(false);
+                        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     }
                 });
         }
@@ -4636,8 +4608,9 @@ mod leg_tests {
 
     /// The column has a bit for every place of the face table and, with `local-queryable` or
     /// `liveliness-to-self` with `liveliness-get`, the session's own one past them, and, in the
-    /// router role, the router's one past those, and, in a build that joins groups, the get's own
-    /// issue's one past those, and none past these. Turned red by a column width
+    /// router role, the router's one past those, in a build whose columns ask again, the links' that
+    /// had no room, and, in a build that joins groups, the get's own issue's one past those, and none
+    /// past these. Turned red by a column width
     /// read off the face table alone (`GetColumn`), which would refuse the leg on the session's own
     /// queryables or tokens, or on the router.
     #[test]
@@ -4658,6 +4631,12 @@ mod leg_tests {
             Some(1),
             "the router the engine owns"
         );
+        #[cfg(wz_asks_again)]
+        assert_eq!(
+            owed.owe(ROOM_PLACE, LegOwes::Final),
+            Some(1),
+            "the links that had no room"
+        );
         #[cfg(any(feature = "group", wz_issue_waits))]
         assert_eq!(
             owed.owe(ISSUE_PLACE, LegOwes::Final),
@@ -4667,6 +4646,7 @@ mod leg_tests {
         let past = LEG_PLACES
             + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)))
             + usize::from(cfg!(feature = "router"))
+            + usize::from(cfg!(wz_asks_again))
             + usize::from(cfg!(any(feature = "group", wz_issue_waits)));
         assert!(
             past >= LEG_FACES && !owed.owes(past),

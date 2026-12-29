@@ -91,10 +91,13 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     sink: &mut dyn crate::driver_loop::EventSink,
 ) -> DriverLoopOutcome {
     // A Close goes only over a session that is up: a handshake or a close under way ends quiet.
-    let up = engine.get_current_state()
-        == crate::session_fsm_unicast::SessionFsmUnicastState::Established;
+    let state = engine.get_current_state();
+    let up = state == crate::session_fsm_unicast::SessionFsmUnicastState::Established;
     let actions = engine.policy().actions();
-    actions.note_end_cause(cause.link_cause());
+    let told = cause.link_cause();
+    #[cfg(feature = "call-cause")]
+    let told = told_in(state, told);
+    actions.note_end_cause(told);
     let event = failing_event(
         actions.params(),
         up && cause.may_tell_peer(),
@@ -978,6 +981,23 @@ const fn answer_refused() -> crate::link::LinkCause {
         LinkCauseKind::Other
     };
     LinkCause::new(kind, 0)
+}
+
+/// `cause` as an end of the session in `state` is told it: what the peer sent that this end could
+/// not take is an answer it refused while the handshake runs, and the end of a link that stood after.
+#[cfg(feature = "call-cause")]
+fn told_in(
+    state: crate::session_fsm_unicast::SessionFsmUnicastState,
+    cause: crate::link::LinkCause,
+) -> crate::link::LinkCause {
+    use crate::session_fsm_unicast::SessionFsmUnicastState as S;
+    if cause.kind == crate::link::LinkCauseKind::Protocol
+        && !matches!(state, S::Established | S::Closing | S::Closed)
+    {
+        answer_refused()
+    } else {
+        cause
+    }
 }
 
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
@@ -4317,17 +4337,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
         true,
         crate::thin_call::Step::new(&mut || {
             if let Some((cause, how)) = end_cause_of(event) {
-                // One event refuses an answer of the handshake and ends an open session over what
-                // it cannot read.
                 #[cfg(feature = "call-cause")]
-                let cause = if cause.kind == crate::link::LinkCauseKind::Other
-                    && engine.get_current_state()
-                        != crate::session_fsm_unicast::SessionFsmUnicastState::Established
-                {
-                    answer_refused()
-                } else {
-                    cause
-                };
+                let cause = told_in(engine.get_current_state(), cause);
                 engine.policy().actions().note_end(cause, how);
             }
             let before = engine.get_current_state();
@@ -4368,6 +4379,9 @@ fn end_cause_of(
     use crate::transport_refusal::HandshakeLoss;
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
+        #[cfg(feature = "call-cause")]
+        E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Protocol, HandshakeLoss::LinkLost),
+        #[cfg(not(feature = "call-cause"))]
         E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
@@ -5187,8 +5201,8 @@ mod end_cause_tests {
     use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, a message this
-    /// side refused as another failure, and a deadline of the dialled handshake as a time run out
-    /// that no one answered in; an event that ends nothing of its own tells no cause, a
+    /// side refused as that (another failure without `call-cause`), and a deadline of the dialled
+    /// handshake as a time run out that no one answered in; an event that ends nothing of its own tells no cause, a
     /// loss and a lease's end being told where they are read. Turned red by an end told as
     /// another kind, or a mark on any end but the peer's Close.
     #[test]
@@ -5200,13 +5214,15 @@ mod end_cause_tests {
                 HandshakeLoss::ClosedByPeer
             ))
         );
+        let against = if cfg!(feature = "call-cause") {
+            LinkCauseKind::Protocol
+        } else {
+            LinkCauseKind::Other
+        };
         for refused in [E::FramingError, E::AdmissionToSelf] {
             assert_eq!(
                 end_cause_of(refused),
-                Some((
-                    LinkCause::new(LinkCauseKind::Other, 0),
-                    HandshakeLoss::LinkLost
-                )),
+                Some((LinkCause::new(against, 0), HandshakeLoss::LinkLost)),
                 "{refused:?}"
             );
         }

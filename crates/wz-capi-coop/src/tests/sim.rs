@@ -409,7 +409,6 @@ struct StreamEnd {
     /// stream's end, and a write goes on to the peer, which reads still.
     peer_shut: bool,
     /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
-    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     acked: u32,
 }
 
@@ -424,7 +423,6 @@ impl StreamEnd {
             end_read: false,
             shut: false,
             peer_shut: false,
-            #[cfg(any(wz_owes_answers, wz_peer_progress))]
             acked: 0,
         }
     }
@@ -1486,7 +1484,6 @@ impl NetState {
             self.torn_writes.push((take, went));
         }
         let bytes = &bytes[..went];
-        #[cfg(any(wz_owes_answers, wz_peer_progress))]
         if let Some(end) = self.streams.get_mut(&id) {
             end.acked = end.acked.wrapping_add(went as u32);
         }
@@ -4201,8 +4198,8 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
+    // Counted in every build, as a host's stack does, so a close of any reads its peer's silence.
     // What came is what waits unread: a read that stands still leaves it to grow alone.
-    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         #[cfg(all(
             feature = "push",
@@ -5578,7 +5575,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
-    #[cfg(any(feature = "push", feature = "link-sets"))]
+    #[cfg(any(feature = "push", feature = "link-sets", wz_owes_answers))]
     pub(super) fn open_ip_under(
         &self,
         config: crate::tests::Stated,
