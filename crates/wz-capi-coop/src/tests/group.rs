@@ -3413,6 +3413,7 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
     });
 }
 
+mod ended;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
 
@@ -6883,7 +6884,7 @@ mod mapped {
     /// read off the facts the row handed as it went. No read task runs, so each datagram is
     /// written on this thread before the call returns. CONTROL: the announcement names the key by
     /// the declaration too. Turned red by a retraction that reads the key's form off the tables
-    /// once the row and the declaration went (the whole key), or by `Retracting::wire_form`
+    /// once the row and the declaration went (the whole key twice), or by `Retracting::wire_form`
     /// dropping the rest's length.
     #[test]
     fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
@@ -6945,10 +6946,14 @@ mod mapped {
             told.iter().any(|datagram| carries(datagram, b"/tail")),
             "the retraction names the rest of the key"
         );
-        assert!(
-            told.iter()
-                .all(|datagram| !carries(datagram, b"mapped/k/tail")),
-            "and the key by the declaration, not whole"
+        let whole = told.iter().map(|datagram| {
+            let at = datagram.windows(b"mapped/k/tail".len());
+            at.filter(|bytes| *bytes == b"mapped/k/tail").count()
+        });
+        assert_eq!(
+            whole.sum::<usize>(),
+            1,
+            "and the key by the declaration, whole in the entity's declaration ahead of it alone"
         );
         SessionDrive::close(&*member);
     }
