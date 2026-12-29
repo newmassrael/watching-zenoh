@@ -2376,14 +2376,14 @@ mod tests {
         assert_eq!(left, [at(7448), at(7449)], "the two that spoke");
         assert_eq!(
             hand.waits.len(),
-            3,
-            "a wait for each, and the one that ran out"
+            2,
+            "one for both, and the one that ran out"
         );
         assert_eq!(
-            hand.hand.seen, hand.waits[2],
+            hand.hand.seen, hand.waits[1],
             "the third told gone before the last wait"
         );
-        assert!(hand.waits[2] > hand.waits[1], "and after the datagrams");
+        assert!(hand.waits[1] > hand.waits[0], "and after the datagrams");
     }
 
     /// A run with no time to wait, the step of a read that does not wait in the socket's receive,
