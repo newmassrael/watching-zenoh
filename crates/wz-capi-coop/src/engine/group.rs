@@ -2856,9 +2856,11 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Send the group its JOIN now (`Self::join_or_owe`) where no step of the group is under
     /// way: one the socket had no room for leaves the row due at once, so the session's next step
-    /// sends it.
+    /// sends it, as one that met the end of the group's link does (`Self::arm_if_lost`).
     pub(super) fn join_now(&self) {
-        if !self.join_or_owe() {
+        if self.join_or_owe() {
+            self.arm_if_lost();
+        } else {
             self.arm_row();
         }
     }
@@ -2904,15 +2906,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Send `message` as it is on the group's link (`SessionLinkActions::send_message`). A frame the
-    /// link keeps after it leaves the row due, so a step writes it (`GroupPump::due_us`).
+    /// link keeps after it leaves the row due, so a step writes it (`GroupPump::due_us`), and so does
+    /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
         let sent = self.actions.send_message(message, at_once);
+        self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         if self.actions.link_pace_due_ms().is_some() {
             self.arm_row();
         }
         sent
+    }
+
+    /// Have the session's next step end the group where a send met the end of its link
+    /// (`GroupSide::carrier_up`), the reader woken for it: the socket the group sends by receives
+    /// nothing, so a read that waits would hear of its end only at the group's own next send. What
+    /// each send a step does not make ends with.
+    #[inline(always)]
+    fn arm_if_lost(&self) {
+        if lost::<C, K>(&self.actions) {
+            self.arm_row();
+        }
     }
 
     /// The row due at once and the session's reader woken, once the part was placed.
@@ -3274,6 +3289,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.cells().count_told_drop();
         }
         if lost::<C, K>(&self.actions) {
+            self.arm_row();
             return Err(FanoutError::LinkLost);
         }
         sent
@@ -3474,6 +3490,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             wz_capi_port::BatchStep::Flush => self.actions.batch_flush(),
             wz_capi_port::BatchStep::Stop => self.actions.batch_stop(),
         };
+        self.arm_if_lost();
     }
 }
 
