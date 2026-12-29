@@ -22960,6 +22960,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // no room had decided it.
                 Ok(None) if !first_pass => {
                     let sent = send(FaceTx { wire: None });
+                    #[cfg(feature = "link-facts")]
+                    {
+                        let mut dial = DroppedOn::none(0);
+                        dial.insert(0);
+                        self.count_lost_waiting(1, &dial);
+                    }
                     self.lost_in_wait(wait);
                     return sent;
                 }
