@@ -481,6 +481,8 @@ impl<'a> ReplyParts<'a> {
     /// of its key, its kind and all it states, by which a session knows one it refused as it is made
     /// again ([`crate::query_rows::FinalHolds::reply_went`]). A stamp the session minted for it is
     /// none of it, each turn being given one of its own.
+    // Out of line: every reply refused, and each made after one, is told apart by this one body.
+    #[inline(never)]
     pub fn digest(&self) -> u32 {
         let mut of = Digest(FNV_OFFSET);
         of.bytes(self.keyexpr.as_bytes());
@@ -553,10 +555,14 @@ struct Digest(u64);
 
 impl Digest {
     fn number(&mut self, number: u32) {
-        self.0 = number
-            .to_le_bytes()
-            .iter()
-            .fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
+        self.fold(&number.to_le_bytes());
+    }
+
+    /// The next of what a field is made of.
+    // Out of line: the one loop over the bytes of a reply, however its fields lie.
+    #[inline(never)]
+    fn fold(&mut self, bytes: &[u8]) {
+        self.0 = bytes.iter().fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
     }
 
     /// `run`, behind its length, and nothing told apart from an empty one.
@@ -564,7 +570,7 @@ impl Digest {
         self.number(run.map_or(u32::MAX, |run| run.len() as u32));
         if let Some(run) = run {
             run.each(crate::thin_call::OnBytes::new(&mut |bytes| {
-                self.0 = bytes.iter().fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
+                self.fold(bytes)
             }));
         }
     }

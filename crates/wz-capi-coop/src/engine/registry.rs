@@ -100,7 +100,7 @@ use wz_session_core::session_tables::{GetKind, PendingGetHandle};
     wz_group_senders,
     all(feature = "group", feature = "liveliness-get"),
     all(feature = "liveliness", wz_counts_others),
-    feature = "group-link-once"
+    wz_two_ways
 ))]
 use wz_session_core::session_zid::SessionZid;
 
@@ -1047,10 +1047,7 @@ pub(super) trait FaceGroups {
     /// The node whose declarations the rows of the face at place `at` of `faces` hold under the tag
     /// `sender` (`wire_id::entity_sender`): a link's one peer under 0, the group's member of that tag
     /// under another. `None` where none stands.
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid>
     where
         Self: RowParts + Sized,
