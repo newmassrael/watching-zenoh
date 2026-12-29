@@ -25643,6 +25643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "group",
         feature = "liveliness",
         feature = "multicast-send-hold",
         not(wz_told_at_once)
