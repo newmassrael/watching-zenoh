@@ -223,6 +223,8 @@ impl World {
         opts: PublishOptions<'_>,
         n: usize,
     ) -> (Vec<u8>, Result<usize, FanoutError>) {
+        #[cfg(feature = "call-cause")]
+        wz_session_core::write_failure::forget();
         let made = self.make(write, opts, n);
         #[cfg(feature = "call-cause")]
         {

@@ -178,6 +178,8 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
         };
         for (told, errno) in REFUSALS.into_iter().enumerate() {
             sim.refuse_next_datagram_of(SESSION_HOST, 0, errno);
+            #[cfg(feature = "call-cause")]
+            wz_session_core::write_failure::forget();
             assert_eq!(
                 put(b"refused"),
                 Err(FanoutError::HeldConduit),
