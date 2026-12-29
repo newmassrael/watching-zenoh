@@ -11538,9 +11538,8 @@ mod tests {
     /// A reader that tries the place of its link as it is woken, and tells its holder again where it
     /// finds it held yet: what a walk that waits for the place does each time it wakes.
     #[cfg(any(unix, windows))]
-    #[derive(Default)]
     struct TellsAgain {
-        site: std::sync::OnceLock<alloc::sync::Weak<FaceSite<crate::sync::Shared, ReadParts>>>,
+        site: alloc::sync::Weak<FaceSite<crate::sync::Shared, ReadParts>>,
         wakes: core::sync::atomic::AtomicU32,
         /// The wakes that found the place held.
         held: core::sync::atomic::AtomicU32,
@@ -11556,7 +11555,7 @@ mod tests {
             /// The wakes after which a reader woken without end tells no more.
             const MOST: u32 = 8;
             let wakes = self.wakes.fetch_add(1, Ordering::SeqCst) + 1;
-            let site = self.site.get().and_then(alloc::sync::Weak::upgrade);
+            let site = self.site.upgrade();
             if wakes < MOST && site.is_some_and(|site| site.tell_reader_if_held()) {
                 self.held.fetch_add(1, Ordering::SeqCst);
             }
@@ -11573,10 +11572,12 @@ mod tests {
     #[test]
     fn a_tell_wakes_the_reader_once_the_place_is_free_and_not_under_the_hold() {
         for (parts_go, placing) in [(false, false), (true, false), (false, true), (true, true)] {
-            let reader = alloc::sync::Arc::new(TellsAgain::default());
             let site = alloc::sync::Arc::new(FaceSite::<crate::sync::Shared, ReadParts>::empty());
-            let known = reader.site.set(alloc::sync::Arc::downgrade(&site));
-            assert!(known.is_ok(), "the reader knows its place");
+            let reader = alloc::sync::Arc::new(TellsAgain {
+                site: alloc::sync::Arc::downgrade(&site),
+                wakes: core::sync::atomic::AtomicU32::new(0),
+                held: core::sync::atomic::AtomicU32::new(0),
+            });
             let mut parts = read_parts(&alloc::sync::Arc::new(WakeTally(
                 core::sync::atomic::AtomicU32::new(0),
             )));
