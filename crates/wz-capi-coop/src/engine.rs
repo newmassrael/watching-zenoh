@@ -9844,6 +9844,8 @@ struct SaidApart<'a> {
     /// watcher is told of too: one that starts watching while it stands is told of its loss.
     #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
     said: &'a mut wz_session_core::bounded::ZeroOption<SnapshotFacts>,
+    /// Whether the link may lose a declaration of the peer's unseen (`FaceRow::loses_unseen`).
+    loses_unseen: &'a mut bool,
     of: core::marker::PhantomData<&'a mut ()>,
 }
 
@@ -9877,8 +9879,10 @@ impl UpFacts {
             names,
             #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
             said,
+            loses_unseen,
             of: _,
         } = apart;
+        *loses_unseen = !actions.brings_each_once();
         #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
         said.put(SnapshotFacts::of_actions(actions));
         // With the face's row the peer's facts are read several times over (the row reads them
@@ -16235,6 +16239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             names: &mut place.up.names,
             #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
             said: &mut place.told.said,
+            loses_unseen: &mut place.row.loses_unseen,
             of: core::marker::PhantomData,
         };
         place.facts.say(&mut self.engine.standing, || {
