@@ -317,7 +317,7 @@ impl SetClock {
         self.advance_us(ms.saturating_mul(1000));
     }
 
-    fn advance_us(&self, us: u64) {
+    pub(super) fn advance_us(&self, us: u64) {
         self.0.fetch_add(us, Ordering::SeqCst);
     }
 
