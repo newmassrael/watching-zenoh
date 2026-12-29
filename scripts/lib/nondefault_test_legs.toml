@@ -5862,6 +5862,7 @@
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-policy" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-settings" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 time-base" = ""
