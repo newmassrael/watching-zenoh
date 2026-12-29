@@ -122,9 +122,31 @@ unsafe fn config() -> z_owned_config_t {
     cfg
 }
 
+/// A config whose session is delivered what it puts and answers what it asks, where the build can.
+unsafe fn answering_itself() -> z_owned_config_t {
+    #[allow(unused_mut)]
+    let mut cfg = config();
+    #[cfg(all(
+        feature = "config-policy",
+        feature = "local-queryable",
+        feature = "local-subscriber"
+    ))]
+    for policy in [c"local-subscriber", c"local-queryable"] {
+        assert_eq!(
+            wz_capi_pico::config_policy::zext_config_set_policy(
+                wz_capi_pico::z_config_loan_mut(&mut cfg),
+                policy.as_ptr(),
+                c"on".as_ptr(),
+            ),
+            Z_OK
+        );
+    }
+    cfg
+}
+
 /// Two sessions of `world`: a listener and a dialler, each with its link up.
 unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
-    let listener = streams.open_listening(world, &mut config());
+    let listener = streams.open_listening(world, &mut answering_itself());
     let dialler = streams.open_dialling(world, &mut config());
     world.until("both links to come up", || {
         world.faces_up(&listener) > 0 && world.faces_up(&dialler) > 0
@@ -399,7 +421,12 @@ fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole(
     let _program = crate::programs::admit();
     for (within, numbered) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
         // A session's own cache answers it where the build answers a session itself.
-        if within && !cfg!(feature = "local-queryable") {
+        let answers_itself = cfg!(all(
+            feature = "config-policy",
+            feature = "local-queryable",
+            feature = "local-subscriber"
+        ));
+        if within && !answers_itself {
             continue;
         }
         let named = format!("within {within}, {numbered} numbered");
