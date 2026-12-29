@@ -250,10 +250,15 @@ pub fn set_record(words: [usize; RECORD_WORDS]) {
     }
 }
 
-/// What a thread's notes and its record held as a callback of the program's began ([`set_aside`]).
-struct Aside {
+/// What a thread's notes held as a callback of the program's began ([`set_aside`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Aside(u64);
+
+/// What a thread had as a callback began: its record, and what a write that is still being made
+/// noted of its links.
+struct Before {
     record: [usize; RECORD_WORDS],
-    failed: u64,
+    write: Aside,
 }
 
 /// Run `call`, a call into the program, with nothing noted and no record on its thread, and put back
@@ -261,40 +266,70 @@ struct Aside {
 #[inline(always)]
 pub fn in_callback<R>(call: impl FnOnce() -> R) -> R {
     let before = if any_noted() {
-        set_aside()
+        all_aside()
     } else {
-        Aside {
+        Before {
             record: [0; RECORD_WORDS],
-            failed: 0,
+            write: Aside(0),
         }
     };
     let answer = call();
     if any_noted() {
-        put_back(before);
+        all_back(before);
     }
     answer
 }
 
-/// What the calling thread has, kept from the calls a callback of the program's makes: it reads as
-/// none until [`put_back`].
+/// What the calling thread has, which reads as none until [`all_back`].
 #[cold]
 #[inline(never)]
-fn set_aside() -> Aside {
-    let record = record();
-    set_record([0; RECORD_WORDS]);
-    Aside {
-        record,
-        failed: take_from(&FAILED),
+fn all_aside() -> Before {
+    Before {
+        record: record_aside(),
+        write: set_aside(),
     }
 }
 
-/// What the calling thread had before the callback.
+/// What the calling thread had, as `before` kept it.
 #[cold]
 #[inline(never)]
-fn put_back(before: Aside) {
+fn all_back(before: Before) {
     set_record(before.record);
-    if bits_of(FAILED.read()) != before.failed {
-        keep(&FAILED, before.failed);
+    put_back(before.write);
+}
+
+/// The calling thread's record, which reads as none after.
+#[cold]
+#[inline(never)]
+pub fn record_aside() -> [usize; RECORD_WORDS] {
+    let record = record();
+    set_record([0; RECORD_WORDS]);
+    record
+}
+
+/// `record` as the calling thread's again, with no link of a write noted: a callback returned that
+/// was called outside any.
+#[cold]
+#[inline(never)]
+pub fn record_back(record: [usize; RECORD_WORDS]) {
+    set_record(record);
+    forget();
+}
+
+/// The calling thread's notes, kept from the calls a callback of the program's makes: they read as
+/// none until [`put_back`].
+#[cold]
+#[inline(never)]
+pub fn set_aside() -> Aside {
+    Aside(take_from(&FAILED))
+}
+
+/// The calling thread's notes as they were before the callback.
+#[cold]
+#[inline(never)]
+pub fn put_back(before: Aside) {
+    if bits_of(FAILED.read()) != before.0 {
+        keep(&FAILED, before.0);
     }
 }
 
@@ -344,6 +379,11 @@ mod tests {
 
         assert!(!noted());
         on_link(Some(0), ROOM);
+        assert!(noted());
+        let before = set_aside();
+        assert!(!noted());
+        on_link(Some(9), RESET);
+        put_back(before);
         set_record([7; RECORD_WORDS]);
         let answer = in_callback(|| {
             assert_eq!(take(), None, "a callback starts with none");

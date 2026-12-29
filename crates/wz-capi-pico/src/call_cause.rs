@@ -362,6 +362,28 @@ pub(crate) fn last() -> Failure {
     Failure::of_words(write_failure::record())
 }
 
+/// Whether the calling thread has something a callback of the program's must not read: what
+/// [`write_failure::in_callback`] keeps in its frame. While no call of the process has failed nothing
+/// is read of the thread.
+#[inline(always)]
+pub(crate) fn thread_has_any() -> bool {
+    #[cold]
+    #[inline(never)]
+    fn read() -> bool {
+        write_failure::record() != [0; WORDS] || write_failure::noted()
+    }
+    write_failure::any_noted() && read()
+}
+
+/// A callback began on a thread that had nothing ([`thread_has_any`]) returned: what its calls left
+/// is not the thread's.
+#[inline(always)]
+pub(crate) fn callback_left() {
+    if write_failure::any_noted() {
+        write_failure::record_back([0; WORDS]);
+    }
+}
+
 /// Give the host the places of the records back.
 ///
 /// # Safety

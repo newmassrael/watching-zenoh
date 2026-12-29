@@ -340,12 +340,12 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
             Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
-            Refusal::ScoutNotSent | Refusal::GroupLinkDidNotOpen => LinkCauseKind::NoSocket,
+            Refusal::ScoutNotSent | Refusal::ScoutSocketsLost | Refusal::GroupLinkDidNotOpen => {
+                LinkCauseKind::NoSocket
+            }
             Refusal::FacesFull => LinkCauseKind::EntityLimit,
             Refusal::SessionClosed => LinkCauseKind::WrongState,
-            Refusal::HandshakeEnded(_) | Refusal::ScoutSocketsLost | Refusal::LinkLost => {
-                LinkCauseKind::Other
-            }
+            Refusal::HandshakeEnded(_) | Refusal::LinkLost => LinkCauseKind::Other,
         };
         LinkCause::new(kind, 0)
     }
@@ -1078,6 +1078,8 @@ mod tests {
                 LinkCauseKind::AnswerRefused,
             ),
             (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
+            (Refusal::ScoutNotSent, LinkCauseKind::NoSocket),
+            (Refusal::ScoutSocketsLost, LinkCauseKind::NoSocket),
             (Refusal::FacesFull, LinkCauseKind::EntityLimit),
             (Refusal::SessionClosed, LinkCauseKind::WrongState),
         ] {
