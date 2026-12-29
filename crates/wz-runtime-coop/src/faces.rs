@@ -1064,17 +1064,32 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// The change `left` a let go of `held` was handed: made, and the place let go of again,
-    /// until a release finds none left. Out of line and cold: a change is left only where a holder
-    /// of the session's lock found the place held.
+    /// until a release finds none left. A tell is made once the place is free: a reader woken under
+    /// the hold may find it held yet and tell this holder again before its next release, which then
+    /// fails on that tell, for as long as the reader waits. Out of line and cold: a change is left
+    /// only where a holder of the session's lock found the place held.
     #[cold]
     #[inline(never)]
     fn carry_left(&self, mut held: PlaceHold<'_, K, InPlace<P>>, mut left: u8) {
+        // The waker's record may lie in the row this place does, which the borrow of the place
+        // keeps past its release.
+        let mut reader = None;
         loop {
-            self.carry_out(&mut held, left);
+            if Self::TELLS && left & NEXT_TELL != 0 {
+                // Read ahead of the change, which may let go of the parts that give it.
+                reader = match &*held {
+                    InPlace::Parts(parts) => parts.reader().cloned(),
+                    InPlace::Gone(reader) => reader.clone(),
+                };
+            }
+            self.carry_out(&mut held, left & !NEXT_TELL);
             match PlaceHold::let_go_noted(held) {
-                Ok(()) => return,
+                Ok(()) => break,
                 Err((back, more)) => (held, left) = (back, more),
             }
+        }
+        if let Some(reader) = reader {
+            reader.wake();
         }
     }
 
@@ -1506,8 +1521,9 @@ fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
 }
 
 /// Wake the reader of the link of `parts`, which a holder of their place leaves owing, or which
-/// found the place held. Inside the hold, which ends at once after: a reader that finds it held
-/// yet finds the write owed all the same, and tries the place again on its next pass. Out of line
+/// told a place its next holder had taken by then. Inside the hold: a reader that finds it held
+/// yet finds the write owed all the same, and tells this holder, which wakes it past the hold
+/// (`FaceSite::carry_left`). Out of line
 /// and cold: only a link with no room leaves a write owed, and only a read that met a send leaves a
 /// tell.
 #[cold]
