@@ -12,7 +12,7 @@
 
 use core::net::SocketAddr;
 
-use crate::address_text::{cut_host_port, is_scoped_ipv6, read_port};
+use crate::address_text::{cut_host_port, may_be_a_host, read_port};
 use crate::locator_grammar::{
     split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule, KEY_SEPARATOR,
     PAIR_SEPARATOR, TLS_MATERIAL,
@@ -221,15 +221,15 @@ impl<'a> EndpointView<'a> {
     /// (`vendor/zenoh-pico/src/link/endpoint.c` @
     /// `unsigned long port_val = strtoul(port, &endptr, 10);`). A port of 0 is told where it is
     /// written in digits alone, for a listener whose port the system chooses: it names nothing a
-    /// dial reaches. `None` for any other text, a host in brackets that holds a `:` and is no IPv6
-    /// address among them ([`is_scoped_ipv6`]): no host's name holds one, so no resolver knows it.
+    /// dial reaches. `None` for any other text, a host that is neither an address nor a name among them
+    /// ([`may_be_a_host`]), which no resolver would ever find.
     ///
     /// The host and the port of [`Self::address_parts`], for the door that judges an endpoint and
     /// every reader that hands its host on.
     #[inline]
     pub fn host_port(&self) -> Option<(&'a str, u16)> {
-        let (host, bracketed, port) = self.address_parts()?;
-        (!bracketed || is_scoped_ipv6(host.as_bytes())).then_some((host, port))
+        let (host, _, port) = self.address_parts()?;
+        may_be_a_host(host.as_bytes()).then_some((host, port))
     }
 
     /// The host, whether it is written as an IPv6 address is, in brackets with a `:` in it, and the
@@ -857,9 +857,8 @@ mod tests {
 
     /// A host is cut from its port at the address's last `:`, out of the brackets around it, a port
     /// of 0 told where it is written in digits alone, and an address with no host or no port names
-    /// none, nor does a host in brackets that holds a `:` and is no IPv6 address. Turned red by a cut
-    /// at the first `:`, brackets left on the host, a port past 65535 read as one, or a bracketed
-    /// host taken unread.
+    /// none, nor does a host that is neither an address nor a name. Turned red by a cut at the first
+    /// `:`, brackets left on the host, a port past 65535 read as one, or a host taken unjudged.
     #[test]
     fn a_host_is_cut_from_its_port_at_the_last_colon() {
         let host_port = |text| read_endpoint(text).host_port();
@@ -876,8 +875,11 @@ mod tests {
             ("tcp/[localhost]:7447", "localhost", 7447),
             ("tcp/[127.0.0.1]:7447", "127.0.0.1", 7447),
             ("udp/host.example:65535", "host.example", 65535),
-            ("tcp/a:b:7447", "a:b", 7447),
-            ("tcp/[:7447", "[", 7447),
+            ("tcp/::1:7447", "::1", 7447),
+            ("tcp/fe80::1%eth0:7447", "fe80::1%eth0", 7447),
+            ("tcp/127.1:7447", "127.1", 7447),
+            ("tcp/0x7f.1:7447", "0x7f.1", 7447),
+            ("tcp/20261229001234:7447", "20261229001234", 7447),
             ("tcp/h:007447", "h", 7447),
             ("tcp/127.0.0.1:0", "127.0.0.1", 0),
             ("udp/[::]:00", "::", 0),
@@ -900,6 +902,14 @@ mod tests {
             "tcp/[::zz]:7447",
             "tcp/[1::2::3]:7447",
             "tcp/[router:1]:7447",
+            "tcp/a:b:7447",
+            "tcp/[::1:7447",
+            "tcp/::1]:7447",
+            "tcp/[:7447",
+            "tcp/[[::1]]:7447",
+            "tcp/[router:7447",
+            "tcp/127.0.0.256:7447",
+            "tcp/[127.0.0.256]:7447",
             "tcp/[fe80::1%]:7447",
             "no-scheme",
             "",
