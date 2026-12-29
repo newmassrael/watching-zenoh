@@ -4,20 +4,23 @@
 //! An open over datagrams on a network that loses a message of its handshake, or its repeat as well,
 //! or carries one twice: it is made whichever of the four that is, and neither end is left with a
 //! link more than it needs. An end that reads again what it answered says the same answer again and
-//! begins nothing; an end whose answer is lost dials anew. The sessions run in the simulated world
-//! (`tests::sim`), read on the test's own thread.
+//! begins nothing; an end whose answer is lost dials anew. So it is under every value the build admits
+//! of the policies that say what an acceptor keeps and what it makes of a message out of its step. The
+//! sessions run in the simulated world (`tests::sim`), read on the test's own thread.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SessionApi, SessionDrive};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::link_step::Message;
+use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage, LossClose, SessionPolicy};
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, Carried, SetClock, Sim, SESSION_HOST};
+use super::sim::{each_seed, Carried, IpEngine, SetClock, Sim, SESSION_HOST};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, CoopLinks, EngineHold, OpenError, Session};
 
@@ -43,6 +46,50 @@ enum Fault {
     Lost(Message, usize),
     /// It carries the first of this message twice.
     Twice(Message),
+}
+
+impl Fault {
+    /// The most an open takes through it: each dial is given up a second after it, and the next is
+    /// made a pause after that.
+    const fn most_ms(self) -> u64 {
+        match self {
+            Fault::Lost(_, 1) => 1_200,
+            Fault::Lost(..) => 3_200,
+            Fault::None | Fault::Twice(_) => 0,
+        }
+    }
+}
+
+/// Each pair of what an acceptor makes of a message out of its step and of what it keeps of an accept
+/// under way that the build admits, a session telling its peer of each link it lets go of where the
+/// build admits that.
+fn policies() -> Vec<SessionPolicy> {
+    let strays = [
+        HandshakeStrayMessage::Fail,
+        HandshakeStrayMessage::Ignore,
+        HandshakeStrayMessage::IgnoreAndReplay,
+    ];
+    let cookies = [HandshakeCookie::Stateless, HandshakeCookie::Fixed];
+    strays
+        .into_iter()
+        .flat_map(|stray| cookies.map(|cookie| (stray, cookie)))
+        .filter_map(|(stray, cookie)| {
+            let mut policy = SessionPolicy::defaults();
+            policy.select_handshake_stray_message(stray).ok()?;
+            policy.select_handshake_cookie(cookie).ok()?;
+            let _ = policy.select_loss_close(LossClose::EverySession);
+            Some(policy)
+        })
+        .collect()
+}
+
+/// `policy` as a cell names it.
+fn named(policy: &SessionPolicy) -> String {
+    format!(
+        "{:?} {:?}",
+        policy.handshake_stray_message(),
+        policy.handshake_cookie()
+    )
 }
 
 /// Every fault of the network: none, and each message lost once, lost twice and carried twice.
@@ -79,13 +126,13 @@ fn set(
     });
 }
 
-/// Open the session `dial` makes to `listener` through `fault`, which comes to one link at each end,
-/// the listener never told of more than two at once nor of one after the open came to rest, however
-/// long both stand, in no more time than the dials the fault costs. What it came to instead, if not.
+/// Open the session `dial` makes to `listener`, which comes to one link at each end, the listener never
+/// told of more than two at once nor of one after the open came to rest, however long both stand, in
+/// no more than `most_ms`. What it came to instead, if not.
 fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
     sim: &Sim,
     listener: &EngineHold<Session<L, SetClock>>,
-    fault: Fault,
+    most_ms: u64,
     dial: impl FnOnce() -> Result<EngineHold<Session<D, SetClock>>, OpenError>,
 ) -> Result<(), String> {
     /// How many links the listener was told it has, the most of them at once, and how often it was
@@ -134,12 +181,6 @@ fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
     let from_us = sim.clock().now_us();
     let engine = dial().map_err(|refused| format!("{refused:?}"))?;
     let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
-    // Each dial is given up a second after it, and the next is made a pause after that.
-    let most_ms = match fault {
-        Fault::Lost(_, 1) => 1_200,
-        Fault::Lost(..) => 3_200,
-        Fault::None | Fault::Twice(_) => 0,
-    };
     if spent_ms > most_ms {
         return Err(format!("{spent_ms} ms"));
     }
@@ -163,44 +204,297 @@ fn opens<L: CoopLinks + 'static, D: CoopLinks + 'static>(
     Ok(())
 }
 
+/// The `udp/` address the listener is dialled at.
+const PORT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+/// The session that listens on [`PORT`] under `policy`, `pending` handshakes of taken links
+/// at once and `faces` links.
+fn udp_listening(
+    sim: &Sim,
+    pending: usize,
+    faces: usize,
+    policy: SessionPolicy,
+) -> EngineHold<IpEngine> {
+    sim.open_ip_under(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                accept_pending: pending,
+                max_faces: faces,
+                ..config
+            })
+            .listen(vec![format!("udp/{PORT}")]),
+        policy,
+    )
+}
+
+/// The client on [`DIALLER`] that dials [`PORT`] under `policy`, its open given `within_ms`.
+fn udp_dialling(
+    sim: &Sim,
+    policy: SessionPolicy,
+    within_ms: u64,
+) -> Result<EngineHold<IpEngine>, OpenError> {
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc5),
+            open_timeout_ms: within_ms,
+            ..config
+        })
+        .dial(vec![format!("udp/{PORT}")]);
+    sim.open_ip_keyed(DIALLER, config, policy, crate::OpenKeyIds::none())
+}
+
+/// The message a `udp/` datagram carries.
+fn udp_message(_: SocketAddr, bytes: &[u8]) -> Message {
+    Message::of_header(bytes.first().copied())
+}
+
+/// The message a `dtls/` record carries, which is sealed: the first sealed record each end sends since
+/// the dialler's hello is its Init, the second its Open.
+#[cfg(feature = "link-dtls")]
+fn dtls_message() -> impl FnMut(SocketAddr, &[u8]) -> Message + Send + 'static {
+    /// The content types of a record, and where a handshake record names its message.
+    const HANDSHAKE_RECORD: u8 = 22;
+    const DATA_RECORD: u8 = 23;
+    const MESSAGE_AT: usize = 13;
+    const CLIENT_HELLO: u8 = 1;
+    let mut said = [0; 2];
+    move |from, bytes| {
+        let listens = from.ip() == super::psk_sessions::LISTENER;
+        match (bytes[0], bytes.get(MESSAGE_AT)) {
+            (HANDSHAKE_RECORD, Some(&CLIENT_HELLO)) if !listens => said = [0; 2],
+            (DATA_RECORD, _) => {
+                let nth = &mut said[usize::from(listens)];
+                *nth += 1;
+                return match (listens, *nth) {
+                    (false, 1) => Message::InitSyn,
+                    (true, 1) => Message::InitAck,
+                    (false, 2) => Message::OpenSyn,
+                    (true, 2) => Message::OpenAck,
+                    _ => Message::Other,
+                };
+            }
+            _ => {}
+        }
+        Message::Other
+    }
+}
+
+/// Whether the dialler is behind a relay: neither, then so.
+fn relays() -> impl Iterator<Item = bool> {
+    [false, true].into_iter()
+}
+
+/// A node of the test's own on one address, which says what it is told to and answers nothing.
+struct Node {
+    socket: super::sim::SimUdpSocket,
+}
+
+impl Node {
+    /// The first of its zid's bytes, of each node a test runs.
+    const ZID: u8 = 0xd1;
+    const CLOSE: [u8; 2] = [0x23, 0x02];
+
+    fn on(host: IpAddr) -> Self {
+        Self {
+            socket: super::sim::SimUdpSocket::bind(SocketAddr::new(host, 7449))
+                .expect("a socket of the test's"),
+        }
+    }
+
+    /// What the listener says once the node said `bytes` to it, the clock standing.
+    fn says(&mut self, sim: &Sim, bytes: &[u8]) -> Vec<Vec<u8>> {
+        use wz_runtime_coop::udp_link::DatagramSocket;
+        self.socket.send_to(PORT, bytes).expect("it goes");
+        for _ in 0..4 {
+            sim.turns_to_rest();
+        }
+        let mut heard = Vec::new();
+        let mut into = [0u8; 512];
+        while let Ok(Some(got)) = self.socket.try_recv(&mut into) {
+            heard.push(into[..got.len].to_vec());
+        }
+        heard
+    }
+
+    /// The InitSyn of the client `zid`.
+    const fn init_syn(zid: u8) -> [u8; 7] {
+        [0x01, 0x09, 0x32, zid, zid, zid, zid]
+    }
+
+    /// The cookie the one InitAck among `heard` carries, which is all that was heard: past its header,
+    /// the version, the byte of its zid's length and its role, the zid, and, where its S flag is set,
+    /// the resolutions and the batch size.
+    fn cookie(heard: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+        let [ack] = heard else {
+            return Err(format!("no one InitAck: {heard:02x?}"));
+        };
+        if Message::of_header(ack.first().copied()) != Message::InitAck {
+            return Err(format!("no InitAck: {ack:02x?}"));
+        }
+        let sizes = if ack[0] & 0x40 != 0 { 3 } else { 0 };
+        let at = 4 + usize::from(ack[2] >> 4) + sizes;
+        Ok(ack[at + 1..][..usize::from(ack[at])].to_vec())
+    }
+
+    /// The OpenSyn that echoes `cookie`, its lease ten seconds and its first number 0.
+    fn open_syn(cookie: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes");
+        [&[0x02, 0x90, 0x4e, 0x00, len], cookie].concat()
+    }
+
+    /// Open as `zid`, which the listener answers with an InitAck and then an OpenAck.
+    fn opens(&mut self, sim: &Sim, zid: u8) -> Result<(), String> {
+        let cookie = Self::cookie(&self.says(sim, &Self::init_syn(zid)))?;
+        let heard = self.says(sim, &Self::open_syn(&cookie));
+        let first = heard.first().and_then(|unit| unit.first().copied());
+        if Message::of_header(first) != Message::OpenAck {
+            return Err(format!("no OpenAck: {heard:02x?}"));
+        }
+        Ok(())
+    }
+}
+
+/// A Close over `udp/` is answered by nothing, whatever of its sender's the listener holds: a handshake
+/// under way, a link that stands, one that ended, nothing, or no room for a link; and the same
+/// address opens at once behind it, whatever was closed.
+#[test]
+fn a_close_over_datagrams_is_answered_by_nothing() {
+    /// What the listener holds of the node as it closes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Held {
+        Nothing,
+        Handshake,
+        Link,
+        Ended,
+        NoRoom,
+    }
+    let places = [
+        Held::Nothing,
+        Held::Handshake,
+        Held::Link,
+        Held::Ended,
+        Held::NoRoom,
+    ];
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for held in places {
+            each_seed(|seed| {
+                let run = || {
+                    let sim = Sim::new(seed);
+                    let faces = if held == Held::NoRoom { 1 } else { 4 };
+                    let listener = udp_listening(&sim, 1, faces, policy);
+                    let _steps = sim.beside(&listener);
+                    let mut node = Node::on(DIALLER);
+                    let mut other = Node::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)));
+                    match held {
+                        Held::Nothing => {}
+                        Held::Handshake => {
+                            let _ = Node::cookie(&node.says(&sim, &Node::init_syn(Node::ZID)))?;
+                        }
+                        Held::Link => node.opens(&sim, Node::ZID)?,
+                        Held::Ended => {
+                            node.opens(&sim, Node::ZID)?;
+                            node.says(&sim, &Node::CLOSE);
+                        }
+                        Held::NoRoom => {
+                            other.opens(&sim, Node::ZID + 1)?;
+                            let told = node.says(&sim, &Node::init_syn(Node::ZID));
+                            if told != [[0x03, 0x04]] {
+                                return Err(format!("CONTROL: refused by {told:02x?}"));
+                            }
+                        }
+                    }
+                    for _ in 0..2 {
+                        let heard = node.says(&sim, &Node::CLOSE);
+                        if !heard.is_empty() {
+                            return Err(format!("answered by {heard:02x?}"));
+                        }
+                    }
+                    if held == Held::NoRoom {
+                        return Ok(());
+                    }
+                    if listener.faces_up() != 0 {
+                        return Err("the link stands".to_owned());
+                    }
+                    node.opens(&sim, Node::ZID)
+                };
+                if let Err(why) = run() {
+                    red.lock().unwrap().push(format!(
+                        "seed {seed:#x}, {}, {held:?}: {why}",
+                        named(&policy)
+                    ));
+                }
+            });
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The same over `dtls/`: a listener whose peer closes the session sends it no record of data after.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn a_close_over_dtls_is_answered_by_nothing() {
+    use super::psk_sessions::{dialling_under, listening_under, LISTENER};
+    use std::sync::atomic::AtomicUsize;
+    const DATA_RECORD: u8 = 23;
+    for policy in policies() {
+        each_seed(|seed| {
+            let cell = format!("seed {seed:#x}, {}", named(&policy));
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+            let _steps = sim.beside(&listener);
+            let engine = dialling_under(&sim, SESSION_HOST, 0xc1, &endpoint, policy, OPEN_MS)
+                .unwrap_or_else(|refused| panic!("{cell}: {refused:?}"));
+            sim.turns_to_rest();
+            assert_eq!(listener.faces_up(), 1, "CONTROL: {cell}");
+            let said: Arc<[AtomicUsize; 2]> = Arc::default();
+            let count = said.clone();
+            sim.carry_by(move |from, bytes| {
+                if bytes[0] == DATA_RECORD {
+                    count[usize::from(from.ip() == LISTENER)].fetch_add(1, Ordering::SeqCst);
+                }
+                Carried::Once
+            });
+            SessionDrive::close(&*engine);
+            for _ in 0..4 {
+                sim.turns_to_rest();
+            }
+            let [closed, answered] = [0, 1].map(|at: usize| said[at].load(Ordering::SeqCst));
+            assert_eq!(listener.faces_up(), 0, "{cell}");
+            assert!(closed > 0, "CONTROL: {cell}");
+            assert_eq!(answered, 0, "{cell}");
+        });
+    }
+}
+
+/// How long an open whose time no cell states is given.
+const OPEN_MS: u64 = 10_000;
+
 /// Over `udp/`, where the peer runs one handshake of a taken link at a time and where it runs as
 /// many as the build admits, each new dial from a port of its own or all from the one address of a
 /// relay between them.
 #[test]
 fn an_open_over_udp_is_made_whatever_its_network_does_to_one_message() {
-    let at = SocketAddr::new(SESSION_HOST, 7447);
     let red = Mutex::new(Vec::new());
-    for pending in [1, client_config().accept_pending] {
-        for relayed in [false, true] {
-            for fault in faults() {
+    for policy in policies() {
+        for pending in [1, client_config().accept_pending] {
+            for (relayed, fault) in relays().flat_map(|relayed| faults().map(move |f| (relayed, f)))
+            {
                 each_seed(|seed| {
-                    let cell =
-                        format!("seed {seed:#x}, {pending} at once, relayed {relayed}, {fault:?}");
-                    let sim = Sim::new(seed);
-                    let listener = sim.open_ip(
-                        client_config()
-                            .with(|config| CoopConfig {
-                                whatami: WhatAmI::Peer,
-                                accept_pending: pending,
-                                ..config
-                            })
-                            .listen(vec![format!("udp/{at}")]),
+                    let cell = format!(
+                        "seed {seed:#x}, {}, {pending} at once, relayed {relayed}, {fault:?}",
+                        named(&policy)
                     );
-                    set(&sim, fault, |_, bytes| {
-                        Message::of_header(bytes.first().copied())
-                    });
+                    let sim = Sim::new(seed);
+                    let listener = udp_listening(&sim, pending, 4, policy);
+                    set(&sim, fault, udp_message);
                     if relayed {
                         sim.relay(DIALLER, RELAY);
                     }
-                    let opened = opens(&sim, &listener, fault, || {
-                        let config = client_config()
-                            .with(|config| CoopConfig {
-                                zid: config_zid(0xc5),
-                                ..config
-                            })
-                            .dial(vec![format!("udp/{at}")]);
-                        let policy = crate::engine::resolve_policy(&config);
-                        sim.open_ip_keyed(DIALLER, config, policy, crate::OpenKeyIds::none())
+                    let opened = opens(&sim, &listener, fault.most_ms(), || {
+                        udp_dialling(&sim, policy, OPEN_MS)
                     });
                     if let Err(why) = opened {
                         red.lock().unwrap().push(format!("{cell}: {why}"));
@@ -213,50 +507,122 @@ fn an_open_over_udp_is_made_whatever_its_network_does_to_one_message() {
     assert!(red.is_empty(), "{}", red.join("\n"));
 }
 
-/// The same over `dtls/`, whose records hide the messages: the first sealed record each end sends
-/// since the dialler's hello is its Init, the second its Open.
+/// The same over `dtls/`, whose records hide the messages.
 #[cfg(feature = "link-dtls")]
 #[test]
 fn an_open_over_dtls_is_made_whatever_its_network_does_to_one_message() {
-    use super::psk_sessions::{dialling_as, listening, LISTENER};
-    /// The content types of a record, and where a handshake record names its message.
-    const HANDSHAKE_RECORD: u8 = 22;
-    const DATA_RECORD: u8 = 23;
-    const MESSAGE_AT: usize = 13;
-    const CLIENT_HELLO: u8 = 1;
+    use super::psk_sessions::{dialling_under, listening_under};
     let red = Mutex::new(Vec::new());
-    for relayed in [false, true] {
-        for fault in faults() {
+    for policy in policies() {
+        for (relayed, fault) in relays().flat_map(|relayed| faults().map(move |f| (relayed, f))) {
             each_seed(|seed| {
-                let cell = format!("seed {seed:#x}, relayed {relayed}, {fault:?}");
+                let cell = format!(
+                    "seed {seed:#x}, {}, relayed {relayed}, {fault:?}",
+                    named(&policy)
+                );
                 let sim = Sim::new(seed);
-                let (listener, endpoint) = listening(&sim, "dtls");
-                let mut said = [0; 2];
-                set(&sim, fault, move |from, bytes| {
-                    let listens = from.ip() == LISTENER;
-                    match (bytes[0], bytes.get(MESSAGE_AT)) {
-                        (HANDSHAKE_RECORD, Some(&CLIENT_HELLO)) if !listens => said = [0; 2],
-                        (DATA_RECORD, _) => {
-                            let nth = &mut said[usize::from(listens)];
-                            *nth += 1;
-                            return match (listens, *nth) {
-                                (false, 1) => Message::InitSyn,
-                                (true, 1) => Message::InitAck,
-                                (false, 2) => Message::OpenSyn,
-                                (true, 2) => Message::OpenAck,
-                                _ => Message::Other,
-                            };
-                        }
-                        _ => {}
-                    }
-                    Message::Other
-                });
+                let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+                set(&sim, fault, dtls_message());
                 if relayed {
                     sim.relay(SESSION_HOST, RELAY);
                 }
-                let opened = opens(&sim, &listener, fault, || {
-                    dialling_as(&sim, SESSION_HOST, 0xc1, &endpoint)
+                let opened = opens(&sim, &listener, fault.most_ms(), || {
+                    dialling_under(&sim, SESSION_HOST, 0xc1, &endpoint, policy, OPEN_MS)
                 });
+                if let Err(why) = opened {
+                    red.lock().unwrap().push(format!("{cell}: {why}"));
+                }
+            });
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// When a node whose first answer was lost asks again: well inside the second its peer waits for its
+/// next message, as that second ends, and past it.
+const ASKED_AGAIN_MS: [u64; 5] = [100, 500, 990, 1_000, 1_100];
+
+/// Open a session to `listener` by a node whose InitSyn the network of `sim` brought and whose answer it
+/// lost, with all that followed, and which asks again by the same InitSyn from the same address
+/// `after_ms` later: it is answered then, the listener waiting for its next message still or not.
+/// `dial` opens the node's session within the time it is given.
+fn opens_asked_again<L: CoopLinks + 'static, D: CoopLinks + 'static>(
+    sim: &Sim,
+    listener: &EngineHold<Session<L, SetClock>>,
+    after_ms: u64,
+    mut read: impl FnMut(SocketAddr, &[u8]) -> Message + Send + 'static,
+    dial: impl Fn(u64) -> Result<EngineHold<Session<D, SetClock>>, OpenError>,
+) -> Result<(), String> {
+    let mends = Arc::new(AtomicBool::new(false));
+    let mended = mends.clone();
+    let mut asked = false;
+    sim.carry_by(move |from, bytes| {
+        let message = read(from, bytes);
+        if mended.load(Ordering::SeqCst) {
+            Carried::Once
+        } else if asked {
+            Carried::Lost
+        } else {
+            asked = message == Message::InitSyn;
+            Carried::Once
+        }
+    });
+    opens(sim, listener, after_ms, || {
+        assert!(dial(after_ms).is_err(), "CONTROL: its answer was lost");
+        mends.store(true, Ordering::SeqCst);
+        dial(OPEN_MS)
+    })
+}
+
+/// A node that asks again over `udp/` by the InitSyn its peer answered, the answer lost, is answered
+/// whenever it asks, whatever the peer keeps of the accept and makes of a message out of its step.
+#[test]
+fn an_init_said_again_over_udp_is_answered_whenever_it_comes() {
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for pending in [1, client_config().accept_pending] {
+            for after_ms in ASKED_AGAIN_MS {
+                each_seed(|seed| {
+                    let cell = format!(
+                        "seed {seed:#x}, {}, {pending} at once, after {after_ms} ms",
+                        named(&policy)
+                    );
+                    let sim = Sim::new(seed);
+                    let listener = udp_listening(&sim, pending, 4, policy);
+                    sim.relay(DIALLER, RELAY);
+                    let opened =
+                        opens_asked_again(&sim, &listener, after_ms, udp_message, |within| {
+                            udp_dialling(&sim, policy, within)
+                        });
+                    if let Err(why) = opened {
+                        red.lock().unwrap().push(format!("{cell}: {why}"));
+                    }
+                });
+            }
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The same over `dtls/`, where the node asks again behind a hello of its own.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn an_init_said_again_over_dtls_is_answered_whenever_it_comes() {
+    use super::psk_sessions::{dialling_under, listening_under};
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for after_ms in ASKED_AGAIN_MS {
+            each_seed(|seed| {
+                let cell = format!("seed {seed:#x}, {}, after {after_ms} ms", named(&policy));
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+                sim.relay(SESSION_HOST, RELAY);
+                let opened =
+                    opens_asked_again(&sim, &listener, after_ms, dtls_message(), |within| {
+                        dialling_under(&sim, SESSION_HOST, 0xc1, &endpoint, policy, within)
+                    });
                 if let Err(why) = opened {
                     red.lock().unwrap().push(format!("{cell}: {why}"));
                 }
