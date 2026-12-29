@@ -159,14 +159,18 @@ fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
 /// linger.
 #[test]
 fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use wz_session_core::sink::SampleRef;
     const SPOKEN_US: u64 = 100;
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
     let (router, engine) = opened(&sim, true, WhatAmI::Client);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (session, called) = (EngineHold::downgrade(&engine), calls.clone());
+    let clock = sim.clock();
+    let closed_at = Arc::new(Mutex::new(Vec::new()));
+    let (session, now, at) = (
+        EngineHold::downgrade(&engine),
+        clock.clone(),
+        closed_at.clone(),
+    );
     engine
         .declare_entity_on_wire(
             KEY,
@@ -175,7 +179,7 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 wz_capi_port::SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    called.fetch_add(1, Ordering::SeqCst);
+                    at.lock().unwrap().push(now.now_us());
                     let engine = session.upgrade().expect("the session calling back");
                     SessionDrive::close(&*engine);
                 }),
@@ -187,8 +191,6 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
     router.push(KEY, b"last");
     sim.turn();
     router.freeze();
-    let clock = sim.clock();
-    let from_us = clock.now_us();
     let beside = clock.clone();
     sim.beside_stream_waits(move || {
         beside.advance_us(SPOKEN_US);
@@ -198,8 +200,9 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
         SessionDrive::step_once(&*engine, 0).is_err(),
         "the read finds the session closed"
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "CONTROL: closed there");
-    assert_eq!(clock.now_us() - from_us, LINGER_US);
+    let closed_at = closed_at.lock().unwrap().clone();
+    assert_eq!(closed_at.len(), 1, "CONTROL: closed there");
+    assert_eq!(clock.now_us() - closed_at[0], LINGER_US);
 }
 
 /// A close whose stream never has room again ends within the link's linger, told or not: the close waits for a slow peer and not for one that
