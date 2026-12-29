@@ -923,8 +923,13 @@ def selftest() -> int:
         spent = Times()
 
         def ran_apart(globs: tuple[str, ...]) -> dict[str, str]:
-            with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), contextlib.chdir(root):
-                return run_apart("x.selftest", arm, globs, tree, {}, spent, {})
+            before = os.getcwd()
+            os.chdir(root)
+            try:
+                with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+                    return run_apart("x.selftest", arm, globs, tree, {}, spent, {})
+            finally:
+                os.chdir(before)
 
         told = [ran_apart(("t/*",)), ran_apart(())]
         (root / "t/a").write_text("bad", encoding="utf-8")

@@ -9,7 +9,7 @@
 
 use core::ptr::NonNull;
 
-use crate::sync::{fence, AtomicUsize, Ordering};
+use crate::sync::{AtomicUsize, Ordering};
 
 /// A count past which a count taken is given straight back: no program holds that many at once, so
 /// a count this high is one of holders that were forgotten, and what it keeps is kept for ever
@@ -138,21 +138,19 @@ impl DynCount {
     pub(crate) unsafe fn release(this: NonNull<Self>) {
         // SAFETY: the caller holds a count, so the place is live.
         let kept = unsafe { this.as_ref() };
-        // Release orders this holder's use before what the last runs; the last's Acquire fence
-        // orders every other holder's. One thread at a time has no other holder's to order.
+        // Release orders this holder's use before what the last runs; Acquire orders every other
+        // holder's before it. Both are the count's own: a fence at the last alone orders as much,
+        // and ThreadSanitizer reads no fence. One thread at a time has no other holder's to order.
         let before = if ONE_THREAD_LETS_GO {
             let held = kept.count.load(Ordering::Relaxed);
             kept.count.store(held.wrapping_sub(1), Ordering::Relaxed);
             held
         } else {
-            kept.count.fetch_sub(1, Ordering::Release)
+            kept.count.fetch_sub(1, Ordering::AcqRel)
         };
         match before {
             0 => crate::fatal::trap(),
             1 => {
-                if !ONE_THREAD_LETS_GO {
-                    fence(Ordering::Acquire);
-                }
                 let last = kept.last;
                 // SAFETY: no holder is left, so `last` is the one user of the place.
                 unsafe { last(this) }

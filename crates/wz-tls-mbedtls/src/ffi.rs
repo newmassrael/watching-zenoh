@@ -44,6 +44,47 @@ pub const BASE64_BUFFER_TOO_SMALL: c_int = -138;
 /// `MBEDTLS_ERR_X509_INVALID_FORMAT` (`mbedtls/x509.h`): a certificate's format is not one
 /// Mbed TLS parses.
 pub const X509_INVALID_FORMAT: c_int = -0x2180;
+/// `MBEDTLS_ERR_X509_CERT_VERIFY_FAILED` (`mbedtls/x509.h`): the peer's chain did not verify.
+#[cfg(feature = "vendored")]
+pub const X509_CERT_VERIFY_FAILED: c_int = -0x2700;
+/// `MBEDTLS_ERR_SSL_BAD_CERTIFICATE` (`mbedtls/ssl.h`): the peer's certificate is not for the use.
+#[cfg(feature = "vendored")]
+pub const SSL_BAD_CERTIFICATE: c_int = -0x7A00;
+/// `MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE` (`mbedtls/ssl.h`): the peer ended the handshake.
+#[cfg(feature = "vendored")]
+pub const SSL_FATAL_ALERT_MESSAGE: c_int = -0x7780;
+/// `MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE` (`mbedtls/ssl.h`).
+#[cfg(feature = "vendored")]
+pub const SSL_HANDSHAKE_FAILURE: c_int = -0x6E00;
+/// `MBEDTLS_SSL_HS_CERTIFICATE_VERIFY` (`mbedtls/ssl.h`).
+#[cfg(feature = "vendored")]
+pub const HS_CERTIFICATE_VERIFY: c_int = 15;
+
+/// `WZ_TLS_OID_MAX`.
+#[cfg(feature = "vendored")]
+pub const OID_MAX: usize = 16;
+
+/// `struct wz_tls_unread`.
+#[cfg(feature = "vendored")]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Unread {
+    pub certificate: core::ffi::c_uint,
+    pub of_key: c_int,
+    pub oid: [u8; OID_MAX],
+    pub oid_len: usize,
+}
+
+/// `struct wz_tls_refused`.
+#[cfg(feature = "vendored")]
+#[repr(C)]
+#[derive(Default)]
+pub struct Refused {
+    pub alert: c_int,
+    pub message: c_int,
+    pub verdict: u32,
+    pub unread: Unread,
+}
 
 /// `struct wz_tls_identity`, only ever behind a pointer.
 #[repr(C)]
@@ -215,6 +256,10 @@ locked_calls! {
     fn wz_tls_dtls_payload_max(s: *const Session) -> c_int;
     fn wz_tls_session_set_io_ctx(s: *mut Session, ctx: *mut c_void);
     fn wz_tls_session_handshake(s: *mut Session) -> c_int;
+    #[cfg(feature = "vendored")]
+    fn wz_tls_session_refused(s: *const Session, out: *mut Refused);
+    #[cfg(feature = "vendored")]
+    fn wz_tls_pem_unread(pem: *const u8, len: usize, out: *mut Unread);
     fn wz_tls_session_peer_zid(s: *const Session, zid: *mut u8) -> c_int;
     fn wz_tls_session_peer_end(s: *const Session, der: *mut *const u8, len: *mut usize) -> c_int;
     fn wz_tls_session_suite(s: *const Session) -> *const c_char;

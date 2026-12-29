@@ -101,9 +101,13 @@ typedef uint8_t zext_replay_live_t;
  * An answer longer than its link takes at once goes on past the query's
  * callback, each time the session has room again. Up to 32 go on side by side,
  * each at the pace of its own link: a peer that stops reading holds up its own
- * answers and no other's. A final says that every frame of the answer went
+ * answers and no other's. A query that comes while 32 of a publisher's go on
+ * waits until one of them is over, behind those that wait already, and is
+ * answered as one that comes then: what is put meanwhile goes out live and is in
+ * its answer. A final says that every frame of the answer went
  * before it, but behind an error reply, which ends an answer that cannot be
- * finished: the cache was dropped, the query came past those 32, or the program
+ * finished: the cache was dropped, the session had no memory left to keep the
+ * query in, or the program
  * recorded so much since the answer began that the storage, which keeps the
  * frames an answer has yet to send, had no place for one more; the answer
  * furthest behind is cut then. An answer waits for its link for as long as that

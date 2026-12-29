@@ -49,8 +49,8 @@ impl Held for () {
     fn merge(self, _other: Self) -> Self {}
 }
 
-/// A queryable's: complete if any is, at the nearest distance, as the pin merges the queryables of
-/// one face (`zenoh/src/net/routing/hat/broker/queries.rs` @ `.reduce(merge_qabl_infos);`).
+/// A queryable's: complete if any is, at the distance of the nearest of those that make it so, as the
+/// pin merges the queryables of one face (`zenoh/src/net/routing/hat/broker/queries.rs` @ `.reduce(merge_qabl_infos);`).
 impl Held for QueryableInfo {
     fn merge(self, other: Self) -> Self {
         QueryableInfo::merge(self, other)

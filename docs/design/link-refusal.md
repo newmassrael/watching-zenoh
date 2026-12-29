@@ -57,9 +57,16 @@ The link admission refuses the second link to a node the session holds the same 
 OpenSyn. A node that died with no word and opens again is refused until the lease of its old link
 ends it, and the Close is what lets it dial again at its own pace in the meantime.
 
+The log of a build that has one says both ends of it. The listener tells a link it has no face for
+by its peer's locator and by `max_faces`, at the first and at each doubling
+(`link from tcp/10.0.0.4:40001: the session does not take it: none of its max_faces 10 is free; 1 so
+far`), and the node that dialled tells each of its tries (`dial 0: handshake_closed_by_peer`, or
+`handshake_link_lost` where the link's end is all it reads).
+
 ## 4. Costs
 
-Four bytes on the stack at the refusal; no table, row or allocation.
+Four bytes on the stack at the refusal; no table, row or allocation. A build whose log is told
+keeps one count for the session.
 
 ## 5. Tests
 
@@ -69,3 +76,5 @@ Four bytes on the stack at the refusal; no table, row or allocation.
   (the admission's refusal of a stream), `a_link_refused_over_datagrams_reads_why_under_either_link_refusal`
   (both refusals of a link of datagrams), `a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake`
   (what the refused node does with it, as a client and as a peer).
+- `wz-capi-coop` `link_unplaced`: what the log says of a refused link at the listener and at the
+  node that dialled.

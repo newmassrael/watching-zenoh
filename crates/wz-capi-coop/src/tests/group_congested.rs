@@ -93,7 +93,9 @@ fn open_filling_with(
 /// the group's link and the members it lists stand, and the next put is heard. The CONTROL is that
 /// each refusal met a datagram. Turned red by a table of refused sends that reads a code it does
 /// not name as the socket's end (`LossRows::lost`), whose member leaves its group and lists nobody,
-/// or by a refused datagram its group does not count lost (`messages_lost_this_life`).
+/// by a refused datagram its group does not count lost (`messages_lost_this_life`), or by a put
+/// told as sent whose datagram the group's link lost and not for want of room
+/// (`GroupTx::dropped_put`).
 /// Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "push",
@@ -108,8 +110,9 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
     use wz_capi_port::{ListenerAsk, PeerLists, SubscriberSink};
     use wz_session_core::sink::SampleRef;
 
-    /// EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and ECONNREFUSED, as Linux numbers them.
-    const REFUSALS: [i32; 6] = [1, 13, 100, 101, 113, 111];
+    /// EMSGSIZE, EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and ECONNREFUSED, as Linux
+    /// numbers them.
+    const REFUSALS: [i32; 7] = [90, 1, 13, 100, 101, 113, 111];
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
