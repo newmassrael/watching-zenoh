@@ -1636,7 +1636,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
 /// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
 /// droppable put dropped at a hold of the group's place the session made itself
-/// (`Session::behind_held_place`).
+/// (`Session::leg_place_of`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
@@ -2360,17 +2360,19 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
 
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
-/// place and is sent once it is let go of, however long the hold: no such hold drops a put. Behind
-/// a put's send the pico profile drops it at once and tells its caller, as pico's try of its held
-/// transmit lock fails. Each put is made on a thread of its own while this thread holds the place;
-/// its finding the place held is the witness that the hold is let go of only after. CONTROL: a put
-/// with the place free is sent. Turned red by a droppable put answered as behind a send whoever
-/// holds the place (`Session::behind_held_place` not reading the row's mark), or by a put's
-/// send that leaves the row unmarked (`PutOnRow`), behind which a put would wait.
+/// place and is sent once it is let go of: no such hold drops a put. So it is behind another put,
+/// which waits for no room with the place held; in a build whose sends wait there (`wz_put_marks`)
+/// the pico profile drops it at once and tells its caller, as pico's try of its held transmit lock
+/// fails. Each put is made on a thread of its own while this thread holds the place; its finding
+/// the place held is the witness that the hold is let go of only after. CONTROL: a put with the
+/// place free is sent. Turned red by a droppable put dropped at a held place
+/// (`Session::place_in_turn`), or, where sends wait in place, by one that does not read the row's
+/// mark (`Session::behind_held_place`) or a put's send that leaves the row unmarked (`PutOnRow`).
 #[cfg(all(feature = "threads", feature = "std", wz_face_places))]
 #[test]
-fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sends() {
+fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
     use std::sync::mpsc;
+    #[cfg(wz_put_marks)]
     use wz_capi_port::FanoutError;
     use wz_session_core::qos::CongestionControl;
 
@@ -2436,6 +2438,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
         "and reaches the wire"
     );
 
+    #[cfg(wz_put_marks)]
     std::thread::scope(|scope| {
         let (answered, answer) = mpsc::channel();
         let dropped = engine
@@ -2452,6 +2455,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
             "behind a put's send the pico profile drops the put at once and tells its caller"
         );
     });
+    #[cfg(wz_put_marks)]
     assert!(
         !on_the_wire(b"behind-a-send"),
         "the dropped put is not sent"
