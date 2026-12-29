@@ -10690,6 +10690,47 @@ mod facts_lock {
         }
     }
 
+    /// Each Init of a session opened with a dictionary ends with its digest, the header of what came
+    /// before saying that it follows, and one of a session opened with none is the Init it always
+    /// was. Turned red by a digest announced where the session holds no dictionary.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-init-body",
+        feature = "alloc"
+    ))]
+    #[test]
+    fn an_init_announces_the_dictionary_only_where_the_session_holds_one() {
+        use crate::extkeytable::DICTIONARY_EXT_HEADER;
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        for (is_ack, role) in [
+            (false, ExtChainRole::InitSyn),
+            (true, ExtChainRole::InitAck),
+        ] {
+            let (actions, _link) = bundle();
+            let init = || {
+                actions
+                    .encode_init_with_role(is_ack, None, role)
+                    .expect("the Init encodes")
+            };
+            let bare = init();
+            for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+                actions.install_link_keys(LinkKeys::new(None, form, 1));
+                assert_eq!(init(), bare, "ack {is_ack}: no dictionary");
+            }
+            let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
+            let digest = ids.digest().expect("an entry");
+            actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Declared, 1));
+            let mut entry = alloc::vec![DICTIONARY_EXT_HEADER];
+            let mut vle = [0; wz_codecs::vle::VLE_LEN];
+            let used = wz_codecs::vle::encode_zint(&mut vle, digest);
+            entry.extend_from_slice(&vle[..used]);
+            let told = init();
+            assert_eq!(told.len(), bare.len() + entry.len(), "ack {is_ack}");
+            assert!(told.ends_with(&entry), "ack {is_ack}: {told:02x?}");
+        }
+    }
+
     /// How a link names a key is read with the peer's role in one hold of the facts: a peer that
     /// announced no role is told the dictionary's id, and a router the declared form, the CONTROL
     /// that the role is read at all. Turned red by a role read in a hold of its own.

@@ -251,20 +251,25 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
     });
 }
 
-/// An id its peer never declared names the dictionary's key on a link of the `shared` form, which
-/// says that the peer holds the dictionary, and no key on a link of another: a peer that numbers
-/// keys of its own gives another key that id, and one whose declaration was lost is not heard on a
-/// key it did not name. The CONTROL is the put on a literal key after it, which every link hears.
+/// An id its peer never declared, and which announced no dictionary, names the dictionary's key on a
+/// link of the `shared` form, which says that the peer holds it, and no key on a link of another
+/// nor from a router, which holds none: a peer that numbers keys of its own gives another key that
+/// id, and one whose declaration was lost is not heard on a key it did not name. The CONTROL is the put on a literal key after it, which every link hears.
 /// Turned red by a dictionary read whatever the link's form (`LinkKeys::reads_by_ids`), or by a
 /// face whose tables do not take the link's report (`FaceRow::follow_link`).
 #[test]
 #[cfg(feature = "push")]
 fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form() {
     each_seed(|seed| {
-        for (form, expected) in [
-            (KeyWireForm::Shared, &["lab/rig/alpha", "lab/mark"][..]),
-            (KeyWireForm::Declared, &["lab/mark"]),
-            (KeyWireForm::Literal, &["lab/mark"]),
+        for (form, role, expected) in [
+            (
+                KeyWireForm::Shared,
+                WhatAmI::Client,
+                &["lab/rig/alpha", "lab/mark"][..],
+            ),
+            (KeyWireForm::Shared, WhatAmI::Router, &["lab/mark"]),
+            (KeyWireForm::Declared, WhatAmI::Client, &["lab/mark"]),
+            (KeyWireForm::Literal, WhatAmI::Client, &["lab/mark"]),
         ] {
             let sim = Sim::new(seed);
             let (listener, endpoint) = listener(&sim, Some(dictionary()), form);
@@ -273,7 +278,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form(
                 .strip_prefix("tcp/")
                 .and_then(|at| at.parse().ok())
                 .expect("a TCP endpoint the world bound");
-            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, role);
             sim.turns_until("the listener to hold the peer's face", || {
                 listener.faces_up() == 1
             });
@@ -286,8 +291,144 @@ fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form(
             assert_eq!(
                 *heard.lock().unwrap(),
                 expected,
-                "a link under {form:?} (seed {seed:#x})"
+                "a link under {form:?} to a {role:?} (seed {seed:#x})"
             );
+        }
+    });
+}
+
+/// The keys the listener under `listening` and the client under `dialling`, each holding its
+/// dictionary, hear of each other's puts, each put on a key named by its text and then by the id
+/// the putting node declared it under, and what the links' logs say.
+#[cfg(feature = "push")]
+fn heard_between(
+    sim: &Sim,
+    listening: (KeyIds, KeyWireForm),
+    dialling: (KeyIds, KeyWireForm),
+    puts: &[&str],
+) -> ([Vec<String>; 2], Vec<String>) {
+    use super::warnings;
+    warnings::keep();
+    drop(warnings::take_of_links());
+    let (listener, endpoint) = listener(sim, Some(listening.0), listening.1);
+    let client = dialler_with(
+        sim,
+        &listener,
+        &endpoint,
+        OpenKeyIds::shared(dialling.0),
+        dialling.1,
+    );
+    let heard = [&listener, &client].map(|node| hear(node, "lab/**", WireKey::literal()));
+    sim.turns_to_rest();
+    for (node, heard_there) in [(&client, &heard[0]), (&listener, &heard[1])] {
+        for key in puts {
+            let held = node
+                .acquire_keyexpr(key)
+                .expect("a session with ids left declares");
+            let id = crate::tests::held_mapping(&held);
+            for wire in [WireKey::literal(), WireKey::aliased(id, None)] {
+                node.publish_on_wire_all(key, &wire, b"value", &remote())
+                    .expect("a put the link carries");
+            }
+            held.release(&**node);
+        }
+        node.publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
+            .expect("a put the link carries");
+        sim.turns_until("the other node to hear the literal put", || {
+            heard_there
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|key| key == "lab/mark")
+        });
+    }
+    let told = warnings::take_of_links();
+    (heard.map(|heard| heard.lock().unwrap().clone()), told)
+}
+
+/// Two nodes under `shared` whose dictionaries differ, by one entry more on one or by one id that
+/// names another key on each, hear each other's every put on the key it was put on: each reads off
+/// the other's handshake that it holds another dictionary, and both name and read as `declared`
+/// from there on, which each link's log says once. The CONTROL is the two of one dictionary, whose
+/// logs say nothing. Turned red by a link that keeps its form past the peer's word
+/// (`LinkKeys::form`), or by an id of the other's read in this node's (`LinkKeys::reads_by_ids`).
+#[test]
+#[cfg(feature = "push")]
+fn two_nodes_of_two_dictionaries_hear_every_put_on_its_own_key() {
+    const PUTS: [&str; 4] = [
+        "lab/rig",
+        "lab/rig/alpha",
+        "lab/rig/beta",
+        "lab/rig/beta/rest",
+    ];
+    let expected: Vec<&str> = PUTS
+        .iter()
+        .flat_map(|key| [*key, *key])
+        .chain(["lab/mark"])
+        .collect();
+    let more = || {
+        KeyIds::new([
+            (40, "lab/rig"),
+            (41, "lab/rig/alpha"),
+            (42, "lab/rig/beta"),
+            (43, "lab/q"),
+        ])
+        .expect("a valid dictionary")
+    };
+    let another = || {
+        KeyIds::new([(40, "lab/rig"), (41, "lab/rig/beta"), (43, "lab/q")])
+            .expect("a valid dictionary")
+    };
+    each_seed(|seed| {
+        for (theirs, lines) in [(dictionary(), 0), (more(), 2), (another(), 2)] {
+            let sim = Sim::new(seed);
+            let count = theirs.len();
+            let (heard, told) = heard_between(
+                &sim,
+                (dictionary(), KeyWireForm::Shared),
+                (theirs, KeyWireForm::Shared),
+                &PUTS,
+            );
+            for (heard, at) in heard.iter().zip(["listener", "client"]) {
+                assert_eq!(
+                    *heard, expected,
+                    "at the {at}, the other of {count} entries (seed {seed:#x})"
+                );
+            }
+            assert_eq!(told.len(), lines, "{told:?} (seed {seed:#x})");
+            assert!(
+                told.iter().all(|line| line.contains("another dictionary")),
+                "{told:?}"
+            );
+        }
+    });
+}
+
+/// A node under `declared` or `literal` that holds the dictionary its peer names keys by reads the
+/// peer's ids in it, as the peer's handshake says that the two are the same. Turned red by a
+/// dictionary read by the link's form alone (`LinkKeys::reads_by_ids`), or by a handshake that does
+/// not announce it (`handshake_encode::InitCaps`).
+#[test]
+#[cfg(feature = "push")]
+fn a_node_of_another_form_reads_the_ids_of_a_peer_of_its_own_dictionary() {
+    const PUTS: [&str; 2] = ["lab/rig", "lab/rig/alpha"];
+    each_seed(|seed| {
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            let sim = Sim::new(seed);
+            let (heard, told) = heard_between(
+                &sim,
+                (dictionary(), form),
+                (dictionary(), KeyWireForm::Shared),
+                &PUTS,
+            );
+            for heard in &heard {
+                assert_eq!(
+                    *heard,
+                    [PUTS[0], PUTS[0], PUTS[1], PUTS[1], "lab/mark"],
+                    "{form:?} (seed {seed:#x})"
+                );
+            }
+            assert_eq!(told, [""; 0], "{form:?} (seed {seed:#x})");
         }
     });
 }
