@@ -822,8 +822,13 @@ fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
 /// that opened and carried a put, not of a dial refused for another key or answered by no one, and not
 /// of an endpoint refused for what stands beside its key. CONTROL: a record names an endpoint, or
 /// nothing here was told of them. Turned red by a record that writes an endpoint's config or its
-/// material.
-#[cfg(all(target_os = "linux", feature = "link-dtls", feature = "peer"))]
+/// material. A build of one thread opens no session with a listener of its own process.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-dtls",
+    feature = "peer",
+    feature = "multi-thread"
+))]
 #[test]
 fn no_record_at_any_level_holds_the_key_of_an_endpoint() {
     use wz_capi_pico::log_sink::ZEXT_LOG_LEVEL_TRACE;
