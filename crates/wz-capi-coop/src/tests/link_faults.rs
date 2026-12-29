@@ -695,7 +695,7 @@ fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
             let (sim, (listener, _), (client, _), at) = linked(seed);
             let told = Arc::new(Mutex::new((Vec::new(), None)));
             let into = told.clone();
-            declare(client.hold(), ASKED, move |engine, query, row| {
+            declare(client.holder(), ASKED, move |engine, query, row| {
                 let kept = keeps
                     .then(|| engine.keep_query(row).expect("room to keep the query"))
                     .flatten();
@@ -737,9 +737,11 @@ fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
             }
             let let_go = lost(&client) - before;
             eprintln!("SEEN {case}: went {went}, {standing} {ended} {let_go}");
+            // The Final of an answer whose peer took none of it is one message more.
+            let all = u64::from(REPLIES);
             assert_eq!(
                 (ended, let_go),
-                (u64::from(REPLIES), u64::from(REPLIES)),
+                (all + u64::from(!keeps), all + 1),
                 "{case}"
             );
         });
