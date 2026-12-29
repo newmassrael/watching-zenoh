@@ -32,6 +32,10 @@ const PARTS: usize = 4;
 /// The words of a thread that hold [`PARTS`] parts of 32 bits.
 const WORDS: usize = (PARTS * size_of::<u32>()).div_ceil(size_of::<usize>());
 
+/// How many parts a word holds, which leaves none of [`PARTS`] over.
+const PER_WORD: usize = size_of::<usize>() / size_of::<u32>();
+const _: () = assert!(PER_WORD * WORDS == PARTS);
+
 /// Each thread's last failure.
 static LAST: ThreadWords<WORDS> = ThreadWords::new();
 
@@ -104,10 +108,10 @@ impl Failure {
             u32::from_ne_bytes([code, self.why.kind.code(), slot, 0]),
         ];
         let mut words = [0; WORDS];
-        for (word, parts) in words.iter_mut().zip(parts.chunks(PARTS.div_ceil(WORDS))) {
+        for (word, parts) in words.iter_mut().zip(parts.as_chunks::<PER_WORD>().0) {
             let mut bytes = [0; size_of::<usize>()];
-            for (into, part) in bytes.chunks_exact_mut(size_of::<u32>()).zip(parts) {
-                into.copy_from_slice(&part.to_ne_bytes());
+            for (into, part) in bytes.as_chunks_mut().0.iter_mut().zip(parts) {
+                *into = part.to_ne_bytes();
             }
             *word = usize::from_ne_bytes(bytes);
         }
@@ -117,12 +121,10 @@ impl Failure {
     /// The record its words hold.
     fn of_words(words: [usize; WORDS]) -> Self {
         let mut parts = [0u32; PARTS];
-        for (parts, word) in parts.chunks_mut(PARTS.div_ceil(WORDS)).zip(words) {
+        for (parts, word) in parts.as_chunks_mut::<PER_WORD>().0.iter_mut().zip(words) {
             let bytes = word.to_ne_bytes();
-            for (part, from) in parts.iter_mut().zip(bytes.chunks_exact(size_of::<u32>())) {
-                let mut whole = [0; size_of::<u32>()];
-                whole.copy_from_slice(from);
-                *part = u32::from_ne_bytes(whole);
+            for (part, from) in parts.iter_mut().zip(bytes.as_chunks().0) {
+                *part = u32::from_ne_bytes(*from);
             }
         }
         let [serial, links_lost, native, packed] = parts;

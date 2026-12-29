@@ -949,6 +949,11 @@ mod psk {
     /// section 4.2.11), its binder left as zeros: with `dhe` it offers psk_dhe_ke and a P-256
     /// key share, without it psk_ke alone and no share.
     fn psk_hello(identity: &[u8], dhe: bool) -> Vec<u8> {
+        psk_hello_of(&[identity], dhe)
+    }
+
+    /// [`psk_hello`] that offers a key of each of `identities`, in their order.
+    fn psk_hello_of(identities: &[&[u8]], dhe: bool) -> Vec<u8> {
         fn extension(out: &mut Vec<u8>, kind: u16, data: &[u8]) {
             out.extend_from_slice(&kind.to_be_bytes());
             out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
@@ -963,16 +968,21 @@ mod psk {
             share.extend_from_slice(&P256_G);
             extension(&mut extensions, 51, &share);
         }
-        // The pre-shared key goes last: one identity, its ticket age 0, and one binder of 32
-        // bytes, the length of SHA-256.
-        let named = u16::try_from(identity.len()).unwrap();
+        // The pre-shared keys go last: each identity, its ticket age 0, and then for each one
+        // binder of 32 bytes, the length of SHA-256.
+        let len = |bytes: usize| u16::try_from(bytes).unwrap().to_be_bytes();
         let mut offered = Vec::new();
-        offered.extend_from_slice(&(named + 6).to_be_bytes());
-        offered.extend_from_slice(&named.to_be_bytes());
-        offered.extend_from_slice(identity);
-        offered.extend_from_slice(&[0; 4]);
-        offered.extend_from_slice(&[0, 33, 32]);
-        offered.extend_from_slice(&[0; 32]);
+        offered.extend_from_slice(&len(identities.iter().map(|named| named.len() + 6).sum()));
+        for identity in identities {
+            offered.extend_from_slice(&len(identity.len()));
+            offered.extend_from_slice(identity);
+            offered.extend_from_slice(&[0; 4]);
+        }
+        offered.extend_from_slice(&len(33 * identities.len()));
+        for _ in identities {
+            offered.push(32);
+            offered.extend_from_slice(&[0; 32]);
+        }
         extension(&mut extensions, 41, &offered);
 
         // legacy_version, random, no session id, TLS_AES_128_GCM_SHA256, null compression.
@@ -1055,7 +1065,6 @@ mod psk {
     /// red by a stream session of a key that takes TLS 1.2 unasked (`conf_stream_psk`).
     #[test]
     fn the_default_refuses_a_hello_of_the_key_on_tls12() {
-        const DECRYPT_ERROR: u8 = 51;
         let _library = library();
         assert_eq!(
             alert_for(&psk_hello(b"wz-node", true), PskVersions::Tls13),
@@ -1162,7 +1171,6 @@ mod psk {
     #[test]
     fn a_hello_of_the_key_alone_is_refused_before_its_binder_is_read() {
         const MISSING_EXTENSION: u8 = 109;
-        const DECRYPT_ERROR: u8 = 51;
         let _library = library();
         for versions in VERSIONS {
             assert_eq!(
@@ -1175,6 +1183,92 @@ mod psk {
                 Some(MISSING_EXTENSION),
                 "psk_ke alone, {versions:?}"
             );
+        }
+    }
+
+    /// The alert of a key whose proof does not hold (RFC 8446 section 6.2).
+    const DECRYPT_ERROR: u8 = 51;
+
+    /// `hello` of [`psk_hello_of`] with the binder in `row` of its `offered` made by [`KEY`] (RFC
+    /// 8446 sections 4.2.11.2 and 7.1), over the hello up to its binders.
+    fn bound(mut hello: Vec<u8>, row: usize, offered: usize) -> Vec<u8> {
+        use ring::{digest, hmac};
+        let mac = |key: &[u8], data: &[u8]| {
+            hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data)
+                .as_ref()
+                .to_vec()
+        };
+        // HKDF-Expand-Label for one block of SHA-256.
+        let expand = |secret: &[u8], label: &[u8], context: &[u8]| {
+            let label = [b"tls13 ", label].concat();
+            let info = [
+                &[0, 32, u8::try_from(label.len()).unwrap()],
+                &label[..],
+                &[u8::try_from(context.len()).unwrap()],
+                context,
+                &[1],
+            ]
+            .concat();
+            mac(secret, &info)
+        };
+        let sha256 = |bytes: &[u8]| digest::digest(&digest::SHA256, bytes).as_ref().to_vec();
+        let binders = hello.len() - 33 * offered;
+        let early = mac(&[0; 32], &KEY);
+        let binder_key = expand(&early, b"ext binder", &sha256(b""));
+        let finished = expand(&binder_key, b"finished", b"");
+        // Past the record's header, up to the binders' own length.
+        let binder = mac(&finished, &sha256(&hello[5..binders - 2]));
+        let at = binders + 33 * row + 1;
+        hello[at..at + 32].copy_from_slice(&binder);
+        hello
+    }
+
+    /// A client that names a key the listener does not know is refused as one whose key is not the
+    /// listener's: by the same alert, so no answer tells a stranger which names there are (RFC 8446
+    /// section 6.2, "decrypt_error" in place of "unknown_psk_identity"), alone or beside another
+    /// unknown name. Turned red by a listener that finds no key for the name and says so
+    /// (`psk_named` in `csrc/wz_tls.c`).
+    #[test]
+    fn a_name_the_listener_does_not_know_is_refused_as_another_key_is() {
+        let _library = library();
+        for versions in VERSIONS {
+            for offered in [
+                &[&b"wz-node"[..]][..],
+                &[b"wz-nodf"],
+                &[b"a name of another length"],
+                &[b"wz-nodf", b"wz-other"],
+                &[b"wz-nodf", b"wz-node"],
+            ] {
+                assert_eq!(
+                    alert_for(&psk_hello_of(offered, true), *versions),
+                    Some(DECRYPT_ERROR),
+                    "{offered:?}, {versions:?}"
+                );
+            }
+        }
+    }
+
+    /// A client that offers several keys is taken by the one the listener knows, wherever it stands
+    /// among them. Turned red by a listener that answers the first name it does not know in place of a
+    /// later one it does (`offers_another` in `csrc/wz_tls.c`).
+    #[test]
+    fn a_key_offered_after_ones_the_listener_does_not_know_is_taken() {
+        let _library = library();
+        let names: [&[u8]; 3] = [b"wz-nodf", b"wz-other", b"wz-node"];
+        for (offered, row) in [(&names[..], 2), (&names[2..], 0)] {
+            let hello = bound(psk_hello_of(offered, true), row, offered.len());
+            let psk = Psk::new(&KEY, b"wz-node").unwrap();
+            let (to_server, to_client) = (Ring::default(), Ring::default());
+            to_server.bytes.borrow_mut().extend(hello);
+            let end = End {
+                out: &to_client,
+                inn: &to_server,
+            };
+            let mut server =
+                Session::<End<'_>>::open_psk(Role::Server, &psk, PskVersions::Tls13).unwrap();
+            assert_eq!(server.handshake(&end), Ok(Step::Wait(Want::Read)));
+            let answered = to_client.bytes.borrow().front().copied();
+            assert_eq!(answered, Some(22), "a server hello to {offered:?}");
         }
     }
 

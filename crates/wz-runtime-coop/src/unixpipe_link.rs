@@ -940,8 +940,8 @@ where
         self.links.group_link_in(sender, holds, place)
     }
 
-    fn tells_groups_apart(&self) -> bool {
-        self.links.tells_groups_apart()
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.links.groups_apart()
     }
 }
 
