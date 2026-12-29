@@ -10169,9 +10169,10 @@ mod tests {
                 gone_us: Default::default(),
                 step_us,
             };
+            let mut sleeps = |_| panic!("the link names its room");
             let drain = CloseDrain {
                 waits: &waits,
-                sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
+                sleep_us: SleepUs::new(&mut sleeps),
                 clock: CloseClock::begun_at(waits.now_us()),
             };
             faces.end(drain, || waits.now_us());
