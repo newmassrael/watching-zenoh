@@ -3413,6 +3413,7 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
     });
 }
 
+mod ended;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
 
@@ -6380,13 +6381,89 @@ mod alive {
                     _ => vec![NODE, THIRD],
                 };
                 assert_eq!(listed(), (vec![NODE], members), "{role:?}");
+                let reaches = |node, falls_back| {
+                    wz_capi_port::SessionApi::reaches_node(&*session, node, falls_back)
+                };
+                assert!(reaches(&[NODE; 4], false), "{role:?}: by its link");
+                assert!(reaches(&[NODE, NODE, NODE, NODE, 0], false), "padded");
+                assert!(!reaches(&[THIRD; 4], false), "{role:?}: a member alone");
+                assert!(reaches(&[THIRD; 4], true), "{role:?}: by its group");
+                assert!(!reaches(&[NODE; 3], true), "{role:?}: another node");
                 SessionDrive::close(&*link);
                 sim.turns_until("the link's end", || session.faces_up() == 0);
                 assert_eq!(listed(), (vec![], vec![NODE, THIRD]), "{role:?}: unlinked");
+                assert!(!reaches(&[NODE; 4], false), "{role:?}: unlinked");
+                assert!(reaches(&[NODE; 4], true), "{role:?}: by its group now");
                 SessionDrive::close(&*third);
                 SessionDrive::close(&*member);
                 SessionDrive::close(&*session);
             }
+        });
+    }
+
+    /// A walk of the peers goes on from the place of the peer before it, so it reads the table once
+    /// whatever it holds: a link that came up behind it, in the place of one that ended, is no peer
+    /// of that walk, and one that stands is read once. The CONTROL is the next walk, which reads the
+    /// new link first. Turned red by a key that is not the place, as the face's id was, for which
+    /// each peer read was a search of the whole table (`wz_capi_port::SessionApi::next_peer`). Run
+    /// under each seed of `SEEDS`.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_walk_of_the_peers_goes_on_from_the_place_it_stood_at() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use wz_capi_port::SessionApi;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let session = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| {
+                    config.max_faces = 2;
+                    config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+                },
+                |_| {},
+            );
+            let endpoint = listened(&session).pop().expect("one port is bound");
+            let _turned = sim.beside(&session);
+            let dialled = |last: u8| {
+                sim.open_ip_on(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last)),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(last),
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                )
+            };
+            let next = |from| {
+                SessionApi::next_peer(&*session, from)
+                    .map(|(key, peer)| (key, peer.zid.as_slice()[0]))
+            };
+            let first = dialled(5);
+            let _first_turned = sim.beside(&first);
+            sim.turns_until("the first link", || session.faces_up() == 1);
+            let second = dialled(6);
+            let _second_turned = sim.beside(&second);
+            sim.turns_until("the second link", || session.faces_up() == 2);
+            let (at, node) = next(0).expect("the first link's peer");
+            assert_eq!(node, 5);
+            let (past, node) = next(at + 1).expect("the second link's peer");
+            assert_eq!(node, 6);
+            SessionDrive::close(&*first);
+            sim.turns_until("the first link's end", || session.faces_up() == 1);
+            let third = dialled(7);
+            let _third_turned = sim.beside(&third);
+            sim.turns_until("the third link", || session.faces_up() == 2);
+            assert_eq!(next(past + 1), None, "seed {seed}: behind the walk");
+            assert_eq!(next(0), Some((at, 7)), "CONTROL: seed {seed}: a new walk");
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*session);
         });
     }
 
@@ -6715,6 +6792,95 @@ mod alive_now {
         });
     }
 
+    /// A token a node holds in the group and at the end of a link answers a get once, whether the get
+    /// asks the link (a peer) or reads what the session knows of it (a client). The node is two
+    /// sessions of one zid, one in the group and one at the end of the link, whose first entity is the
+    /// token. The CONTROLs are the one id, the link's own token, and another member's token on the same
+    /// key, handed for itself. Turned red by a get that keeps nothing of what it was handed
+    /// (`Dispatch::admit_token`). Run under each seed of `SEEDS`, the clock standing still.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "listen"))]
+    #[test]
+    fn a_token_a_node_holds_in_a_group_and_at_a_link_answers_a_get_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use wz_session_core::WhatAmI;
+        const SHARED: &str = "demo/now/shared";
+        const OF_LINK: &str = "demo/now/link";
+        const NODE: u8 = 0xc5;
+        fn say<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+            engine: &crate::Session<L, C>,
+            key: &str,
+        ) -> Option<u32> {
+            let token = engine
+                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("the engine has liveliness");
+            engine.entity_id_of(token.id)
+        }
+        super::super::sim::each_seed(|seed| {
+            for whatami in [
+                WhatAmI::Client,
+                #[cfg(feature = "interest-answer")]
+                WhatAmI::Peer,
+            ] {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+                    |_| {},
+                );
+                let endpoint = listened(&session).pop().expect("one port is bound");
+                let _turned = sim.beside(&session);
+                let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let member = open_member_under(&sim, at(5), NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let another = open_member_under(&sim, at(7), 0xd7, |_| {}, |_| {});
+                let _another_turned = sim.beside(&another);
+                let dials = client_config()
+                    .with(|config| crate::CoopConfig {
+                        zid: config_zid(NODE),
+                        whatami,
+                        ..config
+                    })
+                    .dial(vec![endpoint]);
+                let policy = crate::engine::resolve_policy(&dials);
+                // A session answers its link's Interests where its policy says so.
+                #[cfg(feature = "interest-answer")]
+                let policy = {
+                    let mut policy = policy;
+                    policy
+                        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+                        .expect("a build that carries the answer");
+                    policy
+                };
+                let link = sim
+                    .open_ip_keyed(at(6), dials, policy, crate::OpenKeyIds::none())
+                    .expect("the link opens");
+                let _link_turned = sim.beside(&link);
+                let of_member = say(&member, SHARED);
+                assert_eq!(say(&link, SHARED), of_member, "CONTROL: one id");
+                say(&link, OF_LINK);
+                say(&another, SHARED);
+                sim.turns_until("the two members and the link", || {
+                    session.group_member_zids().len() == 2 && session.faces_up() == 1
+                });
+                sim.turns_to_rest();
+                let (issued, leg) = ask(&session, "demo/now/**", 0, None);
+                assert!(issued.is_ok(), "{whatami:?}: {issued:?}");
+                sim.turns_to_rest();
+                assert_eq!(keys(&leg), [OF_LINK, SHARED, SHARED], "{whatami:?}");
+                assert!(leg.lock().unwrap().ended, "{whatami:?}: every Final came");
+                SessionDrive::close(&*link);
+                SessionDrive::close(&*another);
+                SessionDrive::close(&*member);
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// Members that ask at once are each answered by the others alone: every one of them hears the
     /// answers to every Interest, and each has drawn the same id for its own. Turned red by a get
     /// asked under the id as the session drew it, or an answer read by it
@@ -6883,7 +7049,7 @@ mod mapped {
     /// read off the facts the row handed as it went. No read task runs, so each datagram is
     /// written on this thread before the call returns. CONTROL: the announcement names the key by
     /// the declaration too. Turned red by a retraction that reads the key's form off the tables
-    /// once the row and the declaration went (the whole key), or by `Retracting::wire_form`
+    /// once the row and the declaration went (the whole key twice), or by `Retracting::wire_form`
     /// dropping the rest's length.
     #[test]
     fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
@@ -6945,10 +7111,14 @@ mod mapped {
             told.iter().any(|datagram| carries(datagram, b"/tail")),
             "the retraction names the rest of the key"
         );
-        assert!(
-            told.iter()
-                .all(|datagram| !carries(datagram, b"mapped/k/tail")),
-            "and the key by the declaration, not whole"
+        let whole = told.iter().map(|datagram| {
+            let at = datagram.windows(b"mapped/k/tail".len());
+            at.filter(|bytes| *bytes == b"mapped/k/tail").count()
+        });
+        assert_eq!(
+            whole.sum::<usize>(),
+            1,
+            "and the key by the declaration, whole in the entity's declaration ahead of it alone"
         );
         SessionDrive::close(&*member);
     }

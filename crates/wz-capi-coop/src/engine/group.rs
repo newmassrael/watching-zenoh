@@ -59,7 +59,7 @@ use wz_session_core::multicast_reply_sink::MulticastReplySink;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::GroupStats;
 use wz_session_core::multicast_tx::{
-    multicast_tx_declaration, multicast_tx_interest, multicast_tx_publication,
+    multicast_tx_declaration_behind, multicast_tx_interest, multicast_tx_publication,
 };
 #[cfg(feature = "routing-namespace")]
 use wz_session_core::namespace::Namespace;
@@ -3139,6 +3139,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return self.publish_shm(put, key.mapping_id, suffix, buffer);
         }
         let mut droppable = false;
+        #[cfg(feature = "group-link-once")]
+        let mut bare = None;
+        #[cfg(feature = "group-link-once")]
+        let meta = self.actions.numbered_meta(
+            (key.mapping_id, suffix),
+            put.kind,
+            &wz_session_core::byte_run::RunRef::of(put.payload),
+            put.meta,
+            put.reliable,
+            &mut bare,
+        );
+        #[cfg(not(feature = "group-link-once"))]
+        let meta = put.meta;
         let sent = multicast_tx_publication(
             wz_session_core::declare_form::GroupKey {
                 mapping_id: key.mapping_id,
@@ -3146,7 +3159,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             },
             put.kind,
             put.payload,
-            put.meta,
+            meta,
             put.reliable,
             put.priority,
             |message| {
@@ -3724,6 +3737,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// (`SessionLinkActions::declare_form`).
     pub(super) fn declare_form(&self) -> DeclareQosExt {
         self.actions.declare_form()
+    }
+
+    /// Whether one frame of the group's link holds two messages whose texts take `text` bytes
+    /// together. Not under a namespace, which each message is read back alone to be sent under
+    /// (`Self::send_under`).
+    fn holds_together(&self, text: usize) -> bool {
+        #[cfg(feature = "routing-namespace")]
+        if self.actions.egress_namespace().is_some() {
+            return false;
+        }
+        self.actions.frame_holds(text)
     }
 
     /// What the session's egress rules answer of the message of `facts` the group is about to
@@ -5697,6 +5721,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
     let send = |message: &OutboundMessage<'_>| push.tells(message, telling);
     // The body a retraction names its key by, lent by the declaration until it is sent.
     let mut named = NamedKeyexpr::empty();
+    // The declaration a member must hold to be told `declaration`, and the bytes of both's texts.
+    let mut ahead = None;
     let declaration = match *change {
         Delta::Keyexpr(id, keyexpr) if told.declares_keyexprs() => {
             let Some(mapping_id) = core::num::NonZero::new(id) else {
@@ -5801,10 +5827,13 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             }
             return found_room(multicast_tx_interest(&interest_final(id), send));
         }
-        // A member told the retraction of an entity it was not announced (one declared before
-        // this join of the group) has nothing to retract, as a zenoh-pico peer that hears an
-        // undeclaration of an id it never heard does not: the group keeps no list of what it
-        // was told.
+        // The group keeps no list of what each member heard, and one may not have been announced the
+        // entity (declared before that member joined, or while the group had no room). The end of an
+        // id it does not hold ends zenoh-pico's transport
+        // (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`), so the
+        // declaration goes ahead of it, which a member that holds the entity takes as the one it
+        // holds. It names the key whole: such a member may not know the session's declaration of it
+        // either.
         Delta::EntityGone {
             kind,
             id,
@@ -5817,7 +5846,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             let Some(announced) = told.announced_id(what, id, gone.origin) else {
                 return true;
             };
-            // Judged by the whole key it was announced on, which the group was told it by.
+            // Judged by the whole key it was announced on, which the group was told it by, and with it
+            // the declaration ahead of it: a rule names one action for the two.
             #[cfg(feature = "access-acl-multicast")]
             if told_refused(
                 push,
@@ -5845,13 +5875,31 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             if named.name(key.mapping_id, suffix, bound).is_err() {
                 return true;
             }
+            let whole = kind.declared(announced, 0, Some(gone.key), gone.complete);
+            ahead = Some((whole, gone.key.len().saturating_add(suffix.len())));
             kind.retracted(announced, Some(named.ext()))
         }
         _ => return true,
     };
     // One the wire cannot carry is not sent.
-    let sent = multicast_tx_declaration(push.declare_form(), &declaration, send);
-    found_room(sent)
+    let tell = |ahead: Option<&LentDeclaration<'_>>, declaration: &LentDeclaration<'_>| {
+        let form = push.declare_form();
+        found_room(multicast_tx_declaration_behind(
+            form,
+            ahead,
+            declaration,
+            send,
+        ))
+    };
+    let mut ahead = ahead.as_ref();
+    // Two that share no frame go one behind the other, the end once the declaration found room.
+    if let Some((whole, _)) = ahead.filter(|(_, text)| !push.holds_together(*text)) {
+        if !tell(None, whole) {
+            return false;
+        }
+        ahead = None;
+    }
+    tell(ahead.map(|(whole, _)| whole), &declaration)
 }
 
 /// Tell the group whose face lies at `at` of `tables` and whose declarations are `told`, through
@@ -5892,14 +5940,15 @@ fn asked_on(asked: Asked, told: GroupDeclarations) -> bool {
 pub(super) type Gone<'t> = wz_session_control::GroupGone<&'t str>;
 
 /// What a group is told of the entity `facts` hands ([`Retracting`]): the traffic it took, its
-/// key whole and the form the peers were told that key by, which the row's declaration may have
-/// gone with.
+/// key whole, the form the peers were told that key by, which the row's declaration may have
+/// gone with, and whether a queryable answered for the whole of its key.
 #[cfg(any(wz_told_at_once, test))]
 pub(super) fn gone_of<K: KeyBacking>(facts: &Retracting<K>) -> Gone<'_> {
     Gone {
         origin: facts.origin(),
         key: facts.key(),
         wire: facts.wire_form().into(),
+        complete: facts.complete(),
     }
 }
 

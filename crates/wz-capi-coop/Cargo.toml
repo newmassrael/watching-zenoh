@@ -1195,6 +1195,15 @@ reader-never-waits = [
 # its faces is up. Without it each put to the groups is decided by a take of the session, and the
 # keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
+# A put or a delete the session sends both on a link and to a group told once by a node that hears it
+# both ways (`src/engine/two_ways.rs`), for a session whose policy of the same name is on: one number
+# goes on both copies, and of a node the session hears both ways the copy that comes first is handed
+# on. Off, no message carries a number and each copy is handed on, as zenoh-pico hands them.
+group-link-once = [
+    "multicast-beside-unicast",
+    "wz-session-core/group-link-once",
+    "wz-session-core/carries-group-link-once",
+]
 # The Pushes of one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read keeps the bytes before the body of
 # one Push it read, and hands each that says the same but for its key and its body, with what its own

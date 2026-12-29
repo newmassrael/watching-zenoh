@@ -311,6 +311,9 @@ fn main() {
         // zero) to match the wz Push::default() shape.
         .allowlist_type("_z_n_msg_push_t")
         .allowlist_function("_z_push_encode")
+        // The Push reader, whose extension callback passes over an id it does not know:
+        // `layer3_push.rs` hands it a Push that carries wz's own.
+        .allowlist_function("_z_push_decode")
         // R103 — OAM Layer 3 byte-compare. Self-flag-dispatch
         // variant (header.enc 2-bit field selects UNIT/ZINT/ZBUF
         // inner body); R92 wz authoring + R88 variant-default-

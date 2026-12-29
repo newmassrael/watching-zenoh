@@ -130,8 +130,9 @@ token-cell = { version = "2", default-features = false }
 # KeepAlive and the Push the batches are made of, and for the decode a participant reads a
 # frame's Push records with (`zenoh_push_put_chain.rs`), and for the admission a participant reads a
 # Push and a Response whose extension's length disagrees with its fields with
-# (`zenoh_ext_body_extent.rs`). The `wz` crate above is built on it, so it adds nothing to the graph.
-wz_session_core = { package = "wz-session-core", path = "../../crates/wz-session-core", features = ["pubsub-ts-stack", "codec-frame", "codec-keep-alive", "codec-push", "codec-response"] }
+# (`zenoh_ext_body_extent.rs`), and for the Push whose number upstream's codec passes over
+# (`zenoh_push_put_chain.rs`). The `wz` crate above is built on it, so it adds nothing to the graph.
+wz_session_core = { package = "wz-session-core", path = "../../crates/wz-session-core", features = ["pubsub-ts-stack", "codec-frame", "codec-keep-alive", "codec-push", "codec-response", "group-link-once"] }
 
 # The engine wz's `zenoh` runs its sessions on, its crate's default. Only the tests that open a
 # session run on it; the rest compare what no engine touches.
