@@ -2830,7 +2830,8 @@ fn transfers_are_told_apart_by_their_key() {
 /// is told of at once, the other receiver of the message getting the rest of it; and it is told
 /// that the message is given up once the session takes its puts again. Turned red by the
 /// `PeerStalled` arm of `receiver_due` in `sending.rs`, by `owed_piece` putting to a
-/// receiver that waits, or by a last word let go of as it is not taken (`Endpoint::said`).
+/// receiver that waits, by a last word let go of as it is not taken (`Endpoint::said`), or by
+/// one with no time to be put again at (`Endpoint::hold_up`).
 #[test]
 fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
     let mut net = Net::of(ASKED, 2);
@@ -2849,7 +2850,7 @@ fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
     assert!(net.is_over());
     assert_eq!(net.ids(Class::Abort).len(), 0, "the abort was not taken");
     net.stuck.clear();
-    net.drive();
+    net.run(10);
     assert_eq!(net.ids(Class::Abort).len(), 1, "put once it is taken");
     net.drive();
     assert_eq!(net.ids(Class::Abort).len(), 1, "and once");

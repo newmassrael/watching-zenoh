@@ -789,7 +789,7 @@ impl<'w> Endpoint<'_, 'w> {
                 if receiver.peer.is_over() {
                     receiver.owed = Duties::default();
                     if other == of {
-                        self.keep_last_word(of, to_all);
+                        self.keep_last_word(of, to_all, now_ms);
                     }
                 }
                 continue;
@@ -822,7 +822,7 @@ impl<'w> Endpoint<'_, 'w> {
     /// Keep the word that its message was given up for the receiver at `of`, whose message is over
     /// without it. A program that gives up more messages than the endpoint has receivers while none
     /// of their words is taken leaves the last of them to the receiver's own lease.
-    fn keep_last_word(&mut self, of: usize, to_all: bool) {
+    fn keep_last_word(&mut self, of: usize, to_all: bool, now_ms: u64) {
         let Some(receiver) = self.receivers.held(of) else {
             return;
         };
@@ -838,6 +838,7 @@ impl<'w> Endpoint<'_, 'w> {
         };
         if let Some(empty) = self.last_words.iter_mut().find(|slot| slot.is_none()) {
             *empty = Some(word);
+            self.hold_up(now_ms);
         }
     }
 
@@ -872,6 +873,7 @@ impl<'w> Endpoint<'_, 'w> {
         if let Some(word) = self.last_words.held_mut(at) {
             word.waits = true;
         }
+        self.hold_up(now_ms);
         for of in 0..self.receivers.len() {
             if !self.holds_nothing(of) {
                 continue;

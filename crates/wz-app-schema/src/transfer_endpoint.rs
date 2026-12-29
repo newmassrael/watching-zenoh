@@ -497,8 +497,8 @@ pub struct Endpoint<'s, 'w> {
 /// every field of a layout, which is more than the fields of a record are.
 pub const ANSWER_SAMPLE_BYTES: usize = 15 * crate::layout_table::MAX_FIELDS;
 
-/// How long an answer the session had no room for waits to be put again, where the endpoint is not
-/// polled sooner.
+/// How long an answer, or the word of a message that is over, waits to be put again where the
+/// session had no room for it and the endpoint is not polled sooner.
 const HELD_UP_MS: u64 = 10;
 
 /// Until when an endpoint puts nothing of the messages it sends: its quiet time, which keeps its
@@ -858,7 +858,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         self.tell_time(now_ms);
         // No message waits on an answer held up, so it has a time of its own to be put again at.
         if let (Outcome::Later, Some(Owed::Reply(_) | Owed::Word(..))) = (outcome, self.written) {
-            self.held_up_until = Some(now_ms.saturating_add(HELD_UP_MS));
+            self.hold_up(now_ms);
         }
         match self.written.take() {
             None => {}
@@ -869,6 +869,11 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome, now_ms),
             Some(Owed::Rest(at, listener)) => self.rest_put(at, listener, outcome, now_ms),
         }
+    }
+
+    /// What the session had no room for just now, and no message waits on, is to be put again.
+    fn hold_up(&mut self, now_ms: u64) {
+        self.held_up_until = Some(now_ms.saturating_add(HELD_UP_MS));
     }
 
     /// What is to be put next.
