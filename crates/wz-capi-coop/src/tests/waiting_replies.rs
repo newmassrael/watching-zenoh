@@ -345,7 +345,13 @@ fn a_reply_that_may_be_dropped_waits_as_long_as_such_a_put() {
             );
             sim.read_full_stack_at(Some(1));
             sim.steps_with_time(&engine, 1, "the answer to be read", || {
-                assert_eq!(engine.faces_up(), 1, "the link stays, {of}");
+                assert_eq!(
+                    engine.faces_up(),
+                    1,
+                    "the link stays, {of}: {} us, {} expired",
+                    sim.clock().now_us() - began,
+                    engine.answers_expired()
+                );
                 heard_of(&router, RID).2 == 1
             });
             assert_eq!(
@@ -656,12 +662,12 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
         let handed = |count: usize| told.lock().unwrap().len() == count;
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
-        router.send(Command::Query(RID, "demo/short/a"));
+        router.send(asks(RID, "demo/short/a"));
         sim.steps_with_time(&engine, 1, "the wait to be spent", || {
             handed(1) && engine.answers_expired() > 0
         });
-        other.send(Command::Query(RID, "demo/short/b"));
-        router.send(Command::Query(RID + 1, "demo/short/c"));
+        other.send(asks(RID, "demo/short/b"));
+        router.send(asks(RID + 1, "demo/short/c"));
         sim.steps_until(&engine, 0, "each later query to be answered", || {
             handed(3) && heard_of(&other, RID).2 == 1
         });
@@ -1246,6 +1252,7 @@ fn a_queryable_undeclared_beside_its_own_waiting_reply_answers_to_its_end() {
         sim.steps_until(&engine, 0, "the link to be up", || engine.faces_up() == 1);
         let told = Told::default();
         let (into, clock) = (told.clone(), sim.clock());
+        sim.reads_for_itself(true);
         let session = EngineHold::downgrade(&engine);
         let answers = QueryableSink::shared(move |query, row, _queryable| {
             let engine = session.upgrade().expect("the session answering its query");
@@ -1524,7 +1531,7 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         });
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
-        router.send(Command::Query(RID, "demo/held/a"));
+        router.send(asks(RID, "demo/held/a"));
         sim.steps_until(&engine, 0, "the query to be kept", || {
             kept.lock().unwrap().is_some()
         });
@@ -1919,68 +1926,61 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
     });
 }
 
-/// The program's blocking puts behind an answer its link refused: once the link has room they go, each to
-/// every peer, and the answer's end with them, the session owing nothing with no time passed. Turned red by
-/// a read left to wait for a send that is over.
-#[cfg(all(feature = "listen", feature = "threads", wz_runtime_link_owes))]
+/// The end of an answer the read finds due while a put of the program is inside its write of the same link
+/// leaves once that write is over: the read found the link's place held and left it there, and the reads
+/// after write it, the clock standing still. The CONTROL is that the read found the place held. Turned red
+/// by a step of no wait that passes over a link whose reader waits for its place, once the send that held it
+/// let go (`wz_runtime_coop::faces::SiteFacts::read_counted`).
+#[cfg(all(
+    feature = "listen",
+    wz_place_waits,
+    not(wz_dial_alone),
+    wz_runtime_link_owes
+))]
 #[test]
 fn an_answers_end_leaves_as_the_puts_beside_it_do() {
-    use std::time::{Duration, Instant};
-    use wz_capi_port::WireKey;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use wz_capi_port::{SessionDrive, WireKey};
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::qos::CongestionControl;
-    use wz_session_core::WhatAmI;
-    /// More of them than a link with no room takes.
-    const PUTS: u8 = 64;
-    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    /// More steps than the session needs to read a query it was sent.
+    const STEPS: usize = 64;
     each_seed(|seed| {
-        for round in 0..8 {
-            let sim = Sim::new(seed);
-            let peer =
-                |at, zid| sim.tcp_stand_in_announcing(at, zid, WhatAmI::Peer, CatchAll::Held);
-            let (asker, other) = (peer(STAND_IN_AT, ROUTER_ZID), peer(beside, 0xc9));
-            let (engine, told) = answering(&sim, &[STAND_IN_AT, beside]);
-            asked(&sim, &engine, &asker, &told);
-            let puts = engine.clone();
-            let program = std::thread::spawn(move || {
-                let opts = PublishOptions::put().with_congestion_control(CongestionControl::Block);
-                (0..PUTS)
-                    .map(|number| {
-                        let value = [number; LONG];
-                        puts.publish_on_wire_all("demo/down", &WireKey::literal(), &value, &opts)
-                    })
-                    .all(|made| made.is_ok())
-            });
-            let step = || {
-                wz_capi_port::SessionDrive::step_once(&*engine, 0).expect("the session steps");
-                sim.turn();
-            };
-            // The read turns while the program's thread waits for the link, then while it has room.
-            let steps_while = |on: &dyn Fn() -> bool| {
-                let bound = Instant::now() + Duration::from_secs(5);
-                while on() && Instant::now() < bound {
-                    step();
-                    std::thread::yield_now();
+        let sim = Sim::new(seed);
+        let asker = Rc::new(sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held));
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.steps_until(&engine, 0, "the link to be up", || engine.faces_up() == 1);
+        sim.rest(&engine);
+        let held = Rc::new(Cell::new(false));
+        {
+            let (engine, asker, held) = (engine.clone(), asker.clone(), held.clone());
+            let mut asked = false;
+            sim.beside_stream_writes(move || {
+                if core::mem::replace(&mut asked, true) {
+                    return;
                 }
-                assert!(!on(), "round {round}, seed {seed:#x}");
-            };
-            steps_while(&|| other.seen(|s| s.samples.is_empty()));
-            for _ in 0..20 {
-                step();
-            }
-            sim.give_room(STAND_IN_AT);
-            steps_while(&|| !program.is_finished());
-            assert!(
-                program.join().expect("the program's thread ends"),
-                "seed {seed:#x}"
-            );
-            sim.rest(&engine);
-            assert_eq!(heard_of(&asker, RID).2, 1, "round {round}, seed {seed:#x}");
-            for peer in [&asker, &other] {
-                let heard = peer.seen(|s| s.samples.clone());
-                let heard = heard.iter().map(|(_, value)| value[0]);
-                assert!(heard.eq(0..PUTS), "round {round}, seed {seed:#x}");
-            }
+                // No queryable of the session answers it, so its end is all the read owes.
+                asker.send(Command::Query(RID, "demo/none"));
+                super::sim::turn_beside();
+                for _ in 0..STEPS {
+                    SessionDrive::step_once(&*engine, 0).expect("the session steps");
+                }
+                held.set(engine.face_waits_for_place(0));
+            });
         }
+        // Express, so the put is written by its own call.
+        engine
+            .publish_on_wire_all(
+                "demo/down",
+                &WireKey::literal(),
+                b"down",
+                &PublishOptions::put().with_express(true),
+            )
+            .expect("the link takes the put");
+        sim.stop_beside_stream_writes();
+        assert!(held.get(), "CONTROL, seed {seed:#x}");
+        assert_eq!(heard_of(&asker, RID).2, 0, "CONTROL, seed {seed:#x}");
+        sim.rest(&engine);
+        assert_eq!(heard_of(&asker, RID), (0, 0, 1), "seed {seed:#x}");
     });
 }
