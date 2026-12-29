@@ -158,7 +158,7 @@ impl GetRoom {
     /// What the columns are to be told at `now_us`, none waiting after: `false` when a get left
     /// the table, `true` when none did and the wait is over; `None` when there is nothing to tell.
     pub(super) fn take(&mut self, now_us: u64) -> Option<bool> {
-        let told = self.told_by() <= now_us;
+        let told = self.told_by() != Self::NONE && self.told_by() <= now_us;
         #[cfg(feature = "group")]
         if told {
             self.tells_by_us = Self::NONE;
