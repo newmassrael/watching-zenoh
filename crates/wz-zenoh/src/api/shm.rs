@@ -213,6 +213,7 @@ pub(crate) mod transport {
     /// back when the frame is not sent, and kept for the receiver when it is.
     #[cfg(test)]
     mod reservation_tests {
+        use wz_session_core::extshm::ShmResolver as _;
         use wz_shm_host::shm_reader::ShmReaderResolver;
         use zenoh_core::Wait;
         use zenoh_shm::api::provider::shm_provider::{
@@ -345,11 +346,9 @@ pub(crate) mod transport {
             let reservation = handle.reserve_for_receiver();
             let descriptor = reservation.descriptor();
             reservation.commit();
-            let received = ShmReaderResolver::global()
-                .read(&descriptor)
+            let bytes = ShmReaderResolver::global()
+                .resolve_shared(&descriptor)
                 .expect("the receiver reads the descriptor");
-            let received = ReceivedBuffer::new(received);
-            let bytes = RxBytes::shared(std::sync::Arc::new(received), 0..64).expect("the whole");
             let mut message = payload_of(&bytes).expect("the buffer itself");
 
             let other = bytes.clone();
