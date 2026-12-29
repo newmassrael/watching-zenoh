@@ -6461,13 +6461,15 @@ mod alive {
     /// A token a member says again with each of its JOINs is told once, whether the repeat answers no
     /// Interest, the initial one, this session's ask or its subscriber's, and one another member
     /// says on the same key, under the same id or its own, is told for that member. The same id said
-    /// on another key is told to no subscriber and once to the log. The CONTROL is that key said
-    /// under an id of its own. Turned red by a repeat of an id bound anew
+    /// on another key is a token of its own, of a member that started again: it is told, and the one
+    /// the id named is told gone where no other says its key, at once, or, said in an answer, once
+    /// the answer ends without it. The CONTROL is that key said
+    /// under an id of its own. Turned red by a repeat of an id bound anew, or by the first key kept
     /// (`RemoteTokens::told_declared`). Run under each seed of `SEEDS`.
     #[test]
     fn a_token_a_member_says_again_with_each_join_is_told_once() {
         use crate::tests::warnings;
-        use LivelinessSampleKind::Put;
+        use LivelinessSampleKind::{Delete, Put};
         const MEMBER: u8 = 9;
         const NEXT: u8 = 10;
         const OTHER: &str = "demo/alive/other";
@@ -6538,13 +6540,21 @@ mod alive {
                 drop(warnings::take());
                 says(MEMBER, 6, 4, OTHER);
                 turns.for_ms(50);
-                assert_eq!(taken(&heard), [], "another key under the id, {answers:?}");
-                let mut told = warnings::take();
-                told.retain(|line| line.contains("again on another key"));
-                assert_eq!(told.len(), 1, "{told:?}");
-                says(MEMBER, 7, 6, OTHER);
+                let other = (Put, OTHER.to_owned());
+                assert_eq!(taken(&heard), core::slice::from_ref(&other), "{answers:?}");
+                says(MEMBER, 7, 4, OF_THREE);
                 turns.for_ms(50);
-                assert_eq!(taken(&heard), [(Put, OTHER.to_owned())], "CONTROL");
+                let mut told = vec![(Delete, OTHER.to_owned()), (Put, OF_THREE.to_owned())];
+                if matches!(answers, Answers::Ask | Answers::Subscriber) {
+                    told.remove(0);
+                }
+                assert_eq!(taken(&heard), told, "{answers:?}");
+                let mut kept = warnings::take();
+                kept.retain(|line| line.contains("again on another key"));
+                assert_eq!(kept.len(), 0, "{kept:?}");
+                says(MEMBER, 8, 6, OTHER);
+                turns.for_ms(50);
+                assert_eq!(taken(&heard), [other], "CONTROL");
                 SessionDrive::close(&*session);
             }
         });
