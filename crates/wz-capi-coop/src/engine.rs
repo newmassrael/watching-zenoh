@@ -14768,7 +14768,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report: &link_report::ReportedLegs<'_>,
         reached: Option<filter_scope::GroupPlaces>,
     ) {
-        for (at, group) in groups_of(&self.faces).placed() {
+        for group in groups_of(&self.faces).joins() {
+            let at = group.at();
             if !reached.is_none_or(|reached| reached.contains(at)) {
                 continue;
             }
@@ -21854,13 +21855,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_ms = core.0.engine.clock.now_us() / 1000;
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
-            .placed()
+            .joins()
             // A join that ended is closed with its last counts as its end is read
             // (`EngineState::read_group_end`), and stays in its row until the group is joined again.
-            .filter(|(_, group)| !group.has_ended())
-            .filter_map(|(at, group)| {
+            .filter(|group| !group.has_ended())
+            .filter_map(|group| {
                 let (metrics, departed) = group.registry_partitions()?;
-                Some((at, metrics, departed))
+                Some((group.at(), metrics, departed))
             })
             .collect();
         core.0.engine.face_stats.as_mut().map(|stats| {
@@ -24972,7 +24973,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && (!reach.addresses_a_node()
                         || (query.is_some() && reach.fallback_node().is_some()))
                     && link_sets::may_reach_a_group(links)
-                    && groups_of(&core.faces).placed().next().is_some();
+                    && groups_of(&core.faces).joins().next().is_some();
                 // A query is asked of the faces its target names (`narrow_to_target`): one that states
                 // none goes to the one peer that covers its key, where the session knows of one and
                 // has another to ask, and to nobody more where that peer goes before it answers.
@@ -25478,9 +25479,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .groups_reached(reach)
                         .is_none_or(|reached| reached.contains(at));
                     let group = groups_of(&core.faces)
-                        .placed()
-                        .find(|(placed, _)| *placed == at && reached)
-                        .map(|(_, group)| group);
+                        .joins()
+                        .find(|group| group.at() == at && reached);
                     // The node whose answers alone a get that falls back takes, none where it takes
                     // every member's.
                     let only = reach.answers_only_of();
@@ -30630,8 +30630,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let reaches = reaches
             || groups_of(&core.faces)
-                .placed()
-                .any(|(_, group)| group.member_count() > 0);
+                .joins()
+                .any(|group| group.member_count() > 0);
         if !reaches {
             core.engine.get_room.awaits_node();
         }
@@ -30752,8 +30752,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if u64::from(engine.get_room.nodes_came()) != since & u64::from(u32::MAX)
                 && wz_session_core::session_zid::SessionZid::new(node).is_ok_and(|node| {
                     groups_of(&held.0.faces)
-                        .placed()
-                        .any(|(_, group)| group.holds_member(&node))
+                        .joins()
+                        .any(|group| group.holds_member(&node))
                 })
             {
                 return true;

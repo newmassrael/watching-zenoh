@@ -73,7 +73,7 @@ impl Session {
     fn give(&self, index: usize) {
         // SAFETY: the bytes are the holder's until they are given.
         let theirs = unsafe { &*self.bytes_in(index) };
-        assert!(theirs.iter().all(|&byte| byte == THEIRS), "{index}");
+        assert!(*theirs == *vec![THEIRS; theirs.len()], "{index}");
         self.memory.get().give_place(self.place(index));
     }
 
@@ -589,39 +589,36 @@ fn what_a_cache_says_it_keeps_is_what_its_samples_take() {
 }
 
 /// Caches put into from several threads while subscribers come and go keep their newest without a hole,
-/// and each subscriber's bytes are its own while it is there. Turned red by a sample moved, or a place
-/// joined, outside the memory's lock.
+/// and each subscriber's bytes are its own while it is there, whatever order the threads take the
+/// memory's lock in. The CONTROL is that the caches borrow the subscribers' places before they come.
+/// Turned red by a sample moved, or a place joined, between two takes of the memory's lock.
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "thousands of puts; the other tests read the same bodies"
+    ignore = "thousands of schedules; the other tests read the same bodies"
 )]
 fn subscribers_come_and_go_while_several_threads_put() {
-    const PUTS: u32 = 1_500;
-    let session = Session::of(3, 256 * 1024);
-    let caches = [4_000, 900, 60].map(|size| (session.declare(PUTS as usize), size));
-    let together = std::sync::Barrier::new(caches.len() + 1);
-    std::thread::scope(|threads| {
+    use wz_host_sync::model::{check, scope};
+    /// The samples each cache is put, all but the last before the threads run.
+    const PUTS: u32 = 24;
+    check(|| {
+        let session = Session::of(1, 32 * 1024);
+        let caches = [4_000, 60].map(|size| (session.declare(PUTS as usize), size));
         for (cache, size) in &caches {
-            let together = &together;
-            threads.spawn(move || {
-                together.wait();
-                for sn in 0..PUTS {
-                    put(cache, sn, *size);
-                }
-            });
+            (0..PUTS - 1).for_each(|sn| put(cache, sn, *size));
         }
-        together.wait();
-        for turn in 0..60 {
-            session.hold(turn % 3);
-            session.hold((turn + 1) % 3);
-            session.give((turn + 1) % 3);
-            session.give(turn % 3);
+        assert!(session.is_borrowing(), "CONTROL");
+        scope(|threads| {
+            for (cache, size) in &caches {
+                threads.spawn(move || put(cache, PUTS - 1, *size));
+            }
+            session.hold(0);
+            session.give(0);
+        });
+        for (cache, size) in &caches {
+            let kept = kept(&session, cache, *size);
+            assert_eq!(kept, newest(PUTS, kept.len()), "{size}");
+            assert!(!kept.is_empty());
         }
     });
-    for (cache, size) in &caches {
-        let kept = kept(&session, cache, *size);
-        assert_eq!(kept, newest(PUTS, kept.len()), "{size}");
-        assert!(!kept.is_empty());
-    }
 }
