@@ -2070,7 +2070,9 @@ choice WZ_POLICY_WRITE_FILTER_SCOPE
 	  session sends every write to every link. A peer that has not said it told all
 	  it holds of what the filter asks may have a match on its way, so until its
 	  answer ended the write is sent, and it is held back for want of a match from
-	  then on; a matching status counts what was declared alone. `link` adds an
+	  then on; a matching status counts what was declared alone. A peer on a link
+	  that may lose a declaration with neither end told, as a `udp` one, never
+	  counts as having told all it holds, so no write is held back from it. `link` adds an
 	  answer per link: a unicast link is sent the write only when its peer declared
 	  a matching subscriber (for a querier, a matching queryable) or has not ended
 	  its answer, and a group whose members
