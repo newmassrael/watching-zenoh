@@ -352,6 +352,11 @@ struct Shared {
     /// The run [`after_final`] ended for want of room on a link, so the next one is that run again.
     /// Written by those runs alone, of which a session has one at a time until it is through.
     comes_again: AtomicBool,
+    /// How many answers [`after_final`] and [`after_short`] are to run for yet.
+    finals: AtomicU32,
+    /// An answer is left to those runs, the session having no place to tell of its link's room
+    /// ([`Shared::tells_of_room`]).
+    behind_finals: AtomicBool,
     /// The cache is dropped and its last sends ran out of time: what a link has no room for is given up.
     out_of_time: AtomicBool,
     /// What stands for the links of the answers at the first places, one each.
@@ -1381,10 +1386,28 @@ impl Shared {
     unsafe fn end(self: &Arc<Self>, query: *const z_loaned_query_t, told: Told) -> Settled {
         let whole = told.is_whole();
         let node = if whole { &self.after } else { &self.short };
+        // Counted before the session has it, whose run of it may come at once.
+        self.finals.fetch_add(1, Ordering::SeqCst);
         if self.runs_after(query, node.get()) != Z_OK {
             self.end_answer(!whole);
+            self.final_ran();
         }
         Settled::ended(told)
+    }
+
+    /// What was to run behind the final of an answer ran, or never will: the session has the place it
+    /// took, for the answers left to it ([`Self::tells_of_room`]).
+    fn final_ran(self: &Arc<Self>) {
+        self.finals.fetch_sub(1, Ordering::SeqCst);
+        if !self.behind_finals.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        // Let go of before the answers are gone on with.
+        let turn = locked(&self.line).asks_again();
+        if turn {
+            // SAFETY: the turn is this thread's.
+            self.with_turn(|room| unsafe { self.go_on(room) });
+        }
     }
 
     /// Whether the program dropped the cache, after which nothing of its storage is read.
@@ -1494,13 +1517,23 @@ impl Shared {
         Settled::ended(told)
     }
 
-    /// Whether the session tells this once the link `query` came on has room ([`after_room`]).
+    /// Whether the session tells this once the link `query` came on has room ([`after_room`]), or, where
+    /// it waits for as many queries as it can, runs what makes a place for that one ([`Self::final_ran`]).
     ///
     /// # Safety
     /// `query` is a live loaned query.
     unsafe fn tells_of_room(self: &Arc<Self>, query: *const z_loaned_query_t) -> bool {
-        // Refused as waited for already: another link's room came first, and this one's comes yet.
-        matches!(self.runs_after(query, self.room.get()), Z_OK | Z_EINVAL)
+        match self.runs_after(query, self.room.get()) {
+            // Refused as waited for already: another link's room came first, and this one's comes yet.
+            Z_OK | Z_EINVAL => true,
+            ZEXT_ERR_BUSY => {
+                // Said before they are counted, as one that runs meanwhile counts itself off before it
+                // reads this.
+                self.behind_finals.store(true, Ordering::SeqCst);
+                self.finals.load(Ordering::SeqCst) != 0
+            }
+            _ => false,
+        }
     }
 
     /// Leave `answer`, a reply of which the session refused at `cut`, until its link has room, or
@@ -1691,7 +1724,13 @@ unsafe extern "C" fn after_short(context: *mut c_void) {
 /// `context` is a share of the state, left to this until its last run.
 unsafe fn after_answer(context: *mut c_void, cut: fn(&Shared) -> bool) {
     let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
-    let comes = crate::ffi::catch(|| shared.run_after_final(cut(&shared)));
+    let comes = crate::ffi::catch(|| {
+        // The first run of the answer, whose place in the session is another query's now.
+        if !shared.comes_again.load(Ordering::Relaxed) {
+            shared.final_ran();
+        }
+        shared.run_after_final(cut(&shared))
+    });
     // The share is the next run's where the session makes one.
     if !matches!(comes, Some(true)) {
         drop(ManuallyDrop::into_inner(shared));
@@ -1893,6 +1932,8 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             }),
             releasing: AtomicUsize::new(0),
             comes_again: AtomicBool::new(false),
+            finals: AtomicU32::new(0),
+            behind_finals: AtomicBool::new(false),
             out_of_time: AtomicBool::new(false),
             lanes: Lanes::new(links, Lane::new),
             // The loan's words, copied as a C program copies the struct its header declares.
@@ -2929,6 +2970,117 @@ mod tests {
                     .push((code, told));
             }
             *by.asked.lock().expect("no test failed in it") = Some((answer, kept));
+        }
+
+        /// Keep each query, to be ended by the test.
+        unsafe extern "C" fn keeps(query: *const z_loaned_query_t, context: *mut c_void) {
+            let kept = &*context.cast_const().cast::<std::sync::Mutex<Vec<Kept>>>();
+            kept.lock()
+                .expect("no test failed in it")
+                .extend(Kept::of(query));
+        }
+
+        /// Where the session waits for as many queries as it can, each the cache's own whose final has
+        /// not left, an answer whose link has no room is not given up, and one that a freed place begins is
+        /// not sent by whoever freed it, a put of the program's as likely as any: both are answered whole
+        /// once those finals left. The CONTROL is that the session refuses to tell of a room. Turned red by
+        /// that refusal taken for a link that is gone, by whoever frees a place answering while the session
+        /// has none for the room, or by an answer that no run comes for.
+        #[test]
+        fn a_session_that_waits_for_all_it_can_goes_on_with_each_answer() {
+            const MOST_QUERIES: usize = wz_session_core::after_answer::MOST_QUERIES;
+            // SAFETY: handles of this frame, over sessions of the world's, let go of below; what the
+            // queryable is lent outlives it.
+            unsafe {
+                let served = Served::new();
+                let shared = served.shared();
+                let kept = Box::<std::sync::Mutex<Vec<Kept>>>::default();
+                let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                let context = core::ptr::from_ref(&*kept).cast_mut().cast();
+                assert_eq!(
+                    z_closure_query(&mut closure, Some(keeps), None, context),
+                    Z_OK
+                );
+                let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_queryable(
+                        z_session_loan(served.session.place()),
+                        &mut queryable,
+                        z_view_keyexpr_loan(&view(BY_HAND)),
+                        z_closure_query_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                served.world.turns_to_rest();
+                let refused = served.asks(BY_HAND);
+                served.world.turns_to_rest();
+                let mut finals = Vec::new();
+                for _ in 0..MOST_QUERIES {
+                    let _get = served.asks(BY_HAND);
+                    served.world.turns_to_rest();
+                }
+                let mut queries = core::mem::take(&mut *kept.lock().expect("no test failed in it"));
+                assert_eq!(queries.len(), MOST_QUERIES + 1, "CONTROL: each is kept");
+                let query = queries.remove(0);
+                for of in queries {
+                    if let Some(cache) = locked(&shared.cache).as_mut() {
+                        cache.begin_no_frame();
+                    }
+                    let settled = shared.end(of.loan(), Told::short());
+                    finals.push((of, settled));
+                }
+                assert_eq!(
+                    shared.runs_after(query.loan(), shared.room.get()),
+                    ZEXT_ERR_BUSY,
+                    "CONTROL: the session has no place for the room"
+                );
+
+                let taken = || {
+                    locked(&shared.cache)
+                        .as_mut()
+                        .and_then(|of| of.take_place())
+                };
+                let answer = taken().expect("a place");
+                shared.begin(answer, query.loan());
+                let turn = locked(&shared.line).line_up(answer, || None::<(Kept, ())>);
+                assert_eq!(turn, LinedUp::Turn, "CONTROL: no answer is under way");
+                shared.wait_for_room(answer, query, None);
+                shared.with_turn(|room| shared.go_on(room));
+                served.world.turns_to_rest();
+                assert_eq!(refused.told(), [0; 3], "given up");
+
+                let freed = taken().expect("a place");
+                assert_eq!(core::iter::from_fn(taken).count(), MOST_ANSWERS - 2);
+                let gets = [served.ask(), served.ask()];
+                let told = || gets.each_ref().map(|get| get.told());
+                assert_eq!(told(), [[0; 3]; 2], "CONTROL: they wait");
+                if let Some(cache) = locked(&shared.cache).as_mut() {
+                    cache.leave_answer(freed, true);
+                }
+                let sent = served.world.sends_of(&served.session);
+                shared.place_came();
+                assert_eq!(
+                    served.world.sends_of(&served.session),
+                    sent,
+                    "answered by whoever freed the place"
+                );
+
+                for (of, settled) in finals {
+                    of.let_go(settled);
+                }
+                served
+                    .world
+                    .turns_until("the answers left to the finals", || {
+                        served.ended.load(Ordering::Relaxed) == MOST_QUERIES + 3
+                    });
+                for get in [&refused, &gets[0], &gets[1]] {
+                    assert_eq!(get.told()[..2], [1, 0], "the frame, and no error");
+                }
+                drop(shared);
+                z_queryable_drop(z_queryable_move(&mut queryable));
+                served.end();
+            }
         }
 
         /// Whatever of the library puts in a run goes on past the count of the run's puts, though every
