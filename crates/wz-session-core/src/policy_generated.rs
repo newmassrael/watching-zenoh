@@ -2873,10 +2873,12 @@ impl Default for EstablishmentFailure {
 /// link, and its close has none to end. What the program declared meanwhile goes out in
 /// each link's first replay. A write made meanwhile is answered as on a session with no
 /// link where the session dials, and as on one whose listener waits for a peer where it
-/// only listens. `dials-at-first-run` has the open bind the listeners and join the groups,
-/// and fail where one it requires does not come up, and leaves the dials to the first step,
-/// as `at-first-run` leaves all three: a peer reaches the session and a write is taken from
-/// the open on, and no endpoint is waited for.
+/// only listens. A get made before the session's dials and groups have come up or been
+/// given up is told so by an error reply at its end (`get-tells-cut-short`), under
+/// `dials-at-first-run` too. `dials-at-first-run` has the open bind the listeners and join
+/// the groups, and fail where one it requires does not come up, and leaves the dials to the
+/// first step, as `at-first-run` leaves all three: a peer reaches the session and a write
+/// is taken from the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
