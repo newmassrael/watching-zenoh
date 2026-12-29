@@ -773,6 +773,27 @@ fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueC
     )
 }
 
+/// The waits of a congested queue a config's document states, in microseconds, each none where it
+/// states none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StatedWaits {
+    /// `transport/link/tx/queue/congestion_control/drop/wait_before_drop`.
+    pub(crate) before_drop_us: Option<u64>,
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`.
+    pub(crate) before_close_us: Option<u64>,
+}
+
+impl StatedWaits {
+    /// `queue` with each wait the document states in the place of its own.
+    fn over(self, queue: TxQueueConf) -> TxQueueConf {
+        TxQueueConf {
+            wait_before_drop_us: self.before_drop_us.unwrap_or(queue.wait_before_drop_us),
+            wait_before_close_us: self.before_close_us.unwrap_or(queue.wait_before_close_us),
+            ..queue
+        }
+    }
+}
+
 // --- ABI structs (session owned = pico rc `{ void* _val; void* _cnt }`) ----
 
 /// Owned session (pico `z_owned_session_t`, 16 B rc). `_val` carries the place of our
@@ -6906,6 +6927,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         .kept(reading.endpoints.listen_rows.iter().copied())
         .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?;
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
+    let tx_queue = cfg.policies.document_waits().over(tx_queue);
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -11315,6 +11337,36 @@ mod build_numbers {
         assert_eq!(
             pico_link_policy(&resolved.policy, &resolved.limits.session).1,
             build.sn_resolution()
+        );
+    }
+
+    /// A wait the document states takes the place of the queue's own, zero among them, and one it
+    /// does not state leaves it. Turned red by an open that keeps pico's waits whatever is stated.
+    #[test]
+    fn the_queue_waits_as_the_document_states() {
+        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
+        let over = |before_drop_us, before_close_us| {
+            StatedWaits {
+                before_drop_us,
+                before_close_us,
+            }
+            .over(queue)
+        };
+        assert_eq!(over(None, None), queue);
+        assert_eq!(
+            over(Some(500_000), None),
+            TxQueueConf {
+                wait_before_drop_us: 500_000,
+                ..queue
+            }
+        );
+        assert_eq!(
+            over(Some(0), Some(700_000)),
+            TxQueueConf {
+                wait_before_drop_us: 0,
+                wait_before_close_us: 700_000,
+                ..queue
+            }
         );
     }
 
